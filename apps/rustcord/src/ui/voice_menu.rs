@@ -41,6 +41,8 @@ pub enum VoiceMenuKind {
     Stream(Id),
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
+    /// Right-click on a guild channel in the sidebar.
+    Channel(Id),
 }
 
 impl VoiceMenuKind {
@@ -98,6 +100,8 @@ enum Act {
     MuteChannel(Id, Option<i64>),
     /// A channel's notification level (3: use the category / server default).
     ChannelNotify(Id, u8),
+    MarkChannelRead(Id),
+    EditChannel(Id),
 }
 
 fn label_font() -> FontId {
@@ -337,6 +341,11 @@ impl RustCord {
             self.voice_ui.menu = None;
             return;
         }
+        // A channel's menu goes if the channel disappears.
+        if matches!(menu.kind, VoiceMenuKind::Channel(ch) | VoiceMenuKind::Notify(ch) if !self.store.channels.contains_key(&ch)) {
+            self.voice_ui.menu = None;
+            return;
+        }
         // The call bar's menus go with the call view.
         if menu.kind.in_call_view() && (self.voice_ui.menu_drawn + 1 < frame || self.voice.is_none()) {
             self.voice_ui.menu = None;
@@ -392,11 +401,26 @@ impl RustCord {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) | VoiceMenuKind::Channel(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
         };
         let notify_state = match kind {
-            VoiceMenuKind::Notify(ch) => Some((ch, self.store.muted_channels.contains(&ch), self.store.channel_notify.get(&ch).copied().unwrap_or(3))),
+            VoiceMenuKind::Notify(ch) | VoiceMenuKind::Channel(ch) => {
+                Some((ch, self.store.muted_channels.contains(&ch), self.store.channel_notify.get(&ch).copied().unwrap_or(3)))
+            }
+            _ => None,
+        };
+        let channel_ctx = match kind {
+            VoiceMenuKind::Channel(ch) => {
+                let unread = self.store.is_unread(ch);
+                let can_manage = self
+                    .store
+                    .channels
+                    .get(&ch)
+                    .and_then(|c| c.guild_id)
+                    .is_some_and(|g| self.store.has_perm(g, permissions::MANAGE_CHANNELS));
+                Some((ch, unread, can_manage))
+            }
             _ => None,
         };
         let mut acts: Vec<Act> = Vec::new();
@@ -431,7 +455,19 @@ impl RustCord {
                             }
                         }
                         VoiceMenuKind::Output => sub(ui, Sub::OutputDevice, "Output Device", &out_sub),
-                        VoiceMenuKind::Notify(_) => {
+                        VoiceMenuKind::Notify(_) | VoiceMenuKind::Channel(_) => {
+                            if let Some((ch, unread, _)) = channel_ctx {
+                                if unread {
+                                    let r = item_row(ui, &t, None, "Mark As Read", false);
+                                    if r.hovered() {
+                                        clear_sub = true;
+                                    }
+                                    if r.clicked() {
+                                        acts.push(Act::MarkChannelRead(ch));
+                                    }
+                                    separator(ui, &t);
+                                }
+                            }
                             if let Some((ch, muted, _)) = notify_state {
                                 if muted {
                                     let r = item_row(ui, &t, None, "Unmute Channel", false);
@@ -442,7 +478,13 @@ impl RustCord {
                                         acts.push(Act::MuteChannel(ch, None));
                                     }
                                 } else {
-                                    sub(ui, Sub::MuteFor, "Mute Channel", "Stop notifications and unreads");
+                                    let r = sub_row(ui, &t, "Mute Channel", "Stop notifications and unreads", open_sub == Some(Sub::MuteFor));
+                                    if r.hovered() {
+                                        new_sub = Some((Sub::MuteFor, r.rect.top()));
+                                    }
+                                    if r.clicked() {
+                                        acts.push(Act::MuteChannel(ch, Some(-1)));
+                                    }
                                 }
                             }
                         }
@@ -535,7 +577,7 @@ impl RustCord {
                                 acts.push(Act::StopWatching);
                             }
                         }
-                        VoiceMenuKind::Notify(_) => {
+                        VoiceMenuKind::Notify(_) | VoiceMenuKind::Channel(_) => {
                             let Some((ch, _, level)) = notify_state else { return };
                             separator(ui, &t);
                             for (n, label) in [(3u8, "Use Category Default"), (0, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
@@ -545,6 +587,25 @@ impl RustCord {
                                 }
                                 if r.clicked() && level != n {
                                     acts.push(Act::ChannelNotify(ch, n));
+                                }
+                            }
+                            if let Some((ch, _, can_manage)) = channel_ctx {
+                                separator(ui, &t);
+                                if can_manage {
+                                    let r = item_row(ui, &t, Some(icon::SETTINGS), "Edit Channel", false);
+                                    if r.hovered() {
+                                        clear_sub = true;
+                                    }
+                                    if r.clicked() {
+                                        acts.push(Act::EditChannel(ch));
+                                    }
+                                }
+                                let r = item_row(ui, &t, Some(icon::ID), "Copy Channel ID", false);
+                                if r.hovered() {
+                                    clear_sub = true;
+                                }
+                                if r.clicked() {
+                                    acts.push(Act::CopyId(ch));
                                 }
                             }
                         }
@@ -813,6 +874,14 @@ impl RustCord {
                         let patch = serde_json::json!({ "channel_overrides": { ch.to_string(): { "message_notifications": n } } });
                         self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
                     }
+                    close = true;
+                }
+                Act::MarkChannelRead(ch) => {
+                    self.mark_channel_read(ch);
+                    close = true;
+                }
+                Act::EditChannel(ch) => {
+                    self.open_channel_settings(ch);
                     close = true;
                 }
             }

@@ -1227,6 +1227,7 @@ impl RustCord {
         let mut toggle = None;
         let mut voice_profile: Option<(discord::model::User, egui::Pos2)> = None;
         let mut voice_menu: Option<(Id, egui::Pos2)> = None;
+        let mut channel_menu: Option<(Id, egui::Pos2)> = None;
         let mut stream_hover: Option<(Id, Id, egui::Pos2)> = None;
         let mut watch_stream: Option<(Id, Id)> = None;
         let mut join_voice: Option<Id> = None;
@@ -1337,6 +1338,9 @@ impl RustCord {
                     if out.resp.hovered() && !selected {
                         hovered_channel = Some(*id);
                     }
+                    if out.resp.secondary_clicked() {
+                        channel_menu = Some((*id, out.resp.interact_pointer_pos().unwrap_or(out.resp.rect.center())));
+                    }
                     if out.invite {
                         invite = Some(*id);
                     } else if out.edit {
@@ -1421,6 +1425,14 @@ impl RustCord {
         }
         if let Some((uid, at)) = voice_menu {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+        if let Some((ch, at)) = channel_menu {
+            self.voice_ui.menu = Some(super::voice_menu::VoiceMenu {
+                kind: super::voice_menu::VoiceMenuKind::Channel(ch),
+                anchor: Rect::from_min_size(at, vec2(1.0, 1.0)),
+                opened: self.ctx.cumulative_pass_nr(),
+                sub: None,
+            });
         }
         if let Some((uid, ch, at)) = stream_hover {
             let frame = self.ctx.cumulative_pass_nr();
