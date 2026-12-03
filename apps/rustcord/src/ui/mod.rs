@@ -32,6 +32,7 @@ mod settings;
 mod settings_icons;
 mod brand_icons;
 mod sidebar;
+pub use sidebar::RailDrag;
 mod typing_fx;
 pub mod voice_menu;
 pub mod soundboard;

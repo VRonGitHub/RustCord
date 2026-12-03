@@ -200,8 +200,8 @@ pub struct RustCord {
     pub compose: crate::features::ComposeTools,
     /// Channel or category being dragged in the channel list.
     pub channel_drag: Option<Id>,
-    /// Server being dragged on the server rail.
-    pub guild_drag: Option<Id>,
+    /// Server or folder being dragged on the server rail.
+    pub guild_drag: Option<crate::ui::RailDrag>,
     /// Server pages from the channel list header (Members, Server Boosts,
     /// Server Shop) and the Events popup.
     pub guild_pages: crate::ui::guild_pages::GuildPages,

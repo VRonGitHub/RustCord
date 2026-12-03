@@ -357,6 +357,18 @@ impl RustCord {
         }
     }
 
+    /// Move a server folder dragged on the rail and save the list to your account.
+    pub fn move_folder(&mut self, folder_id: u64, to: discord::settings_proto::FolderMove) {
+        match self.account_proto.move_folder(folder_id, to) {
+            Ok(Some(patch)) => {
+                self.store.folders = self.account_proto.folders();
+                self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
+            }
+            Ok(None) => {}
+            Err(_) => self.toast("Couldn't read your server list to move this folder.", true),
+        }
+    }
+
     /// "Mark as Read": every unread channel and thread of the server, in one
     /// bulk ack like Discord's.
     pub fn mark_guild_read(&mut self, g: Id) {

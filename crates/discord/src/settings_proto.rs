@@ -810,6 +810,64 @@ impl RawSettings {
         Ok(Some(STANDARD.encode(patch)))
     }
 
+    /// Move a server folder to another position in the server list (above or below a loose
+    /// server or another folder), preserving its raw bytes (id, name, colour, servers) and
+    /// every other field of section 14. Returns the patch for
+    /// `PATCH /users/@me/settings-proto/1`, or `None` when nothing changes.
+    pub fn move_folder(&mut self, folder_id: u64, to: FolderMove) -> Result<Option<String>, DecodeError> {
+        if matches!(to, FolderMove::BeforeFolder(target) | FolderMove::AfterFolder(target) if target == folder_id) {
+            return Ok(None);
+        }
+        let old = self.sections.get(&14).map_or(&[][..], Vec::as_slice);
+        let mut entries: Vec<(Folder, Vec<u8>)> = Vec::new();
+        let mut rest = Vec::new();
+        let mut moved: Option<(Folder, Vec<u8>)> = None;
+        for f in fields(old)? {
+            if f.number != 1 {
+                rest.extend_from_slice(f.raw);
+                continue;
+            }
+            let folder = decode_folder(f.message()?)?;
+            if folder.id == Some(folder_id) && moved.is_none() {
+                moved = Some((folder, f.raw.to_vec()));
+            } else {
+                entries.push((folder, f.raw.to_vec()));
+            }
+        }
+        let Some(moved) = moved else {
+            return Ok(None);
+        };
+        let insert_at = match to {
+            FolderMove::BeforeFolder(id) => entries.iter().position(|(f, _)| f.id == Some(id)),
+            FolderMove::AfterFolder(id) => entries.iter().position(|(f, _)| f.id == Some(id)).map(|i| i + 1),
+            FolderMove::Before(target) => {
+                if moved.0.guild_ids.contains(&target) {
+                    return Ok(None);
+                }
+                entries.iter().position(|(f, _)| f.guild_ids.contains(&target)).or(Some(0))
+            }
+            FolderMove::After(target) => {
+                if moved.0.guild_ids.contains(&target) {
+                    return Ok(None);
+                }
+                entries.iter().position(|(f, _)| f.guild_ids.contains(&target)).map(|i| i + 1).or(Some(0))
+            }
+        };
+        let Some(at) = insert_at else {
+            return Ok(None);
+        };
+        entries.insert(at.min(entries.len()), moved);
+        let mut body: Vec<u8> = entries.into_iter().flat_map(|(_, raw)| raw).collect();
+        body.extend_from_slice(&rest);
+        if body == old {
+            return Ok(None);
+        }
+        let mut patch = Vec::new();
+        message(14, &body, &mut patch);
+        self.sections.insert(14, body);
+        Ok(Some(STANDARD.encode(patch)))
+    }
+
     /// The server list (folders and loose servers) as stored now.
     pub fn folders(&self) -> Vec<Folder> {
         let mut wire = Vec::new();
@@ -831,6 +889,17 @@ pub enum GuildMove {
     BeforeFolder(u64),
     AfterFolder(u64),
     /// Just above / below this server, inside its folder if it is in one.
+    Before(Id),
+    After(Id),
+}
+
+/// Where [`RawSettings::move_folder`] puts a server folder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FolderMove {
+    /// Just above / below the folder with this id.
+    BeforeFolder(u64),
+    AfterFolder(u64),
+    /// Just above / below the entry containing this server.
     Before(Id),
     After(Id),
 }
@@ -939,6 +1008,27 @@ mod move_tests {
         s.move_guild(Id(2), GuildMove::First).unwrap();
         s.move_guild(Id(4), GuildMove::First).unwrap();
         assert_eq!(ids(&s), vec![(None, vec![4]), (None, vec![2]), (None, vec![1]), (None, vec![3])]);
+        assert_eq!(s.sections.get(&11).cloned(), section11);
+    }
+
+    #[test]
+    fn moves_folders_next_to_servers_and_folders() {
+        let mut s = settings(&[
+            folder(&[1], None, None),
+            folder(&[2, 3], Some(10), Some("A")),
+            folder(&[4], None, None),
+            folder(&[5, 6], Some(20), Some("B")),
+        ]);
+        let section11 = s.sections.get(&11).cloned();
+        assert!(s.move_folder(20, FolderMove::Before(Id(1))).unwrap().is_some());
+        assert_eq!(ids(&s), vec![(Some(20), vec![5, 6]), (None, vec![1]), (Some(10), vec![2, 3]), (None, vec![4])]);
+        assert_eq!(s.folders()[0].name.as_deref(), Some("B"));
+        assert!(s.move_folder(20, FolderMove::AfterFolder(10)).unwrap().is_some());
+        assert_eq!(ids(&s), vec![(None, vec![1]), (Some(10), vec![2, 3]), (Some(20), vec![5, 6]), (None, vec![4])]);
+        // Moving to the same spot or onto itself is a no-op.
+        assert!(s.move_folder(20, FolderMove::AfterFolder(10)).unwrap().is_none());
+        assert!(s.move_folder(20, FolderMove::BeforeFolder(20)).unwrap().is_none());
+        assert!(s.move_folder(20, FolderMove::Before(Id(5))).unwrap().is_none());
         assert_eq!(s.sections.get(&11).cloned(), section11);
     }
 }
