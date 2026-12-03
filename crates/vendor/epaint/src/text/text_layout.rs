@@ -125,6 +125,12 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
     galley_from_rows(point_scale, job, rows, elided)
 }
 
+/// Bengali letters, their marks, and the zero-width joiners that take part in
+/// a cluster.
+fn is_bengali_run_char(c: char) -> bool {
+    matches!(c as u32, 0x0980..=0x09FF | 0x200C | 0x200D)
+}
+
 // Ignores the Y coordinate.
 fn layout_section(
     fonts: &mut FontsImpl,
@@ -167,13 +173,118 @@ fn layout_section(
     // Characters left of the sequence being skipped.
     let mut emoji_rest = 0usize;
 
-    for (chr_index, chr) in section_text.chars().enumerate() {
+    let mut byte = 0;
+    let mut chr_index = 0;
+    while byte < section_text.len() {
+        let chr = section_text[byte..].chars().next().unwrap();
+
         if job.break_on_newline && chr == '\n' {
             emoji_rest = 0;
             out_paragraphs.push(Paragraph::from_section_index(section_index));
             paragraph = out_paragraphs.last_mut().unwrap();
             paragraph.empty_paragraph_height = line_height; // TODO(emilk): replace this hack with actually including `\n` in the glyphs?
-        } else if emoji && (emoji_rest > 0 || crate::emoji::emoji_len(&emoji_chars, chr_index).is_some()) {
+            byte += chr.len_utf8();
+            chr_index += 1;
+            continue;
+        }
+
+        // RustCord: Bengali needs a shaping engine. Laid out a character at a
+        // time, conjuncts never ligate, marks land on the wrong base and a
+        // pre-base vowel sign (ি, ে) comes out after its consonant. Hand the
+        // run to HarfBuzz and draw each cluster as one atlas image.
+        if is_bengali_run_char(chr) {
+            let mut run_end = byte;
+            for (offset, c) in section_text[byte..].char_indices() {
+                if is_bengali_run_char(c) {
+                    run_end = byte + offset + c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if let Some(index) = font.font_index_for(chr) {
+                let font_impl = font.font_impl_at(index).unwrap();
+                // Keep the run in one font; a character it cannot draw starts
+                // the next run and picks its own fallback.
+                let mut covered_end = byte;
+                for (offset, c) in section_text[byte..run_end].char_indices() {
+                    if font_impl.covers(c) {
+                        covered_end = byte + offset + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                if covered_end > byte {
+                    let clusters = font_impl.shape_run(&section_text[byte..covered_end]);
+                    if !clusters.is_empty() {
+                        let mut run_byte = byte;
+                        for cluster in clusters {
+                            let end = (run_byte + cluster.byte_len).min(covered_end);
+                            if end <= run_byte {
+                                continue;
+                            }
+                            let first = section_text[run_byte..].chars().next().unwrap();
+
+                            // Same sub-pixel placement as a single glyph:
+                            // draw on the whole pixel left of the pen and
+                            // shift the texture coordinates by the phase.
+                            let x_pixels = paragraph.cursor_x * pixels_per_point;
+                            let mut x_whole = x_pixels.floor();
+                            let mut third = ((x_pixels - x_whole) * 3.0).round() as u16;
+                            if third >= 3 {
+                                third = 0;
+                                x_whole += 1.0;
+                            }
+                            let mut uv_rect = cluster.uv_rect;
+                            if third != 0 && !uv_rect.is_nothing() && uv_rect.min[0] >= third {
+                                uv_rect.min[0] -= third;
+                                uv_rect.max[0] -= third;
+                            }
+                            let x = x_whole / pixels_per_point;
+
+                            paragraph.glyphs.push(Glyph {
+                                chr: first,
+                                pos: pos2(x, f32::NAN),
+                                advance_width: cluster.advance_width,
+                                line_height,
+                                font_impl_height: font_impl.row_height(),
+                                font_impl_ascent: font_impl.ascent(),
+                                font_height: font.row_height(),
+                                font_ascent: font.ascent(),
+                                uv_rect,
+                                section_index,
+                            });
+                            // The rest of the cluster keeps its place in the
+                            // text for selection and copying, at zero width.
+                            let mut at = run_byte + first.len_utf8();
+                            while at < end {
+                                let c = section_text[at..].chars().next().unwrap();
+                                paragraph.glyphs.push(Glyph {
+                                    chr: c,
+                                    pos: pos2(x + cluster.advance_width, f32::NAN),
+                                    advance_width: 0.0,
+                                    line_height,
+                                    font_impl_height: font_impl.row_height(),
+                                    font_impl_ascent: font_impl.ascent(),
+                                    font_height: font.row_height(),
+                                    font_ascent: font.ascent(),
+                                    uv_rect: Default::default(),
+                                    section_index,
+                                });
+                                at += c.len_utf8();
+                            }
+                            paragraph.cursor_x += cluster.advance_width;
+                            run_byte = end;
+                        }
+                        chr_index += section_text[byte..covered_end].chars().count();
+                        byte = covered_end;
+                        last_glyph_id = None;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        if emoji && (emoji_rest > 0 || crate::emoji::emoji_len(&emoji_chars, chr_index).is_some()) {
             let advance_width = if emoji_rest > 0 {
                 emoji_rest -= 1;
                 0.0
@@ -241,6 +352,9 @@ fn layout_section(
             paragraph.cursor_x += glyph_info.advance_width;
             last_glyph_id = Some(glyph_info.id);
         }
+
+        byte += chr.len_utf8();
+        chr_index += 1;
     }
 }
 
