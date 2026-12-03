@@ -1276,4 +1276,33 @@ mod tests {
         assert!(fonts.has_glyphs(&font, "বাংলা"), "Bengali letters should have glyphs");
         assert!(fonts.has_glyphs(&font, "১২৩"), "Bengali digits should have glyphs");
     }
+
+    /// A conjunct and a pre-base vowel sign must come out as one shaped
+    /// cluster: laid out per character, "ক্ষ" stays three letters and "কি"
+    /// draws the vowel sign after the consonant.
+    #[test]
+    fn bengali_conjuncts_and_matras_are_shaped() {
+        let installed: Vec<std::path::PathBuf> = if cfg!(windows) {
+            let dir = super::windows_fonts_dir();
+            vec![dir.join("Nirmala.ttf"), dir.join("Nirmala.ttc"), dir.join("vrinda.ttf")]
+        } else {
+            super::LINUX_BENGALI_FONTS.iter().map(|p| std::path::PathBuf::from(*p)).collect()
+        };
+        if !installed.iter().any(|p| p.is_file()) {
+            println!("no Bengali font installed; skipping");
+            return;
+        }
+        let fonts = Fonts::new(1.0, 8192, super::font_definitions());
+        let font = FontId::proportional(16.0);
+        for (text, chars) in [("কি", 2), ("ক্ষ", 3)] {
+            let job = LayoutJob::simple_singleline(text.to_owned(), font.clone(), eframe::egui::Color32::WHITE);
+            let galley = fonts.layout_job(job);
+            let glyphs = &galley.rows[0].glyphs;
+            // One Glyph per source character keeps selection and copying aligned.
+            assert_eq!(glyphs.len(), chars, "{text}: one glyph per character");
+            // ... but the cluster is a single atlas image.
+            let inked = glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count();
+            assert_eq!(inked, 1, "{text} should be one shaped cluster");
+        }
+    }
 }

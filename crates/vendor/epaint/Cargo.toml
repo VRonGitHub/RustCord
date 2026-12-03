@@ -57,6 +57,12 @@ version = "0.1.8"
 [dependencies.ttf-parser]
 version = "0.25"
 
+# RustCord: complex-script shaping (Bengali and the other Indic scripts) for
+# text that a per-character layout gets wrong: conjuncts, pre-base matras and
+# mark positioning.
+[dependencies.rustybuzz]
+version = "0.20"
+
 [dependencies.ahash]
 version = "0.8.11"
 features = [

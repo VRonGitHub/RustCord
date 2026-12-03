@@ -179,8 +179,12 @@ it does in Chrome:
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
   blending (GLSL 3.30), and a mipmap bias for downscaled images.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
-  not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), and colour
-  emoji glyphs; it gained the skrifa and ttf-parser dependencies for this.
+  not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour emoji
+  glyphs, and HarfBuzz shaping for Bengali (through rustybuzz); it gained the skrifa, ttf-parser
+  and rustybuzz dependencies for this.
+
+Shaping uses [rustybuzz](https://github.com/harfbuzz/rustybuzz) 0.20.1, MIT, Copyright (c)
+HarfBuzz developers and Copyright (c) 2020 Yevhenii Reizner.
 
 ## Discord's artwork and fonts
 
