@@ -59,6 +59,16 @@ FALLBACK = {
     0xE8A7: 'window_launch', 0xEA86: 'puzzle_piece', 0xE8BD: 'chat', 0xE8D6: 'music',
     0xE8B7: 'folder', 0xE7FC: 'game_controller', 0xE77B: 'user_circle', 0xE768: 'play',
     0xE769: 'pause', 0xE74F: 'speaker_x',
+    0xE8BB: 'close', 0xE707: 'pin', 0xE71D: 'apps', 0xE734: 'star',
+    0xE76B: ('chevron_down', 90), 0xE7B3: 'eye',
+    0xE921: 'window_minimize', 0xE922: 'window_maximize', 0xE923: 'window_restore',
+}
+# The title bar buttons have no Discord icon: plain outlines like Segoe's,
+# drawn here on the same 24x24 grid (not read from Discord's client).
+WINDOW = {
+    'window_minimize': ['NM6 11.5h12v1H6Z'],
+    'window_maximize': ['EM6 6h12v12H6ZM7 7v10h10V7Z'],
+    'window_restore': ['EM6 8h10v10H6ZM7 9v8h8V9Z', 'NM8 6h10v10h-2v-1h1V7H9v1H8Z'],
 }
 
 
@@ -222,7 +232,7 @@ def main():
     icons = json.load(open(sys.argv[1], encoding='utf-8'))
     build(icons, {**SEGOE, **EXTRA}, sys.argv[2], 'RustCord Discord Icons')
     if len(sys.argv) > 3:
-        build(icons, FALLBACK, sys.argv[3], 'RustCord Discord Icons Fallback')
+        build({**icons, **WINDOW}, FALLBACK, sys.argv[3], 'RustCord Discord Icons Fallback')
 
 
 if __name__ == '__main__':
