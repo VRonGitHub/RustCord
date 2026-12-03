@@ -16,6 +16,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
+    dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error as DxgiError},
     frame::Frame,
     graphics_capture_api::{GraphicsCaptureApi, InternalCaptureControl},
     monitor::Monitor,
@@ -288,8 +289,30 @@ impl GraphicsCaptureApiHandler for Handler {
 }
 
 pub(crate) struct Capture {
-    control: Option<CaptureControl<Handler, &'static str>>,
+    control: Option<Control>,
     audio: Option<audio::Audio>,
+}
+
+enum Control {
+    Graphics(CaptureControl<Handler, &'static str>),
+    Desktop(DxgiControl),
+}
+
+impl Control {
+    fn stop(self) {
+        match self {
+            Self::Graphics(control) => { let _ = control.stop(); }
+            Self::Desktop(control) => {
+                control.stop.store(true, Ordering::Release);
+                let _ = control.thread.join();
+            }
+        }
+    }
+}
+
+struct DxgiControl {
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
 }
 
 /// What one capture session needs besides its settings.
@@ -339,8 +362,8 @@ impl Capture {
             pointer: None,
         };
         let control = match settings.source {
-            SourceId::Display(id) => start_item(find_monitor(id)?, settings.cursor, flags, &cancel),
-            SourceId::Window(id) => start_item(find_window(id)?, settings.cursor, flags, &cancel),
+            SourceId::Display(id) => start_desktop(id, settings.cursor, flags).map(Control::Desktop),
+            SourceId::Window(id) => start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Control::Graphics),
             SourceId::Camera(_) => Err("A camera is not a screen source"),
         }?;
         // System audio is best effort: without it (older Windows, no output device) the
@@ -350,6 +373,76 @@ impl Capture {
             control: Some(control),
             audio,
         })
+    }
+}
+
+/// Desktop Duplication captures a whole monitor without Windows Graphics Capture's border.
+fn start_desktop(id: u64, cursor: bool, mut flags: Flags) -> Result<DxgiControl, &'static str> {
+    let monitor = find_monitor(id)?;
+    flags.pointer = cursor.then(|| cursor::Pointer::new(cursor::Target::Display(
+        windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor()),
+    )));
+    let stop = flags.stop.clone();
+    let (started, ready) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new()
+        .name("rustcord-desktop-capture".into())
+        .spawn(move || {
+            let mut duplication = match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
+                Ok(duplication) => duplication,
+                Err(error) => {
+                    log::warn!("desktop capture could not start: {error}");
+                    let _ = started.send(Err("Desktop capture could not start"));
+                    return;
+                }
+            };
+            if started.send(Ok(())).is_err() { return; }
+            while !flags.stop.load(Ordering::Acquire) {
+                let mut frame = match duplication.acquire_next_frame(30) {
+                    Ok(frame) => frame,
+                    Err(DxgiError::Timeout) => continue,
+                    Err(error) => {
+                        log::warn!("desktop capture stopped: {error}");
+                        flags.stop.store(true, Ordering::Release);
+                        break;
+                    }
+                };
+                let now = Instant::now();
+                if now + Duration::from_millis(2) < flags.next_frame
+                    || flags.pending.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                flags.next_frame = (flags.next_frame + flags.interval).max(now + flags.interval / 2);
+                let (width, height) = (frame.width(), frame.height());
+                let Some(row_bytes) = (width as usize).checked_mul(4) else { break };
+                let Some(data_len) = row_bytes.checked_mul(height as usize) else { break };
+                if width == 0 || height == 0 || width > MAX_FRAME_WIDTH || height > MAX_FRAME_HEIGHT
+                    || data_len > MAX_RAW_BYTES || frame.format() != DxgiDuplicationFormat::Bgra8 {
+                    break;
+                }
+                let Ok(mut buffer) = frame.buffer() else { break };
+                let stride = buffer.row_pitch() as usize;
+                let Some(source_len) = stride.checked_mul(height as usize) else { break };
+                if stride < row_bytes || source_len > MAX_RAW_BYTES { break; }
+                let source = buffer.as_raw_buffer();
+                if source.len() < source_len { break; }
+                let mut data = flags.recycle.as_ref().and_then(|recycle| recycle.try_recv().ok()).unwrap_or_default();
+                data.clear();
+                data.reserve_exact(data_len);
+                for row in source[..source_len].chunks_exact(stride) {
+                    data.extend_from_slice(&row[..row_bytes]);
+                }
+                if let Some(pointer) = &mut flags.pointer { pointer.draw(&mut data, width, height); }
+                if flags.frames.try_send(RawFrame { width, height, stride: row_bytes, data }).is_err() {
+                    flags.pending.store(false, Ordering::Release);
+                }
+            }
+            flags.stop.store(true, Ordering::Release);
+        })
+        .map_err(|_| "Desktop capture thread could not start")?;
+    match ready.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(())) => Ok(DxgiControl { stop, thread }),
+        Ok(Err(error)) => { let _ = thread.join(); Err(error) }
+        Err(_) => { stop.store(true, Ordering::Release); Err("Desktop capture did not start") }
     }
 }
 
@@ -457,14 +550,14 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
     };
     let cancel = AtomicBool::new(false);
     let control = match id {
-        SourceId::Display(id) => start_item(find_monitor(id).ok()?, false, flags, &cancel),
-        SourceId::Window(id) => start_item(find_window(id).ok()?, false, flags, &cancel),
+        SourceId::Display(id) => start_desktop(id, false, flags).map(Control::Desktop),
+        SourceId::Window(id) => start_item(find_window(id).ok()?, false, flags, &cancel).map(Control::Graphics),
         SourceId::Camera(_) => return None,
     }
     .ok()?;
     let frame = frames.recv_timeout(Duration::from_millis(500)).ok();
     stop.store(true, Ordering::Release);
-    let _ = control.stop();
+    control.stop();
     frame
 }
 
@@ -472,7 +565,7 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.audio.take();
         if let Some(control) = self.control.take() {
-            let _ = control.stop();
+            control.stop();
         }
     }
 }
@@ -583,5 +676,24 @@ mod tests {
     fn source_names_end_on_utf8_boundaries() {
         let name = bounded_name(format!("{}é", "a".repeat(MAX_NAME_BYTES - 1)));
         assert_eq!(name.len(), MAX_NAME_BYTES - 1);
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn desktop_duplication_delivers_bgra_frames() {
+        let monitor = Monitor::primary().unwrap();
+        let (frames, received) = std::sync::mpsc::sync_channel(1);
+        let (_recycle, recycled) = std::sync::mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flags = Flags {
+            frames, recycle: Some(recycled), stop: stop.clone(),
+            pending: Arc::new(AtomicBool::new(false)), next_frame: Instant::now(),
+            interval: Duration::from_millis(33), once: false, pointer: None,
+        };
+        let control = start_desktop(monitor_id(&monitor), false, flags).unwrap();
+        let frame = received.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(frame.data.len(), frame.width as usize * frame.height as usize * 4);
+        stop.store(true, Ordering::Release);
+        control.thread.join().unwrap();
     }
 }
