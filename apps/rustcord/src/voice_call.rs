@@ -855,7 +855,7 @@ impl RustCord {
         }
         let wait = REJOIN_BACKOFF[v.attempt];
         v.attempt += 1;
-        let streaming = self.go_live.is_some() || self.watching.is_some();
+        let streaming = self.go_live.is_some() || !self.watching.is_empty();
         let Some(v) = self.voice.as_mut() else { return };
         log::info!("voice: rejoin {} in {:?}: {why}", v.attempt, wait);
         // Stop the old call; its late events belong to an old generation.

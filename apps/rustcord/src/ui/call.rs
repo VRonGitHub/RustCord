@@ -140,7 +140,7 @@ impl RustCord {
         p.text(pos2(header.left() + 24.0, cy), Align2::CENTER_CENTER, icon::SPEAK, icon_font(18.0), t.interactive_normal);
         let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
         let title = paint_text_emoji(ui, &p, pos2(header.left() + 42.0, cy), &name, bold(16.0), t.header_primary);
-        let watching = self.watching.as_ref().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
+        let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut x = title.right();
         if let Some((streamer, _)) = &watching {
             p.text(pos2(x + 12.0, cy), Align2::CENTER_CENTER, crate::style::icon::CHEVRON, icon_font(10.0), t.text_muted);
@@ -299,7 +299,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         // Your tile shows your stream, else your camera.
         let own = self.own_stream_texture(&ctx).or_else(|| self.camera_texture(&ctx));
-        let watched = self.watching.as_ref().map(|w| w.streamer);
+        let watched: Vec<Id> = self.watching.iter().map(|w| w.streamer).collect();
         let in_this_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         for tile in tiles.iter_mut() {
             if tile.me {
@@ -308,8 +308,8 @@ impl RustCord {
                 // Their camera.
                 tile.preview = self.camera.remote_texture(&ctx, tile.id.0);
             }
-            // The one you're watching is on the big stage already.
-            if Some(tile.id) == watched {
+            // The ones you're watching are on the stage already.
+            if watched.contains(&tile.id) {
                 tile.streaming = false;
             }
         }
@@ -558,9 +558,12 @@ impl RustCord {
         // Hang up (or, while watching a stream, stop watching).
         let end = Rect::from_min_size(pos2(x, cy - 25.0), vec2(hang_w, 50.0));
         let red = Color32::from_rgb(210, 45, 57);
-        let watching = self.watching.is_some();
-        if watching {
-            if round_button(ui, end, egui::Id::new("call_stop_watching"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), crate::style::icon::CLOSE, 18.0, Color32::WHITE, "Stop Watching").clicked() {
+        // The focused stream gets the bar's volume and full screen.
+        let focused = self.focused_watch().map(|w| (w.streamer, w.volume, w.fullscreen));
+        let streams = self.watching.len();
+        if focused.is_some() {
+            let tip = if streams > 1 { "Stop Watching All" } else { "Stop Watching" };
+            if round_button(ui, end, egui::Id::new("call_stop_watching"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), crate::style::icon::CLOSE, 18.0, Color32::WHITE, tip).clicked() {
                 self.stop_watching();
             }
         } else if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 22.0, Color32::WHITE, "Disconnect").clicked() {
@@ -581,15 +584,23 @@ impl RustCord {
                 }
             }
         }
-        if watching {
-            // Right end: stream volume (click for the slider) and full screen.
+        if let Some((streamer, volume, fullscreen)) = focused {
+            // Right end: stream volume (click for the slider), full screen and,
+            // with several streams, grid or focus.
             let full = Rect::from_center_size(pos2(bar.right() - 34.0, cy), vec2(40.0, 40.0));
             let vol = Rect::from_center_size(pos2(bar.right() - 80.0, cy), vec2(40.0, 40.0));
-            let fullscreen = self.watching.as_ref().is_some_and(|w| w.fullscreen);
             if round_button(ui, full, egui::Id::new("call_fullscreen"), Color32::TRANSPARENT, overlay(0.16), if fullscreen { crate::golive::EXIT_FULLSCREEN } else { crate::golive::FULLSCREEN }, 17.0, t.header_primary, if fullscreen { "Exit Full Screen" } else { "Full Screen" }).clicked() {
-                self.toggle_watch_fullscreen();
+                self.toggle_watch_fullscreen(streamer);
             }
-            let volume = self.watching.as_ref().map_or(1.0, |w| w.volume);
+            if streams > 1 {
+                let grid = self.golive_ui.stream_grid;
+                let lay = Rect::from_center_size(pos2(bar.right() - 126.0, cy), vec2(40.0, 40.0));
+                let tip = if grid { "Focus View" } else { "Grid View" };
+                if round_button(ui, lay, egui::Id::new("call_stream_layout"), Color32::TRANSPARENT, overlay(0.16), "", 17.0, t.header_primary, tip).clicked() {
+                    self.toggle_stream_layout();
+                }
+                paint_layout_glyph(ui, lay.center(), !grid, t.header_primary);
+            }
             let glyph = if volume <= 0.001 { SPEAKER_OFF } else { crate::style::icon::SPEAK };
             let vr = round_button(ui, vol, egui::Id::new("call_stream_volume"), Color32::TRANSPARENT, overlay(0.16), glyph, 17.0, t.header_primary, "Stream Volume");
             let open_id = egui::Id::new("call_stream_volume_open");
@@ -618,7 +629,7 @@ impl RustCord {
                 });
                 let (v, done) = resp.inner;
                 if (v - volume).abs() > f32::EPSILON || done {
-                    self.set_watch_volume(v, done);
+                    self.set_watch_volume(streamer, v, done);
                 }
                 let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !vol.contains(p)));
                 if outside {
@@ -627,6 +638,28 @@ impl RustCord {
             }
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
+    }
+}
+
+/// The glyph of the stream layout button: what a click switches to, four equal
+/// squares (grid) or one big pane with two small ones beside it (focus).
+/// Painted, not a font icon, so it looks the same on every system.
+fn paint_layout_glyph(ui: &Ui, c: egui::Pos2, grid: bool, color: Color32) {
+    let p = ui.painter();
+    let stroke = Stroke::new(1.5_f32, color);
+    let (w, h, gap) = (18.0, 14.0, 2.0);
+    let r = Rect::from_center_size(c, vec2(w, h));
+    if grid {
+        let cell = vec2((w - gap) / 2.0, (h - gap) / 2.0);
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            p.rect_stroke(Rect::from_min_size(r.min + vec2(dx * (cell.x + gap), dy * (cell.y + gap)), cell), 1.5, stroke);
+        }
+    } else {
+        let side = 5.0;
+        p.rect_stroke(Rect::from_min_max(r.min, pos2(r.right() - side - gap, r.bottom())), 1.5, stroke);
+        let small = vec2(side, (h - gap) / 2.0);
+        p.rect_stroke(Rect::from_min_size(pos2(r.right() - side, r.top()), small), 1.5, stroke);
+        p.rect_stroke(Rect::from_min_size(pos2(r.right() - side, r.top() + small.y + gap), small), 1.5, stroke);
     }
 }
 

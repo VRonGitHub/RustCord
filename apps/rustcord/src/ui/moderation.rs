@@ -829,7 +829,7 @@ impl RustCord {
             Pick::AddNote => self.open_full_profile(user, Some(g)),
             Pick::FriendNickname => self.open_friend_nickname(uid),
             Pick::Volume(v, done) => self.set_user_volume(uid, v, done),
-            Pick::StreamVolume(v, done) => self.set_watch_volume(v / 100.0, done),
+            Pick::StreamVolume(v, done) => self.set_watch_volume(uid, v / 100.0, done),
             Pick::LocalMute => self.toggle_local_mute(uid),
             Pick::SelfDeafen => self.toggle_self_deaf(),
             Pick::Nickname => {

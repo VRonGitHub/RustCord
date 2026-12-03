@@ -468,11 +468,11 @@ pub struct RustCord {
     pub registry_sent: (bool, bool),
     /// Listen Along: (whose Spotify, the track we last started).
     pub listen_along: Option<(Id, String)>,
-    /// Go Live: your stream, the one you watch, the screen picker.
+    /// Go Live: your stream, the ones you watch, the screen picker.
     pub go_live: Option<crate::golive::GoLive>,
     /// Your camera (see camera.rs).
     pub camera: crate::camera::CameraState,
-    pub watching: Option<crate::golive::Watching>,
+    pub watching: Vec<crate::golive::Watching>,
     pub share_picker: Option<crate::golive::SharePicker>,
     pub golive_ui: crate::golive::GoLiveUi,
     /// Your full profile's server tag dropdown: where it opens.
@@ -730,7 +730,7 @@ impl RustCord {
             listen_along: None,
             go_live: None,
             camera: Default::default(),
-            watching: None,
+            watching: Vec::new(),
             share_picker: None,
             golive_ui: Default::default(),
             tag_picker: None,
@@ -3816,7 +3816,7 @@ impl eframe::App for RustCord {
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything
         // else redraws when its event arrives.
-        let lively = !self.toasts.is_empty() || self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || self.watching.is_some();
+        let lively = !self.toasts.is_empty() || self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
         let every = if self.audio.is_playing() {
             150
         } else if lively {
@@ -3846,7 +3846,7 @@ impl eframe::App for RustCord {
         self.trim_memory(ctx);
         {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
-            let in_call = self.voice.is_some() || self.go_live.is_some() || self.watching.is_some();
+            let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }

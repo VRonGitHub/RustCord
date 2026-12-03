@@ -235,7 +235,8 @@ GitHub uses for the releases, and starts the app on a Mac to check it.
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio on
-  Windows 11; watch other people's streams
+  Windows 11; watch other people's streams, up to four at once, side by side (grid) or one big
+  with the others beside it (focus)
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
