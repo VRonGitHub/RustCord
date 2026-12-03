@@ -628,12 +628,18 @@ impl Theme {
 /// glyph needs them, instead of being copied into the heap. Fonts are
 /// installed once per run, so the mapping is leaked on purpose.
 fn font_file(path: &str) -> Option<FontData> {
+    font_file_index(path, 0)
+}
+
+fn font_file_index(path: &str, index: u32) -> Option<FontData> {
     let file = std::fs::File::open(path).ok()?;
-    // SAFETY: Windows' own font files aren't modified while they're in use;
+    // SAFETY: system font files aren't modified in place while the app runs;
     // the mapping is never unmapped (egui keeps the bytes for the whole run).
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     let bytes: &'static [u8] = Box::leak(Box::new(map));
-    Some(FontData::from_static(bytes))
+    let mut data = FontData::from_static(bytes);
+    data.index = index;
+    Some(data)
 }
 
 /// rrsans (gg sans) compiled into the exe (build.rs sets `rustcord_gg_sans` when
@@ -794,28 +800,42 @@ pub fn install_fonts(ctx: &egui::Context) {
     use_system_text_antialiasing();
     let mut fonts = FontDefinitions::default();
     let (gg_regular, gg_heavy) = find_gg_sans();
-    let candidates: &[(&str, &str, bool)] = if cfg!(windows) {
+    let candidates: &[(&str, &str, u32, bool)] = if cfg!(windows) {
         &[
-            ("segoe-ui", "C:\\Windows\\Fonts\\segoeui.ttf", true),
-            ("segoe-symbol", "C:\\Windows\\Fonts\\seguisym.ttf", false),
-            ("segoe-emoji", "C:\\Windows\\Fonts\\seguiemj.ttf", false),
+            ("segoe-ui", "C:\\Windows\\Fonts\\segoeui.ttf", 0, true),
+            ("segoe-symbol", "C:\\Windows\\Fonts\\seguisym.ttf", 0, false),
+            ("segoe-emoji", "C:\\Windows\\Fonts\\seguiemj.ttf", 0, false),
             // Other scripts and the decorative characters servers put in
-            // channel names (・ ┃ ꒰ ୨ etc.); without these they show as boxes.
-            // Kept to the essentials: every font here stays in RAM. Yu Gothic
-            // covers Japanese and most Chinese characters.
-            ("yu-gothic", "C:\\Windows\\Fonts\\YuGothR.ttc", false),
-            ("malgun", "C:\\Windows\\Fonts\\malgun.ttf", false),
+            // channel names (・ ┃ ꒰ ୨ ⊹ ⋆ 𓍯 etc.); without these they show as boxes.
+            // Font files are memory-mapped, so Windows only pages in touched glyphs.
+            ("yu-gothic", "C:\\Windows\\Fonts\\YuGothR.ttc", 0, false),
+            ("malgun", "C:\\Windows\\Fonts\\malgun.ttf", 0, false),
+            ("cambria-math", "C:\\Windows\\Fonts\\cambria.ttc", 1, false),
+            ("segoe-historic", "C:\\Windows\\Fonts\\seguihis.ttf", 0, false),
+            ("ms-yi", "C:\\Windows\\Fonts\\msyi.ttf", 0, false),
+            ("nirmala", "C:\\Windows\\Fonts\\Nirmala.ttc", 0, false),
+            ("nirmala", "C:\\Windows\\Fonts\\Nirmala.ttf", 0, false),
+            ("gadugi", "C:\\Windows\\Fonts\\gadugi.ttf", 0, false),
+            ("leelawadee", "C:\\Windows\\Fonts\\leelawui.ttf", 0, false),
+            ("myanmar-text", "C:\\Windows\\Fonts\\mmrtext.ttf", 0, false),
+            ("ebrima", "C:\\Windows\\Fonts\\ebrima.ttf", 0, false),
         ]
     } else if cfg!(target_os = "linux") {
         // Symbols and other scripts, where each distribution keeps them
         // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
         &[
-            ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
-            ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
-            ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
-            ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
-            ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
-            ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
+            ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0, false),
+            ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", 0, false),
+            ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", 0, false),
+            ("noto-symbols", "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf", 0, false),
+            ("noto-symbols-arch", "/usr/share/fonts/noto/NotoSansSymbols-Regular.ttf", 0, false),
+            ("noto-symbols-fedora", "/usr/share/fonts/google-noto/NotoSansSymbols-Regular.ttf", 0, false),
+            ("noto-symbols2", "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", 0, false),
+            ("noto-symbols2-arch", "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf", 0, false),
+            ("noto-symbols2-fedora", "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf", 0, false),
+            ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0, false),
+            ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 0, false),
+            ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", 0, false),
         ]
     } else {
         &[]
@@ -845,8 +865,13 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert("gg-sans-mono".into(), FontData::from_static(mono));
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "gg-sans-mono".into());
     }
-    for (name, path, primary) in candidates {
-        let Some(data) = font_file(path) else { continue };
+    for (name, path, index, primary) in candidates {
+        // When a font has multiple candidate paths (e.g. Nirmala.ttc / Nirmala.ttf),
+        // keep only the first one found.
+        if fonts.font_data.contains_key(*name) {
+            continue;
+        }
+        let Some(data) = font_file_index(path, *index) else { continue };
         fonts.font_data.insert(name.to_string(), data);
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
         if *primary {
@@ -1202,5 +1227,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_fallbacks_cover_decorative_channel_chars() {
+        // Skip on trimmed Windows images that don't ship the standard fallback fonts.
+        let required = ["C:\\Windows\\Fonts\\msyi.ttf", "C:\\Windows\\Fonts\\seguihis.ttf", "C:\\Windows\\Fonts\\cambria.ttc"];
+        if !required.iter().all(|p| std::path::Path::new(p).exists()) {
+            return;
+        }
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let samples = ['・', '┃', '꒰', '꒱', '୨', '୧', '⋆', '⊹', '⟡', '𓍯', '𓇼', '✧', '✦', '✿', '♡', 'ᘏ', '๑'];
+        let _ = ctx.run(Default::default(), |ctx| {
+            ctx.fonts(|f| {
+                let font_id = FontId::proportional(16.0);
+                let missing_job = LayoutJob::simple("\u{10FFFD}".into(), font_id.clone(), eframe::egui::Color32::WHITE, f32::INFINITY);
+                let missing_uv = f.layout_job(missing_job).rows[0].glyphs[0].uv_rect;
+                for ch in samples {
+                    let job = LayoutJob::simple(ch.to_string(), font_id.clone(), eframe::egui::Color32::WHITE, f32::INFINITY);
+                    let galley = f.layout_job(job);
+                    let g = galley.rows[0].glyphs[0];
+                    assert_ne!(g.uv_rect, missing_uv, "missing glyph (tofu) for {ch:?} (U+{:04X})", ch as u32);
+                    assert!(g.uv_rect.size.x > 0.0 && g.uv_rect.size.y > 0.0, "empty glyph for {ch:?} (U+{:04X})", ch as u32);
+                }
+            });
+        });
     }
 }
