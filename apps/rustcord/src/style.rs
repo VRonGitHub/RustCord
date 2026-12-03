@@ -636,6 +636,16 @@ fn font_file(path: &str) -> Option<FontData> {
     Some(FontData::from_static(bytes))
 }
 
+/// Windows' font directory: `%SystemRoot%\Fonts`, since Windows is not always
+/// installed on `C:`. Falls back to `C:\Windows\Fonts` when the variable is
+/// missing (always the case off Windows, where this is never read).
+fn windows_fonts_dir() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("C:\\Windows"))
+        .join("Fonts")
+}
+
 /// rrsans (gg sans) compiled into the exe (build.rs sets `rustcord_gg_sans` when
 /// the files are in `apps/rustcord/fonts/rrsans`): regular, semibold (RustCord's
 /// "bold": Discord's weight for names and headings) and mono.
@@ -679,7 +689,7 @@ fn find_gg_sans() -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
         dirs.push(std::path::PathBuf::from(local).join("Microsoft\\Windows\\Fonts"));
     }
     if cfg!(windows) {
-        dirs.push("C:\\Windows\\Fonts".into());
+        dirs.push(windows_fonts_dir());
     }
     let (mut regular, mut heavy): (Option<(u8, std::path::PathBuf)>, Option<(u8, std::path::PathBuf)>) = (None, None);
     for dir in dirs {
@@ -792,34 +802,69 @@ fn system_text_antialiasing() -> u8 {
 /// fallbacks so more of Discord's text renders.
 pub fn install_fonts(ctx: &egui::Context) {
     use_system_text_antialiasing();
+    ctx.set_fonts(font_definitions());
+}
+
+/// Where Linux distributions put Noto Sans Bengali (`fonts-noto-core`,
+/// `noto-fonts`, `google-noto-sans-bengali-fonts`).
+const LINUX_BENGALI_FONTS: [&str; 3] = [
+    "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf",
+    "/usr/share/fonts/google-noto-sans-bengali-fonts/NotoSansBengali-Regular.ttf",
+];
+
+/// The families RustCord draws with: gg sans first, then the system fonts
+/// that fill in the scripts and symbols it lacks.
+fn font_definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let (gg_regular, gg_heavy) = find_gg_sans();
-    let candidates: &[(&str, &str, bool)] = if cfg!(windows) {
-        &[
-            ("segoe-ui", "C:\\Windows\\Fonts\\segoeui.ttf", true),
-            ("segoe-symbol", "C:\\Windows\\Fonts\\seguisym.ttf", false),
-            ("segoe-emoji", "C:\\Windows\\Fonts\\seguiemj.ttf", false),
+    // (name, file, primary) in fallback order. System files are memory-mapped
+    // (see `font_file`), so each one costs RAM only for glyphs actually used.
+    let mut candidates: Vec<(&str, std::path::PathBuf, bool)> = Vec::new();
+    if cfg!(windows) {
+        let dir = windows_fonts_dir();
+        for (name, file, primary) in [
+            ("segoe-ui", "segoeui.ttf", true),
+            ("segoe-symbol", "seguisym.ttf", false),
+            ("segoe-emoji", "seguiemj.ttf", false),
+            // Indic scripts: Bengali, Devanagari, Tamil, Telugu, Sinhala and
+            // the rest. Segoe UI has Bengali's ten digits but none of its
+            // letters, so Bengali words drew as boxes while their numbers
+            // came out. Newer Windows ships Nirmala UI as a .ttf, some builds
+            // as a collection; Vrinda is the older Bengali-only face.
+            ("nirmala", "Nirmala.ttf", false),
+            ("nirmala-ttc", "Nirmala.ttc", false),
+            ("vrinda", "vrinda.ttf", false),
             // Other scripts and the decorative characters servers put in
             // channel names (・ ┃ ꒰ ୨ etc.); without these they show as boxes.
             // Kept to the essentials: every font here stays in RAM. Yu Gothic
             // covers Japanese and most Chinese characters.
-            ("yu-gothic", "C:\\Windows\\Fonts\\YuGothR.ttc", false),
-            ("malgun", "C:\\Windows\\Fonts\\malgun.ttf", false),
-        ]
+            ("yu-gothic", "YuGothR.ttc", false),
+            ("malgun", "malgun.ttf", false),
+        ] {
+            candidates.push((name, dir.join(file), primary));
+        }
     } else if cfg!(target_os = "linux") {
         // Symbols and other scripts, where each distribution keeps them
         // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
-        &[
+        for (name, path, primary) in [
             ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
             ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
             ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
             ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
-        ]
-    } else {
-        &[]
-    };
+        ] {
+            candidates.push((name, std::path::PathBuf::from(path), primary));
+        }
+        for (name, path) in [
+            ("noto-bengali-debian", LINUX_BENGALI_FONTS[0]),
+            ("noto-bengali-arch", LINUX_BENGALI_FONTS[1]),
+            ("noto-bengali-fedora", LINUX_BENGALI_FONTS[2]),
+        ] {
+            candidates.push((name, std::path::PathBuf::from(path), false));
+        }
+    }
     let mut primary_pos = 0;
     // gg sans first (files on this PC, else the built-in copy); Segoe UI fills
     // in anything it lacks (other scripts, symbols).
@@ -846,10 +891,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "gg-sans-mono".into());
     }
     for (name, path, primary) in candidates {
-        let Some(data) = font_file(path) else { continue };
+        let Some(data) = font_file(&path.to_string_lossy()) else { continue };
         fonts.font_data.insert(name.to_string(), data);
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
-        if *primary {
+        if primary {
             family.insert(primary_pos, name.to_string());
             primary_pos += 1;
         } else {
@@ -866,7 +911,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     // falls back to the regular fonts) because egui panics on unknown families.
     let mut bold = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     if cfg!(windows) {
-        if let Some(data) = font_file("C:\\Windows\\Fonts\\segoeuib.ttf") {
+        if let Some(data) = font_file(&windows_fonts_dir().join("segoeuib.ttf").to_string_lossy()) {
             fonts.font_data.insert("segoe-ui-bold".into(), data);
             bold.insert(0, "segoe-ui-bold".into());
         }
@@ -930,15 +975,19 @@ pub fn install_fonts(ctx: &egui::Context) {
     // cover falls back to Windows' Segoe Fluent Icons, then MDL2.
     fonts.font_data.insert("discord-icons".into(), FontData::from_static(DISCORD_ICONS));
     let mut icons = vec!["discord-icons".to_string()];
-    for path in ["C:\\Windows\\Fonts\\SegoeIcons.ttf", "C:\\Windows\\Fonts\\segmdl2.ttf"] {
-        if let Some(data) = font_file(path) {
-            fonts.font_data.insert(path.into(), data);
-            icons.push(path.to_string());
+    if cfg!(windows) {
+        for file in ["SegoeIcons.ttf", "segmdl2.ttf"] {
+            let path = windows_fonts_dir().join(file);
+            if let Some(data) = font_file(&path.to_string_lossy()) {
+                let key = path.to_string_lossy().into_owned();
+                fonts.font_data.insert(key.clone(), data);
+                icons.push(key);
+            }
         }
     }
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 pub const BOLD: &str = "bold";
@@ -1202,5 +1251,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Bengali must not fall back to the replacement box. Segoe UI carries
+    /// Bengali's ten digits but none of its letters, which is exactly the
+    /// split users saw: numbers rendered, words were boxes. Nirmala UI on
+    /// Windows and Noto Sans Bengali on Linux have the letters.
+    #[test]
+    fn bengali_text_has_glyphs() {
+        let installed: Vec<std::path::PathBuf> = if cfg!(windows) {
+            let dir = super::windows_fonts_dir();
+            vec![dir.join("Nirmala.ttf"), dir.join("Nirmala.ttc"), dir.join("vrinda.ttf")]
+        } else {
+            super::LINUX_BENGALI_FONTS.iter().map(|p| std::path::PathBuf::from(*p)).collect()
+        };
+        // A distribution without an Indic font package cannot show Bengali
+        // at all; don't fail its build for a missing optional package.
+        if !installed.iter().any(|p| p.is_file()) {
+            println!("no Bengali font installed; skipping");
+            return;
+        }
+        let fonts = Fonts::new(1.0, 8192, super::font_definitions());
+        let font = FontId::proportional(16.0);
+        assert!(fonts.has_glyphs(&font, "বাংলা"), "Bengali letters should have glyphs");
+        assert!(fonts.has_glyphs(&font, "১২৩"), "Bengali digits should have glyphs");
     }
 }
