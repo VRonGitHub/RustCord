@@ -20,6 +20,13 @@ pub fn prefer_x11() {
         std::env::set_var("GDK_BACKEND", "x11");
         FORCED_X11.store(true, Ordering::Relaxed);
     }
+    // WebKitGTK's DMA-BUF renderer leaves a GLXBadWindow error behind when the
+    // login page opens; Xlib's error handler is process-wide, so winit picks it
+    // up on its next check and panics (#15). Seen on NVIDIA and Intel. Users
+    // can still opt back in by setting the variable themselves.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
 }
 
 /// Before the window exists, on the UI thread: start GTK. Without it (no
