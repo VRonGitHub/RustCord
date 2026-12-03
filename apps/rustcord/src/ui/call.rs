@@ -775,6 +775,18 @@ impl RustCord {
         }
         let bar_h = 76.0;
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - bar_h));
+        let remote_live = people.iter().any(|(id, _)| {
+            Some(*id) != me && there.contains(id) && self.store.voice_flags.get(id).is_some_and(|f| f.streaming)
+        });
+        let watching_here = self.watching.as_ref().is_some_and(|w| w.channel == channel);
+        if in_call && (remote_live || watching_here) {
+            let tiles = if watching_here { self.watching_stage(ui, &t, stage) } else { stage };
+            self.call_tiles(ui, &t, tiles, channel, None, false);
+            let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - bar_h), area.max);
+            self.call_controls(ui, &t, bar, false);
+            ui.painter().hline(area.x_range(), area.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
+            return;
+        }
         let size = (stage.height() * 0.5).clamp(48.0, 80.0);
         let gap = 32.0;
         let row_w = people.len() as f32 * size + people.len().saturating_sub(1) as f32 * gap;
