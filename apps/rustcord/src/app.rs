@@ -2888,6 +2888,11 @@ impl RustCord {
         if !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded) {
             return;
         }
+        // Scrolled up reading history: Discord marks it read only once you're
+        // back at the bottom (the new-messages bar stays meanwhile).
+        if ctx.data(|d| d.get_temp::<bool>(egui::Id::new(("chat_at_bottom", ch.0)))) == Some(false) {
+            return;
+        }
         // Throttled, but never dropped: with the window idle nothing else
         // would draw a frame, so a channel opened (or a message arriving)
         // within 1.5 s of the last ack stayed unread until the mouse moved.
