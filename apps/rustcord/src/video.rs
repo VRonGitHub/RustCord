@@ -590,6 +590,133 @@ pub enum MediaSrc<'a> {
     Url(&'a str),
 }
 
+/// The audio track Discord plays (#71). Chromium plays the first audio track
+/// an MP4 marks enabled (tkhd), else the first one. RustCord asked Media
+/// Foundation for its first audio stream, but Media Foundation ignores that
+/// flag and lists an MP4's tracks last first, so that was the file's last
+/// audio track (in a clip with mic, game and system sound on separate tracks,
+/// often the mic). A file with several audio tracks is read for the right one.
+#[cfg(windows)]
+unsafe fn audio_stream_to_play(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, src: MediaSrc) -> u32 {
+    use windows::Win32::Media::MediaFoundation::*;
+    let first = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    let is_audio = |i: u32| reader.GetNativeMediaType(i, 0).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Audio);
+    let streams = (0..64u32).take_while(|&i| reader.GetStreamSelection(i).is_ok()).count();
+    if (0..streams as u32).filter(|&i| is_audio(i)).count() < 2 {
+        return first;
+    }
+    let target = match src {
+        MediaSrc::Bytes(b) => enabled_audio_track(&mut |at, len| Some(b.get(at as usize..)?.iter().take(len).copied().collect())),
+        MediaSrc::Url(u) if u.starts_with("https://") || u.starts_with("http://") => enabled_audio_track_at(u),
+        // A downloaded copy on disk.
+        MediaSrc::Url(path) => std::fs::File::open(path).ok().and_then(|mut f| {
+            use std::io::{Read, Seek};
+            enabled_audio_track(&mut |at, len| {
+                f.seek(std::io::SeekFrom::Start(at)).ok()?;
+                let mut buf = Vec::new();
+                (&mut f).take(len as u64).read_to_end(&mut buf).ok()?;
+                Some(buf)
+            })
+        }),
+    };
+    let Some((pos, traks, rate)) = target else { return first };
+    // Last first; only when the counts and the track's rate agree with that.
+    let ix = (traks - 1 - pos) as u32;
+    let same = traks == streams
+        && is_audio(ix)
+        && reader.GetNativeMediaType(ix, 0).and_then(|t| t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)).is_ok_and(|r| r == rate);
+    if same {
+        ix
+    } else {
+        first
+    }
+}
+
+/// [`enabled_audio_track`] of a video on the web, read with range requests
+/// (only its box headers and `moov`). A server that won't serve ranges gives up.
+#[cfg(windows)]
+fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
+    enabled_audio_track(&mut |at, len| {
+        rt.block_on(async {
+            let range = format!("bytes={at}-{}", at + len.max(1) as u64 - 1);
+            let r = client.get(url).header(reqwest::header::RANGE, range).send().await.ok()?;
+            (r.status() == reqwest::StatusCode::PARTIAL_CONTENT).then_some(())?;
+            r.bytes().await.ok().map(|b| b.to_vec())
+        })
+    })
+}
+
+/// The audio track Chromium plays in an MP4/MOV (the first one its `tkhd`
+/// marks enabled, else the first), as (its place among all the tracks, the
+/// number of tracks, its sample rate). Some only for a file with several
+/// audio tracks. `read(at, len)` gives up to `len` bytes of the file.
+#[cfg(windows)]
+fn enabled_audio_track(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<(usize, usize, u32)> {
+    // Find `moov` among the top-level boxes (it can come after `mdat`); real
+    // files have a handful, so a file of thousands of tiny ones isn't walked.
+    let mut at = 0u64;
+    let mut moov = None;
+    for _ in 0..64 {
+        let h = read(at, 16)?;
+        let size = u32::from_be_bytes(h.get(0..4)?.try_into().ok()?) as u64;
+        let (size, head) = if size == 1 { (u64::from_be_bytes(h.get(8..16)?.try_into().ok()?), 16) } else { (size, 8) };
+        if size < head {
+            return None; // 0 ("to the end") or broken: no moov after it
+        }
+        if h.get(4..8)? == b"moov" {
+            if size > 64 << 20 {
+                return None;
+            }
+            moov = Some(read(at + head, (size - head) as usize)?);
+            break;
+        }
+        at = at.checked_add(size)?;
+    }
+    let moov = moov?;
+    // Each audio track's (enabled, place among all tracks, sample rate).
+    let traks: Vec<&[u8]> = mp4_boxes(&moov).filter(|(t, _)| t == b"trak").map(|(_, b)| b).collect();
+    let child = |name: &[u8; 4], of: &[u8]| mp4_boxes(of).find(|(t, _)| t == name).map(|(_, b)| b.to_vec());
+    let mut audio = Vec::new();
+    for (pos, trak) in traks.iter().enumerate() {
+        let Some(mdia) = child(b"mdia", trak) else { continue };
+        if !child(b"hdlr", &mdia).is_some_and(|h| h.get(8..12) == Some(&b"soun"[..])) {
+            continue;
+        }
+        // mdhd: version, flags, two times (32 or 64 bits), then the timescale: the sample rate.
+        let Some(mdhd) = child(b"mdhd", &mdia) else { continue };
+        let at = if mdhd.first() == Some(&1) { 20 } else { 12 };
+        let Some(rate) = mdhd.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes) else { continue };
+        // tkhd: version, then 24 bits of flags; bit 0 is "enabled".
+        let enabled = child(b"tkhd", trak).and_then(|t| t.get(3).copied()).is_some_and(|f| f & 1 != 0);
+        audio.push((enabled, pos, rate));
+    }
+    if audio.len() < 2 {
+        return None;
+    }
+    audio.iter().find(|(enabled, ..)| *enabled).or(audio.first()).map(|&(_, pos, rate)| (pos, traks.len(), rate))
+}
+
+/// The boxes directly inside `data`: (type, contents).
+#[cfg(windows)]
+fn mp4_boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        let h = data.get(at..at.checked_add(8)?)?;
+        let size = u32::from_be_bytes(h[0..4].try_into().ok()?) as usize;
+        let (size, head) = match size {
+            1 => (usize::try_from(u64::from_be_bytes(data.get(at + 8..at + 16)?.try_into().ok()?)).ok()?, 16),
+            0 => (data.len() - at, 8),
+            s => (s, 8),
+        };
+        let body = data.get(at + head..at.checked_add(size)?)?;
+        let kind = h[4..8].try_into().ok()?;
+        at += size.max(head);
+        Some((kind, body))
+    })
+}
+
 #[cfg(windows)]
 unsafe fn open_reader(src: MediaSrc, attrs: Option<&windows::Win32::Media::MediaFoundation::IMFAttributes>) -> Result<windows::Win32::Media::MediaFoundation::IMFSourceReader, String> {
     use windows::Win32::Media::MediaFoundation::*;
@@ -766,7 +893,7 @@ pub fn mp4_audio_stream(
         MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).map_err(e)?;
         let result = (|| -> Result<bool, String> {
             let reader = open_reader(src, None)?;
-            let ix = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let ix = audio_stream_to_play(&reader, src);
             // Only the sound: don't decode pictures along the way.
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             if reader.SetStreamSelection(ix, true).is_err() {
@@ -970,6 +1097,26 @@ fn scale_within(w: usize, h: usize, rgba: Vec<u8>, max_w: usize, max_h: usize) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files whose audio tracks each have their own sample rate, one track
+    /// marked enabled: that one plays, like in Discord. The last file also has
+    /// a video track first and rates out of order (16, 48, 8, 32 kHz).
+    #[cfg(windows)]
+    #[test]
+    fn the_enabled_audio_track_is_the_one_played() {
+        use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_VERSION};
+        let rate_played = |bytes: &[u8]| unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).unwrap();
+            let src = MediaSrc::Bytes(bytes);
+            let reader = open_reader(src, None).unwrap();
+            let ix = audio_stream_to_play(&reader, src);
+            reader.GetNativeMediaType(ix, 0).unwrap().GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap()
+        };
+        assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4")), 22050);
+        assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-second-enabled.mp4")), 44100);
+        assert_eq!(rate_played(include_bytes!("../testdata/video-and-four-audio-tracks-third-enabled.mp4")), 48000);
+    }
 
     #[test]
     fn see_through_frames_keep_their_alpha() {
