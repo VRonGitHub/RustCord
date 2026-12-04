@@ -10,7 +10,7 @@
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     mpsc::{Receiver, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -177,6 +177,8 @@ struct Flags {
     pending: Arc<AtomicBool>,
     next_frame: Instant,
     interval: Duration,
+    /// RustCord: a share's live frame rate (thumbnails have none).
+    fps: Option<Arc<AtomicU32>>,
     /// Thumbnails stop after their first frame.
     once: bool,
     /// Draws the mouse pointer into frames, where Windows does not.
@@ -203,6 +205,9 @@ impl GraphicsCaptureApiHandler for Handler {
             return Ok(());
         }
         let now = Instant::now();
+        if let Some(fps) = &self.0.fps {
+            self.0.interval = Duration::from_secs_f64(1.0 / f64::from(fps.load(Ordering::Acquire).max(1)));
+        }
         if now + Duration::from_millis(2) < self.0.next_frame
             || self.0.pending.swap(true, Ordering::AcqRel)
         {
@@ -306,6 +311,8 @@ pub(crate) struct Outputs {
     pub pending: Arc<AtomicBool>,
     /// The worker's cancellation: a stopped share gives up a pending consent wait.
     pub cancel: Arc<AtomicBool>,
+    /// RustCord: the share's frame rate, which a retune changes while it runs.
+    pub fps: Arc<AtomicU32>,
 }
 
 impl Capture {
@@ -327,6 +334,7 @@ impl Capture {
             audio_epoch,
             pending,
             cancel,
+            fps,
         } = outputs;
         let flags = Flags {
             frames,
@@ -335,6 +343,7 @@ impl Capture {
             pending,
             next_frame: Instant::now(),
             interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+            fps: Some(fps),
             once: false,
             pointer: None,
         };
@@ -452,6 +461,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         pending: Arc::new(AtomicBool::new(false)),
         next_frame: Instant::now(),
         interval: Duration::from_millis(1),
+        fps: None,
         once: true,
         pointer: None,
     };

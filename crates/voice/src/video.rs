@@ -156,6 +156,12 @@ impl Rate {
             self.estimate = Some(self.estimate.map_or(estimate, |old| old.min(estimate)));
         }
     }
+    /// RustCord: a share retuned to another quality. A lower ceiling applies at once; a
+    /// higher one is grown into like any recovery.
+    pub fn set_maximum(&mut self, maximum: u32) {
+        self.maximum = maximum;
+        self.target = self.target.min(maximum);
+    }
     pub fn tick(&mut self, now: Instant) -> Option<u32> {
         if now.duration_since(self.at) < Duration::from_secs(1) {
             return None;
@@ -537,3 +543,4 @@ mod tests {
         );
     }
 }
+

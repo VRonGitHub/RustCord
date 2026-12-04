@@ -665,6 +665,24 @@ pub(crate) async fn run_stream(
                     announced = true;
                     deadline = None;
                 }
+                // RustCord: a share retuned while live announces its new size and rate.
+                let retuned = video.as_ref().and_then(|video| {
+                    video
+                        .retuned
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take()
+                });
+                if let Some(video) = &mut video
+                    && let Some(new) = retuned
+                {
+                    video.settings = new;
+                    rate.set_maximum(new.bit_rate());
+                    if announced {
+                        let streams = json!([{"type":"video","rid":"100","ssrc":video_ssrc,"active":true,"quality":100,"rtx_ssrc":rtx_ssrc,"max_bitrate":new.bit_rate(),"max_framerate":new.fps,"max_resolution":{"type":"fixed","width":new.width,"height":new.height}}]);
+                        json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":video_ssrc,"rtx_ssrc":rtx_ssrc,"streams":streams}})).await?;
+                    }
+                }
                 if !secure && announced {
                     announced = false;
                     awaiting_keyframe = true;
