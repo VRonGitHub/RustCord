@@ -19,10 +19,10 @@ jobs:
     # The oldest supported Ubuntu with WebKitGTK 4.1: the binary then runs on
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install the system libraries
         run: |
@@ -62,11 +62,28 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
-
       - name: Test
         run: cargo test --locked -p discord -p rencord -p voice -p rustcord
+
+  release:
+    # The only job that may write to the repository: it attaches what `build`
+    # made, and runs nothing from the repository itself.
+    needs: build
+    # As before, the build is attached even when a later step of `build` (the
+    # tests) failed. Without a build there is nothing to download, and this fails.
+    if: ${{ !cancelled() && github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rustcord-linux-x86_64
+          path: dist
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
