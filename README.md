@@ -334,9 +334,11 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 - **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
   requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
 - **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
-  friends, read states; never the token) is kept in `%LOCALAPPDATA%\RustCord`, encrypted for
-  your Windows account, and deleted when you log out. On Linux it's in `~/.cache/rustcord`, on
-  macOS in `~/Library/Caches/dev.RustCord.RustCord`, and not encrypted there yet.
+  friends, read states; never the token) and the newest messages of recently opened channels
+  are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
+  you log out. On Linux they're in `~/.cache/rustcord`, on macOS in
+  `~/Library/Caches/dev.RustCord.RustCord`, in a folder only your user can open, but not
+  encrypted there yet.
 
 <details>
 <summary><b>Everything RustCord connects to</b></summary>

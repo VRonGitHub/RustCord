@@ -65,6 +65,8 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Before anything (the log, the saved accounts) is written there.
+    cache::make_folders_private();
     #[cfg(target_os = "linux")]
     linux::prefer_x11();
     // The uninstaller's "delete my saved login": end every saved session at
