@@ -1107,6 +1107,11 @@ impl Store {
         if !channel_kind::is_text(c.kind) || self.muted_channels.contains(&c.id) {
             return false;
         }
+        // A thread you never joined isn't yours to read: as in Discord, it
+        // doesn't light up its server (the list doesn't even show it).
+        if channel_kind::is_thread(c.kind) && !self.joined_threads.contains(&c.id) {
+            return false;
+        }
         let Some(last) = c.last_message_id else { return false };
         match self.read_states.get(&c.id) {
             Some(rs) => rs.last_read.is_none_or(|r| last > r),
@@ -2038,6 +2043,20 @@ mod tests {
         assert!(!store.voice_flags.contains_key(&Id(2)) && store.voice_flags.contains_key(&Id(3)));
         assert_eq!(store.members[&(Id(500), Id(4))].nick.as_deref(), Some("Four"));
         assert_eq!(store.users[&Id(4)].username, "four");
+    }
+
+    /// A thread you never joined doesn't light up its server; one you're in does.
+    #[test]
+    fn only_joined_threads_make_a_server_unread() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S",
+            "channels": [{ "id": "10", "type": 0, "name": "general", "last_message_id": "5" }],
+            "threads": [{ "id": "20", "type": 11, "name": "t", "parent_id": "10", "last_message_id": "9" }],
+        }));
+        store.read_states.insert(Id(10), ReadState { last_read: Some(Id(5)), mentions: 0 });
+        assert!(!store.guild_unread(Id(500)));
+        store.upsert_channel(&json!({ "id": "20", "type": 11, "name": "t", "guild_id": "500", "parent_id": "10", "last_message_id": "9", "member": {} }));
+        assert!(store.guild_unread(Id(500)));
     }
 
     /// A burst of reactions sent as one event counts each person once.

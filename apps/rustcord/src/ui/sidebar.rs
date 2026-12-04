@@ -1572,6 +1572,8 @@ impl RustCord {
             self.requests_open = false;
             self.store_page = None;
             self.current_channel = None;
+            // Home (and the next start) comes back to Friends, as in Discord.
+            self.last_channel.remove(&None);
         }
         // Message Requests, Nitro Home, Shop and Quests: in-app pages.
         use crate::features::StorePage;
@@ -1804,6 +1806,10 @@ impl RustCord {
             self.requests_open = false;
             self.store_page = None;
             self.current_channel = None;
+        }
+        // A closed DM isn't where Home goes back to.
+        if self.last_channel.get(&None) == Some(&id) {
+            self.last_channel.remove(&None);
         }
     }
 

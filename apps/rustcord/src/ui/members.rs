@@ -622,7 +622,8 @@ impl RustCord {
         let t = self.theme.clone();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut actions = Vec::new();
-        let mut goto: Option<Id> = None;
+        // (channel, the mention to jump to)
+        let mut goto: Option<(Id, Id)> = None;
         let brand = Color32::from_rgb(0x94, 0x9c, 0xf7);
         let area = egui::Area::new(egui::Id::new("inbox_popout"))
             .order(Order::Foreground)
@@ -681,7 +682,7 @@ impl RustCord {
                                             let group = &list[i..i + n];
                                             i += n;
                                             if self.inbox_card(ui, &t, group, &mut actions) {
-                                                goto = Some(ch_id);
+                                                goto = Some((ch_id, group[0].id));
                                             }
                                             ui.add_space(16.0);
                                         }
@@ -697,10 +698,9 @@ impl RustCord {
         if area.response.clicked_elsewhere() && self.inbox_opened_frame + 1 < ctx.cumulative_pass_nr() {
             close = true;
         }
-        if let Some(c) = goto {
-            let guild = self.store.channels.get(&c).and_then(|c| c.guild_id);
-            self.current_guild = guild;
-            self.select_channel(Some(c));
+        if let Some((c, msg)) = goto {
+            // To the mention itself, as Discord's Jump does.
+            self.jump_to(c, msg);
             close = true;
         }
         if close {
