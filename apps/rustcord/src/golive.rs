@@ -166,7 +166,7 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
 }
 
 /// `inner` fitted into `outer` keeping its aspect ratio, centred.
-fn fit(outer: Rect, w: f32, h: f32) -> Rect {
+pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
     let scale = (outer.width() / w.max(1.0)).min(outer.height() / h.max(1.0));
     Rect::from_center_size(outer.center(), vec2(w * scale, h * scale))
 }
@@ -639,6 +639,8 @@ impl RustCord {
         self.golive_ui.stream_grid = streamer.is_none();
         if streamer.is_some() {
             self.golive_ui.focused = streamer;
+            // The stage holds one picture: the stream takes it from a camera.
+            self.camera.focused = None;
         }
     }
 

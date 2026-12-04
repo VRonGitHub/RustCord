@@ -35,6 +35,10 @@ pub struct CameraState {
     /// (with the number of the frame each one shows).
     feeds: Option<Arc<voice::CameraFeeds>>,
     remote: std::collections::HashMap<u64, (Option<egui::TextureHandle>, u64)>,
+    /// The camera on the call's stage (clicking a camera tile, as in Discord).
+    pub focused: Option<discord::model::Id>,
+    /// That camera fills the screen.
+    pub fullscreen: bool,
 }
 
 impl CameraState {
@@ -269,6 +273,97 @@ impl RustCord {
         } else if close {
             self.camera.confirm = false;
             self.stop_camera_test();
+        }
+    }
+
+    /// `user`'s camera picture in the call: yours from your camera, others' as they arrive.
+    fn camera_picture(&mut self, ctx: &egui::Context, user: discord::model::Id) -> Option<egui::TextureHandle> {
+        if Some(user) == self.store.me_id() {
+            self.camera_texture(ctx)
+        } else {
+            self.camera.remote_texture(ctx, user.0)
+        }
+    }
+
+    /// Clicking a camera tile: that camera on the stage, as in Discord; the
+    /// same tile again goes back to the grid.
+    pub fn focus_camera(&mut self, user: discord::model::Id) {
+        if self.camera.focused == Some(user) {
+            self.camera.focused = None;
+        } else {
+            self.camera.focused = Some(user);
+            // A stream on the stage makes room (it plays on in its tile).
+            self.golive_ui.stream_grid = true;
+        }
+    }
+
+    /// The focused camera, big, above a strip of the call's tiles (like a watched
+    /// stream's stage). Double-click for full screen, right-click for their menu.
+    /// Returns the rect left for the tiles: all of `area` with no camera focused.
+    pub fn camera_stage(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> egui::Rect {
+        let Some(user) = self.camera.focused else { return area };
+        let Some(tex) = self.camera_picture(&ui.ctx().clone(), user) else {
+            // Their camera went off, or they left.
+            self.camera.focused = None;
+            return area;
+        };
+        let strip = 118.0_f32.min(area.height() * 0.24);
+        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
+        let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
+        let p = ui.painter_at(stage);
+        p.rect_filled(stage, 12.0, Color32::BLACK);
+        let video = crate::golive::fit(stage, tex.size_vec2().x, tex.size_vec2().y);
+        egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
+        // Whose camera it is, bottom-left.
+        let gid = self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
+        let name = self
+            .store
+            .nick_in(gid, self.current_channel, user)
+            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
+            .unwrap_or_default();
+        let g = p.layout_no_wrap(name, egui::FontId::new(12.5, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
+        p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
+        p.galley(egui::pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        if resp.double_clicked() {
+            self.toggle_camera_fullscreen();
+        }
+        if resp.secondary_clicked() {
+            let at = resp.interact_pointer_pos().unwrap_or(stage.center());
+            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+        egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max)
+    }
+
+    /// Full screen for the focused camera (or back).
+    pub fn toggle_camera_fullscreen(&mut self) {
+        self.camera.fullscreen = !self.camera.fullscreen && self.camera.focused.is_some();
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.camera.fullscreen));
+    }
+
+    /// Full screen: the focused camera over everything, Esc (or double-click) to leave.
+    pub fn camera_fullscreen_ui(&mut self, ctx: &egui::Context) {
+        if !self.camera.fullscreen {
+            return;
+        }
+        let tex = self.camera.focused.and_then(|u| self.camera_picture(ctx, u));
+        let mut leave = tex.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if let Some(tex) = tex {
+            let screen = ctx.screen_rect();
+            egui::Area::new(egui::Id::new("camera_fullscreen")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+                let video = crate::golive::fit(r, tex.size_vec2().x, tex.size_vec2().y);
+                egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
+                if ui.rect_contains_pointer(r) {
+                    ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, "Esc to exit full screen", egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
+                }
+                leave |= resp.double_clicked();
+            });
+        }
+        if leave {
+            self.camera.fullscreen = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
     }
 }

@@ -188,7 +188,11 @@ impl RustCord {
         let main_right = full.right() - chat_w;
         let body = Rect::from_min_max(pos2(full.left() + 16.0, header.bottom() + 16.0), pos2(main_right - 16.0, full.bottom() - bar_h.max(16.0)));
         if in_call {
-            let tiles_area = if watching.is_some() { self.watching_stage(ui, &t, body) } else { body };
+            let mut tiles_area = if watching.is_some() { self.watching_stage(ui, &t, body) } else { body };
+            // No stream on the stage: a focused camera can have it.
+            if tiles_area == body {
+                tiles_area = self.camera_stage(ui, body);
+            }
             invite |= self.call_tiles(ui, &t, tiles_area, channel, gid, can_invite && watching.is_none());
             self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
         } else {
@@ -422,6 +426,9 @@ impl RustCord {
                 self.focus_stream(Some(tiles[i].id));
             } else if tiles[i].streaming && !tiles[i].me {
                 self.watch_from_list(tiles[i].id, channel);
+            } else if tiles[i].preview.is_some() {
+                // A camera: onto the stage, as in Discord (its menu still has Profile).
+                self.focus_camera(tiles[i].id);
             } else if let Some(user) = tiles[i].user.clone() {
                 self.open_profile(user, gid, at + vec2(12.0, -60.0));
             }
@@ -613,7 +620,21 @@ impl RustCord {
                 }
             }
         }
-        if let Some((streamer, volume, fullscreen)) = focused {
+        if self.camera.focused.is_some() {
+            // A camera on the stage: full screen, and back to the grid.
+            let full = Rect::from_center_size(pos2(bar.right() - 34.0, cy), vec2(40.0, 40.0));
+            let on = self.camera.fullscreen;
+            let (glyph, tip) = if on { (crate::golive::EXIT_FULLSCREEN, "Exit Full Screen") } else { (crate::golive::FULLSCREEN, "Full Screen") };
+            if round_button(ui, full, egui::Id::new("call_camera_fullscreen"), Color32::TRANSPARENT, overlay(0.16), glyph, 17.0, t.header_primary, tip).clicked() {
+                self.toggle_camera_fullscreen();
+            }
+            let lay = Rect::from_center_size(pos2(bar.right() - 80.0, cy), vec2(40.0, 40.0));
+            if round_button(ui, lay, egui::Id::new("call_camera_grid"), Color32::TRANSPARENT, overlay(0.16), "", 17.0, t.header_primary, "Grid View").clicked() {
+                self.camera.focused = None;
+            }
+            let icon = super::add_server::tinted_svg("grid-square", include_bytes!("../../assets/call/grid-square.svg"), t.header_primary);
+            egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).paint_at(ui, Rect::from_center_size(lay.center(), vec2(20.0, 20.0)));
+        } else if let Some((streamer, volume, fullscreen)) = focused {
             // Right end: stream volume (click for the slider), full screen and,
             // while a stream is on the stage, Discord's grid view.
             let full = Rect::from_center_size(pos2(bar.right() - 34.0, cy), vec2(40.0, 40.0));
