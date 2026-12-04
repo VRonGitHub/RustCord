@@ -172,7 +172,7 @@ impl RustCord {
         let muted = self.store.muted_guilds.contains(&g);
         let mut rows = Vec::new();
 
-        rows.push(Row::Item { glyph: None, label: "Mark as Read".into(), sub: None, act: GuildAct::MarkRead, danger: false, enabled: self.store.guild_unread(g) });
+        rows.push(Row::Item { glyph: None, label: "Mark as Read".into(), sub: None, act: GuildAct::MarkRead, danger: false, enabled: self.store.guild_has_unread(g) });
         rows.push(Row::Sep);
         if has(permissions::CREATE_INSTANT_INVITE) {
             rows.push(item(None, "Invite to Server", GuildAct::Invite));

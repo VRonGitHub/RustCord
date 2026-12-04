@@ -1133,9 +1133,12 @@ impl Store {
     /// Drawn for every server every frame: the role scan happens once per
     /// server here, not once per channel.
     pub fn guild_unread(&self, gid: Id) -> bool {
-        if self.muted_guilds.contains(&gid) {
-            return false;
-        }
+        !self.muted_guilds.contains(&gid) && self.guild_has_unread(gid)
+    }
+
+    /// Any unread channel in the server, muted server or not: what its "Mark
+    /// as Read" clears (the channel list shows them even when it's muted).
+    pub fn guild_has_unread(&self, gid: Id) -> bool {
         let base = self.base_perms(gid);
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
     }
@@ -2038,6 +2041,19 @@ mod tests {
         assert!(!store.voice_flags.contains_key(&Id(2)) && store.voice_flags.contains_key(&Id(3)));
         assert_eq!(store.members[&(Id(500), Id(4))].nick.as_deref(), Some("Four"));
         assert_eq!(store.users[&Id(4)].username, "four");
+    }
+
+    /// A muted server shows no unread dot, yet its unread channels can be marked read.
+    #[test]
+    fn a_muted_server_can_still_be_marked_read() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S",
+            "channels": [{ "id": "10", "type": 0, "name": "general", "last_message_id": "9" }],
+        }));
+        store.read_states.insert(Id(10), ReadState { last_read: Some(Id(5)), mentions: 0 });
+        store.apply_guild_settings(&json!({ "guild_id": "500", "muted": true, "channel_overrides": [] }));
+        assert!(!store.guild_unread(Id(500)));
+        assert!(store.guild_has_unread(Id(500)));
     }
 
     /// A burst of reactions sent as one event counts each person once.
