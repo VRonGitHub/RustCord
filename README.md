@@ -61,7 +61,7 @@ administrator rights needed.
 **macOS (experimental):** download **`RustCord-<version>-macos-universal.dmg`**, open it and drag
 RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 or newer.
 
-- It isn't notarized by Apple, so macOS blocks the first start: try to open it once, then choose
+- For older releases such as 0.4.39 and ad-hoc CI builds, macOS may block the first start: try to open it once, then choose
   **System Settings → Privacy & Security → Open Anyway**. (Or in Terminal:
   `xattr -dr com.apple.quarantine /Applications/RustCord.app`.)
 - After an update macOS may ask whether RustCord can use its saved login in your Keychain:
