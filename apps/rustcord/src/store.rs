@@ -1122,6 +1122,14 @@ impl Store {
         }
     }
 
+    /// RustCord: muted now: muted, and any timed mute not yet over.
+    pub fn channel_muted(&self, ch: Id) -> bool {
+        self.muted_channels.contains(&ch)
+            && self.channel_mute_until.get(&ch).is_none_or(|end| {
+                chrono::DateTime::parse_from_rfc3339(end).map_or(true, |end| end > chrono::Utc::now())
+            })
+    }
+
     pub fn mentions(&self, ch: Id) -> u32 {
         self.read_states.get(&ch).map_or(0, |r| r.mentions)
     }
@@ -1195,9 +1203,18 @@ impl Store {
 
     pub fn apply_guild_settings(&mut self, s: &Value) {
         let Some(gid) = Id::from_value(&s["guild_id"]) else {
-            // The private settings (no server): which DMs are pinned.
+            // The private settings (no server): which DMs are pinned or muted.
             for o in s["channel_overrides"].as_array().into_iter().flatten() {
                 if let Some(ch) = Id::from_value(&o["channel_id"]) {
+                    if o["muted"].as_bool() == Some(true) {
+                        self.muted_channels.insert(ch);
+                    } else {
+                        self.muted_channels.remove(&ch);
+                    }
+                    match o["mute_config"]["end_time"].as_str() {
+                        Some(end) => self.channel_mute_until.insert(ch, end.to_string()),
+                        None => self.channel_mute_until.remove(&ch),
+                    };
                     let flags = o["flags"].as_u64().unwrap_or(0);
                     self.dm_flags.insert(ch, flags);
                     if flags & DM_PINNED != 0 {
@@ -2071,6 +2088,25 @@ mod tests {
         store.message_ack(&json!({ "channel_id": "11", "message_id": "30", "mention_count": 1, "manual": true }));
         assert_eq!(store.read_states[&ch].last_read, Some(Id(30)));
         assert_eq!(store.read_states[&ch].mentions, 1);
+    }
+
+    #[test]
+    fn private_settings_mute_dms_until_their_end() {
+        let mut store = Store::default();
+        store.apply_guild_settings(&json!({
+            "guild_id": null,
+            "channel_overrides": [
+                { "channel_id": "40", "muted": true, "mute_config": null, "flags": 0 },
+                { "channel_id": "41", "muted": true, "mute_config": { "end_time": "2000-01-01T00:00:00.000Z" } },
+                { "channel_id": "42", "muted": true, "mute_config": { "end_time": "2999-01-01T00:00:00.000Z" } },
+                { "channel_id": "43", "muted": false, "flags": 2048 }
+            ]
+        }));
+        assert!(store.channel_muted(Id(40)));
+        assert!(!store.channel_muted(Id(41)), "a timed mute that ended");
+        assert!(store.channel_muted(Id(42)));
+        assert!(!store.channel_muted(Id(43)));
+        assert!(store.pinned_dms.contains(&Id(43)));
     }
 
     #[test]

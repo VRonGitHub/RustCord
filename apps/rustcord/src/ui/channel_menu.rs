@@ -164,7 +164,8 @@ impl RustCord {
     /// Mute a server channel for `secs` seconds (-1: until unmuted), or
     /// unmute it (None), here and on Discord.
     pub fn mute_channel(&mut self, ch: Id, secs: Option<i64>) {
-        let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        let Some(c) = self.store.channels.get(&ch) else { return };
+        let guild = c.guild_id;
         let over = match secs {
             None => {
                 self.store.muted_channels.remove(&ch);
@@ -182,7 +183,11 @@ impl RustCord {
             }
         };
         let patch = json!({ "channel_overrides": { ch.to_string(): over } });
-        self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        match guild {
+            Some(guild) => self.backend.send(crate::backend::Command::GuildSettings { guild, patch }),
+            // RustCord: a DM's mute lives in the private ("@me") settings.
+            None => self.api("dm-mute", reqwest::Method::PATCH, "/users/@me/guilds/@me/settings", Some(patch)),
+        }
     }
 
     /// A server channel's notification level (3: back to the category's or

@@ -3267,7 +3267,7 @@ impl RustCord {
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
     fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str) {
-        let muted = self.store.muted_channels.contains(&channel) || guild.is_some_and(|g| self.store.muted_guilds.contains(&g));
+        let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.muted_guilds.contains(&g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
         if muted || blocked || self.store.my_status == "dnd" {
             return;
@@ -3326,7 +3326,7 @@ impl RustCord {
         let badge = if !self.prefs.unread_badge || self.screen != Screen::Main {
             Badge::None
         } else {
-            let mentions: u32 = self.store.read_states.iter().filter(|(c, _)| !self.store.muted_channels.contains(c)).map(|(_, r)| r.mentions).sum();
+            let mentions: u32 = self.store.read_states.iter().filter(|(c, _)| !self.store.channel_muted(**c)).map(|(_, r)| r.mentions).sum();
             if mentions > 0 {
                 Badge::Count(mentions)
             } else if self.store.guilds.keys().any(|g| self.store.guild_unread(*g)) {
