@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
+use crate::ui::PointerCursorExt;
 
 // ---- shared by the pages in ss_*.rs ----------------------------------------------
 
@@ -334,7 +335,7 @@ fn delete_button(ui: &mut Ui, t: &Theme, r: Rect, id: egui::Id, show: bool, dele
         ui.put(r, egui::Spinner::new().size(14.0));
         return false;
     }
-    let xr = ui.interact(r, id, Sense::click());
+    let xr = ui.interact(r, id, Sense::click()).pointer_cursor();
     if show || xr.hovered() {
         ui.painter().circle_filled(r.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
@@ -533,6 +534,7 @@ impl RustCord {
     fn sticker_tile(&self, ui: &mut Ui, t: &Theme, s: &mut StickersUi, v: &Value, can: bool) {
         let Some(id) = super::vid(v, "id") else { return };
         let (r, resp) = ui.allocate_exact_size(TILE, if can { Sense::click() } else { Sense::hover() });
+        let resp = resp.pointer_cursor();
         if !ui.is_rect_visible(r) {
             return;
         }

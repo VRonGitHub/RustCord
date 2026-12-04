@@ -79,6 +79,22 @@ pub const HEADER: f32 = 48.0;
 /// Space kept free under the server and channel lists for the floating user panel.
 pub const USER_PANEL_SPACE: f32 = 72.0;
 
+/// Applies Discord's pointing-hand hover cursor to enabled clickable widgets.
+pub(crate) trait PointerCursorExt {
+    fn pointer_cursor(self) -> Self;
+}
+
+impl PointerCursorExt for Response {
+    #[inline]
+    fn pointer_cursor(self) -> Self {
+        if self.enabled() && self.sense.click {
+            self.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            self
+        }
+    }
+}
+
 impl RustCord {
     /// Discord-style title bar: where you are in the middle, window buttons on
     /// the right; drag to move, double-click to maximise.
@@ -129,7 +145,7 @@ impl RustCord {
                 {
                     let r = Rect::from_min_max(pos2(x - 46.0, bar.top()), pos2(x, bar.bottom()));
                     x -= 46.0;
-                    let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click());
+                    let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click()).pointer_cursor();
                     if b.hovered() {
                         ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
                     }
@@ -161,7 +177,7 @@ impl RustCord {
                     for (glyph, tip, which) in [(icon::HELP, "Help", 0), (icon::INBOX, "Inbox", 1)] {
                         let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
                         x -= 32.0;
-                        let b = ui.interact(r, egui::Id::new(("title_tool", which)), Sense::click());
+                        let b = ui.interact(r, egui::Id::new(("title_tool", which)), Sense::click()).pointer_cursor();
                         let active = which == 1 && self.inbox.is_some();
                         if b.hovered() || active {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
@@ -183,7 +199,7 @@ impl RustCord {
                 if let Some(ready) = self.updater.as_ref().and_then(|u| u.title_bar_button()) {
                     let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
                     x -= 32.0;
-                    let b = ui.interact(r, egui::Id::new("title_update"), Sense::click());
+                    let b = ui.interact(r, egui::Id::new("title_update"), Sense::click()).pointer_cursor();
                     if ready && b.hovered() {
                         ui.painter().rect_filled(r, 4.0, t.bg_hover);
                     }
@@ -207,7 +223,7 @@ impl RustCord {
                     ] {
                         let r = Rect::from_min_size(pos2(left, bar.center().y - 12.0), vec2(28.0, 24.0));
                         left += 30.0;
-                        let b = ui.interact(r, egui::Id::new(("title_nav", fwd)), if enabled { Sense::click() } else { Sense::hover() });
+                        let b = ui.interact(r, egui::Id::new(("title_nav", fwd)), if enabled { Sense::click() } else { Sense::hover() }).pointer_cursor();
                         if enabled && b.hovered() {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
                         }
@@ -1067,6 +1083,7 @@ pub fn media_image(ui: &mut Ui, url: String, size: egui::Vec2, rounding: f32, pl
         return ui.add(egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).sense(Sense::click()));
     }
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.pointer_cursor();
     match placeholder.and_then(|p| thumb_texture(ui.ctx(), p)) {
         Some(texture) => egui::Image::new((texture.id(), rect.size())).rounding(rounding).paint_at(ui, rect),
         None => {
@@ -2016,7 +2033,7 @@ pub fn toggle_switch(ui: &mut Ui, on: &mut bool, t: &Theme) -> Response {
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how_on);
     ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
     switch_mark(ui, pos2(x, rect.center().y), *on, bg);
-    resp
+    resp.pointer_cursor()
 }
 
 /// Accessibility → "Show on/off indicators": a tick or a cross in a switch's knob.
@@ -2147,6 +2164,7 @@ pub const MENU_DANGER: Color32 = Color32::from_rgb(251, 155, 152);
 pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: Option<&str>, danger: bool, enabled: bool) -> Response {
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let hovered = enabled && resp.hovered();
     if hovered {
         ui.painter().rect_filled(r, 4.0, if danger { t.danger } else { t.bg_hover });

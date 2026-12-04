@@ -10,6 +10,7 @@ use eframe::egui::{
     self, epaint::Shadow, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Order, Rect, Response,
     RichText, ScrollArea, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 /// Width of Discord's "Active Now" column.
 const ACTIVE_NOW_W: f32 = 360.0;
@@ -90,6 +91,7 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
     let badge_w = badge_g.as_ref().map_or(0.0, |g| (g.size().x + 9.0).max(16.0));
     let w = 24.0 + galley.size().x + if badge_w > 0.0 { badge_w + 8.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let hovered = resp.hovered();
     let (fill, fg) = match kind {
         Pill::Selected => (overlay(0.2), t.header_primary),
@@ -113,7 +115,7 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
 /// the glyph on hover (green accept, red ignore).
 fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph: Option<&str>, tip: &str, tint: Option<Color32>) -> Response {
     let r = Rect::from_center_size(center, vec2(36.0, 36.0));
-    let b = ui.interact(r, id, Sense::click());
+    let b = ui.interact(r, id, Sense::click()).pointer_cursor();
     ui.painter().circle_filled(center, 18.0, t.bg_secondary);
     let color = if b.hovered() { tint.unwrap_or(t.interactive_hover) } else { t.interactive_normal };
     match glyph {
@@ -358,6 +360,7 @@ impl RustCord {
                                 ui.add(field);
                                 if !self.friends_search.is_empty() {
                                     let (r, b) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                                    let b = b.pointer_cursor();
                                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if b.hovered() { t.header_primary } else { t.text_muted });
                                     if b.clicked() {
                                         self.friends_search.clear();
@@ -425,6 +428,7 @@ impl RustCord {
     fn friend_row(&self, ui: &mut Ui, t: &Theme, row: &Row, prev_hovered: bool) -> (Option<FriendAction>, bool) {
         let mut action = None;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+        let resp = resp.pointer_cursor();
         if !ui.is_rect_visible(rect) {
             return (None, false);
         }
@@ -608,6 +612,7 @@ impl RustCord {
                         ui.set_width(188.0);
                         let mut row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, n: u8| {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
@@ -767,6 +772,7 @@ impl RustCord {
     fn card_frame(ui: &mut Ui, t: &Theme, body_h: f32) -> (Rect, Rect, Response) {
         let h = 68.0 + body_h + 2.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.pointer_cursor();
         let fill = if resp.hovered() { over(t.bg_secondary_alt, overlay(0.06)) } else { t.bg_secondary_alt };
         ui.painter().rect(rect, 16.0, fill, Stroke::new(1.0_f32, overlay(0.12)));
         let header = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, 68.0));
@@ -978,6 +984,7 @@ impl RustCord {
             ui.add_space(16.0);
             // "Explore Discoverable Servers" tile: green tile, label, chevron.
             let (rect, resp) = ui.allocate_exact_size(vec2(270.0, 56.0), Sense::click());
+            let resp = resp.pointer_cursor();
             ui.painter().rect(rect, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_secondary }, Stroke::new(1.0_f32, t.border_subtle));
             let tile = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), vec2(32.0, 32.0));
             ui.painter().rect_filled(tile, 8.0, Color32::from_rgb(0x23, 0xa5, 0x5a));
@@ -1033,6 +1040,7 @@ impl RustCord {
                                 ui.label(RichText::new(&name).font(strong(16.0)).color(t.header_primary));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                                    let b = b.pointer_cursor();
                                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
                                     close = b.on_hover_text("Close").clicked();
                                 });
@@ -1099,6 +1107,7 @@ impl RustCord {
                     let name = user.display_name().to_string();
                     let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     let hovered = ui.rect_contains_pointer(rect);
                     if self.request_preview == Some(c.id) {
                         ui.painter().rect_filled(rect, 8.0, t.bg_selected);
@@ -1135,10 +1144,10 @@ impl RustCord {
                     }
                     let sub = preview.as_deref().and_then(|s| s.lines().next()).unwrap_or("Sent you a message");
                     super::paint_text_emoji(ui, &p, pos2(av.right() + 12.0, rect.center().y + 10.0), sub, FontId::proportional(14.0), t.text_muted);
-                    let decline = ui.interact(decline_r, egui::Id::new(("req_decline", c.id.0)), Sense::click());
+                    let decline = ui.interact(decline_r, egui::Id::new(("req_decline", c.id.0)), Sense::click()).pointer_cursor();
                     ui.painter().rect(decline_r, 8.0, if decline.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, overlay(0.04)));
                     ui.painter().text(decline_r.center(), Align2::CENTER_CENTER, "Decline", strong(14.0), t.header_primary);
-                    let accept = ui.interact(accept_r, egui::Id::new(("req_accept", c.id.0)), Sense::click());
+                    let accept = ui.interact(accept_r, egui::Id::new(("req_accept", c.id.0)), Sense::click()).pointer_cursor();
                     ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { BRAND_HOVER } else { BRAND });
                     ui.painter().text(accept_r.center(), Align2::CENTER_CENTER, "Accept DM", strong(14.0), Color32::WHITE);
                     if decline.clicked() {
@@ -1189,7 +1198,7 @@ fn blocked_notice_ui(ui: &mut Ui, t: &Theme) -> Option<FriendAction> {
             action = Some(FriendAction::Tab(FriendsTab::Blocked));
         }
         let x = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), vec2(24.0, 24.0));
-        let xr = ui.interact(x, egui::Id::new("blocked_notice_close"), Sense::click());
+        let xr = ui.interact(x, egui::Id::new("blocked_notice_close"), Sense::click()).pointer_cursor();
         ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(13.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
         if xr.on_hover_text("Dismiss").clicked() {
             action = Some(FriendAction::DismissNotice);

@@ -11,6 +11,7 @@ use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Key, Order, Rect, ScrollArea, Sense, Stroke, Ui};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
+use crate::ui::PointerCursorExt;
 
 /// Discord's "Expire After" choices (seconds, 0 = never) and "Max Number of Uses".
 const EXPIRY: &[(u32, &str)] = &[
@@ -267,6 +268,7 @@ impl RustCord {
                     ui.add_space(12.0);
                     // "Invite to Server ⌄" (toggles the list).
                     let (hr, hresp) = ui.allocate_exact_size(vec2(list.width(), 36.0), Sense::click());
+                    let hresp = hresp.pointer_cursor();
                     let label = if guild.is_some() { "Invite to Server" } else { "Invite" };
                     let hc = if hresp.hovered() { t.interactive_hover } else { t.text_muted };
                     let tr = ui.painter().text(pos2(left, hr.top() + 24.0), Align2::LEFT_CENTER, label, medium(14.0), hc);
@@ -296,7 +298,7 @@ impl RustCord {
                             line(ui.painter(), pos2(av.right() + 10.0, r.top() + 6.0), Align2::LEFT_TOP, pick.user.display_name(), strong(16.0), t.text_normal, text_w);
                             line(ui.painter(), pos2(av.right() + 10.0, r.top() + 27.0), Align2::LEFT_TOP, &pick.user.username, FontId::proportional(12.0), t.text_muted, text_w);
                             let state = m.sent.get(&pick.user.id).copied();
-                            let br = ui.interact(btn, egui::Id::new(("invite_send", pick.user.id)), if state.is_none() { Sense::click() } else { Sense::hover() });
+                            let br = ui.interact(btn, egui::Id::new(("invite_send", pick.user.id)), if state.is_none() { Sense::click() } else { Sense::hover() }).pointer_cursor();
                             let (label, fg) = match state {
                                 Some(Some(true)) => ("Sent", t.text_muted),
                                 Some(None) => ("Invite", t.text_muted),

@@ -8,6 +8,7 @@ use discord::model::{Id, Message, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 fn rgb(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
@@ -72,6 +73,7 @@ impl RustCord {
                         let styled = self.user_in(user, Some(gid));
                         let user: &discord::model::User = &styled;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
@@ -821,6 +823,7 @@ impl RustCord {
                 ui.label(RichText::new(format!("for \"{query}\"")).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    let b = b.pointer_cursor();
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
                     close = b.on_hover_text("Close").clicked();
                 });

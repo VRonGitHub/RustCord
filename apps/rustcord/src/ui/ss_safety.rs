@@ -22,6 +22,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
+use crate::ui::PointerCursorExt;
 
 // ---- shared with the Community pages ---------------------------------------------------------
 
@@ -79,6 +80,7 @@ pub(super) fn option_card(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: b
     let dim = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
     let desc = ui.painter().layout(desc.to_string(), FontId::proportional(13.0), dim(t.text_muted), (w - 60.0).max(80.0));
     let (r, resp) = ui.allocate_exact_size(vec2(w, 46.0 + desc.size().y), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     if ui.is_rect_visible(r) {
         let fill = if on {
             overlay(0.16)
@@ -641,6 +643,7 @@ impl RustCord {
         let details = e["changes"].as_array().is_some_and(|c| !c.is_empty()) || !vstr(e, "reason").is_empty();
         let w = ui.available_width();
         let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), if details { Sense::click() } else { Sense::hover() });
+        let resp = resp.pointer_cursor();
         if ui.is_rect_visible(row) {
             let rounding = if open { Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 } } else { Rounding::same(8.0) };
             ui.painter().rect_filled(row, rounding, if details && resp.hovered() { t.bg_hover } else { t.bg_secondary });

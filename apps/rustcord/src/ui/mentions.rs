@@ -14,6 +14,7 @@ use crate::store::ListItem;
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, Sense, Stroke};
 use std::collections::HashSet;
+use crate::ui::PointerCursorExt;
 
 const MENTION_EVERYONE: u64 = 1 << 17;
 /// Discord lists at most this many members, then the roles.
@@ -513,7 +514,7 @@ impl RustCord {
                 let e = &entries[i];
                 let row = Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 16.0, h));
                 y += h;
-                let resp = ui.interact(row, egui::Id::new(("mention_row", i)), Sense::click());
+                let resp = ui.interact(row, egui::Id::new(("mention_row", i)), Sense::click()).pointer_cursor();
                 if resp.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
                     self.compose.mention_sel = i;
                 }

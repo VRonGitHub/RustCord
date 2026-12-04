@@ -5,6 +5,7 @@
 
 use crate::app::RustCord;
 use eframe::egui::{self, vec2, Align2, Color32, FontFamily, FontId, Key, Order, RichText, Sense, Stroke};
+use crate::ui::PointerCursorExt;
 
 /// Discord's own sites: their links open straight away.
 const DISCORD_HOSTS: [&str; 10] = ["discord.com", "discord.gg", "discord.gift", "discord.new", "discord.media", "discord.co", "discordapp.com", "discordapp.net", "discordstatus.com", "dis.gd"];
@@ -66,6 +67,7 @@ impl RustCord {
                     // A box with its label, the whole row clickable.
                     let label = ui.painter().layout_no_wrap(format!("Trust {} links from now on", l.host), FontId::proportional(14.0), t.text_normal);
                     let (row, resp) = ui.allocate_exact_size(vec2(24.0 + 8.0 + label.size().x, 24.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     let b = egui::Rect::from_min_size(row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
                     if l.trust {
                         ui.painter().rect_filled(b, 4.0, Color32::from_rgb(0x58, 0x65, 0xf2));

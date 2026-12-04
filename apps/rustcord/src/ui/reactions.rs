@@ -6,6 +6,7 @@ use crate::app::RustCord;
 use crate::style::{icon, icon_font};
 use discord::model::{Id, ReactionEmoji, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke};
+use crate::ui::PointerCursorExt;
 
 pub struct ReactionsDialog {
     pub channel: Id,
@@ -101,6 +102,7 @@ impl RustCord {
                             ui.add_space(8.0);
                             for (i, r) in reactions.iter().enumerate() {
                                 let (row, resp) = ui.allocate_exact_size(vec2(104.0, 36.0), Sense::click());
+                                let resp = resp.pointer_cursor();
                                 let pill = row.shrink2(vec2(8.0, 2.0));
                                 let on = i == selected;
                                 if on || resp.hovered() {
@@ -148,6 +150,7 @@ impl RustCord {
                                     ui.add_space(4.0);
                                     for (i, u) in list.iter().enumerate() {
                                         let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+                                        let resp = resp.pointer_cursor();
                                         if resp.hovered() {
                                             ui.painter().rect_filled(row.shrink2(vec2(8.0, 1.0)), 4.0, crate::style::rgba(151, 151, 159, 20));
                                         }

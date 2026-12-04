@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 /// Discord's expression picker, as measured in its web app (2026-11-17):
 /// 498 × 486 with the tabs 17 px in (30 px tall pills), a 40 px search row
@@ -130,7 +131,7 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
         let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), strong(14.0), Color32::WHITE).size().x) + 24.0;
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         x += w + 8.0;
-        let resp = ui.interact(r, egui::Id::new(("expr_tab", label)), Sense::click());
+        let resp = ui.interact(r, egui::Id::new(("expr_tab", label)), Sense::click()).pointer_cursor();
         let on = tb == tab;
         if on {
             ui.painter().rect_filled(r, 8.0, t.bg_selected);
@@ -325,7 +326,7 @@ fn section_grid<T>(
             }
             let shut = collapsed.contains(&s.key);
             let hr = Rect::from_min_size(origin + vec2(0.0, top), vec2(width, SECTION_HEADER));
-            let resp = ui.interact(hr, id.with(("header", s.key)), Sense::click());
+            let resp = ui.interact(hr, id.with(("header", s.key)), Sense::click()).pointer_cursor();
             let c = if resp.hovered() { t.interactive_hover } else { t.header_secondary };
             let badge = Rect::from_center_size(pos2(hr.left() + 16.0, hr.top() + 16.0), vec2(16.0, 16.0));
             paint_badge(ui, t, badge, &s.badge, c);
@@ -386,7 +387,7 @@ fn rail<T>(ui: &mut Ui, t: &Theme, id: egui::Id, sections: &[Section<T>], active
             for i in first..last {
                 let s = &sections[i];
                 let r = row(i);
-                let resp = ui.interact(r, id.with(("rail", i)), Sense::click());
+                let resp = ui.interact(r, id.with(("rail", i)), Sense::click()).pointer_cursor();
                 let on = i == active;
                 let hot = resp.hovered();
                 if on || hot {
@@ -426,7 +427,7 @@ fn skin_tone_selector(ui: &mut Ui, t: &Theme, button: Rect, salt: &str) {
         egui::Image::new(picture(tone)).show_loading_spinner(false).paint_at(ui, Rect::from_center_size(cell.center(), vec2(24.0, 24.0)));
     };
     if !open {
-        let resp = ui.interact(button, id.with("button"), Sense::click());
+        let resp = ui.interact(button, id.with("button"), Sense::click()).pointer_cursor();
         if resp.hovered() {
             ui.painter().rect_filled(button, 4.0, t.bg_hover);
         }
@@ -443,7 +444,7 @@ fn skin_tone_selector(ui: &mut Ui, t: &Theme, button: Rect, salt: &str) {
     let mut close = false;
     for (i, tone) in order.into_iter().enumerate() {
         let cell = Rect::from_min_size(button.min + vec2(0.0, 38.0 * i as f32), vec2(38.0, 38.0));
-        let resp = ui.interact(cell, id.with(("tone", tone)), Sense::click());
+        let resp = ui.interact(cell, id.with(("tone", tone)), Sense::click()).pointer_cursor();
         if resp.hovered() {
             ui.painter().rect_filled(cell, 4.0, t.bg_hover);
         }
@@ -831,7 +832,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            let resp = ui.interact(rect, ui.id().with(("gif_tile", i)), Sense::click());
+            let resp = ui.interact(rect, ui.id().with(("gif_tile", i)), Sense::click()).pointer_cursor();
             let hot = resp.hovered();
             ui.painter().rect_filled(rect, 6.0, overlay(0.06));
             if tile.still.ends_with(POSTER) {
@@ -901,7 +902,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
             if !ui.is_rect_visible(rect) {
                 continue;
             }
-            let resp = ui.interact(rect, ui.id().with(("gif_home", i)), Sense::click());
+            let resp = ui.interact(rect, ui.id().with(("gif_home", i)), Sense::click()).pointer_cursor();
             let hot = resp.hovered();
             let rounding = egui::Rounding::same(6.0);
             ui.painter().rect_filled(rect, rounding, overlay(0.08));
@@ -1426,7 +1427,7 @@ impl RustCord {
             let (active, toggled) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
                 let s = &sections[si].items[i];
                 let lock = locked(s);
-                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() });
+                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() }).pointer_cursor();
                 let hot = resp.hovered();
                 if hot {
                     hovered = Some(s.id);
@@ -1659,7 +1660,7 @@ impl RustCord {
                 let section = &sections[si];
                 let e = &section.items[i];
                 let lock = e.locked();
-                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() });
+                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() }).pointer_cursor();
                 let mut uri = e.still();
                 if resp.hovered() {
                     ui.painter().rect_filled(cell, 4.0, t.bg_hover);

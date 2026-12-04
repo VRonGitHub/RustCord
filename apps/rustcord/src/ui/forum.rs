@@ -19,6 +19,7 @@ use eframe::egui::{
 };
 use serde::Deserialize;
 use serde_json::json;
+use crate::ui::PointerCursorExt;
 
 /// Posts per request (Discord's page size).
 const PAGE: usize = 25;
@@ -523,6 +524,7 @@ impl RustCord {
                                 if can_post && !drafting {
                                     ui.add_space(8.0);
                                     let (r, resp) = ui.allocate_exact_size(vec2(101.0, 32.0), Sense::click());
+                                    let resp = resp.pointer_cursor();
                                     let fill = if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                                     ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)), icon::FORUM, Color32::WHITE);
@@ -580,6 +582,7 @@ impl RustCord {
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                         let (r, resp) = ui.allocate_exact_size(vec2(64.0, 32.0), if ready { Sense::click() } else { Sense::hover() });
+                                        let resp = resp.pointer_cursor();
                                         let fill = if !ready { t.accent.gamma_multiply(0.5) } else if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                                         ui.painter().rect_filled(r, 8.0, fill);
                                         let label = if posting { "Posting…" } else { "Post" };
@@ -680,7 +683,7 @@ impl RustCord {
                     } else if let Some(e) = &self.forum.error {
                         note(ui, &format!("Couldn't load the posts: {e}"));
                         ui.vertical_centered(|ui| {
-                            if ui.link("Try again").clicked() {
+                            if ui.link("Try again").pointer_cursor().clicked() {
                                 reload = true;
                             }
                         });
@@ -762,6 +765,7 @@ impl RustCord {
                     ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Sort by", strong(12.0), t.text_muted);
                     for (label, by_creation) in [("Recently Active", false), ("Date Posted", true)] {
                         let (r, resp) = ui.allocate_exact_size(vec2(204.0, 32.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
                         }

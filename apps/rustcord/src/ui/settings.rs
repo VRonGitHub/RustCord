@@ -20,6 +20,7 @@ use discord::model::Id;
 use discord::settings_proto::Leaf;
 use rencord::{SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
+use crate::ui::PointerCursorExt;
 
 const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 
@@ -137,6 +138,7 @@ fn strong(size: f32) -> FontId {
 /// when picked, the name as a tooltip.
 fn color_swatch(ui: &mut Ui, t: &Theme, g: Option<&crate::style::Gradient>, plain: Color32, selected: bool, name: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let c = rect.center();
     let r = 22.0;
     match g {
@@ -231,7 +233,8 @@ pub(super) fn section(ui: &mut Ui, t: &Theme, i: usize, title: &str) {
 
 /// Discord's switch: blurple when on.
 pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
+    let mut resp = resp.pointer_cursor();
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
@@ -336,7 +339,7 @@ fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, dang
         row_text(ui, t, title, desc, w, false);
         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
             clicked = if danger {
-                ui.add(Button::new(RichText::new(label).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).clicked()
+                ui.add(Button::new(RichText::new(label).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).pointer_cursor().clicked()
             } else {
                 secondary_button(ui, t, label).clicked()
             };
@@ -353,6 +356,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) ->
     let desc_galley = (!desc.is_empty()).then(|| ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.text_muted, ui.available_width() - 32.0));
     let h = desc_galley.as_ref().map_or(26.0, |g| 28.0 + g.size().y);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    let resp = resp.pointer_cursor();
     let c = pos2(rect.left() + 10.0, rect.top() + 13.0);
     if selected {
         ui.painter().circle_filled(c, 10.0, BRAND);
@@ -379,6 +383,7 @@ fn note(ui: &mut Ui, t: &Theme, text: &str) {
 fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc: &str) -> bool {
     subheading(ui, t, "Related Settings");
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    let resp = resp.pointer_cursor();
     if resp.hovered() {
         ui.painter().rect_filled(rect.expand2(vec2(8.0, 0.0)), 8.0, overlay(0.06));
     }
@@ -461,11 +466,11 @@ fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
 }
 
 pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 36.0)))
+    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 36.0))).pointer_cursor()
 }
 
 fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 36.0)))
+    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 36.0))).pointer_cursor()
 }
 
 /// One page of the sidebar: its sections are listed under it while it's open.
@@ -797,6 +802,7 @@ impl RustCord {
                     for p in pages.iter().filter(|p| hit(p)) {
                         let selected = self.settings_tab == p.tab;
                         let (row, resp) = ui.allocate_exact_size(vec2(228.0, 36.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let row = Rect::from_min_size(row.min + vec2(4.0, 0.0), vec2(220.0, 36.0));
                         if selected || resp.hovered() {
                             ui.painter().rect_filled(row, 8.0, overlay(if selected { 0.16 } else { 0.08 }));
@@ -829,6 +835,7 @@ impl RustCord {
                         let top = ui.cursor().top();
                         for (i, s) in &subs {
                             let (row, resp) = ui.allocate_exact_size(vec2(228.0, 32.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             let on = selected && *i == active_sub;
                             let fg = if on || resp.hovered() { t.header_primary } else { t.interactive_normal };
                             ui.painter().text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, *s, FontId::proportional(15.0), fg);
@@ -852,6 +859,7 @@ impl RustCord {
                 ui.painter().hline((ui.cursor().left() + 4.0)..=(ui.cursor().left() + 224.0), y, Stroke::new(1.0_f32, t.border_subtle));
                 ui.add_space(12.0);
                 let (row, resp) = ui.allocate_exact_size(vec2(228.0, 36.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 let row = Rect::from_min_size(row.min + vec2(4.0, 0.0), vec2(220.0, 36.0));
                 if resp.hovered() {
                     ui.painter().rect_filled(row, 8.0, t.danger.gamma_multiply(0.15));
@@ -961,7 +969,7 @@ impl RustCord {
             Some(Ok(_)) => true,
             Some(Err(e)) => {
                 ui.label(RichText::new(format!("Couldn't load your settings: {e}")).color(t.danger));
-                if ui.button("Try again").clicked() {
+                if ui.button("Try again").pointer_cursor().clicked() {
                     self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
                 }
                 false
@@ -1450,7 +1458,7 @@ impl RustCord {
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             ui.add_enabled_ui(!busy, |ui| {
-                                if ui.add(Button::new(RichText::new("Log Out").size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).clicked() {
+                                if ui.add(Button::new(RichText::new("Log Out").size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).pointer_cursor().clicked() {
                                     send = Some((4, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": [e.device] }))));
                                 }
                             });
@@ -1880,7 +1888,7 @@ impl RustCord {
             Some(Ok(_)) => Some(Vec::new()),
             Some(Err(e)) => {
                 ui.label(RichText::new(format!("Couldn't load this: {e}")).color(t.danger));
-                if ui.button("Try again").clicked() {
+                if ui.button("Try again").pointer_cursor().clicked() {
                     self.api(tag, reqwest::Method::GET, path.to_string(), None);
                 }
                 None
@@ -2247,6 +2255,7 @@ impl RustCord {
                 let label = &crate::style::PRESETS.iter().find(|(k, _)| *k == key).map_or("Light", |(_, l)| *l);
                 let preview = crate::style::Theme::preset(key);
                 let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 let sel = current == key;
                 ui.painter().rect_filled(rect, 8.0, preview.bg_primary);
                 ui.painter().rect_stroke(rect, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { BRAND } else if resp.hovered() { t.interactive_hover } else { overlay(0.24) }));
@@ -2946,8 +2955,8 @@ impl RustCord {
             let w = (ui.available_width() - 140.0).max(120.0);
             let r = ui.add(TextEdit::singleline(&mut self.theme_input).hint_text("https://…/theme.css   or   C:\\path\\to\\theme.css").desired_width(w));
             load |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            load |= ui.add(Button::new(RichText::new("Load").color(Color32::WHITE)).fill(t.accent)).clicked();
-            reset = ui.button("Reset").clicked();
+            load |= ui.add(Button::new(RichText::new("Load").color(Color32::WHITE)).fill(t.accent)).pointer_cursor().clicked();
+            reset = ui.button("Reset").pointer_cursor().clicked();
         });
         if load {
             let src = self.theme_input.clone();
@@ -2992,7 +3001,7 @@ impl RustCord {
         subheading(ui, t, "QuickCSS");
         ui.label(RichText::new("Variables set here override the theme, e.g.  :root { --brand-experiment: #e8590c; }").color(t.text_muted));
         ui.add(TextEdit::multiline(&mut self.quick_css_input).code_editor().desired_rows(8).desired_width(f32::INFINITY));
-        if ui.button("Apply QuickCSS").clicked() {
+        if ui.button("Apply QuickCSS").pointer_cursor().clicked() {
             self.save_quick_css();
         }
     }

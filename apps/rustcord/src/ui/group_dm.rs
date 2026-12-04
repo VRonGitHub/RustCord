@@ -8,6 +8,7 @@ use crate::style::{icon, icon_font, medium, rgba};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Margin, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui};
 use serde_json::json;
+use crate::ui::PointerCursorExt;
 
 /// Discord's limit: ten people in a group DM, you included.
 const MAX_MEMBERS: usize = 10;
@@ -252,7 +253,7 @@ impl RustCord {
                 .vertical_align(egui::Align::Center);
             let resp = ui.put(field.shrink2(vec2(10.0, 1.0)), edit);
             let enabled = !dialog.picked.is_empty() && !creating;
-            let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
+            let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() }).pointer_cursor();
             let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
             ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
             let label = if is_group { "Add" } else { "Create" };
@@ -279,7 +280,7 @@ impl RustCord {
                     }
                     let on = dialog.picked.contains(&user.id);
                     let can = on || dialog.picked.len() < room;
-                    let resp = ui.interact(r, egui::Id::new(("group_invite_row", user.id.0)), if can { Sense::click() } else { Sense::hover() });
+                    let resp = ui.interact(r, egui::Id::new(("group_invite_row", user.id.0)), if can { Sense::click() } else { Sense::hover() }).pointer_cursor();
                     if resp.hovered() && can {
                         ui.painter().rect_filled(r, 8.0, rgba(79, 80, 90, 77));
                     }

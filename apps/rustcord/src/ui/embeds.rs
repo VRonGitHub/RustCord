@@ -17,6 +17,7 @@ use crate::app::RustCord;
 use crate::style::{icon, icon_font, overlay};
 use discord::model::{Component, Embed, EmbedMedia, Message, ReactionEmoji};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
+use crate::ui::PointerCursorExt;
 
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
@@ -208,7 +209,7 @@ fn play_pill(ui: &mut Ui, center: egui::Pos2, id: egui::Id, play: bool, external
     let mut clicked = (false, false);
     let button = |ui: &mut Ui, x: f32, glyph: &str, size: f32, key: &str, tip: &str| -> bool {
         let r = Rect::from_min_size(pos2(x, pill.top() + 12.0), vec2(24.0, 24.0));
-        let resp = ui.interact(r, id.with(key), Sense::click());
+        let resp = ui.interact(r, id.with(key), Sense::click()).pointer_cursor();
         let color = Color32::WHITE.gamma_multiply(if resp.hovered() { 1.0 } else { 0.6 });
         if key == "play" {
             if resp.hovered() {
@@ -367,6 +368,7 @@ impl RustCord {
             let (dw, dh) = dims(media, (400.0, 300.0));
             let (w, h) = fit(dw, dh, max_w, max_h);
             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+            let resp = resp.pointer_cursor();
             ui.painter().rect_filled(rect, 8.0, spoiler_colors(&self.theme).0);
             if let Some(still) = parts.poster.clone().or_else(|| parts.image.map(media_url)).filter(|u| u.contains("discordapp.")) {
                 egui::Image::new(blurred(&still)).rounding(8.0).paint_at(ui, rect);
@@ -480,6 +482,7 @@ impl RustCord {
     fn music_card(&self, ui: &mut Ui, m: &Message, idx: usize, e: &Embed, parts: &Parts, src: String, size: Vec2, bg: Color32, rounding: f32, actions: &mut Vec<UiAction>) {
         let key = (m.id, idx);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let resp = resp.pointer_cursor();
         ui.painter().rect_filled(rect, rounding, bg);
         if self.embed_playing(key) {
             self.report_player(ui, key, rect);
@@ -530,6 +533,7 @@ impl RustCord {
     /// playing picture with its controls (shown while hovered or paused).
     pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let resp = resp.pointer_cursor();
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
         let player = self.video_player.as_ref().filter(|p| p.url == url);
         // Nothing but the black box to show yet?
@@ -880,6 +884,7 @@ impl RustCord {
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
             let name_w = text_emoji_width(ui, &a.name, &strong(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
+            let resp = resp.pointer_cursor();
             let mut x = row.left();
             if let Some(icon) = icon_url {
                 egui::Image::new(icon).rounding(12.0).paint_at(ui, Rect::from_min_size(row.min, vec2(24.0, 24.0)));
@@ -908,7 +913,7 @@ impl RustCord {
             let r = ui.scope(|ui| self.render_markdown_with(ui, m, &format!("**{}**", title.replace("**", "")), 16.0, color, linked, actions)).response;
             self.markup_semibold.set(false);
             if let Some(url) = e.url.as_deref() {
-                let click = ui.interact(r.rect, ui.id().with(("embed_title", m.id.0, title.len())), Sense::click());
+                let click = ui.interact(r.rect, ui.id().with(("embed_title", m.id.0, title.len())), Sense::click()).pointer_cursor();
                 if click.hovered() {
                     // Underlined while hovered, like Discord's links.
                     ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0_f32, color));
@@ -1235,6 +1240,7 @@ impl RustCord {
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| "Make a selection".into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
+        let resp = resp.pointer_cursor();
         let border = if open { BRAND } else { overlay(0.2) };
         ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31).gamma_multiply(fade), Stroke::new(1.0_f32, border.gamma_multiply(fade)));
         if waiting == Some(true) {
@@ -1283,6 +1289,7 @@ impl RustCord {
                         }
                         for o in &c.options {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());
+                            let resp = resp.pointer_cursor();
                             if resp.hovered() || o.default {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
                             }

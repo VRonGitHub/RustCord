@@ -9,6 +9,7 @@ use crate::app::RustCord;
 use crate::style::{icon, overlay, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Frame, Margin, Order, Pos2, Rect, Sense, Stroke, Ui};
+use crate::ui::PointerCursorExt;
 
 /// Discord's --brand-500 (the active account's check).
 const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
@@ -59,6 +60,7 @@ pub fn flyout_rows(ui: &mut Ui, t: &Theme, accounts: &[Account], active: Option<
     let width = FLYOUT_W - 2.0 - 16.0;
     for a in accounts {
         let (r, resp) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
+        let resp = resp.pointer_cursor();
         if resp.hovered() {
             ui.painter().rect_filled(r, 4.0, overlay(0.16));
         }
@@ -77,6 +79,7 @@ pub fn flyout_rows(ui: &mut Ui, t: &Theme, accounts: &[Account], active: Option<
     ui.painter().hline(egui::Rangef::new(ui.cursor().left(), ui.cursor().left() + width), y, Stroke::new(1.0_f32, t.border_subtle));
     ui.add_space(9.0);
     let (r, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let resp = resp.pointer_cursor();
     if resp.hovered() {
         ui.painter().rect_filled(r, 4.0, overlay(0.16));
     }
@@ -135,9 +138,10 @@ impl RustCord {
                             ui.painter().hline(egui::Rangef::new(x.min + 16.0, x.max - 16.0), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                         }
                         let (r, resp) = ui.allocate_exact_size(vec2(WINDOW_W - 48.0, 64.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let is_active = active == Some(a.id);
                         let more = Rect::from_center_size(pos2(r.right() - 36.0, r.center().y), vec2(40.0, 40.0));
-                        let more_resp = ui.interact(more, egui::Id::new(("manage_accounts_more", a.id)), Sense::click());
+                        let more_resp = ui.interact(more, egui::Id::new(("manage_accounts_more", a.id)), Sense::click()).pointer_cursor();
                         if !is_active && resp.hovered() && !more_resp.hovered() {
                             ui.painter().rect_filled(r, 8.0, overlay(0.06));
                         }
@@ -189,6 +193,7 @@ impl RustCord {
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(126.0, 34.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let hovered = resp.hovered();
                         if hovered {
                             ui.painter().rect_filled(r, 4.0, t.danger);

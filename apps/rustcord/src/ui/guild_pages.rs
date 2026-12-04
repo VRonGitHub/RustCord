@@ -18,6 +18,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 /// Permission bits `discord::model::permissions` doesn't name.
 pub const KICK_MEMBERS: u64 = 1 << 1;
@@ -367,6 +368,7 @@ fn paint_sparkle(p: &egui::Painter, c: Pos2, r: f32, color: Color32) {
 /// A flat rounded button. Returns its response.
 fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2, enabled: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
     ui.painter().rect_filled(r, 8.0, fill);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
@@ -566,6 +568,7 @@ fn paint_boost_bar(ui: &Ui, bar: Rect, goal: u32, boosts: u32, hovered: bool, t:
 /// One fixed row under the banner (Events, Server Shop, …).
 fn header_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, selected: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     // Same metrics as a channel row (Discord: 20 px icon 8 px in, 16 px medium at 36 px).
     if selected || resp.hovered() {
@@ -805,7 +808,7 @@ pub(super) fn modal_frame(ctx: &egui::Context, t: &Theme, id: &str, width: f32, 
 /// The close "X" at a modal's top right.
 pub(super) fn close_button(ui: &mut Ui, t: &Theme, at: Pos2, id: &str) -> bool {
     let x = Rect::from_center_size(at, vec2(28.0, 28.0));
-    let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click());
+    let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click()).pointer_cursor();
     if xr.hovered() {
         ui.painter().rect_filled(x, 6.0, t.bg_hover);
     }
@@ -1224,6 +1227,7 @@ impl RustCord {
                     }
                     for row in &page_rows {
                         let (r, resp) = ui.allocate_exact_size(vec2(full, 56.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let rr = Rect::from_x_y_ranges(inner_l..=(inner_l + inner_w), r.y_range());
                         if !ui.is_rect_visible(r) {
                             continue;
@@ -1339,6 +1343,7 @@ impl RustCord {
                             let nav = |ui: &mut Ui, label: &str, glyph: &str, left_glyph: bool, enabled: bool| -> bool {
                                 let g = ui.painter().layout_no_wrap(label.to_string(), strong(14.0), t.header_primary);
                                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+                                let resp = resp.pointer_cursor();
                                 let c = if !enabled { t.interactive_muted } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                                 if enabled && resp.hovered() {
                                     ui.painter().rect_filled(r, 6.0, t.bg_hover);
@@ -1372,6 +1377,7 @@ impl RustCord {
                                 match p {
                                     Some(p) => {
                                         let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                                        let resp = resp.pointer_cursor();
                                         let cur = *p == m.page;
                                         if cur {
                                             ui.painter().circle_filled(r.center(), 13.0, BRAND);
@@ -1537,7 +1543,7 @@ impl RustCord {
                             let (row, _) = ui.allocate_exact_size(vec2(full, 250.0), Sense::hover());
                             for (j, prod) in chunk.iter().enumerate() {
                                 let r = Rect::from_min_size(pos2(left + j as f32 * (cw + gap), row.top()), vec2(cw, 250.0));
-                                let resp = ui.interact(r, egui::Id::new(("gp_product", row.top() as i64, j)), Sense::click());
+                                let resp = ui.interact(r, egui::Id::new(("gp_product", row.top() as i64, j)), Sense::click()).pointer_cursor();
                                 let p = ui.painter();
                                 p.rect_filled(r, 12.0, if resp.hovered() { t.bg_secondary_alt } else { t.bg_secondary });
                                 p.rect_stroke(r, 12.0, Stroke::new(1.0_f32, t.border_subtle));
@@ -1697,7 +1703,7 @@ impl RustCord {
                                 let x0 = c.x - total / 2.0;
                                 let link = Rect::from_min_size(pos2(x0 + g1.size().x, y - g2.size().y / 2.0), g2.size());
                                 ui.painter().galley(pos2(x0, y - g1.size().y / 2.0), g1, t.text_normal);
-                                let lr = ui.interact(link, egui::Id::new("events_roles_link"), Sense::click());
+                                let lr = ui.interact(link, egui::Id::new("events_roles_link"), Sense::click()).pointer_cursor();
                                 if lr.hovered() {
                                     ui.painter().hline(link.x_range(), link.bottom(), Stroke::new(1.0_f32, t.text_link));
                                 }
@@ -1753,6 +1759,7 @@ impl RustCord {
                                 let channel_kind_for = if k == 1 { channel_kind::GUILD_STAGE_VOICE } else { channel_kind::GUILD_VOICE };
                                 let enabled = k == 3 || has(channel_kind_for);
                                 let (row, resp) = ui.allocate_exact_size(vec2(width - 32.0, 54.0), if enabled { Sense::click() } else { Sense::hover() });
+                                let resp = resp.pointer_cursor();
                                 let sel = d.kind == k;
                                 if enabled && (resp.hovered() || sel) {
                                     ui.painter().rect_filled(row, 8.0, if sel { overlay(0.12) } else { overlay(0.06) });

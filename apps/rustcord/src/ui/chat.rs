@@ -15,6 +15,7 @@ use eframe::egui::{
     Margin, Modifiers, Order, Pos2, Rect, Response, RichText, Rounding, ScrollArea, Sense, Shape, Stroke, TextEdit,
     TopBottomPanel, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 pub enum UiAction {
     /// The DM start header's Add Friend / Accept (true), Remove Friend / Unblock (false).
@@ -530,6 +531,7 @@ fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, 
     // (In 14 px text the chip stays inside the 18 px line.)
     let h = if size < text_px() { galley.size().y.min((size * 9.0 / 7.0).round()) } else { galley.size().y };
     let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + galley.size().x + 4.0, h), if interactive { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let hovered = interactive && resp.hovered();
     let a = |c: Color32, alpha: f32| crate::style::rgba(c.r(), c.g(), c.b(), (alpha * 255.0).round() as u8);
     let (bg, fg) = match role {
@@ -627,6 +629,7 @@ fn menu_row(ui: &mut Ui, t: &crate::style::Theme, glyph: &str, label: &str, dang
 fn header_icon(ui: &mut Ui, t: &crate::style::Theme, glyph: &str, active: bool, tip: &str) -> Response {
     // Discord: 32 px buttons, 20 px icons in --text-muted (white when on / hovered).
     let (r, b) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    let b = b.pointer_cursor();
     let c = if active || b.hovered() { t.header_primary } else { t.text_muted };
     super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), glyph, c);
     b.on_hover_text(tip)
@@ -673,7 +676,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
         t.text_muted,
     );
     let trash = Rect::from_min_size(pos2(rect.right() - 26.0, rect.top() - 10.0), vec2(36.0, 36.0));
-    let resp = ui.interact(trash, egui::Id::new(("upload_trash", &u.uri)), Sense::click());
+    let resp = ui.interact(trash, egui::Id::new(("upload_trash", &u.uri)), Sense::click()).pointer_cursor();
     let hovered = resp.hovered();
     ui.painter().rect(trash, 6.0, if hovered { t.danger } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
     ui.painter().text(trash.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if hovered { Color32::WHITE } else { t.danger });
@@ -1002,7 +1005,7 @@ impl RustCord {
                                     ui.label(RichText::new("Discord will never ask you for your password or account token.").size(12.0).color(t.text_muted));
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.add(Button::new(bold("Learn More").size(13.0).color(t.header_primary)).fill(t.surface_high)).clicked() {
+                                    if ui.add(Button::new(bold("Learn More").size(13.0).color(t.header_primary)).fill(t.surface_high)).pointer_cursor().clicked() {
                                         ui.ctx().open_url(egui::OpenUrl::new_tab("https://support.discord.com/hc/en-us/articles/360036118732"));
                                     }
                                 });
@@ -1068,6 +1071,7 @@ impl RustCord {
                     ui.add(Label::new(bold(&name).size(15.0).color(t.header_primary)).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() {
                             ui.painter().rect_filled(r, 6.0, t.bg_hover);
                         }
@@ -1380,6 +1384,7 @@ impl RustCord {
                         let galley = ui.painter().layout_no_wrap(label, FontId::proportional(14.0), t.header_secondary);
                         let icons_w = if icons.is_empty() { 0.0 } else { 24.0 + (icons.len() - 1) as f32 * 18.0 + 6.0 };
                         let (r, resp) = ui.allocate_exact_size(vec2(icons_w + galley.size().x, 32.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         for (i, (url, guild)) in icons.iter().enumerate() {
                             let a = Rect::from_min_size(pos2(r.left() + i as f32 * 18.0, r.center().y - 12.0), vec2(24.0, 24.0));
                             paint_avatar(ui, a, url.clone(), guild);
@@ -1722,7 +1727,7 @@ impl RustCord {
                 if let Some(err) = &cm.error {
                     ui.vertical_centered(|ui| {
                         ui.colored_label(t.danger, format!("Couldn't load messages: {err}"));
-                        if ui.button("Retry").clicked() {
+                        if ui.button("Retry").pointer_cursor().clicked() {
                             actions.push(UiAction::Retry(ch));
                         }
                     });
@@ -2057,7 +2062,7 @@ impl RustCord {
 
         for (i, tool) in tools.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(bar.left() + 2.0 + i as f32 * CELL, bar.top() + 2.0), vec2(CELL, CELL));
-            let r = ui.interact(cell, egui::Id::new(("message_toolbar", m.id.0, i)), Sense::click());
+            let r = ui.interact(cell, egui::Id::new(("message_toolbar", m.id.0, i)), Sense::click()).pointer_cursor();
             if r.hovered() {
                 ui.painter().rect_filled(cell.shrink(2.0), 4.0, t.bg_hover);
             }
@@ -2128,7 +2133,7 @@ impl RustCord {
 
                 // Play / pause.
                 let play = Rect::from_center_size(pos2(bar.left() + 20.0, bar.center().y), vec2(28.0, 28.0));
-                let pr = ui.interact(play, egui::Id::new(("audio_play", &a.url)), Sense::click());
+                let pr = ui.interact(play, egui::Id::new(("audio_play", &a.url)), Sense::click()).pointer_cursor();
                 if st.loading {
                     egui::Spinner::new().size(16.0).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
                 } else {
@@ -2149,7 +2154,7 @@ impl RustCord {
 
                 // Mute.
                 let vol = Rect::from_center_size(pos2(bar.right() - 20.0, bar.center().y), vec2(28.0, 28.0));
-                let vr = ui.interact(vol, egui::Id::new(("audio_vol", &a.url)), Sense::click());
+                let vr = ui.interact(vol, egui::Id::new(("audio_vol", &a.url)), Sense::click()).pointer_cursor();
                 let g = if self.audio.muted { icon::MUTE } else { icon::SPEAK };
                 ui.painter().text(vol.center(), Align2::CENTER_CENTER, g, icon_font(16.0), if vr.hovered() { t.header_primary } else { t.interactive_normal });
                 if vr.on_hover_text(if self.audio.muted { "Unmute" } else { "Mute" }).clicked() {
@@ -2194,6 +2199,7 @@ impl RustCord {
                 // Discord blurs it under a "SPOILER" tag until clicked.
                 let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                let resp = resp.pointer_cursor();
                 ui.painter().rect_filled(rect, 8.0, spoiler_colors(t).0);
                 if proxy.contains("discordapp.") {
                     egui::Image::new(super::embeds::blurred(proxy)).rounding(8.0).paint_at(ui, rect);
@@ -2280,6 +2286,7 @@ impl RustCord {
         let galley = ui.painter().layout_no_wrap(r.count.to_string(), font, Color32::PLACEHOLDER);
         let size = vec2(1.0 + 6.0 + 20.0 + 6.0 + galley.size().x + 6.0 + 1.0, 30.0);
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        let resp = resp.pointer_cursor();
         let grey = |a: u8| crate::style::rgba(151, 151, 159, a);
         let (fill, border, text_color) = if r.me {
             (crate::style::rgba(88, 101, 242, 61), Color32::from_rgb(88, 101, 242), Color32::from_rgb(185, 200, 255))
@@ -2693,6 +2700,7 @@ impl RustCord {
                 system_icon(ui, t, kind, rect);
             } else {
                 let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 // Like Discord: an animated avatar and decoration play while the
                 // message is hovered (last frame's hover: the row's size isn't
                 // known until it's laid out).
@@ -2961,9 +2969,9 @@ impl RustCord {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 ui.label(RichText::new("escape to").size(11.5).color(t.text_muted));
-                cancel |= ui.link(RichText::new("cancel").size(11.5)).clicked();
+                cancel |= ui.link(RichText::new("cancel").size(11.5)).pointer_cursor().clicked();
                 ui.label(RichText::new("• enter to").size(11.5).color(t.text_muted));
-                save_click = ui.link(RichText::new("save").size(11.5)).clicked();
+                save_click = ui.link(RichText::new("save").size(11.5)).pointer_cursor().clicked();
             });
             if save || save_click {
                 actions.push(UiAction::SaveEdit);
@@ -3090,6 +3098,7 @@ impl RustCord {
         let sticker_anim = super::sticker_animation();
         for s in &m.sticker_items {
             let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 160.0), egui::Sense::click());
+            let resp = resp.pointer_cursor();
             let open = self.sticker_popout.as_ref().is_some_and(|p| p.sticker.id == s.id && p.message == m.id);
             if open {
                 // Where it is this frame: the popout follows it while scrolling.
@@ -3641,7 +3650,7 @@ impl RustCord {
             p.rect_filled(bar, Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, t.bg_secondary);
             let mid = bar.center().y;
             let close = Rect::from_min_size(pos2(bar.right() - 44.0, bar.top()), vec2(40.0, 32.0));
-            let close_resp = ui.interact(close, ui.id().with(("reply_close", ch.0)), Sense::click());
+            let close_resp = ui.interact(close, ui.id().with(("reply_close", ch.0)), Sense::click()).pointer_cursor();
             let cc = if close_resp.hovered() { t.interactive_hover } else { t.header_secondary };
             p.circle_filled(close.center(), 8.0, cc);
             let x = Stroke::new(1.6_f32, t.bg_secondary);
@@ -3656,7 +3665,7 @@ impl RustCord {
                 let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
                 let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), color).size().x) + 24.0;
                 let mr = Rect::from_min_size(pos2(close.left() - w, bar.top()), vec2(w, 32.0));
-                let resp = ui.interact(mr, ui.id().with(("reply_mention", ch.0)), Sense::click());
+                let resp = ui.interact(mr, ui.id().with(("reply_mention", ch.0)), Sense::click()).pointer_cursor();
                 p.text(mr.center(), Align2::CENTER_CENTER, label, font, color);
                 // (The line between the two buttons.)
                 p.vline(mr.right(), (bar.top() + 8.0)..=(bar.bottom() - 8.0), Stroke::new(1.0_f32, t.border_subtle));
@@ -3810,6 +3819,7 @@ impl RustCord {
                     // "+" upload button: a plain 20 px plus in a 32 px button, 12 px in.
                     ui.add_space(11.0);
                     let (row, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                    let b = b.pointer_cursor();
                     let r = Rect::from_center_size(row.center(), vec2(32.0, 32.0));
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -4370,6 +4380,7 @@ impl RustCord {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     for e in &quick {
                                         let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
+                                        let b = b.pointer_cursor();
                                         ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
                                         let s = if b.hovered() { 26.0 } else { 24.0 };
                                         egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(r.center(), vec2(s, s)));
@@ -4612,6 +4623,7 @@ impl RustCord {
                 let inner_w = (g_name.size().x + 8.0 + g_cta.size().x).max(g_body.size().x + 8.0 + g_ago.size().x);
                 ui.add_space(-1.0);
                 let (card, resp) = ui.allocate_exact_size(vec2((inner_w + 18.0).min(ui.available_width()), 56.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 ui.painter().rect_filled(card, 4.0, crate::style::rgba(151, 151, 159, if resp.hovered() { 41 } else { 31 }));
                 let p = ui.painter_at(card);
                 let (x, y1, y2) = (card.left() + 9.0, card.top() + 9.0, card.top() + 29.0);

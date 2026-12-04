@@ -8,6 +8,7 @@ use crate::backend::Command;
 use eframe::egui::{self, vec2, Align2, Button, Color32, Frame, Order, RichText, Sense};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+use crate::ui::PointerCursorExt;
 
 /// The camera glyph (Segoe icons' "Video").
 pub const CAMERA: &str = "\u{E714}";
@@ -257,7 +258,7 @@ impl RustCord {
                     let go = ui.add_enabled(error.is_none(), Button::new(RichText::new("Turn On Camera").font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(Color32::from_rgb(88, 101, 242)).rounding(8.0).min_size(vec2(0.0, 38.0)));
                     turn_on = go.clicked();
                     ui.add_space(8.0);
-                    if ui.add(Button::new(RichText::new("Cancel").font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).clicked() {
+                    if ui.add(Button::new(RichText::new("Cancel").font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).pointer_cursor().clicked() {
                         close = true;
                     }
                 });

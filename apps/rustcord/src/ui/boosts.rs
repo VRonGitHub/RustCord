@@ -26,6 +26,7 @@ use reqwest::Method;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
+use crate::ui::PointerCursorExt;
 
 /// Discord's application that sells the boost perks.
 const POWERUPS_APP: &str = "1340102344645283891";
@@ -646,7 +647,7 @@ enum Look {
 /// fading in and can't be pressed yet).
 fn button_bg(ui: &Ui, t: &Theme, rect: Rect, id: egui::Id, look: Look, alpha: f32, enabled: bool) -> egui::Response {
     let live = enabled && alpha > 0.5;
-    let resp = ui.interact(rect, id, if live { Sense::click() } else { Sense::hover() });
+    let resp = ui.interact(rect, id, if live { Sense::click() } else { Sense::hover() }).pointer_cursor();
     let alpha = if enabled { alpha } else { alpha * 0.5 };
     let (fill, border) = match look {
         Look::Primary => {
@@ -717,7 +718,7 @@ enum Badge {
 /// amount (0-1) and whether the card itself was clicked.
 fn card_frame(ui: &Ui, t: &Theme, base: Rect, id: egui::Id, active: bool, warning: bool) -> (Rect, f32, egui::Response) {
     let hit = Rect::from_min_max(base.min - vec2(0.0, 4.0), base.max);
-    let resp = ui.interact(hit, id, Sense::click());
+    let resp = ui.interact(hit, id, Sense::click()).pointer_cursor();
     let over = ui.rect_contains_pointer(hit);
     let h = ui.ctx().animate_bool_with_time(id.with("hover"), over, 0.2);
     let r = base.translate(vec2(0.0, -4.0 * h));
@@ -1113,7 +1114,7 @@ impl RustCord {
                 line(ui.painter(), pos2(x0 + 16.0, y + 16.0), 20.0, "Server Boosts", strong(16.0), t.header_primary);
                 let lw = width(ui, "Learn More", medium(14.0));
                 let link = Rect::from_min_size(pos2(x0 + 16.0 + inner_w - lw, y + 17.0), vec2(lw, 18.0));
-                let lr = ui.interact(link, egui::Id::new("gp_boosts_learn"), Sense::click());
+                let lr = ui.interact(link, egui::Id::new("gp_boosts_learn"), Sense::click()).pointer_cursor();
                 line(ui.painter(), link.min, 18.0, "Learn More", medium(14.0), t.text_link);
                 if lr.hovered() {
                     ui.painter().hline(link.x_range(), link.bottom() - 1.5, Stroke::new(1.0_f32, t.text_link));
@@ -1172,7 +1173,7 @@ impl RustCord {
             } else {
                 // The video, and "Become a Server Booster".
                 let v = Rect::from_min_size(pos2(x0 + 16.0, y + 16.0), vec2(inner_w, (inner_w - 2.0) * 9.0 / 16.0 + 2.0));
-                let vr = ui.interact(v, egui::Id::new("gp_boosts_video"), Sense::click());
+                let vr = ui.interact(v, egui::Id::new("gp_boosts_video"), Sense::click()).pointer_cursor();
                 egui::Image::new(video_thumbnail()).texture_options(super::SMOOTH).rounding(10.0).show_loading_spinner(false).paint_at(ui, v.shrink(1.0));
                 vignette(ui.painter(), v.shrink(1.0), 9.0, [26, 26, 30], 0.2, 0.85);
                 ui.painter().rect_stroke(v.shrink(0.5), 10.0, Stroke::new(1.0_f32, t.border_subtle));
@@ -1824,7 +1825,7 @@ enum Go {
 
 /// The close "X" of a pop-up, in `rect`.
 fn close_x(ui: &Ui, t: &Theme, rect: Rect, id: egui::Id) -> bool {
-    let r = ui.interact(rect, id, Sense::click());
+    let r = ui.interact(rect, id, Sense::click()).pointer_cursor();
     if r.hovered() {
         ui.painter().rect_filled(rect, 8.0, modc(0.12));
     }
@@ -2072,7 +2073,7 @@ fn packs_modal(ctx: &egui::Context, t: &Theme, d: &BoostsData, c: &BoostCtx) -> 
         close |= close_x(ui, t, Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0)), egui::Id::new("boost_packs_close"));
         for (i, pack) in packs.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(r.left() + 16.0 + (i % 2) as f32 * 224.0, r.top() + 100.0 + (i / 2) as f32 * 206.0), vec2(220.0, 202.0));
-            let resp = ui.interact(cell, egui::Id::new(("boost_pack", i)), Sense::click());
+            let resp = ui.interact(cell, egui::Id::new(("boost_pack", i)), Sense::click()).pointer_cursor();
             let p = ui.painter();
             if resp.hovered() {
                 p.rect_filled(cell, 12.0, modc(0.06));

@@ -16,6 +16,7 @@ use eframe::egui::{
 };
 use reqwest::Method;
 use serde_json::{json, Value};
+use crate::ui::PointerCursorExt;
 
 const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -113,6 +114,7 @@ pub(super) fn paint_apps(p: &egui::Painter, c: Pos2, color: Color32) {
 /// A Discord menu row: glyph, label, optional chevron. Returns the response.
 fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: bool, width: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let hot = resp.hovered();
     if hot {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
@@ -174,6 +176,7 @@ fn input_look(ui: &mut Ui, t: &Theme) {
 fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Response {
     let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), t.text_normal);
     let (r, resp) = ui.allocate_exact_size(vec2(26.0 + g.size().x, 24.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let b = Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(20.0, 20.0));
     if *on {
         ui.painter().rect_filled(b, 5.0, BRAND);
@@ -190,6 +193,7 @@ fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Respons
 
 fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2, enabled: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
     ui.painter().rect_filled(r, 8.0, fill);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, label, strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
@@ -223,7 +227,7 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
                 let top = ui.cursor().min;
                 ui.label(RichText::new(title).font(strong(20.0)).color(t.header_primary));
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(26.0, 26.0));
-                let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click());
+                let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click()).pointer_cursor();
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 open &= !xr.clicked();
                 ui.add_space(20.0);
@@ -627,6 +631,7 @@ impl RustCord {
                     ui.label(RichText::new(format!("Scheduling message for {}", schedule_label(&at))).size(14.0).color(t.text_normal));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         ui.painter().circle_filled(r.center(), 8.0, if resp.hovered() { t.interactive_hover } else { t.interactive_normal });
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(8.0), t.bg_secondary);
                         clear = resp.on_hover_text("Cancel scheduling").clicked();
@@ -761,6 +766,7 @@ impl RustCord {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                            let eresp = eresp.pointer_cursor();
                             match emoji.as_ref() {
                                 Some(e) => egui::Image::new(emoji_image(e)).paint_at(ui, er.shrink(2.0)),
                                 None => {
@@ -782,6 +788,7 @@ impl RustCord {
                                     .char_limit(55),
                             );
                             let (tr, tresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                            let tresp = tresp.pointer_cursor();
                             let c = if tresp.hovered() { t.danger } else { t.interactive_normal };
                             ui.painter().text(tr.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(15.0), c);
                             if tresp.on_hover_text("Remove answer").clicked() {
@@ -917,6 +924,7 @@ impl RustCord {
                     let (votes, mine) = poll.votes(a.answer_id);
                     let picked = sel.contains(&a.answer_id);
                     let (row, resp) = ui.allocate_exact_size(vec2(w - 32.0, 46.0), if results { Sense::hover() } else { Sense::click() });
+                    let resp = resp.pointer_cursor();
                     let p = ui.painter();
                     if results {
                         p.rect_filled(row, 8.0, overlay(0.05));
@@ -1045,7 +1053,7 @@ impl RustCord {
         ui.painter().text(pos2(head.left() + 22.0, head.center().y), Align2::CENTER_CENTER, GLYPH_THREAD, icon_font(18.0), t.interactive_normal);
         ui.painter().text(pos2(head.left() + 42.0, head.center().y), Align2::LEFT_CENTER, "New Thread", strong(16.0), t.header_primary);
         let x = Rect::from_center_size(pos2(head.right() - 24.0, head.center().y), vec2(28.0, 28.0));
-        let xr = ui.interact(x, egui::Id::new("new_thread_close"), Sense::click());
+        let xr = ui.interact(x, egui::Id::new("new_thread_close"), Sense::click()).pointer_cursor();
         ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
         close |= xr.clicked();
 
@@ -1219,7 +1227,7 @@ impl RustCord {
                 if r.bottom() > rail_rect.bottom() - 4.0 {
                     break;
                 }
-                let resp = ui.interact(r, egui::Id::new(("apps_rail", app.as_str())), Sense::click());
+                let resp = ui.interact(r, egui::Id::new(("apps_rail", app.as_str())), Sense::click()).pointer_cursor();
                 let active = app_filter.as_deref() == Some(app.as_str());
                 if active || resp.hovered() {
                     ui.painter().rect_filled(r.expand(3.0), 8.0, overlay(if active { 0.16 } else { 0.08 }));
@@ -1271,6 +1279,7 @@ impl RustCord {
                         ui.add_space(4.0);
                     }
                     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     if resp.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
                         self.compose.apps_sel = i;
                     }

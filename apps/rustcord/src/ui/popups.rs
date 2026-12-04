@@ -9,6 +9,7 @@ use eframe::egui::{
     self, epaint::Shadow, pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Key, Label, Layout, Margin,
     Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 fn popup_shadow() -> Shadow {
     Shadow { offset: vec2(0.0, 4.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(110) }
@@ -257,6 +258,7 @@ impl RustCord {
                 ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (id, label, sub, avatar, dm) in &dests {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let selected = f.target == Some(*id);
                         if selected || resp.hovered() {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
@@ -311,7 +313,7 @@ impl RustCord {
                         Button::new(RichText::new("Send").color(Color32::WHITE)).fill(t.accent).min_size(vec2(90.0, 36.0)),
                     );
                     send |= send_btn.clicked();
-                    cancel |= ui.add(Button::new("Cancel").frame(false).min_size(vec2(70.0, 36.0))).clicked();
+                    cancel |= ui.add(Button::new("Cancel").frame(false).min_size(vec2(70.0, 36.0))).pointer_cursor().clicked();
                 });
             });
         // Clicking off the dialog closes it, unless a message is typed in.
@@ -747,6 +749,7 @@ impl RustCord {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 10.0;
                                     let (r, icon_resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                                    let icon_resp = icon_resp.pointer_cursor();
                                     match &icon {
                                         Some(u) => egui::Image::new(u.as_str()).rounding(10.0).paint_at(ui, r),
                                         None => {
