@@ -108,7 +108,7 @@ impl std::fmt::Display for FontFamily {
 // ----------------------------------------------------------------------------
 
 /// A `.ttf` or `.otf` file and a font face index.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct FontData {
     /// The content of a `.ttf` or `.otf` file.
@@ -120,6 +120,12 @@ pub struct FontData {
 
     /// Extra scale and vertical tweak to apply to all text of this font.
     pub tweak: FontTweak,
+
+    /// RustCord: when set, only the characters this accepts are taken from
+    /// this font; the rest fall through to the next font of the family (a
+    /// fallback for some scripts only).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub only: Option<fn(char) -> bool>,
 }
 
 impl FontData {
@@ -128,6 +134,7 @@ impl FontData {
             font: std::borrow::Cow::Borrowed(font),
             index: 0,
             tweak: Default::default(),
+            only: None,
         }
     }
 
@@ -136,11 +143,27 @@ impl FontData {
             font: std::borrow::Cow::Owned(font),
             index: 0,
             tweak: Default::default(),
+            only: None,
         }
     }
 
     pub fn tweak(self, tweak: FontTweak) -> Self {
         Self { tweak, ..self }
+    }
+
+    /// RustCord: see [`Self::only`].
+    pub fn only(self, only: fn(char) -> bool) -> Self {
+        Self { only: Some(only), ..self }
+    }
+}
+
+impl PartialEq for FontData {
+    fn eq(&self, other: &Self) -> bool {
+        // The filters by address: at worst equal fonts count as changed.
+        self.font == other.font
+            && self.index == other.index
+            && self.tweak == other.tweak
+            && self.only.map(|f| f as usize) == other.only.map(|f| f as usize)
     }
 }
 
@@ -741,7 +764,8 @@ impl GalleyCache {
 struct FontImplCache {
     atlas: Arc<Mutex<TextureAtlas>>,
     pixels_per_point: f32,
-    ab_glyph_fonts: BTreeMap<String, (FontTweak, ab_glyph::FontArc)>,
+    /// The parsed fonts, with their tweak, face index and character filter.
+    ab_glyph_fonts: BTreeMap<String, (FontTweak, ab_glyph::FontArc, u32, Option<fn(char) -> bool>)>,
 
     /// RustCord: the bytes (and face index) of fonts with `'static` data.
     static_fonts: BTreeMap<String, (&'static [u8], u32)>,
@@ -759,9 +783,8 @@ impl FontImplCache {
         let ab_glyph_fonts = font_data
             .iter()
             .map(|(name, font_data)| {
-                let tweak = font_data.tweak;
                 let ab_glyph = ab_glyph_font_from_font_data(name, font_data);
-                (name.clone(), (tweak, ab_glyph))
+                (name.clone(), (font_data.tweak, ab_glyph, font_data.index, font_data.only))
             })
             .collect();
         // RustCord: fonts compiled into the program can be hinted (their
@@ -786,7 +809,7 @@ impl FontImplCache {
     pub fn font_impl(&mut self, scale_in_points: f32, font_name: &str) -> Arc<FontImpl> {
         use ab_glyph::Font as _;
 
-        let (tweak, ab_glyph_font) = self
+        let (tweak, ab_glyph_font, index, only) = self
             .ab_glyph_fonts
             .get(font_name)
             .unwrap_or_else(|| panic!("No font data found for {font_name:?}"))
@@ -815,6 +838,8 @@ impl FontImplCache {
                     self.pixels_per_point,
                     font_name.to_owned(),
                     ab_glyph_font,
+                    index,
+                    only,
                     scale_in_pixels,
                     tweak,
                     hinting,

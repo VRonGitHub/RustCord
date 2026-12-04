@@ -266,7 +266,8 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
         let (cx, cy) = ((i % 2) as f32, (i / 2) as f32);
         let r = Rect::from_min_size(tile.min + vec2(4.0 + cx * 17.0, 4.0 + cy * 17.0), vec2(15.0, 15.0));
         match url {
-            Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, r),
+            // (On whole pixels, like the full-size icons: sharp after any scroll.)
+            Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, ui.painter().round_rect_to_pixels(r)),
             None => {
                 ui.painter().circle_filled(r.center(), 7.5, t.bg_primary);
                 let c: String = label.chars().take(1).collect();

@@ -209,6 +209,8 @@ pub struct RustCord {
     pub channel_drag: Option<Id>,
     /// Server or folder being dragged on the server rail.
     pub rail_drag: Option<RailDrag>,
+    /// Middle-click autoscroll (see ui/autoscroll.rs).
+    pub autoscroll: crate::ui::autoscroll::Autoscroll,
     /// Server pages from the channel list header (Members, Server Boosts,
     /// Server Shop) and the Events popup.
     pub guild_pages: crate::ui::guild_pages::GuildPages,
@@ -268,6 +270,12 @@ pub struct RustCord {
     pub retired_login_view: Option<(crate::login_view::LoginView, Instant)>,
     /// Member list on the right (server channels).
     pub show_members: bool,
+    /// Member list on the right in group DMs (Discord keeps the two apart).
+    pub show_group_members: bool,
+    /// The "Invite to Group DM" / "Add Friends to DM" dialog.
+    pub group_invite: Option<crate::ui::group_dm::GroupInvite>,
+    /// People being added to a group DM, until Discord answers.
+    pub group_adds: Vec<Id>,
     /// How many 100-member windows we've subscribed to, per channel.
     pub member_windows: HashMap<Id, usize>,
     /// Pinned messages popout: (channel, anchor, loaded result).
@@ -385,6 +393,9 @@ pub struct RustCord {
     pub calls: std::collections::HashMap<Id, crate::voice_call::DmCall>,
     /// A call we started: ring the others once our side is connected.
     pub ring_when_connected: Option<Id>,
+    /// A video call we started (the DM header's camera button): turn the
+    /// camera on once our side is connected.
+    pub camera_when_connected: Option<Id>,
     /// The call the last run closed in, offered by the "Reconnect" notice.
     pub last_call: Option<crate::ui::voice_notice::LastCall>,
     /// The call `last-call.json` holds now.
@@ -433,6 +444,10 @@ pub struct RustCord {
     device_theme_at: Option<Instant>,
     /// The notification-area icon's picks (Open, About, Reset, Restart, Quit).
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
+    /// Automatic updates (an installed copy on Windows only).
+    pub updater: Option<crate::updater::Updater>,
+    /// Discord's "Briefly leave voice?" before restarting into an update.
+    pub update_confirm: bool,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
     pub apps_requested: HashSet<Id>,
@@ -592,6 +607,7 @@ impl RustCord {
             compose: Default::default(),
             channel_drag: None,
             rail_drag: None,
+            autoscroll: Default::default(),
             guild_pages: Default::default(),
             pending_dm: None,
             audio: Default::default(),
@@ -623,6 +639,9 @@ impl RustCord {
             login_opened_at: None,
             retired_login_view: None,
             show_members: true,
+            show_group_members: true,
+            group_invite: None,
+            group_adds: Vec::new(),
             member_windows: HashMap::new(),
             pins: None,
             pins_opened: 0,
@@ -683,6 +702,7 @@ impl RustCord {
             voice: None,
             calls: Default::default(),
             ring_when_connected: None,
+            camera_when_connected: None,
             last_call,
             last_call_saved: last_call,
             call_check: None,
@@ -723,6 +743,8 @@ impl RustCord {
             notified: None,
             device_theme_at: None,
             tray: crate::tray::start(cc.egui_ctx.clone()),
+            updater: crate::updater::Updater::start(&cc.egui_ctx),
+            update_confirm: false,
             corners_rounded: false,
             apps_requested: HashSet::new(),
             search: None,
@@ -947,8 +969,10 @@ impl RustCord {
     }
 
     /// Start a fresh RustCord and close this one (the new one takes over).
-    fn restart(&mut self, ctx: &egui::Context) {
-        if let Ok(exe) = std::env::current_exe() {
+    /// An installed copy starts the installed program: after an update, the
+    /// new version.
+    pub fn restart(&mut self, ctx: &egui::Context) {
+        if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args).env_remove("RUSTCORD_KEEP_OTHERS");
@@ -1614,6 +1638,8 @@ impl RustCord {
                 }
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => self.store.upsert_channel(&d),
+            "CHANNEL_RECIPIENT_ADD" => self.store.group_recipient(&d, true),
+            "CHANNEL_RECIPIENT_REMOVE" => self.store.group_recipient(&d, false),
             "CHANNEL_DELETE" | "THREAD_DELETE" => {
                 // An open thread that was deleted: back to its channel.
                 let id = Id::from_value(&d["id"]);
@@ -2067,6 +2093,11 @@ impl RustCord {
             // "Accept friend request?" about yourself; Accept sends nothing.
             "stranger-confirm" => {
                 self.stranger_confirm = self.store.me_id();
+                return;
+            }
+            // "Briefly leave voice?" before an update; confirming only shows a toast.
+            "update-confirm" => {
+                self.update_confirm = true;
                 return;
             }
             // The captcha dialog with hCaptcha's public test key (it passes without a
@@ -3513,6 +3544,12 @@ fn dev_input(raw: &mut egui::RawInput) {
             raw.events.push(egui::Event::PointerMoved(pos));
             raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers });
         }
+        // `mdown x y` / `mup x y`: the middle button (autoscroll).
+        ("mdown" | "mup", [x, y, ..]) => {
+            let pos = egui::pos2(*x, *y);
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed: cmd == "mdown", modifiers });
+        }
         ("scroll", [x, y, dy, ..]) => {
             raw.events.push(egui::Event::PointerMoved(egui::pos2(*x, *y)));
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, *dy), modifiers });
@@ -3684,6 +3721,7 @@ impl eframe::App for RustCord {
             raw.focused = true;
         }
         dev_input(raw);
+        self.autoscroll.filter(raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -3770,6 +3808,7 @@ impl eframe::App for RustCord {
             let t = self.theme.clone();
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
         }
+        self.autoscroll.before_ui(ctx);
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
@@ -3812,6 +3851,7 @@ impl eframe::App for RustCord {
         self.toasts_ui(ctx);
         // Everything floating is drawn: ease in what just opened, out what closed.
         crate::ui::motion::end_frame(ctx);
+        self.autoscroll.after_ui(ctx);
         // Typing indicators and toasts expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything

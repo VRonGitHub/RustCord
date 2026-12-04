@@ -918,7 +918,7 @@ impl RustCord {
                             SettingsTab::Experimental => self.experimental_tab(ui, &t),
                             SettingsTab::Plugins => self.plugins_tab(ui, &t),
                             SettingsTab::Themes => self.themes_tab(ui, &t),
-                            SettingsTab::About => about_tab(ui, &t),
+                            SettingsTab::About => self.about_tab(ui, &t),
                         }
                         ui.add_space(64.0);
                     });
@@ -3247,12 +3247,15 @@ impl RustCord {
         if let Some(v) = toggle_row(ui, t, "Noise Suppression", "Reduces background noise from your microphone.", iso) {
             self.voice_ui.set_voice_isolation(v);
         }
+        if let Some(v) = toggle_row(ui, t, "Echo Cancellation", "", self.voice_ui.prefs.echo_cancellation) {
+            self.voice_ui.prefs.echo_cancellation = v;
+            self.voice_ui.changed();
+        }
         if let Some(v) = toggle_row(ui, t, "Automatic Gain Control", "Raises a quiet microphone to a steady speaking level.", self.voice_ui.prefs.automatic_gain_control) {
             self.voice_ui.prefs.automatic_gain_control = v;
             self.voice_ui.changed();
         }
         }
-        locked_row(ui, t, "Echo Cancellation", "", Locked::Soon);
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
         for (on, title, desc) in [
@@ -3447,26 +3450,70 @@ fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
     }
 }
 
-fn about_tab(ui: &mut Ui, t: &Theme) {
-    ui.horizontal(|ui| {
-        ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
-        ui.add_space(12.0);
-        ui.vertical(|ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
-            ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(14.0).color(t.text_muted));
+impl RustCord {
+    fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
+                ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(14.0).color(t.text_muted));
+            });
         });
-    });
-    ui.add_space(16.0);
-    ui.label("A native Discord client written in Rust with egui. No Electron, no web runtime.");
-    ui.add_space(8.0);
-    ui.label(
-        "Rencord is RustCord's mod system, inspired by Vencord. Turn its plugins on and off under Rencord Plugins.",
-    );
-    ui.add_space(12.0);
-    ui.label(
-        RichText::new("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.").color(t.text_muted),
-    );
+        ui.add_space(16.0);
+        ui.label("A native Discord client written in Rust with egui. No Electron, no web runtime.");
+        ui.add_space(8.0);
+        ui.label(
+            "Rencord is RustCord's mod system, inspired by Vencord. Turn its plugins on and off under Rencord Plugins.",
+        );
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.").color(t.text_muted),
+        );
+        divider(ui, t);
+        subheading(ui, t, "Updates");
+        let Some(updater) = &mut self.updater else {
+            note(ui, t, "This copy of RustCord wasn't installed with RustCordSetup, so it doesn't update itself. New versions are on GitHub.");
+            if secondary_button(ui, t, "Open Releases").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
+            }
+            return;
+        };
+        let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
+        if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
+            updater.set_enabled(on);
+        }
+        let status = updater.status();
+        let ready = matches!(status, crate::updater::Status::Ready(_));
+        let (title, desc) = update_status(&status, updater.enabled());
+        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, false) && !status.busy() {
+            if ready {
+                self.install_update(ui.ctx());
+            } else {
+                updater.check_now();
+            }
+        }
+    }
+}
+
+/// Settings → About's line about updates: (title, description).
+fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, String) {
+    use crate::updater::Status;
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    match status {
+        Status::Idle if automatic => (concat!("RustCord ", env!("CARGO_PKG_VERSION")).into(), "Not checked for a newer version yet.".into()),
+        Status::Idle => (concat!("RustCord ", env!("CARGO_PKG_VERSION")).into(), "Automatic updates are off.".into()),
+        Status::Checking => ("Checking for updates\u{2026}".into(), String::new()),
+        Status::UpToDate(at) => {
+            let clock = if super::hour24() { at.format("%H:%M") } else { at.format("%-I:%M %p") };
+            ("RustCord is up to date".into(), format!("Checked at {clock}."))
+        }
+        Status::Downloading { version, done, total } => (format!("Downloading RustCord {version}\u{2026}"), format!("{:.1} of {:.1} MB", mb(*done), mb(*total))),
+        Status::Installing(version) => (format!("Installing RustCord {version}\u{2026}"), String::new()),
+        Status::Ready(version) => (format!("RustCord {version} is ready"), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
+        Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
+    }
 }
 
 

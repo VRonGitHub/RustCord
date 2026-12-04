@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFre
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Controls::{
@@ -35,6 +35,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXE: &str = "rustcord.exe";
 pub const UNINSTALLER: &str = "rustcord-uninstall.exe";
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustCord";
+/// What the installer and RustCord both read: `AutoUpdate` (a DWORD, 0 = off;
+/// missing = on).
+const SETTINGS_KEY: &str = "Software\\RustCord";
+const AUTO_UPDATE: &str = "AutoUpdate";
 /// RustCord's Discord logins in Windows' Credential Manager: one per account,
 /// `discord-token:<id>.RustCord` (and `discord-token.RustCord` from single-
 /// login versions). Found by this prefix and suffix.
@@ -53,6 +57,9 @@ pub struct Options {
     pub no_desktop: bool,
     /// `--no-launch`: don't offer to start RustCord afterwards.
     pub no_launch: bool,
+    /// `--auto-update` / `--no-auto-update`: whether RustCord updates itself
+    /// (a silent install otherwise keeps what was chosen before).
+    pub auto_update: Option<bool>,
     /// Uninstaller: also delete settings, cache and the saved login.
     pub delete_data: bool,
     /// Uninstaller only: the copy in %TEMP% removing this folder.
@@ -61,7 +68,7 @@ pub struct Options {
 
 impl Options {
     pub fn from_args() -> Self {
-        let mut o = Self { silent: false, dir: None, no_desktop: false, no_launch: false, delete_data: false, remove: None };
+        let mut o = Self { silent: false, dir: None, no_desktop: false, no_launch: false, auto_update: None, delete_data: false, remove: None };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
             match a.to_ascii_lowercase().as_str() {
@@ -69,6 +76,8 @@ impl Options {
                 "--dir" => o.dir = args.next().map(|d| absolute(Path::new(&d))),
                 "--no-desktop" => o.no_desktop = true,
                 "--no-launch" => o.no_launch = true,
+                "--auto-update" => o.auto_update = Some(true),
+                "--no-auto-update" => o.auto_update = Some(false),
                 "--delete-data" => o.delete_data = true,
                 "--remove" => o.remove = args.next().map(PathBuf::from),
                 _ => {}
@@ -201,6 +210,34 @@ pub fn unregister_uninstaller() {
     }
 }
 
+/// Whether RustCord keeps itself up to date (on unless turned off, in the
+/// installer or in RustCord's Settings → About).
+pub fn auto_update() -> bool {
+    let mut value = 1u32;
+    let mut bytes = 4u32;
+    // SAFETY: a DWORD and its size in bytes.
+    let read = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), &HSTRING::from(AUTO_UPDATE), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut bytes))
+    };
+    read.is_err() || value != 0
+}
+
+pub fn set_auto_update(on: bool) -> Result<(), String> {
+    let mut key = HKEY::default();
+    // SAFETY: creates (or opens) RustCord's own key under the user's hive.
+    unsafe {
+        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None)
+            .ok()
+            .map_err(|e| e.to_string())?;
+    }
+    let result = set_value(key, AUTO_UPDATE, REG_DWORD, &u32::from(on).to_le_bytes());
+    // SAFETY: the key opened above.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    result
+}
+
 /// A text value of the Installed apps entry, if RustCord is installed.
 fn registered(value: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
@@ -299,8 +336,8 @@ pub fn close_running(dir: &Path) -> bool {
 }
 
 /// Delete what RustCord saved for this user: settings and cache (the
-/// `RustCord` folders under %APPDATA% and %LOCALAPPDATA%) and the Discord
-/// login in Windows' Credential Manager.
+/// `RustCord` folders under %APPDATA% and %LOCALAPPDATA%, and its registry
+/// key) and the Discord login in Windows' Credential Manager.
 pub fn delete_user_data() {
     let root = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
     let roaming = root("APPDATA");
@@ -311,6 +348,10 @@ pub fn delete_user_data() {
     // somewhere else (a sandbox, a test), it isn't this run's to delete.
     if let (Some(roaming), Some(real)) = (roaming, known_folder(&FOLDERID_RoamingAppData)) {
         if same_path(&roaming, &real) {
+            // SAFETY: removes only RustCord's own key.
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY));
+            }
             for target in saved_logins() {
                 // SAFETY: a valid, NUL-terminated name.
                 unsafe {

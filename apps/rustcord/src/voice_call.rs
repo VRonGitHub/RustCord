@@ -176,6 +176,9 @@ pub struct VoicePrefs {
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
     /// (on with Voice Isolation, off in Studio), as in Discord.
     pub automatic_gain_control: bool,
+    /// Input Profile → Custom's "Echo Cancellation"; the other profiles decide it (on with
+    /// Voice Isolation, off in Studio), as in Discord.
+    pub echo_cancellation: bool,
     /// "Listen to Microphone": hear your own microphone while a call captures it.
     pub listen_to_mic: bool,
     /// Input sensitivity: the level (dBFS, -70 to 0) above which your microphone is sent.
@@ -221,6 +224,7 @@ impl Default for VoicePrefs {
             output_volume: 100.0,
             voice_isolation: true,
             automatic_gain_control: true,
+            echo_cancellation: true,
             listen_to_mic: false,
             input_sensitivity: voice::SPEAKING_THRESHOLD_DB,
             sounds: true,
@@ -249,6 +253,7 @@ impl VoicePrefs {
             input_volume: self.input_volume / 100.0,
             output_volume: self.output_volume / 100.0,
             voice_isolation: self.voice_isolation,
+            echo_cancellation: if self.custom_profile { self.echo_cancellation } else { self.voice_isolation },
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
@@ -469,6 +474,23 @@ impl RustCord {
         self.calls.insert(channel, DmCall { ringing });
     }
 
+    /// The DM header's video call button: the call, with the camera on once
+    /// we're connected (Windows only, where RustCord has a camera).
+    pub fn start_dm_video_call(&mut self, channel: Id) {
+        let already_in = self.voice.as_ref().is_some_and(|v| v.channel == channel);
+        self.start_dm_call(channel);
+        if self.demo {
+            return;
+        }
+        if already_in {
+            if self.camera.on.is_none() && !self.camera.pending {
+                self.toggle_camera();
+            }
+        } else {
+            self.camera_when_connected = Some(channel);
+        }
+    }
+
     /// The DM header's call button: start the call (Discord rings the others once our
     /// side is up), or join / show the one that's running.
     pub fn start_dm_call(&mut self, channel: Id) {
@@ -547,6 +569,18 @@ impl RustCord {
                 }
                 Some(v) if v.channel == channel => {}
                 _ => self.ring_when_connected = None,
+            }
+        }
+        if let Some(channel) = self.camera_when_connected {
+            match self.voice.as_ref() {
+                Some(v) if v.channel == channel && v.connected => {
+                    self.camera_when_connected = None;
+                    if self.camera.on.is_none() && !self.camera.pending {
+                        self.toggle_camera();
+                    }
+                }
+                Some(v) if v.channel == channel => {}
+                _ => self.camera_when_connected = None,
             }
         }
         if let Some(answer) = self.api_take("call-check") {
@@ -712,6 +746,7 @@ impl RustCord {
 
     pub fn leave_voice(&mut self) {
         self.ring_when_connected = None;
+        self.camera_when_connected = None;
         self.end_streams();
         let Some(v) = self.voice.take() else { return };
         log::info!("voice: leaving channel {}", v.channel);
@@ -1335,5 +1370,12 @@ mod tests {
         assert!(p.voice_isolation && p.input_device.is_none() && p.sounds);
         let a = p.audio();
         assert_eq!((a.input_volume, a.output_volume), (1.0, 1.5));
+        // Echo Cancellation: on with Voice Isolation (the default), off in Studio, and
+        // Custom's own switch.
+        assert!(a.echo_cancellation);
+        let studio = VoicePrefs { voice_isolation: false, ..p.clone() };
+        assert!(!studio.audio().echo_cancellation);
+        let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
+        assert!(custom.audio().echo_cancellation);
     }
 }

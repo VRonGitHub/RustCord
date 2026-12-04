@@ -38,6 +38,7 @@ mod media_copy;
 mod store;
 mod style;
 mod ui;
+mod updater;
 mod video;
 
 use eframe::egui;
@@ -102,7 +103,11 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "RustCord",
         options,
-        Box::new(move |cc| Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))),
+        Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            linux::keep_x_errors_apart(cc);
+            Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))
+        }),
     );
     // No icon left behind in the notification area.
     tray::remove();

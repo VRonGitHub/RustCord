@@ -2,7 +2,7 @@
 //! now. Its own process and the helpers it started (the embedded browser
 //! behind the login page and embed players), with memory, processor use and
 //! threads for each, the last minute as graphs, and a button that hands
-//! unused memory back to Windows.
+//! unused memory back to the system.
 //!
 //! Nothing is sampled unless the page is open; then once a second.
 
@@ -17,6 +17,22 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Rect, 
 /// How much history the graphs show: a sample a second.
 const HISTORY: usize = 60;
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+
+/// The system's name and its own process monitor, for the explanations.
+const SYSTEM: &str = if cfg!(windows) {
+    "Windows"
+} else if cfg!(target_os = "macos") {
+    "macOS"
+} else {
+    "the system"
+};
+const MONITOR: &str = if cfg!(windows) {
+    "Task Manager"
+} else if cfg!(target_os = "macos") {
+    "Activity Monitor"
+} else {
+    "your system monitor"
+};
 
 fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
@@ -169,10 +185,10 @@ impl RustCord {
         let (row, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
         let w = (width - gap * 3.0) / 4.0;
         let tiles = [
-            (mb(total_memory), "Memory", "RAM only RustCord is using. This is the figure Task Manager shows."),
-            (mb(total_in_ram), "In RAM, with shared", "Everything of RustCord's that is in RAM, including program files and fonts that Windows shares with other apps."),
-            (percent(total_cpu), "Processor", "Share of the whole processor used over the last second."),
-            (threads.to_string(), "Threads", "Threads across RustCord and its helpers."),
+            (mb(total_memory), "Memory", format!("RAM only RustCord is using. This is the figure {MONITOR} shows.")),
+            (mb(total_in_ram), "In RAM, with shared", format!("Everything of RustCord's that is in RAM, including program files and fonts that {SYSTEM} shares with other apps.")),
+            (percent(total_cpu), "Processor", "Share of the whole processor used over the last second.".to_string()),
+            (threads.to_string(), "Threads", "Threads across RustCord and its helpers.".to_string()),
         ];
         for (i, (value, label, hint)) in tiles.iter().enumerate() {
             let r = Rect::from_min_size(pos2(row.left() + (w + gap) * i as f32, row.top()), vec2(w, 72.0));
@@ -237,11 +253,11 @@ impl RustCord {
             let up = ui.input(|i| i.time) as u64;
             let uptime = if up >= 3600 { format!("{} h {} min", up / 3600, up % 3600 / 60) } else if up >= 60 { format!("{} min {} s", up / 60, up % 60) } else { format!("{up} s") };
             let rows = [
-                ("Reserved memory (commit)", mb(me.committed), "Memory Windows has set aside for RustCord, whether it is in RAM or not."),
-                ("Most in RAM since it started", mb(me.peak_working_set), "The highest the \"In RAM, with shared\" figure has been."),
-                ("Processor time used", format!("{:.1} s", me.cpu_seconds), "Total processor time since RustCord started."),
-                ("Handles", me.handles.to_string(), "Open files, connections and other system objects."),
-                ("Running for", uptime, ""),
+                ("Reserved memory (commit)", mb(me.committed), format!("Memory {SYSTEM} has set aside for RustCord, whether it is in RAM or not.")),
+                ("Most in RAM since it started", mb(me.peak_working_set), "The highest the \"In RAM, with shared\" figure has been.".to_string()),
+                ("Processor time used", format!("{:.1} s", me.cpu_seconds), "Total processor time since RustCord started.".to_string()),
+                ("Handles", me.handles.to_string(), "Open files, connections and other system objects.".to_string()),
+                ("Running for", uptime, String::new()),
             ];
             for (label, value, hint) in rows {
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
@@ -263,12 +279,12 @@ impl RustCord {
             free = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             ui.add_space(8.0);
             if let Some((freed, _)) = pv.freed.filter(|(_, at)| at.elapsed() < Duration::from_secs(8)) {
-                let text = if freed > 0 { format!("Handed {freed} MB back to Windows.") } else { "Nothing more to hand back.".to_string() };
+                let text = if freed > 0 { format!("Handed {freed} MB back to {SYSTEM}.") } else { "Nothing more to hand back.".to_string() };
                 ui.label(RichText::new(text).size(14.0).color(t.text_muted));
             }
         });
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new("Hands memory RustCord isn't using back to Windows. RustCord also does this by itself when it has been quiet for a while.").size(13.0).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(format!("Hands memory RustCord isn't using back to {SYSTEM}. RustCord also does this by itself when it has been quiet for a while.")).size(13.0).color(t.text_muted)).wrap());
         if free {
             let before = crate::diagnostics::working_set_mb() as i64;
             crate::diagnostics::release_unused_memory();

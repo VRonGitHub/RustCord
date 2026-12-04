@@ -645,6 +645,17 @@ impl Store {
         self.channels.insert(ch.id, ch);
     }
 
+    /// CHANNEL_RECIPIENT_ADD / CHANNEL_RECIPIENT_REMOVE: someone joined or
+    /// left a group DM (`{channel_id, user}`).
+    pub fn group_recipient(&mut self, v: &Value, added: bool) {
+        let (Some(channel), Ok(user)) = (Id::from_value(&v["channel_id"]), User::deserialize(&v["user"])) else { return };
+        let Some(ch) = self.channels.get_mut(&channel) else { return };
+        ch.recipients.retain(|u| u.id != user.id);
+        if added && Some(user.id) != self.me.as_ref().map(|m| m.id) {
+            ch.recipients.push(user);
+        }
+    }
+
     pub fn remove_channel(&mut self, v: &Value) {
         let Some(id) = Id::from_value(&v["id"]) else { return };
         if let Some(ch) = self.channels.remove(&id) {

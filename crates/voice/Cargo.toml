@@ -37,6 +37,9 @@ cpal = { version = "=0.18.2", default-features = false }
 # RustCord: "Voice Isolation" noise suppression (pure-Rust RNNoise port, BSD-3-Clause).
 # No default features: those build its command-line tool.
 nnnoiseless = { version = "=0.5.2", default-features = false }
+# RustCord: "Echo Cancellation" (WebRTC's AEC3 as a pure-Rust port, BSD-3-Clause); no C++
+# or build script.
+sonora = "=0.3.0"
 # Go Live: H.264 decoding of watched streams where Media Foundation is unavailable, and
 # the encoder fallback when Media Foundation has no hardware H.264 encoder. Built from the
 # bundled Cisco sources.

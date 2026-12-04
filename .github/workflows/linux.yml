@@ -46,6 +46,15 @@ jobs:
       - name: Package
         run: sh packaging/linux/package.sh
 
+      - name: Memory check
+        # How much RAM the build holds on Linux (the demo on a virtual screen,
+        # sampled for 75 s), in the run's summary. For information only: it
+        # never fails the build.
+        continue-on-error: true
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+          sh packaging/linux/memory-check.sh target/release/rustcord 75
+
       - uses: actions/upload-artifact@v7
         with:
           name: rustcord-linux-x86_64

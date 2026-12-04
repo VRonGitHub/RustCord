@@ -264,24 +264,49 @@ impl std::fmt::Debug for ColorImage {
 /// Each value represents "coverage", i.e. how much a texel is covered by a character.
 ///
 /// This is roughly interpreted as the opacity of a white image.
+///
+/// RustCord: one byte per texel, holding the opacity the texture gets
+/// (coverage shaped by [`Self::GAMMA`]) rather than the coverage as an `f32`.
+/// The painter used to make exactly that byte while uploading, so text looks
+/// the same, and the atlas takes a quarter of the memory (8192 texels wide, it
+/// grows by 8 MB at a time instead of 32).
 #[derive(Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct FontImage {
     /// width, height
     pub size: [usize; 2],
 
-    /// The coverage value.
+    /// The opacity of each texel, from [`Self::opacity`].
     ///
     /// Often you want to use [`Self::srgba_pixels`] instead.
-    pub pixels: Vec<f32>,
+    pub pixels: Vec<u8>,
 }
 
 impl FontImage {
+    /// RustCord: coverage gamma 0.45 instead of epaint's 0.55, so text has
+    /// the weight Chrome gives Discord's (measured against the web client:
+    /// same ink at the same colour).
+    pub const GAMMA: f32 = 0.45;
+
     pub fn new(size: [usize; 2]) -> Self {
         Self {
             size,
-            pixels: vec![0.0; size[0] * size[1]],
+            pixels: vec![0; size[0] * size[1]],
         }
+    }
+
+    /// The stored opacity for a coverage from 0 to 1.
+    #[inline]
+    pub fn opacity(coverage: f32) -> u8 {
+        fast_round(coverage.powf(Self::GAMMA) * 255.0)
+    }
+
+    /// Set a texel's coverage (0 to 1).
+    #[inline]
+    pub fn set(&mut self, (x, y): (usize, usize), coverage: f32) {
+        let [w, h] = self.size;
+        assert!(x < w && y < h);
+        self.pixels[y * w + x] = Self::opacity(coverage);
     }
 
     #[inline]
@@ -295,19 +320,10 @@ impl FontImage {
     }
 
     /// Returns the textures as `sRGBA` premultiplied pixels, row by row, top to bottom.
-    ///
-    /// `gamma` should normally be set to `None`.
-    ///
-    /// If you are having problems with text looking skinny and pixelated, try using a low gamma, e.g. `0.4`.
     #[inline]
-    pub fn srgba_pixels(&self, gamma: Option<f32>) -> impl ExactSizeIterator<Item = Color32> + '_ {
-        let gamma = gamma.unwrap_or(0.55); // TODO(emilk): this default coverage gamma is a magic constant, chosen by eye. I don't even know why we need it.
-        self.pixels.iter().map(move |coverage| {
-            let alpha = coverage.powf(gamma);
-            // We want to multiply with `vec4(alpha)` in the fragment shader:
-            let a = fast_round(alpha * 255.0);
-            Color32::from_rgba_premultiplied(a, a, a, a)
-        })
+    pub fn srgba_pixels(&self) -> impl ExactSizeIterator<Item = Color32> + '_ {
+        // We want to multiply with `vec4(alpha)` in the fragment shader:
+        self.pixels.iter().map(|&a| Color32::from_rgba_premultiplied(a, a, a, a))
     }
 
     /// Clone a sub-region as a new image.
@@ -325,26 +341,6 @@ impl FontImage {
             size: [w, h],
             pixels,
         }
-    }
-}
-
-impl std::ops::Index<(usize, usize)> for FontImage {
-    type Output = f32;
-
-    #[inline]
-    fn index(&self, (x, y): (usize, usize)) -> &f32 {
-        let [w, h] = self.size;
-        assert!(x < w && y < h);
-        &self.pixels[y * w + x]
-    }
-}
-
-impl std::ops::IndexMut<(usize, usize)> for FontImage {
-    #[inline]
-    fn index_mut(&mut self, (x, y): (usize, usize)) -> &mut f32 {
-        let [w, h] = self.size;
-        assert!(x < w && y < h);
-        &mut self.pixels[y * w + x]
     }
 }
 

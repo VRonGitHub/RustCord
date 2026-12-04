@@ -599,13 +599,9 @@ impl Painter {
 
                 let data: Vec<u8> = {
                     crate::profile_scope!("font -> sRGBA");
-                    // RustCord: coverage gamma 0.45 instead of epaint's 0.55, so
-                    // text has the weight Chrome gives Discord's (measured against
-                    // the web client: same ink at the same colour).
-                    image
-                        .srgba_pixels(Some(0.45))
-                        .flat_map(|a| a.to_array())
-                        .collect()
+                    // RustCord: the atlas already holds each texel's opacity
+                    // (coverage gamma 0.45, see `FontImage::GAMMA`).
+                    image.pixels.iter().flat_map(|&a| [a, a, a, a]).collect()
                 };
 
                 if tex_id == egui::TextureId::default() && delta.pos.is_none() {

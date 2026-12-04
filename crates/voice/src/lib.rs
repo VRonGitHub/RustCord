@@ -40,6 +40,7 @@ mod audio;
 mod ogg_opus;
 mod capture;
 mod crypto;
+mod echo;
 mod health;
 mod jitter;
 mod mic;

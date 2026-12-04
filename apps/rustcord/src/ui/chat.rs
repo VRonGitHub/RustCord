@@ -721,11 +721,14 @@ impl RustCord {
 
         let (mut open_pins, mut toggle_members, mut do_search, mut toggle_profile) = (false, false, false, false);
         let mut open_notify: Option<Rect> = None;
-        let mut start_call = false;
+        let (mut start_call, mut start_video, mut toggle_group_members, mut open_invite) = (false, false, false, false);
         let mut open_threads: Option<Pos2> = None;
         let mut go_parent: Option<Id> = None;
         let is_forum = channel_kind::is_forum(channel.kind);
         let is_dm = channel.kind == channel_kind::DM;
+        let is_group = channel.kind == channel_kind::GROUP_DM;
+        // Calls and adding people: DMs and group DMs with people (not Discord's system DM).
+        let with_people = channel.guild_id.is_none() && !channel.recipients.first().is_some_and(|u| u.system);
         // Discord: "Search <server>", and in a DM the other person's username.
         let place = match channel.guild_id.and_then(|g| self.store.guilds.get(&g)) {
             Some(g) => g.guild.name.clone(),
@@ -833,6 +836,9 @@ impl RustCord {
                         if channel.guild_id.is_some() {
                             let r = header_icon(ui, &t, icon::PEOPLE, self.show_members, if self.show_members { "Hide Member List" } else { "Show Member List" });
                             toggle_members = r.clicked();
+                        } else if is_group {
+                            let on = self.show_group_members;
+                            toggle_group_members = header_icon(ui, &t, icon::PEOPLE, on, if on { "Hide Member List" } else { "Show Member List" }).clicked();
                         } else if is_dm {
                             // Discord offers the profile panel only in a window at
                             // least 1132 px wide (greyed out, "(Unavailable)", below).
@@ -846,6 +852,12 @@ impl RustCord {
                                 b.on_hover_text("Show User Profile (Unavailable)");
                             }
                         }
+                        // Discord: "Invite to Group DM", or in a DM "Add Friends to DM"
+                        // (a new group with them); not with bots.
+                        if with_people && (is_group || channel.recipients.first().is_some_and(|u| !u.bot)) {
+                            let tip = if is_group { "Invite to Group DM" } else { "Add Friends to DM" };
+                            open_invite = header_icon(ui, &t, icon::GROUP_PLUS, self.group_invite_open(ch), tip).clicked();
+                        }
                         // (A forum has posts, not messages: nothing to pin.)
                         if !is_forum {
                             let r = header_icon(ui, &t, icon::PIN, self.pins.is_some(), "Pinned Messages");
@@ -853,10 +865,15 @@ impl RustCord {
                             ui.ctx().data_mut(|d| d.insert_temp(super::members::pins_button_id(), r.rect));
                             open_pins = r.clicked();
                         }
-                        // DMs and group DMs: Discord's "Start Voice Call" (joins the
-                        // call; Discord rings the others).
-                        if channel.guild_id.is_none() && !channel.recipients.first().is_some_and(|u| u.system) {
+                        // DMs and group DMs: Discord's "Start Video Call" and "Start
+                        // Voice Call" (joins the call; Discord rings the others). The
+                        // camera is Windows-only in RustCord so far.
+                        if with_people {
                             let in_call = self.voice.as_ref().is_some_and(|v| v.channel == ch);
+                            if cfg!(windows) {
+                                let filming = in_call && self.camera.on.is_some();
+                                start_video = header_icon(ui, &t, crate::camera::CAMERA, filming, "Start Video Call").clicked();
+                            }
                             start_call = header_icon(ui, &t, icon::PHONE_CALL, in_call, if in_call { "Show Call" } else { "Start Voice Call" }).clicked();
                         }
                         // Discord's bell: mute the channel, or change its notifications.
@@ -883,6 +900,19 @@ impl RustCord {
         }
         if toggle_members {
             self.show_members = !self.show_members;
+        }
+        if toggle_group_members {
+            self.show_group_members = !self.show_group_members;
+        }
+        if open_invite {
+            if self.group_invite_open(ch) {
+                self.group_invite = None;
+            } else {
+                self.open_group_invite(ch);
+            }
+        }
+        if start_video {
+            self.start_dm_video_call(ch);
         }
         if let Some(parent) = go_parent {
             self.select_channel(Some(parent));

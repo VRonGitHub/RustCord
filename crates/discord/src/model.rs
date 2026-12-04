@@ -1064,7 +1064,7 @@ pub struct Channel {
     /// not see, sent with its name blanked.
     #[serde(deserialize_with = "null_default")]
     pub flags: u32,
-    /// Threads: who started it.
+    /// Threads: who started it. Group DMs: the group's owner.
     pub owner_id: Option<Id>,
     /// Threads: archived / locked.
     pub thread_metadata: Option<ThreadMetadata>,

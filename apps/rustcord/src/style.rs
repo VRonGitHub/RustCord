@@ -868,6 +868,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "gg-sans".into());
         primary_pos = 1;
     }
+    // Hebrew and Arabic come from Arial, as in Chrome with Discord's font list
+    // ("gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial): gg sans
+    // has neither, and on Windows Arial is the first of the rest that does.
+    #[cfg(windows)]
+    if let Some(data) = font_file("C:\\Windows\\Fonts\\arial.ttf") {
+        fonts.font_data.insert(ARIAL_RTL.into(), data.only(hebrew_or_arabic));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(primary_pos, ARIAL_RTL.into());
+        fonts.families.entry(FontFamily::Monospace).or_default().push(ARIAL_RTL.into());
+        primary_pos += 1;
+    }
     // Code blocks and `inline code` in gg sans mono, like Discord.
     if let Some((_, _, mono)) = EMBEDDED_GG_SANS {
         fonts.font_data.insert("gg-sans-mono".into(), FontData::from_static(mono));
@@ -897,6 +907,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         if let Some(data) = font_file("C:\\Windows\\Fonts\\segoeuib.ttf") {
             fonts.font_data.insert("segoe-ui-bold".into(), data);
             bold.insert(0, "segoe-ui-bold".into());
+        }
+        if let Some(data) = font_file("C:\\Windows\\Fonts\\arialbd.ttf") {
+            fonts.font_data.insert("arial-rtl-bold".into(), data.only(hebrew_or_arabic));
+            bold.insert(0, "arial-rtl-bold".into());
         }
     }
     let heavy = gg_heavy.as_ref().and_then(|p| font_file(&p.to_string_lossy())).or_else(|| EMBEDDED_GG_SANS.map(|(_, semibold, _)| FontData::from_static(semibold)));
@@ -973,6 +987,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
     ctx.set_fonts(fonts);
+}
+
+/// Arial, for Hebrew and Arabic only (see `install_fonts`).
+#[cfg(windows)]
+const ARIAL_RTL: &str = "arial-rtl";
+
+/// Hebrew and Arabic letters, marks, digits and presentation forms.
+fn hebrew_or_arabic(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
 }
 
 pub const BOLD: &str = "bold";
@@ -1064,6 +1087,8 @@ pub mod icon {
     pub const TV: &str = "\u{F1026}";
     pub const APPS: &str = "\u{F1027}";
     pub const STICKER_SMALL: &str = "\u{F1028}";
+    /// CrownIcon: the group owner in a group DM's member list.
+    pub const CROWN: &str = "\u{F1029}";
     pub const INVITE: &str = "\u{E8FA}";
     pub const MIC_OFF: &str = "\u{F781}";
     pub const DEAFENED: &str = "\u{F100F}";
@@ -1239,7 +1264,9 @@ mod tests {
                 let mut sum = 0.0;
                 for y in uv.min[1]..uv.max[1] {
                     for x in uv.min[0]..uv.max[0] {
-                        sum += image.pixels[y as usize * image.size[0] + x as usize];
+                        // (The atlas keeps opacity: back to coverage.)
+                        let opacity = image.pixels[y as usize * image.size[0] + x as usize];
+                        sum += (opacity as f32 / 255.0).powf(1.0 / eframe::egui::epaint::FontImage::GAMMA);
                     }
                 }
                 sum
@@ -1256,6 +1283,83 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A right-to-left word inside left-to-right text runs right to left,
+    /// and the cursor goes on the side of a character it starts on. (egui's
+    /// own fonts have no Hebrew: its letters are replacement boxes, which is
+    /// enough for their order.)
+    #[test]
+    fn right_to_left_text_is_reordered() {
+        let fonts = Fonts::new(1.0, 1024, FontDefinitions::default());
+        let text = "ab \u{5d0}\u{5d1}\u{5d2} cd";
+        let galley = fonts.layout_job(LayoutJob::single_section(text.into(), TextFormat::default()));
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), text);
+        let x: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).collect();
+        assert!(x[0] < x[1] && x[1] < x[2] && x[2] < x[5] && x[5] < x[4] && x[4] < x[3] && x[3] < x[6], "{x:?}");
+        assert!(row.glyphs[3].is_rtl() && !row.glyphs[0].is_rtl() && !row.glyphs[6].is_rtl());
+        assert_eq!(row.x_offset(3), row.glyphs[3].max_x());
+        // A right-to-left letter's right half is before it, its left half after.
+        assert_eq!(row.char_at(row.glyphs[3].max_x() - 0.5), 3);
+        assert_eq!(row.char_at(row.glyphs[3].pos.x + 0.5), 4);
+        assert_eq!(row.char_at(row.glyphs[5].pos.x + 0.5), 6);
+
+        // Left-to-right text keeps its order and level.
+        let galley = fonts.layout_job(LayoutJob::single_section("Hello, world".into(), TextFormat::default()));
+        assert!(galley.rows[0].glyphs.iter().all(|g| g.bidi_level == 0));
+        assert!(galley.rows[0].glyphs.windows(2).all(|w| w[0].pos.x < w[1].pos.x));
+    }
+
+    /// Arabic letters join (issue #13: a word came out as separate letters):
+    /// shaped, from Arial as in Chrome, and laid out right to left.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_letters_join() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+
+        let word = "\u{633}\u{644}\u{627}\u{645}"; // salam
+        let galley = layout(word);
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), word);
+        assert!(row.glyphs.iter().all(|g| g.is_rtl()));
+        // The first letter is the rightmost.
+        let lefts: Vec<f32> = row.glyphs.iter().filter(|g| 0.0 < g.advance_width).map(|g| g.pos.x).collect();
+        assert!(lefts.windows(2).all(|w| w[0] > w[1]), "{lefts:?}");
+        // Joined letters take other forms, so other widths, than alone.
+        let alone: f32 = word.chars().map(|c| layout(&c.to_string()).rows[0].glyphs[0].advance_width).sum();
+        let joined: f32 = row.glyphs.iter().map(|g| g.advance_width).sum();
+        assert!((joined - alone).abs() > 1.0, "joined {joined}, alone {alone}");
+        // As wide as Chrome draws it with Discord's font list (measured on
+        // Discord web: 30.188 px).
+        let galley = layout("\u{645}\u{631}\u{62d}\u{628}\u{627}");
+        assert!((galley.rows[0].rect.width() - 30.188).abs() < 0.6, "{}", galley.rows[0].rect.width());
+    }
+
+    /// Arabic, Latin, Hebrew and digits in one line land where Chrome puts
+    /// them (Discord web's message font, measured 2026-12-03: the left edge
+    /// of each character below).
+    #[cfg(windows)]
+    #[test]
+    fn mixed_directions_match_chrome() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        let text = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{60c} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}\u{61f} \u{2014} Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} 123";
+        let galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format)));
+        let row = &galley.rows[0];
+        let left = |c: char| {
+            let i = text.chars().position(|x| x == c).unwrap();
+            row.glyphs[i].pos.x
+        };
+        for (c, chrome) in [('\u{61f}', 0.0), ('\u{645}', 122.7), ('\u{2014}', 132.6), ('H', 148.7), ('1', 187.3), ('\u{5e2}', 234.5), ('\u{5e9}', 267.4)] {
+            assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
         }
     }
 }
