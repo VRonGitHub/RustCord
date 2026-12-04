@@ -394,6 +394,8 @@ pub struct LocalPrefs {
     pub share_rustcord: bool,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
+    /// Closing the window keeps RustCord running in the notification area.
+    pub close_to_tray: bool,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -518,6 +520,7 @@ impl Default for LocalPrefs {
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             skin_tone: 0,
+            close_to_tray: false,
             desktop_notifications: true,
             unread_badge: true,
             sound_message: true,

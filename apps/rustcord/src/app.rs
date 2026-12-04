@@ -444,6 +444,12 @@ pub struct RustCord {
     device_theme_at: Option<Instant>,
     /// The notification-area icon's picks (Open, About, Reset, Restart, Quit).
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
+    /// Whether the tray icon is actually on screen (a Linux panel can restart).
+    tray_usable: bool,
+    /// The window is hidden in the notification area.
+    window_hidden: bool,
+    /// Closing for real (Quit or Restart), not hiding to the tray.
+    quitting: bool,
     /// Automatic updates (an installed copy on Windows only).
     pub updater: Option<crate::updater::Updater>,
     /// Discord's "Briefly leave voice?" before restarting into an update.
@@ -555,6 +561,8 @@ impl RustCord {
         crate::features::apply_prefs(&cc.egui_ctx, &prefs);
         let Launch { accounts, session } = launch;
         let nav = crate::features::load_nav(crate::features::nav_file(session.as_ref().map(|(id, _)| *id)).as_deref());
+        let tray = crate::tray::start(cc.egui_ctx.clone());
+        let tray_usable = tray.is_some();
 
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -742,7 +750,10 @@ impl RustCord {
             badge_at: None,
             notified: None,
             device_theme_at: None,
-            tray: crate::tray::start(cc.egui_ctx.clone()),
+            tray,
+            tray_usable,
+            window_hidden: false,
+            quitting: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
@@ -910,6 +921,19 @@ impl RustCord {
         self.restore_nav = nav.as_ref().map(|n| (n.guild, n.channel));
     }
 
+    /// Whether closing the window can hide it to a notification-area icon.
+    pub fn tray_available(&self) -> bool {
+        self.tray.is_some() && self.tray_usable
+    }
+
+    /// Bring the window back from the notification area.
+    fn show_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.window_hidden = false;
+    }
+
     /// What was picked on the tray icon.
     fn tray_actions(&mut self, ctx: &egui::Context) {
         let picks: Vec<crate::tray::TrayAction> = match &self.tray {
@@ -920,26 +944,34 @@ impl RustCord {
         for pick in picks {
             match pick {
                 TrayAction::Open | TrayAction::About => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_window(ctx);
                     if pick == TrayAction::About {
                         self.settings_tab = SettingsTab::About;
                         self.settings_open = true;
                     }
                 }
                 TrayAction::Notification => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_window(ctx);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
                         self.settings_open = false;
                         self.select_guild(guild);
                         self.select_channel(Some(channel));
                     }
                 }
-                TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                TrayAction::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 TrayAction::Restart => self.restart(ctx),
+                // Linux: the desktop's notification-area host went away or
+                // came back. Never leave the window hidden without an icon.
+                TrayAction::TrayUp => self.tray_usable = true,
+                TrayAction::TrayDown => {
+                    self.tray_usable = false;
+                    if self.window_hidden {
+                        self.show_window(ctx);
+                    }
+                }
                 TrayAction::Reset => {
                     // Like Vesktop's "Reset": log out, forget every setting and
                     // the cache, start fresh. (The log stays for diagnostics.)
@@ -972,6 +1004,8 @@ impl RustCord {
     /// An installed copy starts the installed program: after an update, the
     /// new version.
     pub fn restart(&mut self, ctx: &egui::Context) {
+        // Not "minimize to tray": this window is really going away.
+        self.quitting = true;
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let mut cmd = std::process::Command::new(exe);
@@ -3730,6 +3764,14 @@ impl eframe::App for RustCord {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
+        // Closing the window with "Minimize to tray" on hides it instead of
+        // quitting. Quit and Restart set `quitting`, so those still close.
+        if !self.quitting && self.prefs.close_to_tray && self.tray_available() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_hidden = true;
+            log::info!("window: closed to the tray");
+        }
         crate::emoji::pump_text_emoji(ctx);
         if !self.corners_rounded {
             self.corners_rounded = true;

@@ -508,7 +508,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
             page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
-            page(SettingsTab::System, "System", "system", &["Custom Keybinds", "Default Keybinds"]),
+            page(SettingsTab::System, "System", "system", &["Custom Keybinds", "Default Keybinds", "Window"]),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
         ],
     ),
@@ -2712,6 +2712,16 @@ impl RustCord {
                     });
                 });
             }
+        }
+
+        section(ui, t, 2, "Window");
+        if self.tray_available() {
+            if let Some(v) = toggle_row(ui, t, "Minimize to tray when closing", "Closing the window hides it; click the RustCord icon in the notification area to bring it back.", self.prefs.close_to_tray) {
+                self.prefs.close_to_tray = v;
+                self.save_prefs();
+            }
+        } else {
+            note(ui, t, "Closing the window quits RustCord: this desktop doesn't show a notification-area icon.");
         }
     }
 
