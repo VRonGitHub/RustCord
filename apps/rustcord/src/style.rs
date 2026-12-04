@@ -1129,10 +1129,6 @@ pub mod icon {
     pub const SETTINGS: &str = "\u{E713}";
     pub const CHECK: &str = "\u{E73E}";
     pub const CLOSE: &str = "\u{E711}";
-    pub const CHROME_MINIMIZE: &str = "\u{E921}";
-    pub const CHROME_MAXIMIZE: &str = "\u{E922}";
-    pub const CHROME_RESTORE: &str = "\u{E923}";
-    pub const CHROME_CLOSE: &str = "\u{E8BB}";
     pub const MAIL: &str = "\u{F1006}";
     pub const SHIELD: &str = "\u{EA18}";
     pub const BACK: &str = "\u{E72B}";
