@@ -2474,7 +2474,7 @@ impl RustCord {
         let (row, then, at) = known?;
         let (joined, seen) = (*row)?;
         // The service's clock, carried forward by how long ago it answered.
-        let now = then + at.elapsed().as_secs();
+        let now = then.saturating_add(at.elapsed().as_secs());
         Some(crate::registry::Membership { joined, online: now.saturating_sub(seen) <= crate::registry::ONLINE_FOR_SECS })
     }
 
