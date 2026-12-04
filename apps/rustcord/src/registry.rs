@@ -41,8 +41,22 @@ pub const MAX_LOOKUP: usize = 50;
 pub fn url() -> Option<String> {
     let url = std::env::var("RUSTCORD_REGISTRY_URL").ok().or_else(|| BUILT_IN_URL.map(String::from))?;
     let url = url.trim().trim_end_matches('/');
-    let local = ["http://127.0.0.1", "http://localhost"].iter().any(|l| url.strip_prefix(l).is_some_and(|rest| rest.is_empty() || rest.starts_with(':')));
-    (url.starts_with("https://") || local).then(|| url.to_string())
+    allowed(url).then(|| url.to_string())
+}
+
+/// Whether `url` may be the registry: https, or http only when the host is
+/// exactly this PC, and never with a user name or password in it
+/// (`http://127.0.0.1:1@host.example` goes to host.example).
+fn allowed(url: &str) -> bool {
+    let Ok(u) = url::Url::parse(url) else { return false };
+    if !u.username().is_empty() || u.password().is_some() {
+        return false;
+    }
+    match u.scheme() {
+        "https" => u.host().is_some(),
+        "http" => matches!(u.host_str(), Some("127.0.0.1" | "localhost")),
+        _ => false,
+    }
 }
 
 /// A user's row key: the hex SHA-256 of "rustcord-user:<id>".
@@ -78,16 +92,38 @@ pub struct Membership {
     pub online: bool,
 }
 
+/// The longest answer that is read. 50 keys answer in about 5 KB, so anything
+/// near this isn't the registry's.
+const MAX_ANSWER: usize = 64 * 1024;
+
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("RustCord").build().map_err(|e| e.to_string())
+    // The registry never redirects; following one could send the request to
+    // another host, or over plain http.
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent("RustCord")
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 async fn post(client: &reqwest::Client, url: String, body: Value, asked: &[Id]) -> Result<Answer, String> {
-    let resp = client.post(url).json(&body).send().await.map_err(|e| e.to_string())?;
+    let mut resp = client.post(url).json(&body).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("the registry answered {}", resp.status()));
     }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let too_long = || "the registry's answer is too long".to_string();
+    if resp.content_length().is_some_and(|n| n > MAX_ANSWER as u64) {
+        return Err(too_long());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len() + chunk.len() > MAX_ANSWER {
+            return Err(too_long());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Answer::parse(&v, asked).ok_or_else(|| "the registry sent something unreadable".to_string())
 }
 
@@ -171,6 +207,22 @@ mod tests {
         assert_eq!(k, key(Id(1000)));
         assert_ne!(k, key(Id(1001)));
         assert!(k.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    }
+
+    #[test]
+    fn only_https_or_http_on_this_pc() {
+        for ok in ["https://registry.example", "http://127.0.0.1:8787", "http://localhost:8787"] {
+            assert!(allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://127.0.0.1:1@host.example",
+            "http://localhost.evil.example",
+            "http://example.com",
+            "https://user:pw@registry.example",
+            "ftp://registry.example",
+        ] {
+            assert!(!allowed(bad), "{bad}");
+        }
     }
 
     /// Against a running registry (`node server/dev.mjs`, then

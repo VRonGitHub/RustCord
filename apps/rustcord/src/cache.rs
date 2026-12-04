@@ -5,10 +5,12 @@
 //! friends, read states), shown while the gateway is still connecting.
 //! (Images have their own cache in `net_images`.)
 //!
-//! Both are kept per account (`accounts/<user ID>/` in the cache folder) and
-//! sealed before they touch the disk (see [`seal`]): messages and the
-//! account's servers and friends are private, and a file in the cache folder
-//! is otherwise readable by whoever gets hold of the disk.
+//! Both are kept per account (`accounts/<user ID>/` in the cache folder).
+//! Messages and the account's servers and friends are private: on Windows
+//! they are sealed before they touch the disk (see [`seal`]), as a file in the
+//! cache folder is otherwise readable by whoever gets hold of the disk. On
+//! Linux and macOS they are stored as is, in a folder only this user can open
+//! (see [`make_folders_private`]).
 
 use discord::model::{Id, Message};
 use serde_json::Value;
@@ -76,11 +78,40 @@ mod seal {
         }
     }
 
-    /// (Other systems have no equivalent wired up yet: stored as is.)
+    /// (Other systems have no equivalent wired up yet: stored as is, in a
+    /// folder only this user can open, see `make_folders_private`.)
     #[cfg(not(windows))]
     fn protect(data: &[u8], _seal: bool) -> Option<Vec<u8>> {
         Some(data.to_vec())
     }
+}
+
+/// Create RustCord's two folders, this cache folder and the config folder
+/// (saved accounts, settings, the log), and let only this user open them,
+/// before anything is written there. Everything RustCord keeps is below them,
+/// so nothing inside needs its own mode, and folders made by an earlier
+/// version are tightened at the next start. Without this they get whatever
+/// the umask gives, usually readable by every account on the machine. (On
+/// Windows the profile folder is already the user's own, and the caches are
+/// sealed, see [`seal`].)
+pub fn make_folders_private() {
+    #[cfg(unix)]
+    {
+        if let Some(d) = directories::ProjectDirs::from("dev", "RustCord", "RustCord") {
+            for root in [d.cache_dir(), d.config_dir()] {
+                make_private(root);
+            }
+        }
+    }
+}
+
+/// Create `dir` if needed and set it to 0700 (best effort: RustCord still
+/// starts if it can't).
+#[cfg(unix)]
+fn make_private(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
 }
 
 /// Remove what earlier versions left behind (at start-up, after the saved
@@ -295,6 +326,24 @@ mod tests {
         std::fs::write(root.join("2.bin"), b"x").unwrap();
         assert!(super::remove_tree(&root) && !root.exists());
         // Nothing there is nothing left.
+        assert!(super::remove_tree(&root));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_are_private_to_this_user() {
+        use std::os::unix::fs::PermissionsExt;
+        fn mode(p: &std::path::Path) -> u32 {
+            std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+        }
+        let root = std::env::temp_dir().join(format!("rustcord-private-test-{}", std::process::id()));
+        let dir = root.join("rustcord");
+        super::make_private(&dir);
+        assert_eq!(mode(&dir), 0o700);
+        // A folder an earlier version left open is closed too.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::make_private(&dir);
+        assert_eq!(mode(&dir), 0o700);
         assert!(super::remove_tree(&root));
     }
 

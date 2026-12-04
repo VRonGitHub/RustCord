@@ -7,7 +7,8 @@ import { handle, memoryStore, MAX_LOOKUP } from "./registry.mjs";
 const A = "a".repeat(64);
 const B = "b".repeat(64);
 const C = "c".repeat(64);
-const post = (path, body) => new Request(`http://x${path}`, { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+const post = (path, body, type = "application/json") =>
+  new Request(`http://x${path}`, { method: "POST", headers: type ? { "content-type": type } : {}, body: typeof body === "string" ? body : JSON.stringify(body) });
 const get = (path) => new Request(`http://x${path}`);
 const call = async (store, now, path, body) => (await handle(post(path, body), store, now)).json();
 
@@ -46,5 +47,15 @@ test("the rows can't be listed, and only hashed keys are accepted", async () => 
   for (const body of [{ keys: "x" }, { keys: [A, "123"] }, { keys: tooMany }, {}]) {
     assert.ok((await handle(post("/v1/lookup", body), store, 1000)).status >= 400, JSON.stringify(body).slice(0, 60));
   }
+  assert.equal(store.rows.size, 1);
+});
+
+test("only JSON requests are read, so a web page can't write rows through a browser", async () => {
+  const store = memoryStore();
+  for (const type of [null, "text/plain", "text/plain;charset=UTF-8", "application/x-www-form-urlencoded"]) {
+    assert.equal((await handle(post("/v1/hello", { key: A }, type), store, 1000)).status, 415, String(type));
+  }
+  assert.equal(store.rows.size, 0);
+  assert.equal((await handle(post("/v1/hello", { key: A }, "Application/JSON; charset=utf-8"), store, 1000)).status, 200);
   assert.equal(store.rows.size, 1);
 });

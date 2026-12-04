@@ -85,6 +85,7 @@ enum Act {
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamFullscreen(Id),
+    WatchStream(Id),
     StopWatching(Id),
     LocalMute(Id),
     Profile(Id),
@@ -560,6 +561,13 @@ impl RustCord {
                                 acts.push(Act::Message(uid));
                             }
                             if !is_me {
+                                if flags.streaming {
+                                    let watching_them = self.watching.iter().any(|w| w.streamer == uid);
+                                    let label = if watching_them { "Stop Watching" } else { "Watch Stream" };
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), label, false).clicked() {
+                                        acts.push(if watching_them { Act::StopWatching(uid) } else { Act::WatchStream(uid) });
+                                    }
+                                }
                                 separator(ui, &t);
                                 let mut v = vol;
                                 let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, 200.0);
@@ -732,6 +740,12 @@ impl RustCord {
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
                 Act::StreamFullscreen(uid) => {
                     self.toggle_watch_fullscreen(uid);
+                    close = true;
+                }
+                Act::WatchStream(uid) => {
+                    if let Some((_, ch)) = self.voice_place_of(uid) {
+                        self.watch_from_list(uid, ch);
+                    }
                     close = true;
                 }
                 Act::StopWatching(uid) => {

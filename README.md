@@ -55,6 +55,9 @@ administrator rights needed.
   `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
 - Chat, voice calls and everything else work; Go Live screen sharing and the camera are
   Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- RustCord has a notification-area icon, and clicking X can leave it running there instead of
+  quitting (System → General → Minimize RustCord to System Tray). KDE, XFCE and Cinnamon show
+  the icon out of the box; on GNOME, install the AppIndicator extension first.
 - New on Linux, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
   Check your download with `sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256`.
 
@@ -78,7 +81,7 @@ RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 o
 - 🪶 **Light:** one native process, idling around 50 MB of RAM in the background and well under 1% CPU.
 - 🚀 **Fast:** your servers are on screen about a third of a second after you start it.
 - 🎨 **Looks like Discord:** Discord's layout, icons, font, colours, Nitro gradient themes and menus, rebuilt natively.
-- 🎙️ **Voice, video and Go Live:** calls with noise suppression, camera, screen sharing up to 60 fps, soundboard.
+- 🎙️ **Voice, video and Go Live:** calls with noise suppression and echo cancellation, camera, screen sharing up to 60 fps, soundboard.
 - 🧩 **Rencord:** a built-in mod system with ports of popular Vencord plugins, plus Vencord/BetterDiscord themes.
 - 🔒 **Private:** no telemetry, no tracking calls, your token stays in your system's credential store.
 - 🖥️ **Windows, Linux and macOS:** a Windows installer, and experimental Linux and macOS builds.
@@ -231,7 +234,7 @@ GitHub uses for the releases, and starts the app on a Mac to check it.
 <summary><b>🎙️ Voice and video</b></summary>
 
 - Voice channels and calls: mute, deafen, devices, volumes, Voice Isolation (noise suppression),
-  ping stats and automatic rejoin
+  echo cancellation (WebRTC's AEC3), ping stats and automatic rejoin
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio on
@@ -276,6 +279,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. |
 | ClearURLs | ClearURLs | Strips tracking parameters (`utm_*`, `fbclid`, `si`, Amazon `/ref=`, …) from links before they're sent. Custom rules supported. |
 | MessageSelect | (none) | Hold Ctrl + Shift to select several messages at once. |
+| SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
+| NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
+| TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.
@@ -335,9 +341,11 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 - **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
   requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
 - **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
-  friends, read states; never the token) is kept in `%LOCALAPPDATA%\RustCord`, encrypted for
-  your Windows account, and deleted when you log out. On Linux it's in `~/.cache/rustcord`, on
-  macOS in `~/Library/Caches/dev.RustCord.RustCord`, and not encrypted there yet.
+  friends, read states; never the token) and the newest messages of recently opened channels
+  are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
+  you log out. On Linux they're in `~/.cache/rustcord`, on macOS in
+  `~/Library/Caches/dev.RustCord.RustCord`, in a folder only your user can open, but not
+  encrypted there yet.
 
 <details>
 <summary><b>Everything RustCord connects to</b></summary>
@@ -354,6 +362,9 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
   your user ID, which is what the RustCord badge is made from, and asks about the profiles you
   open in the same form. The registry stores no IDs, but anyone who already knows an ID can ask
   whether that person uses RustCord and when they were last seen.
+- GitHub (api.github.com and its release downloads), for automatic updates: an installed
+  RustCord on Windows asks for the latest release a minute after it starts and every 6 hours,
+  unless you turn them off in Settings → About. It sends nothing about you or your account.
 
 </details>
 
@@ -365,11 +376,18 @@ It installs for your Windows account only, without administrator rights, into
 an entry in **Settings → Apps → Installed apps**. A newer installer updates RustCord in place
 and keeps your settings and login; it warns before replacing a newer version with an older one.
 
+Its last page asks whether to **keep RustCord up to date automatically** (ticked by default; also
+under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
+after it starts and every 6 hours, downloads its installer, checks it against the published
+SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
+bar restarts into it.
+
 Uninstalling removes the program, its shortcuts and its Installed apps entry. Your settings and
 login stay unless you tick **Also delete my settings, cache and saved login**.
 
-For scripts: `RustCordSetup.exe /S [--dir <folder>] [--no-desktop] [--no-launch]` installs
-silently, and `rustcord-uninstall.exe /S [--delete-data]` removes it.
+For scripts: `RustCordSetup.exe /S [--dir <folder>] [--no-desktop] [--no-launch]
+[--auto-update | --no-auto-update]` installs silently, and `rustcord-uninstall.exe /S [--delete-data]`
+removes it.
 
 </details>
 

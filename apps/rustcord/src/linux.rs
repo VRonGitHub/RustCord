@@ -15,6 +15,13 @@ static FORCED_X11: AtomicBool = AtomicBool::new(false);
 /// environment isn't safe once one does): winit and GTK pick Wayland when they
 /// can, and the child web views need X11.
 pub fn prefer_x11() {
+    // WebKitGTK's DMA-BUF renderer fails inside an X11 window on some setups
+    // (NVIDIA under XWayland: GLXBadWindow as the login page opens, issue
+    // #15); its older renderer draws the pages fine. A value the person set
+    // themselves is kept.
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() {
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::set_var("GDK_BACKEND", "x11");
@@ -32,6 +39,29 @@ pub fn init() {
         Ok(()) => GTK_READY.store(true, Ordering::Relaxed),
         Err(e) => log::warn!("linux: GTK didn't start ({e}); Discord's login page and web players are unavailable"),
     }
+}
+
+/// As the window opens: X errors on any connection but the window's own are
+/// left to GTK (the embedded web pages talk to X through a connection of
+/// their own). Xlib has a single error handler for the whole process, winit's,
+/// and winit keeps the last error it sees for its own next check; a stray
+/// error from WebKitGTK as the login page opened (GLXBadWindow under
+/// XWayland) made winit panic with "Failed to focus input context".
+pub fn keep_x_errors_apart(cc: &eframe::CreationContext<'_>) {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let Ok(handle) = cc.display_handle() else { return };
+    let RawDisplayHandle::Xlib(xlib) = handle.as_raw() else { return };
+    let Some(display) = xlib.display else { return };
+    // (As a number: the hook must be Send, and only compares it.)
+    let window_display = display.as_ptr() as usize;
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    winit::platform::x11::register_xlib_error_hook(Box::new(move |display, _event| {
+        let others = display as usize != window_display;
+        if others && !LOGGED.swap(true, Ordering::Relaxed) {
+            log::info!("linux: an X error on the web pages' connection was left to GTK");
+        }
+        others
+    }));
 }
 
 /// `Err` with a message for the person when web pages can't be shown.

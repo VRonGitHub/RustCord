@@ -266,7 +266,8 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
         let (cx, cy) = ((i % 2) as f32, (i / 2) as f32);
         let r = Rect::from_min_size(tile.min + vec2(4.0 + cx * 17.0, 4.0 + cy * 17.0), vec2(15.0, 15.0));
         match url {
-            Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, r),
+            // (On whole pixels, like the full-size icons: sharp after any scroll.)
+            Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, ui.painter().round_rect_to_pixels(r)),
             None => {
                 ui.painter().circle_filled(r.center(), 7.5, t.bg_primary);
                 let c: String = label.chars().take(1).collect();
@@ -441,6 +442,7 @@ impl RustCord {
         let mut add_server = false;
         // A server icon right-clicked: Discord's server context menu.
         let mut guild_menu_at: Option<(Id, egui::Pos2)> = None;
+        let mut dm_menu_at: Option<(Id, egui::Pos2)> = None;
         // Dragging a server to move it: each icon's place, for the drop.
         let mut drops: Vec<(Rect, RailDrop)> = Vec::new();
         // Each folder's rows and what it looks like there (its tile, or the open
@@ -514,8 +516,12 @@ impl RustCord {
                             voice: false,
                         },
                     );
-                    if rail_tip(r, &t, &name).clicked() {
+                    let r = rail_tip(r, &t, &name);
+                    if r.clicked() {
                         open_dm = Some(id);
+                    }
+                    if r.secondary_clicked() {
+                        dm_menu_at = Some((id, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
                     }
                 }
                 // Favourites server (your favourited channels), right under Home.
@@ -719,6 +725,9 @@ impl RustCord {
         }
         if let Some((g, at)) = guild_menu_at {
             self.open_guild_menu(g, at);
+        }
+        if let Some((dm, at)) = dm_menu_at {
+            self.open_dm_menu(dm, at);
         }
         if let Some(dm) = open_dm {
             self.select_guild(None);
@@ -1584,6 +1593,7 @@ impl RustCord {
         let mut menu_at: Option<(Id, egui::Pos2)> = None;
         let mut hovered_dm = None;
         let mut close_dm: Option<(Id, bool)> = None;
+        let mut leave_group: Option<Id> = None;
         let mut wave_dm: Option<Id> = None;
         let mut order = pinned.clone();
         order.extend(self.store.dm_list().into_iter().filter(|id| !pinned.contains(id)));
@@ -1591,6 +1601,7 @@ impl RustCord {
             let is_pinned = pinned.contains(&id);
             let Some(c) = self.store.channels.get(&id) else { continue };
             let name = self.store.label(c);
+            let is_group = c.kind == channel_kind::GROUP_DM;
             let recipient = (c.kind == channel_kind::DM).then(|| c.recipients.first()).flatten();
             // A group's own picture when it has one (else its initial).
             let group_icon = c.icon.as_ref().filter(|_| recipient.is_none()).map(|h| format!("https://cdn.discordapp.com/channel-icons/{}/{h}.png?size=64", id.0));
@@ -1674,8 +1685,13 @@ impl RustCord {
                 let x = ui.interact(close_slot, egui::Id::new(("dm_close", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let c = if x.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(close_slot.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), c);
-                if x.clicked() {
-                    close_dm = Some((id, selected));
+                let tip = if is_group { "Leave Group" } else { "Close DM" };
+                if x.on_hover_text(tip).clicked() {
+                    if is_group {
+                        leave_group = Some(id);
+                    } else {
+                        close_dm = Some((id, selected));
+                    }
                 }
             } else if is_pinned && mentions == 0 {
                 let c = if resp.hovered() { t.header_primary } else { t.interactive_normal };
@@ -1705,105 +1721,16 @@ impl RustCord {
             }
         }
         if let Some((id, at)) = menu_at {
-            self.dm_menu = Some((id, at, ui.ctx().cumulative_pass_nr()));
-        }
-        // The DM's right-click menu.
-        if let Some((id, at, opened)) = self.dm_menu {
-            let is_pinned = self.store.pinned_dms.contains(&id);
-            let person = self.store.channels.get(&id).filter(|c| c.kind == channel_kind::DM).and_then(|c| c.recipients.first().cloned());
-            let unread = self.store.is_unread(id);
-            let last_msg = self.store.channels.get(&id).and_then(|c| c.last_message_id);
-            let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
-            let mut pick: Option<u8> = None;
-            let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ui.ctx(), |ui| {
-                // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
-                // the person's rows, and the ID row with its icon on the left.
-                super::ctx_menu_frame(t).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_width(180.0);
-                    let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, enabled: bool, n: u8| {
-                        if super::ctx_row(ui, t, glyph, label, None, false, enabled).clicked() {
-                            pick = Some(n);
-                        }
-                    };
-                    // Discord: "Mark As Read" while unread, else "Mark Unread" (its
-                    // newest message becomes the first unread one).
-                    if unread {
-                        row(ui, None, "Mark As Read", true, 0);
-                    } else {
-                        row(ui, None, "Mark Unread", last_msg.is_some(), 6);
-                    }
-                    super::ctx_separator(ui, t);
-                    row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, true, 1);
-                    super::ctx_separator(ui, t);
-                    if person.is_some() {
-                        row(ui, None, "Profile", true, 2);
-                    }
-                    row(ui, None, "Call", true, 3);
-                    if let Some(label) = nickname_row {
-                        row(ui, None, label, true, 7);
-                    }
-                    row(ui, None, "Close DM", true, 4);
-                    super::ctx_separator(ui, t);
-                    row(ui, Some(icon::ID), "Copy Channel ID", true, 5);
-                });
-            });
-            let now = ui.ctx().cumulative_pass_nr();
-            let outside = now > opened + 1 && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
-            if pick.is_some() || outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.dm_menu = None;
-            }
-            match pick {
-                Some(0) => self.mark_channel_read(id),
-                Some(6) => {
-                    if let Some(m) = last_msg {
-                        self.mark_unread(id, m);
-                    }
-                }
-                Some(1) => {
-                    // Flip Discord's FAVORITED bit on this DM's override, here and on the account.
-                    let flags = self.store.dm_flags.get(&id).copied().unwrap_or(0) ^ crate::store::DM_PINNED;
-                    self.store.dm_flags.insert(id, flags);
-                    if flags & crate::store::DM_PINNED != 0 {
-                        self.store.pinned_dms.insert(id);
-                    } else {
-                        self.store.pinned_dms.remove(&id);
-                    }
-                    let patch = serde_json::json!({ "channel_overrides": { id.to_string(): { "flags": flags } } });
-                    self.api("dm-pin", reqwest::Method::PATCH, "/users/@me/guilds/@me/settings", Some(patch));
-                }
-                Some(2) => {
-                    if let Some(user) = person {
-                        self.open_profile(user, None, at + vec2(196.0, 0.0));
-                    }
-                }
-                Some(3) => self.start_dm_call(id),
-                Some(7) => {
-                    if let Some(user) = &person {
-                        self.open_friend_nickname(user.id);
-                    }
-                }
-                Some(4) => close_dm = Some((id, self.current_channel == Some(id) && !self.friends_open)),
-                Some(5) => ui.ctx().copy_text(id.to_string()),
-                _ => {}
-            }
-        }
-        if let Some(Err(e)) = self.api_take("dm-pin") {
-            self.toast(format!("Couldn't save the pin: {e}"), true);
+            self.open_dm_menu(id, at);
         }
         if let Some(id) = hovered_dm {
             self.hover_prefetch(id);
         }
+        if let Some(id) = leave_group {
+            self.open_leave_group(id);
+        }
         if let Some((id, was_open)) = close_dm {
-            // Discord's "Close DM": the channel leaves the list (the gateway's
-            // CHANNEL_DELETE removes it); an open one drops back to Friends.
-            self.api("dm:close", reqwest::Method::DELETE, format!("/channels/{id}?silent=false"), None);
-            if was_open {
-                self.friends_open = true;
-                self.requests_open = false;
-                self.store_page = None;
-                self.current_channel = None;
-            }
+            self.close_dm_channel(id, was_open);
         }
         if let Some(id) = wave_dm.filter(|_| self.dev_wave.is_some()) {
             self.toast("Wave (test): nothing sent.", false);
@@ -1822,6 +1749,136 @@ impl RustCord {
             self.select_channel(Some(id));
         }
         plus
+    }
+
+    /// Right-click on a DM or group DM (in the DM list or on the server rail).
+    pub fn open_dm_menu(&mut self, channel: Id, at: egui::Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
+    }
+
+    /// Close a 1:1 DM from the sidebar (stays in history).
+    fn close_dm_channel(&mut self, id: Id, was_open: bool) {
+        // Discord's "Close DM": the channel leaves the list (the gateway's
+        // CHANNEL_DELETE removes it); an open one drops back to Friends.
+        self.api("dm:close", reqwest::Method::DELETE, format!("/channels/{id}?silent=false"), None);
+        if was_open {
+            self.friends_open = true;
+            self.requests_open = false;
+            self.store_page = None;
+            self.current_channel = None;
+        }
+    }
+
+    /// The DM / group DM right-click menu.
+    pub fn dm_menu_ui(&mut self, ctx: &egui::Context) {
+        if let Some(Err(e)) = self.api_take("dm-pin") {
+            self.toast(format!("Couldn't save the pin: {e}"), true);
+        }
+        let Some((id, at, opened)) = self.dm_menu else { return };
+        let Some(chan) = self.store.channels.get(&id) else {
+            self.dm_menu = None;
+            return;
+        };
+        let t = self.theme.clone();
+        let is_pinned = self.store.pinned_dms.contains(&id);
+        let is_group = chan.kind == channel_kind::GROUP_DM;
+        let person = (!is_group).then(|| chan.recipients.first().cloned()).flatten();
+        let last_msg = chan.last_message_id;
+        let can_invite = is_group && chan.recipients.len() + 1 < super::group_dm::MAX_MEMBERS;
+        let unread = self.store.is_unread(id);
+        let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
+        let mut pick: Option<u8> = None;
+        let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+            // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
+            // the person's / group's rows, and the ID row with its icon on the left.
+            super::ctx_menu_frame(&t).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.set_width(180.0);
+                let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, danger: bool, enabled: bool, n: u8| {
+                    if super::ctx_row(ui, &t, glyph, label, None, danger, enabled).clicked() {
+                        pick = Some(n);
+                    }
+                };
+                // Discord: "Mark As Read" while unread, else "Mark Unread" (its
+                // newest message becomes the first unread one).
+                if unread {
+                    row(ui, None, "Mark As Read", false, true, 0);
+                } else {
+                    row(ui, None, "Mark Unread", false, last_msg.is_some(), 6);
+                }
+                super::ctx_separator(ui, &t);
+                row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1);
+                super::ctx_separator(ui, &t);
+                if person.is_some() {
+                    row(ui, None, "Profile", false, true, 2);
+                }
+                row(ui, None, "Call", false, true, 3);
+                if let Some(label) = nickname_row {
+                    row(ui, None, label, false, true, 7);
+                }
+                if is_group {
+                    if can_invite {
+                        row(ui, None, "Invite to Group DM", false, true, 8);
+                    }
+                    super::ctx_separator(ui, &t);
+                    row(ui, None, "Leave Group", true, true, 4);
+                } else {
+                    row(ui, None, "Close DM", false, true, 4);
+                }
+                super::ctx_separator(ui, &t);
+                row(ui, Some(icon::ID), "Copy Channel ID", false, true, 5);
+            });
+        });
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        if pick.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.dm_menu = None;
+        }
+        match pick {
+            Some(0) => self.mark_channel_read(id),
+            Some(6) => {
+                if let Some(m) = last_msg {
+                    self.mark_unread(id, m);
+                }
+            }
+            Some(1) => {
+                // Flip Discord's FAVORITED bit on this DM's override, here and on the account.
+                let flags = self.store.dm_flags.get(&id).copied().unwrap_or(0) ^ crate::store::DM_PINNED;
+                self.store.dm_flags.insert(id, flags);
+                if flags & crate::store::DM_PINNED != 0 {
+                    self.store.pinned_dms.insert(id);
+                } else {
+                    self.store.pinned_dms.remove(&id);
+                }
+                let patch = serde_json::json!({ "channel_overrides": { id.to_string(): { "flags": flags } } });
+                self.api("dm-pin", reqwest::Method::PATCH, "/users/@me/guilds/@me/settings", Some(patch));
+            }
+            Some(2) => {
+                if let Some(user) = person {
+                    self.open_profile(user, None, at + vec2(196.0, 0.0));
+                }
+            }
+            Some(3) => self.start_dm_call(id),
+            Some(7) => {
+                if let Some(user) = &person {
+                    self.open_friend_nickname(user.id);
+                }
+            }
+            Some(8) => self.open_group_invite(id),
+            Some(4) if is_group => self.open_leave_group(id),
+            Some(4) => {
+                let was_open = self.current_channel == Some(id) && !self.friends_open;
+                self.close_dm_channel(id, was_open);
+            }
+            Some(5) => {
+                ctx.copy_text(id.to_string());
+                self.toast("Channel ID copied.", false);
+            }
+            _ => {}
+        }
     }
 
     /// The account row at the bottom of the floating panel, laid out like

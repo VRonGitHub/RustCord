@@ -84,6 +84,8 @@ pub enum Command {
     SendInvite { user: Id, dm: Option<Id>, content: String, nonce: String },
     GuildSettings { guild: Id, patch: serde_json::Value },
     LeaveGuild(Id),
+    /// Leave a group DM (or close a DM); `silent` suppresses the system leave message.
+    LeaveGroup { channel: Id, silent: bool },
     /// Accept (true) / ignore a message request.
     AnswerRequest { channel: Id, accept: bool },
     FetchRequestPreviews(Vec<Id>),
@@ -226,6 +228,8 @@ pub enum Event {
     Ignored { user: Id, on: bool, result: Result<(), String> },
     /// Something worked: tell the user.
     Info(String),
+    /// Left a group DM (REST succeeded; gateway `CHANNEL_DELETE` may also follow).
+    GroupLeft(Id),
     /// First message of each message request.
     RequestPreviews(Vec<(Id, Message)>),
     /// A friend request by username: Ok(name) or why not.
@@ -360,9 +364,11 @@ impl Emitter {
             Event::Gateway(GatewayEvent::Dispatch { name, .. }) => match name.as_str() {
                 "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" => Some(0),
                 "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
-                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
+                | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
                 | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK" | "GUILD_MEMBER_LIST_UPDATE"
-                | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
+                | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
+                | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
+                | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
                 | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => Some(100),
                 n if n.starts_with("MESSAGE_REACTION") => Some(100),
                 // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
@@ -1474,6 +1480,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     if let Err(e) = http.leave_guild(guild).await {
                         em.emit(Event::Error(format!("Couldn't leave the server: {e:#}")));
+                    }
+                });
+            }
+            Command::LeaveGroup { channel, silent } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    match http.leave_group(channel, silent).await {
+                        Ok(()) => em.emit(Event::GroupLeft(channel)),
+                        Err(e) => em.emit(Event::Error(format!("Couldn't leave the group: {e:#}"))),
                     }
                 });
             }

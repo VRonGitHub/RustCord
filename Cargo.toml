@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
 
 [workspace.package]
-version = "0.4.38"
+version = "0.4.39"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 
@@ -24,5 +24,6 @@ hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # epaint 0.29.1 with text laid out like a browser: sizes and glyph advances not
-# rounded to whole pixels, and GPOS kerning (see crates/vendor/epaint/src/text).
+# rounded to whole pixels, GPOS kerning, and shaped, right-to-left Arabic and
+# Hebrew (see crates/vendor/epaint/src/text).
 epaint = { path = "crates/vendor/epaint" }

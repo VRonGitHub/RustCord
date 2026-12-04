@@ -132,6 +132,7 @@ impl RustCord {
     pub fn open_guild_menu(&mut self, guild: Id, at: Pos2) {
         self.server_menu = None;
         self.channel_menu = None;
+        self.dm_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
     }
@@ -195,9 +196,7 @@ impl RustCord {
             rows.push(Row::Sub { glyph: None, label: "Server Settings".into(), sub: None, rows: sub });
         }
         rows.push(item(None, "Privacy Settings", GuildAct::Privacy));
-        if has(permissions::CHANGE_NICKNAME) {
-            rows.push(item(None, "Edit Per-server Profile", GuildAct::PerServerProfile));
-        }
+        rows.push(item(None, "Edit Per-server Profile", GuildAct::PerServerProfile));
         let can_channels = has(permissions::MANAGE_CHANNELS);
         let can_events = has(super::guild_pages::MANAGE_EVENTS | super::guild_pages::CREATE_EVENTS);
         if can_channels || can_events {

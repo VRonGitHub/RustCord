@@ -39,7 +39,7 @@ Every adapted file keeps an attribution header naming its source.
 | `src/capture.rs` | `crates/discord-voice/src/capture.rs` | Unchanged apart from the header |
 | `src/timer.rs` | `crates/discord-voice/src/timer.rs` | Unchanged apart from the header |
 | `src/test_mls.rs` | `crates/discord-voice/src/test_mls.rs` | Unchanged apart from the header (test-only) |
-| `src/audio.rs` | `crates/discord-voice/src/audio.rs`, `crates/platform/src/audio.rs` | System default devices (followed when they change) or the devices chosen in settings; microphone/speaker volume, RNNoise noise suppression ("Voice Isolation", via nnnoiseless) and a loopback mic test; no echo cancellation or preview; fixed -55 dBFS send gate |
+| `src/audio.rs` | `crates/discord-voice/src/audio.rs`, `crates/platform/src/audio.rs` | System default devices (followed when they change) or the devices chosen in settings; microphone/speaker volume, RNNoise noise suppression ("Voice Isolation", via nnnoiseless), echo cancellation fed with what the speaker callback played (`echo.rs`) and a loopback mic test; no preview; fixed -55 dBFS send gate |
 | `src/lib.rs` | Call glue in `apps/desktop/src/voice.rs` (`start_media`, status handling), `screen.rs`, `watch.rs` and `crates/discord-voice/src/lib.rs` | Public API (`VoiceHandle`, `VoiceConfig`, `VoiceEvent`; Go Live: `StreamConfig`, `StreamHandle`, `WatchHandle`, `StreamEvent`, `ScreenSource`, `StreamQuality`, `VideoFrame`, `StreamStats`, `screen_sources`, `screen_thumbnail`); events are serialized so `Disconnected` is always last |
 | `vendor/davey/` | `vendor/davey/` | Serein's patch of davey 0.1.4 (see `vendor/davey/SEREIN-PATCH.md`) |
 | `vendor/hpke-rs/` | `vendor/hpke-rs/` | Serein's security backport of hpke-rs 0.6.1 (see `vendor/hpke-rs/SEREIN-PATCH.md`); CI files dropped |
@@ -47,7 +47,7 @@ Every adapted file keeps an attribution header naming its source.
 RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/settings.rs` (audio
 preferences, device list, mic test), `src/stream_mix.rs` (watched-stream audio in the call
 mix), `src/stats.rs` (Go Live statistics), `src/health.rs` (call health counters),
-`src/agc.rs` (microphone gain), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
+`src/agc.rs` (microphone gain), `src/echo.rs` (echo cancellation), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
 (soundboard decoding), `src/screen/camera_windows.rs` (camera capture) and
 `src/screen/cursor_windows.rs` (the pointer in captured frames).
 
@@ -119,6 +119,7 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | rtrb | 0.4.0 | MIT OR Apache-2.0 |
 | cpal | 0.18.2 | Apache-2.0 |
 | nnnoiseless (RustCord addition: Voice Isolation) | 0.5.2 | BSD-3-Clause (RNNoise: Joe Neeman, Mozilla, Jean-Marc Valin, Xiph.Org Foundation, Mark Borgerding); its FFT crates easyfft, rustfft, realfft, num-complex, transpose, strength_reduce, primal-check, generic_singleton, array-init are MIT OR Apache-2.0 / MIT, anymap3 BlueOak-1.0.0 OR MIT OR Apache-2.0 |
+| sonora (RustCord addition: Echo Cancellation) | 0.3.0 | BSD-3-Clause (WebRTC's audio processing ported to Rust: The WebRTC Project Authors, Arun Raghavan and contributors, dignifiedquire; notice in the root `THIRD_PARTY_NOTICES.md`); with its crates sonora-aec3, sonora-agc2, sonora-ns, sonora-common-audio, sonora-fft and sonora-simd 0.3.0 (BSD-3-Clause); its helpers derive_more 2 (MIT), bytemuck 1 (Zlib OR Apache-2.0 OR MIT) and cpufeatures 0.3 (MIT OR Apache-2.0) were already in the graph |
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
 | windows-core, windows-future (Windows only) | 0.61.2, 0.2.1 | MIT OR Apache-2.0 |
 | openh264 (Go Live decoding and encoder fallback, as in Serein) | 0.9.8 | BSD-2-Clause (Ralf Biedert); openh264-sys2 0.9.8 compiles Cisco's bundled OpenH264 sources, BSD-2-Clause (Copyright (c) 2013, Cisco Systems); its SIMD helpers wide 1.7.1 and safe_arch 1.2.0 are Zlib OR Apache-2.0 OR MIT; build-time nasm-rs 0.3.2 is MIT OR Apache-2.0 (assembly is used only when `nasm` is installed) |
@@ -130,14 +131,15 @@ Direct dependencies (versions pinned to Serein's lockfile):
 Licenses found in the complete Windows dependency graph: MIT OR Apache-2.0 (most RustCrypto,
 windows-rs, serde, rand, url crates), MIT (tokio, openmls family, davey, tracing, bytes,
 mio), Unicode-3.0 (ICU crates used by `url`/`idna`), BSD-3-Clause (curve25519-dalek,
-ed25519-dalek, x25519-dalek, subtle, and the bundled libopus C sources), BSD-2-Clause
+ed25519-dalek, x25519-dalek, subtle, nnnoiseless, the sonora crates, and the bundled libopus
+C sources), BSD-2-Clause
 (openh264, openh264-sys2 and the bundled OpenH264 C++ sources), Zlib OR Apache-2.0 OR MIT
 (wide, safe_arch), MPL-2.0
 (hpke-rs, hpke-rs-crypto, hpke-rs-rust-crypto), ISC (rustls-webpki, untrusted),
 Apache-2.0 AND ISC (ring), Apache-2.0 (cpal), CDLA-Permissive-2.0 (webpki-roots),
 Unlicense OR MIT (memchr), BSD-2-Clause OR Apache-2.0 OR MIT (zerocopy).
 `cargo metadata` lists the exact package set. Binary distributions must carry the
-BSD-3-Clause notices of libopus, nnnoiseless (RNNoise, in the root `THIRD_PARTY_NOTICES.md`) and the dalek crates, the BSD-2-Clause notice of OpenH264
+BSD-3-Clause notices of libopus, nnnoiseless (RNNoise) and sonora (WebRTC; both in the root `THIRD_PARTY_NOTICES.md`) and the dalek crates, the BSD-2-Clause notice of OpenH264
 (in the root `THIRD_PARTY_NOTICES.md`), the ISC notices of ring and rustls-webpki, and
 the CDLA-Permissive-2.0 notice of webpki-roots. H.264 is patent-encumbered: the OpenH264
 copyright licence grants no patent rights, and Cisco's royalty coverage applies only to

@@ -70,7 +70,7 @@ impl RustCord {
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
-        let bold14 = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let medium14 = crate::style::medium(14.0);
 
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
@@ -88,13 +88,18 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // glyph, label, danger?, checkbox state; true when clicked
                         let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
                             }
                             super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), vec2(18.0, 18.0)), glyph, color);
-                            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, bold14.clone(), color);
+                            // Long labels end in "…" before the checkbox, as Discord's do.
+                            let room = if check.is_some() { 44.0 } else { 12.0 };
+                            let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), medium14.clone(), color);
+                            job.wrap = egui::text::TextWrapping { max_width: (r.width() - 32.0 - room).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                            let g = ui.painter().layout_job(job);
+                            ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, color);
                             if let Some(on) = check {
                                 let b = Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
                                 if on {
@@ -121,14 +126,14 @@ impl RustCord {
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
                         if let Some((tag, badge)) = &tag {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, overlay(0.16));
                             }
                             let p = ui.painter();
                             let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
-                            p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, "Server Tag", bold14.clone(), color);
+                            p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, "Server Tag", medium14.clone(), color);
                             tag_page |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         }
                         sep(ui);
@@ -160,9 +165,7 @@ impl RustCord {
                         pick(row(ui, icon::BELL, "Notification Settings", false, None), GuildAct::Notifications);
                         pick(row(ui, icon::SHIELD, "Privacy Settings", false, None), GuildAct::Privacy);
                         sep(ui);
-                        if has(permissions::CHANGE_NICKNAME) {
-                            pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
-                        }
+                        pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
                         pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
                         if moderator || !owner {
                             sep(ui);
@@ -320,6 +323,8 @@ impl RustCord {
                 let me = self.store.me_id();
                 // The server's own pronouns and bio are Nitro perks.
                 let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
+                // Without Change Nickname the box stays, greyed out, as in Discord.
+                let can_nick = self.store.guild_perms(guild) & permissions::CHANGE_NICKNAME != 0;
                 let profile = me.and_then(|me| self.profiles.get(&(me, Some(guild)))).and_then(|p| p.as_ref().ok()).and_then(|p| p.guild_member_profile.clone());
                 let loaded = me.is_some_and(|me| self.profiles.contains_key(&(me, Some(guild))));
                 if pronouns.is_none() && loaded {
@@ -332,7 +337,11 @@ impl RustCord {
                 let unchanged = now == nick.as_str() && pronouns.as_ref().is_none_or(|p| *p == was_pronouns) && bio.as_ref().is_none_or(|b| *b == was_bio);
                 let off = modal(ctx, &t, "Edit Per-server Profile", |ui| {
                     field(ui, &t, "SERVER NICKNAME");
-                    ui.add(TextEdit::singleline(nick).desired_width(f32::INFINITY).char_limit(32).margin(vec2(8.0, 6.0)).hint_text("Your name in this server"));
+                    ui.add_enabled(can_nick, TextEdit::singleline(nick).desired_width(f32::INFINITY).char_limit(32).margin(vec2(8.0, 6.0)).hint_text("Your name in this server"));
+                    if !can_nick {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("You don't have permission to change your nickname in this server.").size(12.0).color(t.text_muted));
+                    }
                     if nitro {
                         if let (Some(p), Some(b)) = (pronouns.as_mut(), bio.as_mut()) {
                             ui.add_space(12.0);
@@ -349,9 +358,12 @@ impl RustCord {
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(Button::new(bold("Save").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).clicked() {
-                            let n = nick.trim();
-                            // An empty nickname clears it.
-                            let mut body = json!({ "nick": (!n.is_empty()).then_some(n) });
+                            let mut body = json!({});
+                            if can_nick {
+                                // An empty nickname clears it.
+                                let n = nick.trim();
+                                body["nick"] = json!((!n.is_empty()).then_some(n));
+                            }
                             if let (true, Some(p), Some(b)) = (nitro, pronouns.as_ref(), bio.as_ref()) {
                                 if *p != was_pronouns {
                                     body["pronouns"] = json!(p.trim());
@@ -365,7 +377,10 @@ impl RustCord {
                                 self.profiles.remove(&(me, Some(guild)));
                                 self.profile_requested.remove(&(me, Some(guild)));
                             }
-                            self.api("pp:save", reqwest::Method::PATCH, format!("/guilds/{guild}/members/@me"), Some(body));
+                            // (Nothing to save when only the greyed-out nickname is there.)
+                            if body.as_object().is_some_and(|b| !b.is_empty()) {
+                                self.api("pp:save", reqwest::Method::PATCH, format!("/guilds/{guild}/members/@me"), Some(body));
+                            }
                             done = true;
                         }
                         if ui.button("Cancel").clicked() {

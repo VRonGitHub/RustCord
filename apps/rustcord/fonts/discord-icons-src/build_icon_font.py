@@ -50,6 +50,7 @@ EXTRA = {
     0xF101D: 'circle_info', 0xF101E: 'arrow_left', 0xF101F: 'arrow_right', 0xF1020: 'eye_slash',
     0xF1021: 'game_controller', 0xF1022: 'bolt', 0xF1023: 'flame', 0xF1024: 'sprout',
     0xF1025: 'music', 0xF1026: 'tv', 0xF1027: 'apps', 0xF1028: 'sticker_small',
+    0xF1029: 'crown',
 }
 # Segoe code points RustCord still draws with Windows' own icon font. Other
 # systems have no Segoe, so Discord's nearest icons stand in for these, in a
@@ -59,6 +60,8 @@ FALLBACK = {
     0xE8A7: 'window_launch', 0xEA86: 'puzzle_piece', 0xE8BD: 'chat', 0xE8D6: 'music',
     0xE8B7: 'folder', 0xE7FC: 'game_controller', 0xE77B: 'user_circle', 0xE768: 'play',
     0xE769: 'pause', 0xE74F: 'speaker_x',
+    0xE707: 'pin', 0xE71D: 'apps', 0xE734: 'star', 0xE76B: ('chevron_down', 90),
+    0xE7B3: 'eye',
 }
 
 

@@ -121,6 +121,49 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Its FFT dependencies (easyfft, rustfft, realfft and their helpers) are MIT OR Apache-2.0
 or MIT; see [`crates/voice/NOTICE.md`](crates/voice/NOTICE.md).
 
+## sonora (WebRTC echo cancellation)
+
+Voice & Video's "Echo Cancellation" (`crates/voice/src/echo.rs`) is WebRTC's AEC3, through
+[sonora](https://github.com/dignifiedquire/sonora) 0.3.0, a pure-Rust port of WebRTC's audio
+processing module (the crates sonora, sonora-aec3, sonora-agc2, sonora-ns,
+sonora-common-audio, sonora-fft and sonora-simd):
+
+```
+Copyright (c) 2011, The WebRTC Project Authors. All rights reserved.
+Copyright (c) 2016, Arun Raghavan and contributors. All rights reserved.
+Copyright (c) 2026, dignifiedquire. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Its other dependencies are listed in [`crates/voice/NOTICE.md`](crates/voice/NOTICE.md).
+
 ## OpenH264
 
 Go Live (screen sharing, `crates/voice`) decodes watched streams, and encodes when no
@@ -179,8 +222,11 @@ it does in Chrome:
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
   blending (GLSL 3.30), and a mipmap bias for downscaled images.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
-  not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), and colour
-  emoji glyphs; it gained the skrifa and ttf-parser dependencies for this.
+  not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour
+  emoji glyphs, shaping for Arabic and other joining scripts (through rustybuzz) and
+  right-to-left text (through unicode-bidi); it gained the skrifa, ttf-parser, rustybuzz and
+  unicode-bidi dependencies for this. rustybuzz (a Rust port of HarfBuzz) and unicode-bidi are
+  MIT licensed (unicode-bidi: MIT OR Apache-2.0) and come from crates.io.
 
 ## Discord's artwork and fonts
 

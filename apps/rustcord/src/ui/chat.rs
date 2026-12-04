@@ -94,6 +94,14 @@ fn jump_id(ch: Id) -> egui::Id {
     egui::Id::new(("jump_to", ch.0))
 }
 
+fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
+    ScrollArea::vertical()
+        .id_salt(("messages", ch.0))
+        .stick_to_bottom(follow_bottom)
+        .animated(follow_bottom)
+        .auto_shrink([false, false])
+}
+
 /// Body text size (Discord uses 16px).
 /// The chat text size (Discord's 16 px unless changed in Accessibility).
 fn text_px() -> f32 {
@@ -721,11 +729,14 @@ impl RustCord {
 
         let (mut open_pins, mut toggle_members, mut do_search, mut toggle_profile) = (false, false, false, false);
         let mut open_notify: Option<Rect> = None;
-        let mut start_call = false;
+        let (mut start_call, mut start_video, mut toggle_group_members, mut open_invite) = (false, false, false, false);
         let mut open_threads: Option<Pos2> = None;
         let mut go_parent: Option<Id> = None;
         let is_forum = channel_kind::is_forum(channel.kind);
         let is_dm = channel.kind == channel_kind::DM;
+        let is_group = channel.kind == channel_kind::GROUP_DM;
+        // Calls and adding people: DMs and group DMs with people (not Discord's system DM).
+        let with_people = channel.guild_id.is_none() && !channel.recipients.first().is_some_and(|u| u.system);
         // Discord: "Search <server>", and in a DM the other person's username.
         let place = match channel.guild_id.and_then(|g| self.store.guilds.get(&g)) {
             Some(g) => g.guild.name.clone(),
@@ -833,6 +844,9 @@ impl RustCord {
                         if channel.guild_id.is_some() {
                             let r = header_icon(ui, &t, icon::PEOPLE, self.show_members, if self.show_members { "Hide Member List" } else { "Show Member List" });
                             toggle_members = r.clicked();
+                        } else if is_group {
+                            let on = self.show_group_members;
+                            toggle_group_members = header_icon(ui, &t, icon::PEOPLE, on, if on { "Hide Member List" } else { "Show Member List" }).clicked();
                         } else if is_dm {
                             // Discord offers the profile panel only in a window at
                             // least 1132 px wide (greyed out, "(Unavailable)", below).
@@ -846,6 +860,12 @@ impl RustCord {
                                 b.on_hover_text("Show User Profile (Unavailable)");
                             }
                         }
+                        // Discord: "Invite to Group DM", or in a DM "Add Friends to DM"
+                        // (a new group with them); not with bots.
+                        if with_people && (is_group || channel.recipients.first().is_some_and(|u| !u.bot)) {
+                            let tip = if is_group { "Invite to Group DM" } else { "Add Friends to DM" };
+                            open_invite = header_icon(ui, &t, icon::GROUP_PLUS, self.group_invite_open(ch), tip).clicked();
+                        }
                         // (A forum has posts, not messages: nothing to pin.)
                         if !is_forum {
                             let r = header_icon(ui, &t, icon::PIN, self.pins.is_some(), "Pinned Messages");
@@ -853,10 +873,15 @@ impl RustCord {
                             ui.ctx().data_mut(|d| d.insert_temp(super::members::pins_button_id(), r.rect));
                             open_pins = r.clicked();
                         }
-                        // DMs and group DMs: Discord's "Start Voice Call" (joins the
-                        // call; Discord rings the others).
-                        if channel.guild_id.is_none() && !channel.recipients.first().is_some_and(|u| u.system) {
+                        // DMs and group DMs: Discord's "Start Video Call" and "Start
+                        // Voice Call" (joins the call; Discord rings the others). The
+                        // camera is Windows-only in RustCord so far.
+                        if with_people {
                             let in_call = self.voice.as_ref().is_some_and(|v| v.channel == ch);
+                            if cfg!(windows) {
+                                let filming = in_call && self.camera.on.is_some();
+                                start_video = header_icon(ui, &t, crate::camera::CAMERA, filming, "Start Video Call").clicked();
+                            }
                             start_call = header_icon(ui, &t, icon::PHONE_CALL, in_call, if in_call { "Show Call" } else { "Start Voice Call" }).clicked();
                         }
                         // Discord's bell: mute the channel, or change its notifications.
@@ -883,6 +908,19 @@ impl RustCord {
         }
         if toggle_members {
             self.show_members = !self.show_members;
+        }
+        if toggle_group_members {
+            self.show_group_members = !self.show_group_members;
+        }
+        if open_invite {
+            if self.group_invite_open(ch) {
+                self.group_invite = None;
+            } else {
+                self.open_group_invite(ch);
+            }
+        }
+        if start_video {
+            self.start_dm_video_call(ch);
         }
         if let Some(parent) = go_parent {
             self.select_channel(Some(parent));
@@ -916,7 +954,15 @@ impl RustCord {
         self.chat_side_panel(ui);
         // A call in this DM: Discord's call area above the messages.
         if channel.guild_id.is_none() && self.dm_call_visible(ch) {
-            let height = (ui.available_height() * 0.42).clamp(200.0, 300.0);
+            let watching = self.voice.as_ref().is_some_and(|v| v.channel == ch) && self.watching.iter().any(|w| w.channel == ch);
+            let height = if watching {
+                let max_h = (ui.available_height() - 150.0).max(320.0);
+                (ui.available_height() * 0.68).clamp(320.0, max_h)
+            } else if self.dm_call_has_video(ch) {
+                (ui.available_height() * 0.50).clamp(260.0, 380.0)
+            } else {
+                (ui.available_height() * 0.42).clamp(200.0, 300.0)
+            };
             TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
@@ -1640,10 +1686,7 @@ impl RustCord {
         // How far older messages added above moved what you were reading:
         // put straight back into the scroll position (see below).
         let mut keep_place = 0.0f32;
-        let scroll = ScrollArea::vertical()
-            .id_salt(("messages", ch.0))
-            .stick_to_bottom(!restore_ready && !jump_pending)
-            .auto_shrink([false, false])
+        let scroll = message_scroll_area(ch, !restore_ready && !jump_pending)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
                 ui.set_width(ui.available_width());
@@ -4650,5 +4693,41 @@ impl RustCord {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jump_from_the_bottom_keeps_the_target_in_view() {
+        let ctx = egui::Context::default();
+        let mut offset = 0.0;
+        for frame in 0..6 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 300.0))),
+                time: Some(frame as f64 / 60.0),
+                ..Default::default()
+            };
+            let jump = frame == 3;
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let list = message_scroll_area(Id(1), !jump).show(ui, |ui| {
+                        ui.add_space(300.0);
+                        if jump {
+                            let row = Rect::from_min_size(ui.cursor().min, vec2(1.0, 30.0));
+                            ui.scroll_to_rect(row, Some(Align::Center));
+                        }
+                        ui.add_space(2100.0);
+                    });
+                    offset = list.state.offset.y;
+                });
+            });
+            if frame == 2 {
+                assert!(offset > 2000.0);
+            }
+        }
+        assert!((60.0..300.0).contains(&offset), "offset after jumping: {offset}");
     }
 }

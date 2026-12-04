@@ -97,6 +97,13 @@ pub trait Plugin: Send {
         true
     }
 
+    /// A reply to `author`'s message in `channel` is being started. Return
+    /// `false` to start it with the reply bar's "@" (ping the author) off;
+    /// the bar's toggle still has the last word.
+    fn reply_mention(&mut self, _cx: &Cx, _channel: Id, _author: Id) -> bool {
+        true
+    }
+
     /// Extra entries for a message's context menu.
     fn message_actions(&self, _cx: &Cx, _msg: &Message) -> Vec<MessageAction> {
         Vec::new()
@@ -319,6 +326,11 @@ impl Rencord {
 
     pub fn typing(&mut self, channel: Id) -> bool {
         self.each(|p, cx| p.typing(cx, channel))
+    }
+
+    /// Whether a new reply to `author` starts with its ping on.
+    pub fn reply_mention(&mut self, channel: Id, author: Id) -> bool {
+        self.each(|p, cx| p.reply_mention(cx, channel, author))
     }
 
     /// (plugin index, action) pairs for a message's context menu.

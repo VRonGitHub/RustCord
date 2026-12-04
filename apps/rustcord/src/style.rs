@@ -46,6 +46,22 @@ pub struct Theme {
     pub light: bool,
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
+    /// Button colours that differ by theme (Discord's --control-*).
+    pub controls: Controls,
+}
+
+/// The theme's share of Discord's button tokens (--control-secondary-* and
+/// --control-critical-secondary-*); the solid brand and red buttons are the
+/// same in every theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Controls {
+    /// The grey fill while hovered and while pressed (it's `overlay(0.12)` at rest).
+    pub hover: Color32,
+    pub active: Color32,
+    /// The grey buttons' hairline edge.
+    pub border: Color32,
+    /// The red label of a grey "critical" button (Disable Account).
+    pub critical_text: Color32,
 }
 
 /// Discord's code-block colours (its highlight.js theme, --text-code-*).
@@ -324,6 +340,8 @@ struct Tokens {
     mod_strong: f32,
     notice_bg: u32,
     notice_text: u32,
+    control_border: f32,
+    critical_text: u32,
 }
 
 fn tokens(name: &str) -> Tokens {
@@ -333,21 +351,25 @@ fn tokens(name: &str) -> Tokens {
             lowest: 0xf3f3f4, lower: 0xfbfbfb, low: 0xfbfbfb, surface_high: 0xffffff, surface_higher: 0xffffff,
             chat_input: 0xf7f7f8, text_default: 0x2e2e34, text_muted: 0x6d6f78, text_strong: 0x28282d,
             channels: 0x666872, interactive: 0x595a63, link: 0x006dd4, mod_normal: 0.16, mod_strong: 0.24, notice_bg: 0xc8ffd8, notice_text: 0x00461f,
+            control_border: 0.2, critical_text: 0xb92733,
         },
         "ash" => Tokens {
             lowest: 0x2c2d32, lower: 0x323339, low: 0x36373e, surface_high: 0x393a41, surface_higher: 0x3c3d45,
             chat_input: 0x393a41, text_default: 0xf3f3f4, text_muted: 0xabacb2, text_strong: 0xffffff,
             channels: 0x999aa1, interactive: 0xc5c6ca, link: 0x76aff6, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x00431e, notice_text: 0xc1fcd1,
+            control_border: 0.04, critical_text: 0xffa09b,
         },
         "onyx" => Tokens {
             lowest: 0x000000, lower: 0x000000, low: 0x000000, surface_high: 0x0a0a0c, surface_higher: 0x121214,
             chat_input: 0x101013, text_default: 0xd4d5d8, text_muted: 0x81828a, text_strong: 0xdcdcdf,
             channels: 0x7a7b83, interactive: 0x96979e, link: 0x2781e7, mod_normal: 0.2, mod_strong: 0.24, notice_bg: 0x001002, notice_text: 0x7ecb94,
+            control_border: 0.16, critical_text: 0xeb5f5e,
         },
         _ => Tokens {
             lowest: 0x121214, lower: 0x1a1a1e, low: 0x202024, surface_high: 0x242429, surface_higher: 0x28282d,
             chat_input: 0x222327, text_default: 0xefeff1, text_muted: 0x96979e, text_strong: 0xfbfbfb,
             channels: 0x81828a, interactive: 0xabacb2, link: 0x4d96ee, mod_normal: 0.16, mod_strong: 0.2, notice_bg: 0x002b0e, notice_text: 0x99e0ad,
+            control_border: 0.04, critical_text: 0xf87e7a,
         },
     }
 }
@@ -392,6 +414,7 @@ impl Theme {
             overlays: Overlays::default(),
             light: name == "light",
             syntax: Syntax::for_theme(name),
+            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: hex(k.critical_text) },
         }
     }
 
@@ -823,6 +846,9 @@ pub fn install_fonts(ctx: &egui::Context) {
             ("himalaya", "C:\\Windows\\Fonts\\himalaya.ttf", false),
             ("tai-le", "C:\\Windows\\Fonts\\taile.ttf", false),
             ("mongolian-baiti", "C:\\Windows\\Fonts\\monbaiti.ttf", false),
+            // Thai (none of the above has it): Leelawadee UI, which Chrome
+            // picks for Thai on Windows.
+            ("leelawadee-ui", "C:\\Windows\\Fonts\\LeelawUI.ttf", false),
             // Windows 11's catch-all for the rest (𐙚 ᭡ ꪆ ᰔ ᯓ 𖹭); Windows 10 lacks it.
             ("sans-serif-collection", "C:\\Windows\\Fonts\\SansSerifCollection.ttf", false),
         ]
@@ -836,6 +862,12 @@ pub fn install_fonts(ctx: &egui::Context) {
             ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
+            // Thai.
+            ("noto-thai", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", false),
+            ("noto-thai-arch", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf", false),
+            ("noto-thai-fedora", "/usr/share/fonts/google-noto/NotoSansThai-Regular.ttf", false),
+            // (Fedora installs the variable font by default.)
+            ("noto-thai-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf", false),
         ]
     } else if cfg!(target_os = "macos") {
         // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too) and
@@ -844,6 +876,8 @@ pub fn install_fonts(ctx: &egui::Context) {
             ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
             ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
             ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
+            // Thai.
+            ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
         ]
     } else {
         &[]
@@ -867,6 +901,16 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert("gg-sans".into(), data);
         fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "gg-sans".into());
         primary_pos = 1;
+    }
+    // Hebrew and Arabic come from Arial, as in Chrome with Discord's font list
+    // ("gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial): gg sans
+    // has neither, and on Windows Arial is the first of the rest that does.
+    #[cfg(windows)]
+    if let Some(data) = font_file("C:\\Windows\\Fonts\\arial.ttf") {
+        fonts.font_data.insert(ARIAL_RTL.into(), data.only(hebrew_or_arabic));
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(primary_pos, ARIAL_RTL.into());
+        fonts.families.entry(FontFamily::Monospace).or_default().push(ARIAL_RTL.into());
+        primary_pos += 1;
     }
     // Code blocks and `inline code` in gg sans mono, like Discord.
     if let Some((_, _, mono)) = EMBEDDED_GG_SANS {
@@ -897,6 +941,15 @@ pub fn install_fonts(ctx: &egui::Context) {
         if let Some(data) = font_file("C:\\Windows\\Fonts\\segoeuib.ttf") {
             fonts.font_data.insert("segoe-ui-bold".into(), data);
             bold.insert(0, "segoe-ui-bold".into());
+        }
+        // Thai in bold; otherwise the regular Leelawadee UI is found first.
+        if let Some(data) = font_file("C:\\Windows\\Fonts\\LeelaUIb.ttf") {
+            fonts.font_data.insert("leelawadee-ui-bold".into(), data.only(thai));
+            bold.insert(0, "leelawadee-ui-bold".into());
+        }
+        if let Some(data) = font_file("C:\\Windows\\Fonts\\arialbd.ttf") {
+            fonts.font_data.insert("arial-rtl-bold".into(), data.only(hebrew_or_arabic));
+            bold.insert(0, "arial-rtl-bold".into());
         }
     }
     let heavy = gg_heavy.as_ref().and_then(|p| font_file(&p.to_string_lossy())).or_else(|| EMBEDDED_GG_SANS.map(|(_, semibold, _)| FontData::from_static(semibold)));
@@ -973,6 +1026,20 @@ pub fn install_fonts(ctx: &egui::Context) {
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
     ctx.set_fonts(fonts);
+}
+
+/// Arial, for Hebrew and Arabic only (see `install_fonts`).
+#[cfg(windows)]
+const ARIAL_RTL: &str = "arial-rtl";
+
+/// Thai letters, vowels, tone marks and digits.
+fn thai(c: char) -> bool {
+    matches!(c as u32, 0x0E00..=0x0E7F)
+}
+
+/// Hebrew and Arabic letters, marks, digits and presentation forms.
+fn hebrew_or_arabic(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
 }
 
 pub const BOLD: &str = "bold";
@@ -1064,6 +1131,8 @@ pub mod icon {
     pub const TV: &str = "\u{F1026}";
     pub const APPS: &str = "\u{F1027}";
     pub const STICKER_SMALL: &str = "\u{F1028}";
+    /// CrownIcon: the group owner in a group DM's member list.
+    pub const CROWN: &str = "\u{F1029}";
     pub const INVITE: &str = "\u{E8FA}";
     pub const MIC_OFF: &str = "\u{F781}";
     pub const DEAFENED: &str = "\u{F100F}";
@@ -1104,10 +1173,6 @@ pub mod icon {
     pub const SETTINGS: &str = "\u{E713}";
     pub const CHECK: &str = "\u{E73E}";
     pub const CLOSE: &str = "\u{E711}";
-    pub const CHROME_MINIMIZE: &str = "\u{E921}";
-    pub const CHROME_MAXIMIZE: &str = "\u{E922}";
-    pub const CHROME_RESTORE: &str = "\u{E923}";
-    pub const CHROME_CLOSE: &str = "\u{E8BB}";
     pub const MAIL: &str = "\u{F1006}";
     pub const SHIELD: &str = "\u{EA18}";
     pub const BACK: &str = "\u{E72B}";
@@ -1239,7 +1304,9 @@ mod tests {
                 let mut sum = 0.0;
                 for y in uv.min[1]..uv.max[1] {
                     for x in uv.min[0]..uv.max[0] {
-                        sum += image.pixels[y as usize * image.size[0] + x as usize];
+                        // (The atlas keeps opacity: back to coverage.)
+                        let opacity = image.pixels[y as usize * image.size[0] + x as usize];
+                        sum += (opacity as f32 / 255.0).powf(1.0 / eframe::egui::epaint::FontImage::GAMMA);
                     }
                 }
                 sum
@@ -1256,6 +1323,83 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A right-to-left word inside left-to-right text runs right to left,
+    /// and the cursor goes on the side of a character it starts on. (egui's
+    /// own fonts have no Hebrew: its letters are replacement boxes, which is
+    /// enough for their order.)
+    #[test]
+    fn right_to_left_text_is_reordered() {
+        let fonts = Fonts::new(1.0, 1024, FontDefinitions::default());
+        let text = "ab \u{5d0}\u{5d1}\u{5d2} cd";
+        let galley = fonts.layout_job(LayoutJob::single_section(text.into(), TextFormat::default()));
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), text);
+        let x: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).collect();
+        assert!(x[0] < x[1] && x[1] < x[2] && x[2] < x[5] && x[5] < x[4] && x[4] < x[3] && x[3] < x[6], "{x:?}");
+        assert!(row.glyphs[3].is_rtl() && !row.glyphs[0].is_rtl() && !row.glyphs[6].is_rtl());
+        assert_eq!(row.x_offset(3), row.glyphs[3].max_x());
+        // A right-to-left letter's right half is before it, its left half after.
+        assert_eq!(row.char_at(row.glyphs[3].max_x() - 0.5), 3);
+        assert_eq!(row.char_at(row.glyphs[3].pos.x + 0.5), 4);
+        assert_eq!(row.char_at(row.glyphs[5].pos.x + 0.5), 6);
+
+        // Left-to-right text keeps its order and level.
+        let galley = fonts.layout_job(LayoutJob::single_section("Hello, world".into(), TextFormat::default()));
+        assert!(galley.rows[0].glyphs.iter().all(|g| g.bidi_level == 0));
+        assert!(galley.rows[0].glyphs.windows(2).all(|w| w[0].pos.x < w[1].pos.x));
+    }
+
+    /// Arabic letters join (issue #13: a word came out as separate letters):
+    /// shaped, from Arial as in Chrome, and laid out right to left.
+    #[cfg(windows)]
+    #[test]
+    fn arabic_letters_join() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+
+        let word = "\u{633}\u{644}\u{627}\u{645}"; // salam
+        let galley = layout(word);
+        let row = &galley.rows[0];
+        assert_eq!(row.text(), word);
+        assert!(row.glyphs.iter().all(|g| g.is_rtl()));
+        // The first letter is the rightmost.
+        let lefts: Vec<f32> = row.glyphs.iter().filter(|g| 0.0 < g.advance_width).map(|g| g.pos.x).collect();
+        assert!(lefts.windows(2).all(|w| w[0] > w[1]), "{lefts:?}");
+        // Joined letters take other forms, so other widths, than alone.
+        let alone: f32 = word.chars().map(|c| layout(&c.to_string()).rows[0].glyphs[0].advance_width).sum();
+        let joined: f32 = row.glyphs.iter().map(|g| g.advance_width).sum();
+        assert!((joined - alone).abs() > 1.0, "joined {joined}, alone {alone}");
+        // As wide as Chrome draws it with Discord's font list (measured on
+        // Discord web: 30.188 px).
+        let galley = layout("\u{645}\u{631}\u{62d}\u{628}\u{627}");
+        assert!((galley.rows[0].rect.width() - 30.188).abs() < 0.6, "{}", galley.rows[0].rect.width());
+    }
+
+    /// Arabic, Latin, Hebrew and digits in one line land where Chrome puts
+    /// them (Discord web's message font, measured 2026-12-03: the left edge
+    /// of each character below).
+    #[cfg(windows)]
+    #[test]
+    fn mixed_directions_match_chrome() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
+        let text = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{60c} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}\u{61f} \u{2014} Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} 123";
+        let galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format)));
+        let row = &galley.rows[0];
+        let left = |c: char| {
+            let i = text.chars().position(|x| x == c).unwrap();
+            row.glyphs[i].pos.x
+        };
+        for (c, chrome) in [('\u{61f}', 0.0), ('\u{645}', 122.7), ('\u{2014}', 132.6), ('H', 148.7), ('1', 187.3), ('\u{5e2}', 234.5), ('\u{5e9}', 267.4)] {
+            assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
         }
     }
 }

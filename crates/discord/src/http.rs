@@ -68,6 +68,11 @@ fn log_path(path: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
+/// Endpoint path for closing a DM or leaving a group DM.
+pub fn leave_group_path(channel: Id, silent: bool) -> String {
+    format!("/channels/{channel}?silent={silent}")
+}
+
 /// A file on disk as a request body, read a piece at a time while it is sent.
 fn file_body(path: std::path::PathBuf) -> reqwest::Body {
     use tokio::io::AsyncReadExt;
@@ -283,6 +288,22 @@ pub fn account_locale() -> Option<String> {
     ACCOUNT_LOCALE.read().ok().and_then(|l| l.clone())
 }
 
+/// Redirects for clients that fetch addresses from elsewhere (images, theme
+/// files, uploads): those are checked to be https before the request, so a
+/// redirect may not lead to plain http either. Otherwise reqwest's usual limit
+/// of 10.
+pub fn https_only_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error("redirected to an address that isn't https")
+        } else if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 fn discord_headers() -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderValue};
     let mut h = HeaderMap::new();
@@ -312,6 +333,7 @@ impl Http {
         let plain = Client::builder()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
+            .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
         Self { client, plain, token, spotify: Default::default() }
@@ -663,6 +685,12 @@ impl Http {
 
     pub async fn delete_channel(&self, channel: Id) -> Result<()> {
         self.request(Method::DELETE, &format!("/channels/{channel}"), None).await?;
+        Ok(())
+    }
+
+    /// Close a DM or leave a group DM (`silent`: suppress the leave system message).
+    pub async fn leave_group(&self, channel: Id, silent: bool) -> Result<()> {
+        self.request(Method::DELETE, &leave_group_path(channel, silent), None).await?;
         Ok(())
     }
 
@@ -1088,6 +1116,12 @@ mod tests {
     fn logged_paths_have_no_query() {
         assert_eq!(log_path("/guilds/1/messages/search?content=private%20words"), "/guilds/1/messages/search");
         assert_eq!(log_path("/users/@me"), "/users/@me");
+    }
+
+    #[test]
+    fn leave_group_path_formats_silent_flag() {
+        assert_eq!(leave_group_path(Id(42), false), "/channels/42?silent=false");
+        assert_eq!(leave_group_path(Id(42), true), "/channels/42?silent=true");
     }
 
     #[test]

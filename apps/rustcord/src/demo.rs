@@ -984,6 +984,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::LeaveGuild(_) => {
                 em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
             }
+            Command::LeaveGroup { channel, .. } => {
+                dispatch(&em, "CHANNEL_DELETE", json!({ "id": channel.to_string(), "type": 3 }));
+            }
             // A made-up player, so the controller can be tried without Spotify.
             Command::Spotify(request) => {
                 use crate::backend::SpotifyRequest;

@@ -522,6 +522,8 @@ impl NetImages {
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(MAX_CONCURRENT)
+            // Only https addresses are fetched; a redirect can't lead to http.
+            .redirect(discord::http::https_only_redirects())
             .build()
             .expect("image client");
         let root = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().to_path_buf());

@@ -229,10 +229,18 @@ pub fn heap_summary() -> String {
     format!("process: rss {:.0} MB (peak {:.0}), commit {:.0} MB (peak {:.0})", mb(rss), mb(peak_rss), mb(commit), mb(peak_commit))
 }
 
-/// Hand memory the allocator is holding but not using back to Windows.
+/// Hand memory the allocator is holding but not using back to the system.
 /// Cheap when there is nothing to return; called while the app is idle.
 pub fn release_unused_memory() {
     unsafe { libmimalloc_sys::mi_collect(true) };
+    // On Linux the C libraries (GTK, the graphics driver, fontconfig) allocate
+    // with glibc's malloc, which keeps what they free for reuse rather than
+    // returning it; this hands those pages back too.
+    // SAFETY: malloc_trim only releases free memory; any thread may call it.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// How much of RustCord is in RAM right now (its working set), in MB.

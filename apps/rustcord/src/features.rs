@@ -394,6 +394,8 @@ pub struct LocalPrefs {
     pub share_rustcord: bool,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
+    /// Closing the window keeps RustCord running in the notification area.
+    pub close_to_tray: bool,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -518,6 +520,7 @@ impl Default for LocalPrefs {
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             skin_tone: 0,
+            close_to_tray: false,
             desktop_notifications: true,
             unread_badge: true,
             sound_message: true,
@@ -667,14 +670,17 @@ pub fn save_nav(file: Option<&Path>, nav: &NavState) {
     }
 }
 
-pub fn apply_prefs(ctx: &egui::Context, prefs: &LocalPrefs) {
-    use std::sync::atomic::Ordering::Relaxed;
+pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
     // Dev aid: RUSTCORD_DEV_ZOOM=1 shows this window at that zoom whatever the
     // saved one (pixel comparisons with Discord; nothing is written).
-    let zoom = crate::diagnostics::dev_var("RUSTCORD_DEV_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or(prefs.zoom);
+    let zoom = crate::diagnostics::dev_var("RUSTCORD_DEV_ZOOM").ok().and_then(|z| z.parse().ok()).unwrap_or(zoom);
     if (ctx.zoom_factor() - zoom).abs() > 0.001 {
         ctx.set_zoom_factor(zoom);
     }
+}
+
+pub fn apply_prefs(prefs: &LocalPrefs) {
+    use std::sync::atomic::Ordering::Relaxed;
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
     crate::ui::REDUCED_MOTION.store(reduced, Relaxed);
     crate::ui::motion::ENABLED.store(prefs.open_animations, Relaxed);
@@ -1555,6 +1561,26 @@ impl RustCord {
 mod tests {
     use super::merge_changed;
     use serde_json::json;
+
+    #[test]
+    fn typing_animation_keeps_keyboard_zoom() {
+        let ctx = eframe::egui::Context::default();
+        let mut prefs = super::LocalPrefs { zoom: 1.2, ..Default::default() };
+        super::apply_zoom(&ctx, prefs.zoom);
+        let _ = ctx.run(Default::default(), |ctx| eframe::egui::gui_zoom::zoom_in(ctx));
+        let _ = ctx.run(Default::default(), |_| {});
+        let zoom = ctx.zoom_factor();
+        assert!(zoom > prefs.zoom);
+
+        prefs.typing_animation = 1;
+        super::apply_prefs(&prefs);
+        let _ = ctx.run(Default::default(), |_| {});
+        assert_eq!(ctx.zoom_factor(), zoom);
+
+        super::apply_zoom(&ctx, 1.0);
+        let _ = ctx.run(Default::default(), |_| {});
+        assert_eq!(ctx.zoom_factor(), 1.0);
+    }
 
     #[test]
     fn a_save_keeps_what_another_window_changed() {

@@ -43,6 +43,8 @@ pub mod switch_accounts;
 pub mod moderation;
 pub mod guild_menu;
 pub mod channel_menu;
+pub mod group_dm;
+pub mod autoscroll;
 pub mod add_server;
 pub mod request_log;
 mod experimental;
@@ -51,6 +53,7 @@ pub mod leaving;
 pub mod spotify_player;
 pub mod app_directory;
 pub mod voice_notice;
+pub mod updates;
 
 use crate::app::{RustCord, Screen};
 use crate::style::{color_for, icon, icon_font, Theme};
@@ -116,14 +119,7 @@ impl RustCord {
                 // at the left end instead.
                 let mut x = bar.right();
                 let own_buttons = if cfg!(target_os = "macos") { 0 } else { 3 };
-                for (glyph, tip, cmd) in [
-                    (icon::CHROME_CLOSE, "Close", 0),
-                    (if maximized { icon::CHROME_RESTORE } else { icon::CHROME_MAXIMIZE }, if maximized { "Restore" } else { "Maximize" }, 1),
-                    (icon::CHROME_MINIMIZE, "Minimize", 2),
-                ]
-                .into_iter()
-                .take(own_buttons)
-                {
+                for (tip, cmd) in [("Close", 0), (if maximized { "Restore" } else { "Maximize" }, 1), ("Minimize", 2)].into_iter().take(own_buttons) {
                     let r = Rect::from_min_max(pos2(x - 46.0, bar.top()), pos2(x, bar.bottom()));
                     x -= 46.0;
                     let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click());
@@ -131,23 +127,14 @@ impl RustCord {
                         ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
                     }
                     let c = if b.hovered() && cmd == 0 { Color32::WHITE } else { t.interactive_normal };
-                    if cmd == 0 {
-                        // The close cross is drawn, not typed: its Segoe code
-                        // point is a boxed X in one of the fallback fonts.
-                        // Windows' own: a 10 px cross, one pixel thick.
-                        let (m, h) = (ui.painter().round_pos_to_pixels(r.center()), 5.0);
-                        let stroke = Stroke::new(1.0_f32, c);
-                        ui.painter().line_segment([m + vec2(-h, -h), m + vec2(h, h)], stroke);
-                        ui.painter().line_segment([m + vec2(-h, h), m + vec2(h, -h)], stroke);
-                    } else {
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(10.0), c);
-                    }
+                    paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c);
                     if b.on_hover_text(tip).clicked() {
-                        ctx.send_viewport_cmd(match cmd {
-                            0 => ViewportCommand::Close,
-                            1 => ViewportCommand::Maximized(!maximized),
-                            _ => ViewportCommand::Minimized(true),
-                        });
+                        match cmd {
+                            0 if self.prefs.close_to_tray && self.tray_available() => self.hide_to_tray(ctx),
+                            0 => ctx.send_viewport_cmd(ViewportCommand::Close),
+                            1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
+                            _ => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                        }
                     }
                 }
                 let main = self.screen == Screen::Main;
@@ -173,6 +160,24 @@ impl RustCord {
                             }
                         }
                     }
+                }
+                // Discord's update button, green, left of them: clickable once
+                // the update is installed, greyed while it downloads.
+                let mut update = false;
+                if let Some(ready) = self.updater.as_ref().and_then(|u| u.title_bar_button()) {
+                    let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
+                    x -= 32.0;
+                    let b = ui.interact(r, egui::Id::new("title_update"), Sense::click());
+                    if ready && b.hovered() {
+                        ui.painter().rect_filled(r, 4.0, t.bg_hover);
+                    }
+                    let green = updates::GREEN;
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(15.0), if ready { green } else { green.gamma_multiply(0.5) });
+                    let b = b.on_hover_text(if ready { updates::READY } else { updates::DOWNLOADING });
+                    update = ready && b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                }
+                if update {
+                    self.install_update(ctx);
                 }
                 // Back / forward, far left (on macOS after the traffic lights,
                 // which full screen hides).
@@ -386,13 +391,17 @@ impl RustCord {
         self.soundboard_ui(ctx);
         self.pins_popout(ctx);
         self.stranger_confirm_ui(ctx);
+        self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
+        self.group_invite_ui(ctx);
+        self.leave_group_ui(ctx);
         self.bot_modal_ui(ctx);
         self.threads_popout_ui(ctx);
         self.inbox_popout(ctx);
         self.context_menu_ui(ctx);
         self.moderation_ui(ctx);
         self.guild_dialog_ui(ctx);
+        self.dm_menu_ui(ctx);
         self.app_directory_ui(ctx);
         self.compose_tick();
         self.plus_menu_ui(ctx);
@@ -436,8 +445,8 @@ impl RustCord {
     /// The refreshed user panel: a card floating over the bottom of the server
     /// and channel lists.
     /// Under the chat header, on the right: the member list (server text
-    /// channels) or the DM's profile, unless search / a new thread has the
-    /// window's right side.
+    /// channels and group DMs) or the DM's profile, unless search / a new
+    /// thread has the window's right side.
     pub(crate) fn chat_side_panel(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         if self.search.is_some() || self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
@@ -445,8 +454,21 @@ impl RustCord {
         }
         let in_guild_text = self.current_guild.is_some()
             && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| channel_kind::is_text(c.kind));
+        let group = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.kind == channel_kind::GROUP_DM));
         let ctx = ui.ctx().clone();
-        if in_guild_text && self.show_members {
+        if let Some(ch) = group.filter(|_| self.show_group_members) {
+            SidePanel::right("group_members")
+                .exact_width(MEMBERS)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(t.page(t.bg_primary)))
+                .show_inside(ui, |ui| {
+                    paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                    let r = ui.max_rect();
+                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                    self.group_member_list_ui(ui, ch)
+                });
+        } else if in_guild_text && self.show_members {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -571,6 +593,46 @@ impl RustCord {
                     ui.add_space(6.0);
                 }
             });
+    }
+}
+
+/// A title bar button's glyph (`cmd` 0 close, 1 maximize or restore, 2
+/// minimize), centred on `m`. Painted rather than typed on every platform:
+/// Segoe's caption glyphs exist only on Windows. The shapes are Segoe Fluent
+/// Icons' at 10 px: a 10 px box, lines one pixel thick, slightly rounded
+/// corners, minimize one row above the middle.
+fn paint_caption_glyph(p: &egui::Painter, m: egui::Pos2, cmd: u8, maximized: bool, c: Color32) {
+    let stroke = Stroke::new(1.0_f32, c);
+    // (A path, not `rect_stroke`: that rounds the corners to whole pixels,
+    // which puts a one pixel line across two.)
+    let window = |rect: Rect| {
+        let mut points = Vec::new();
+        egui::epaint::tessellator::path::rounded_rectangle(&mut points, rect, egui::Rounding::same(1.0));
+        egui::Shape::closed_line(points, stroke)
+    };
+    match cmd {
+        0 => {
+            p.line_segment([m + vec2(-5.0, -5.0), m + vec2(5.0, 5.0)], stroke);
+            p.line_segment([m + vec2(-5.0, 5.0), m + vec2(5.0, -5.0)], stroke);
+        }
+        1 if maximized => {
+            // The window in front, lower left...
+            p.add(window(Rect::from_min_max(m + vec2(-4.5, -2.5), m + vec2(2.5, 4.5))));
+            // ...and the top and right edges of the one behind it.
+            let corner = m + vec2(3.0, -3.0);
+            let arc = (0..=4).map(|i| {
+                let a = i as f32 * std::f32::consts::FRAC_PI_8;
+                corner + 1.5 * vec2(a.sin(), -a.cos())
+            });
+            let points = std::iter::once(m + vec2(-2.5, -4.5)).chain(arc).chain([m + vec2(4.5, 2.5)]).collect();
+            p.add(egui::Shape::line(points, stroke));
+        }
+        1 => {
+            p.add(window(Rect::from_center_size(m, vec2(9.0, 9.0))));
+        }
+        _ => {
+            p.rect_filled(Rect::from_min_max(m + vec2(-5.0, -1.0), m + vec2(5.0, 0.0)), 0.0, c);
+        }
     }
 }
 
@@ -1198,17 +1260,37 @@ pub fn sized(url: &str, size: u32) -> String {
 }
 
 pub fn paint_squircle_image(ui: &Ui, r: Rect, uri: &str) -> bool {
+    // On whole pixels: a picture fetched at the size it's drawn is then
+    // sampled texel for pixel. At a fractional position (a list scrolled by
+    // a fraction, as touchpads and smooth scrolling leave it) every pixel
+    // blends two texels and the icon goes soft.
+    let r = ui.painter().round_rect_to_pixels(r);
     let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(uri.to_string()).texture_options(SMOOTH).load_for_size(ui.ctx(), r.size()) else { return false };
     let mut mesh = egui::Mesh::with_texture(texture.id);
     let uv = |p: egui::Pos2| pos2((p.x - r.left()) / r.width(), (p.y - r.top()) / r.height());
     mesh.vertices.push(egui::epaint::Vertex { pos: r.center(), uv: uv(r.center()), color: Color32::WHITE });
+    // The edge is feathered the way egui antialiases its own shapes: opaque
+    // half a pixel inside the outline, transparent half a pixel outside. (A
+    // bare mesh has hard, stair-stepped edges.)
     let outline = squircle(r);
-    for p in &outline {
-        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv(*p), color: Color32::WHITE });
-    }
-    let n = outline.len() as u32;
+    let n = outline.len();
+    let feather = 0.5 / ui.ctx().pixels_per_point();
     for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        let (prev, p, next) = (outline[(i + n - 1) % n], outline[i], outline[(i + 1) % n]);
+        // The outline runs clockwise on screen: the outward normal of a
+        // direction (x, y) is (y, −x).
+        let d = (next - prev).normalized();
+        let out = vec2(d.y, -d.x) * feather;
+        mesh.vertices.push(egui::epaint::Vertex { pos: p - out, uv: uv(p - out), color: Color32::WHITE });
+        mesh.vertices.push(egui::epaint::Vertex { pos: p + out, uv: uv(p + out), color: Color32::TRANSPARENT });
+    }
+    let n = n as u32;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (inner_i, outer_i, inner_j, outer_j) = (1 + 2 * i, 2 + 2 * i, 1 + 2 * j, 2 + 2 * j);
+        mesh.add_triangle(0, inner_i, inner_j);
+        mesh.add_triangle(inner_i, outer_i, outer_j);
+        mesh.add_triangle(inner_i, outer_j, inner_j);
     }
     ui.painter().add(egui::Shape::mesh(mesh));
     true

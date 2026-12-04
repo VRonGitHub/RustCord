@@ -209,6 +209,8 @@ pub struct RustCord {
     pub channel_drag: Option<Id>,
     /// Server or folder being dragged on the server rail.
     pub rail_drag: Option<RailDrag>,
+    /// Middle-click autoscroll (see ui/autoscroll.rs).
+    pub autoscroll: crate::ui::autoscroll::Autoscroll,
     /// Server pages from the channel list header (Members, Server Boosts,
     /// Server Shop) and the Events popup.
     pub guild_pages: crate::ui::guild_pages::GuildPages,
@@ -268,6 +270,14 @@ pub struct RustCord {
     pub retired_login_view: Option<(crate::login_view::LoginView, Instant)>,
     /// Member list on the right (server channels).
     pub show_members: bool,
+    /// Member list on the right in group DMs (Discord keeps the two apart).
+    pub show_group_members: bool,
+    /// The "Invite to Group DM" / "Add Friends to DM" dialog.
+    pub group_invite: Option<crate::ui::group_dm::GroupInvite>,
+    /// The "Leave '<group>'" confirmation dialog.
+    pub group_leave: Option<crate::ui::group_dm::LeaveGroup>,
+    /// People being added to a group DM, until Discord answers.
+    pub group_adds: Vec<Id>,
     /// How many 100-member windows we've subscribed to, per channel.
     pub member_windows: HashMap<Id, usize>,
     /// Pinned messages popout: (channel, anchor, loaded result).
@@ -385,6 +395,9 @@ pub struct RustCord {
     pub calls: std::collections::HashMap<Id, crate::voice_call::DmCall>,
     /// A call we started: ring the others once our side is connected.
     pub ring_when_connected: Option<Id>,
+    /// A video call we started (the DM header's camera button): turn the
+    /// camera on once our side is connected.
+    pub camera_when_connected: Option<Id>,
     /// The call the last run closed in, offered by the "Reconnect" notice.
     pub last_call: Option<crate::ui::voice_notice::LastCall>,
     /// The call `last-call.json` holds now.
@@ -433,6 +446,14 @@ pub struct RustCord {
     device_theme_at: Option<Instant>,
     /// The notification-area icon's picks (Open, About, Reset, Restart, Quit).
     tray: Option<std::sync::mpsc::Receiver<crate::tray::TrayAction>>,
+    /// Whether the tray icon is actually on screen (a Linux panel can restart).
+    tray_usable: bool,
+    /// The window is hidden in the notification area.
+    window_hidden: bool,
+    /// Automatic updates (an installed copy on Windows only).
+    pub updater: Option<crate::updater::Updater>,
+    /// Discord's "Briefly leave voice?" before restarting into an update.
+    pub update_confirm: bool,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
     pub apps_requested: HashSet<Id>,
@@ -537,9 +558,12 @@ impl RustCord {
         let prefs = crate::features::load_prefs(config_dir.as_deref());
         let last_call = if demo { None } else { crate::ui::voice_notice::load(config_dir.as_deref()) };
         crate::emoji::set_skin_tone(prefs.skin_tone);
-        crate::features::apply_prefs(&cc.egui_ctx, &prefs);
+        crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
+        crate::features::apply_prefs(&prefs);
         let Launch { accounts, session } = launch;
         let nav = crate::features::load_nav(crate::features::nav_file(session.as_ref().map(|(id, _)| *id)).as_deref());
+        let tray = crate::tray::start(cc.egui_ctx.clone());
+        let tray_usable = tray.is_some();
 
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -592,6 +616,7 @@ impl RustCord {
             compose: Default::default(),
             channel_drag: None,
             rail_drag: None,
+            autoscroll: Default::default(),
             guild_pages: Default::default(),
             pending_dm: None,
             audio: Default::default(),
@@ -623,6 +648,10 @@ impl RustCord {
             login_opened_at: None,
             retired_login_view: None,
             show_members: true,
+            show_group_members: true,
+            group_invite: None,
+            group_leave: None,
+            group_adds: Vec::new(),
             member_windows: HashMap::new(),
             pins: None,
             pins_opened: 0,
@@ -683,6 +712,7 @@ impl RustCord {
             voice: None,
             calls: Default::default(),
             ring_when_connected: None,
+            camera_when_connected: None,
             last_call,
             last_call_saved: last_call,
             call_check: None,
@@ -722,7 +752,11 @@ impl RustCord {
             badge_at: None,
             notified: None,
             device_theme_at: None,
-            tray: crate::tray::start(cc.egui_ctx.clone()),
+            tray,
+            tray_usable,
+            window_hidden: false,
+            updater: crate::updater::Updater::start(&cc.egui_ctx),
+            update_confirm: false,
             corners_rounded: false,
             apps_requested: HashSet::new(),
             search: None,
@@ -888,6 +922,31 @@ impl RustCord {
         self.restore_nav = nav.as_ref().map(|n| (n.guild, n.channel));
     }
 
+    /// Whether the title bar's X can hide the window in the notification
+    /// area. Linux only for now: on Windows a hidden window gets no frames,
+    /// so RustCord would stop handling anything (the tray's picks included)
+    /// until it is shown again.
+    pub fn tray_available(&self) -> bool {
+        cfg!(target_os = "linux") && self.tray.is_some() && self.tray_usable
+    }
+
+    /// "Minimize RustCord to System Tray": the title bar's X hides the window
+    /// (only that X: a close from outside, like the updater's or a second
+    /// launch's, still quits, so settings get saved).
+    pub fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_hidden = true;
+        log::info!("window: hidden in the notification area");
+    }
+
+    /// Bring the window back from the notification area.
+    fn show_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.window_hidden = false;
+    }
+
     /// What was picked on the tray icon.
     fn tray_actions(&mut self, ctx: &egui::Context) {
         let picks: Vec<crate::tray::TrayAction> = match &self.tray {
@@ -898,18 +957,14 @@ impl RustCord {
         for pick in picks {
             match pick {
                 TrayAction::Open | TrayAction::About => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_window(ctx);
                     if pick == TrayAction::About {
                         self.settings_tab = SettingsTab::About;
                         self.settings_open = true;
                     }
                 }
                 TrayAction::Notification => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_window(ctx);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
                         self.settings_open = false;
                         self.select_guild(guild);
@@ -918,6 +973,17 @@ impl RustCord {
                 }
                 TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 TrayAction::Restart => self.restart(ctx),
+                // Linux: the desktop's notification-area host went away or
+                // came back. Never leave the window hidden without an icon.
+                #[cfg(target_os = "linux")]
+                TrayAction::TrayUp => self.tray_usable = true,
+                #[cfg(target_os = "linux")]
+                TrayAction::TrayDown => {
+                    self.tray_usable = false;
+                    if self.window_hidden {
+                        self.show_window(ctx);
+                    }
+                }
                 TrayAction::Reset => {
                     // Like Vesktop's "Reset": log out, forget every setting and
                     // the cache, start fresh. (The log stays for diagnostics.)
@@ -947,8 +1013,10 @@ impl RustCord {
     }
 
     /// Start a fresh RustCord and close this one (the new one takes over).
-    fn restart(&mut self, ctx: &egui::Context) {
-        if let Ok(exe) = std::env::current_exe() {
+    /// An installed copy starts the installed program: after an update, the
+    /// new version.
+    pub fn restart(&mut self, ctx: &egui::Context) {
+        if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args).env_remove("RUSTCORD_KEEP_OTHERS");
@@ -1031,6 +1099,8 @@ impl RustCord {
         self.switcher = None;
         self.friend_menu = None;
         self.dm_menu = None;
+        self.group_invite = None;
+        self.group_leave = None;
         self.badge_window = None;
         self.badges_view = None;
         self.search = None;
@@ -1330,6 +1400,7 @@ impl RustCord {
                 }
             }
             Event::Info(text) => self.toast(text, false),
+            Event::GroupLeft(channel) => self.remove_channel_and_navigate(channel, None),
             Event::Apps(apps) => {
                 for a in apps {
                     self.apps.insert(a.id, a);
@@ -1614,13 +1685,12 @@ impl RustCord {
                 }
             }
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => self.store.upsert_channel(&d),
+            "CHANNEL_RECIPIENT_ADD" => self.store.group_recipient(&d, true),
+            "CHANNEL_RECIPIENT_REMOVE" => self.store.group_recipient(&d, false),
             "CHANNEL_DELETE" | "THREAD_DELETE" => {
-                // An open thread that was deleted: back to its channel.
-                let id = Id::from_value(&d["id"]);
-                if id.is_some() && id == self.current_channel && d["parent_id"].is_string() {
-                    self.select_channel(Id::from_value(&d["parent_id"]));
+                if let Some(id) = Id::from_value(&d["id"]) {
+                    self.remove_channel_and_navigate(id, Id::from_value(&d["parent_id"]));
                 }
-                self.store.remove_channel(&d)
             }
             "THREAD_LIST_SYNC" => self.store.thread_list_sync(&d),
             "THREAD_MEMBERS_UPDATE" => self.store.thread_members_update(&d),
@@ -1918,6 +1988,83 @@ impl RustCord {
         }
     }
 
+    /// Remove a deleted or left channel from local state and navigate away if
+    /// it was currently open.
+    pub fn remove_channel_and_navigate(&mut self, id: Id, parent_id: Option<Id>) {
+        let was_open = self.current_channel == Some(id);
+        let removed_kind = self.store.channels.get(&id).map(|c| c.kind);
+        self.store.remove_channel_by_id(id);
+        self.drafts.remove(&id);
+        self.uploads.remove(&id);
+        self.unread_marker.remove(&id);
+        self.calls.remove(&id);
+        self.dismissed_calls.remove(&id);
+        self.member_windows.remove(&id);
+        self.request_previews.remove(&id);
+        self.last_channel.retain(|_, ch| *ch != id);
+        self.scroll_marks.borrow_mut().remove(&id);
+        if self.scroll_restore.get().is_some_and(|(ch, ..)| ch == id) {
+            self.scroll_restore.set(None);
+        }
+        if self.reply.as_ref().is_some_and(|r| r.channel == id) {
+            self.reply = None;
+        }
+        if self.editing.as_ref().is_some_and(|e| e.channel == id) {
+            self.editing = None;
+        }
+        if self.context_menu.is_some_and(|m| m.channel == id) {
+            self.context_menu = None;
+        }
+        if self.dm_menu.is_some_and(|(ch, _, _)| ch == id) {
+            self.dm_menu = None;
+        }
+        if self.channel_menu.is_some_and(|(ch, _, _)| ch == id) {
+            self.channel_menu = None;
+        }
+        if self.group_invite_open(id) {
+            self.group_invite = None;
+        }
+        if self.group_leave.as_ref().is_some_and(|d| d.channel == id) {
+            self.group_leave = None;
+        }
+        if self.pins.as_ref().is_some_and(|p| p.0 == id) {
+            self.pins = None;
+        }
+        if self.new_since.is_some_and(|n| n.channel == id) {
+            self.new_since = None;
+        }
+        if self.ring_when_connected == Some(id) {
+            self.ring_when_connected = None;
+        }
+        if self.camera_when_connected == Some(id) {
+            self.camera_when_connected = None;
+        }
+        if self.call_check == Some(id) {
+            self.call_check = None;
+        }
+        if self.voice.as_ref().is_some_and(|v| v.channel == id) {
+            self.leave_voice();
+        }
+        if was_open {
+            let thread_parent = parent_id.filter(|p| {
+                removed_kind.is_none_or(discord::model::channel_kind::is_thread)
+                    && self.store.channels.get(p).is_some_and(|c| c.kind != discord::model::channel_kind::GUILD_CATEGORY)
+            });
+            if let Some(parent) = thread_parent {
+                self.select_channel(Some(parent));
+            } else if let Some(guild) = self.current_guild {
+                let next = self.store.first_text_channel(Some(guild));
+                self.select_channel(next);
+            } else {
+                self.select_channel(None);
+                self.search = None;
+                self.friends_open = true;
+                self.requests_open = false;
+                self.store_page = None;
+            }
+        }
+    }
+
     fn nav_here(&self) -> NavEntry {
         NavEntry { guild: self.current_guild, channel: self.current_channel, friends: self.friends_open }
     }
@@ -2008,6 +2155,20 @@ impl RustCord {
         }
         // `wave-big:<user>` / `wave-pill:<user>`: that DM with "Wave to …" forced.
         let wave = dev.strip_prefix("wave-big:").map(|n| (n, false)).or_else(|| dev.strip_prefix("wave-pill:").map(|n| (n, true)));
+        // `dm-call`: the first group DM with a call going on, as Discord would
+        // announce it: one person live, one being rung (nothing is sent).
+        if dev == "dm-call" {
+            let group = self.store.dm_list().into_iter().find(|id| self.store.channels.get(id).is_some_and(|c| c.recipients.len() >= 2));
+            if let Some(ch) = group {
+                let people: Vec<Id> = self.store.channels[&ch].recipients.iter().map(|u| u.id).collect();
+                self.store.voice.insert(ch, vec![people[0]]);
+                self.store.voice_flags.entry(people[0]).or_default().streaming = true;
+                self.calls.insert(ch, crate::voice_call::DmCall { ringing: vec![people[1]] });
+            }
+            self.current_guild = None;
+            self.select_channel(group);
+            return;
+        }
         // `dm:<part of a username>` opens that 1:1 DM (profile panel and all).
         if let Some(name) = dev.strip_prefix("dm:").or(wave.map(|w| w.0)) {
             let name = name.to_lowercase();
@@ -2067,6 +2228,11 @@ impl RustCord {
             // "Accept friend request?" about yourself; Accept sends nothing.
             "stranger-confirm" => {
                 self.stranger_confirm = self.store.me_id();
+                return;
+            }
+            // "Briefly leave voice?" before an update; confirming only shows a toast.
+            "update-confirm" => {
+                self.update_confirm = true;
                 return;
             }
             // The captcha dialog with hCaptcha's public test key (it passes without a
@@ -2443,7 +2609,7 @@ impl RustCord {
         let (row, then, at) = known?;
         let (joined, seen) = (*row)?;
         // The service's clock, carried forward by how long ago it answered.
-        let now = then + at.elapsed().as_secs();
+        let now = then.saturating_add(at.elapsed().as_secs());
         Some(crate::registry::Membership { joined, online: now.saturating_sub(seen) <= crate::registry::ONLINE_FOR_SECS })
     }
 
@@ -2696,6 +2862,12 @@ impl RustCord {
             self.ctx.request_repaint();
             return;
         }
+        // An in-flight history request can still contain the target. Retry
+        // on completion without charging this jump for a page it didn't request.
+        if cm.loading {
+            self.pending_jump = Some((channel, msg, attempt));
+            return;
+        }
         let older = cm.list.first().is_some_and(|first| msg.0 < first.id.0);
         if older && cm.has_more && attempt < 10 {
             self.pending_jump = Some((channel, msg, attempt + 1));
@@ -2820,10 +2992,13 @@ impl RustCord {
 
     pub fn start_reply(&mut self, channel: Id, msg: Id) {
         let Some(m) = self.store.message(channel, msg) else { return };
-        // Like Discord: replies ping the author, except when it's yourself.
+        // Like Discord: replies ping the author, except when it's yourself
+        // (or a plugin such as NoReplyMention starts them with "@" off).
         let mine = Some(m.author.id) == self.store.me_id();
-        let author = self.store.nick_in(None, Some(channel), m.author.id).unwrap_or_else(|| m.display_name().to_string());
-        self.reply = Some(ReplyTarget { channel, msg, author, mention: !mine });
+        let author_id = m.author.id;
+        let author = self.store.nick_in(None, Some(channel), author_id).unwrap_or_else(|| m.display_name().to_string());
+        let mention = !mine && self.rencord.reply_mention(channel, author_id);
+        self.reply = Some(ReplyTarget { channel, msg, author, mention });
         self.ctx.memory_mut(|mem| mem.request_focus(egui::Id::new(("composer", channel.0))));
     }
 
@@ -3513,6 +3688,12 @@ fn dev_input(raw: &mut egui::RawInput) {
             raw.events.push(egui::Event::PointerMoved(pos));
             raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers });
         }
+        // `mdown x y` / `mup x y`: the middle button (autoscroll).
+        ("mdown" | "mup", [x, y, ..]) => {
+            let pos = egui::pos2(*x, *y);
+            raw.events.push(egui::Event::PointerMoved(pos));
+            raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed: cmd == "mdown", modifiers });
+        }
         ("scroll", [x, y, dy, ..]) => {
             raw.events.push(egui::Event::PointerMoved(egui::pos2(*x, *y)));
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, *dy), modifiers });
@@ -3684,6 +3865,7 @@ impl eframe::App for RustCord {
             raw.focused = true;
         }
         dev_input(raw);
+        self.autoscroll.filter(raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -3770,6 +3952,7 @@ impl eframe::App for RustCord {
             let t = self.theme.clone();
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
         }
+        self.autoscroll.before_ui(ctx);
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
@@ -3812,6 +3995,7 @@ impl eframe::App for RustCord {
         self.toasts_ui(ctx);
         // Everything floating is drawn: ease in what just opened, out what closed.
         crate::ui::motion::end_frame(ctx);
+        self.autoscroll.after_ui(ctx);
         // Typing indicators and toasts expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything

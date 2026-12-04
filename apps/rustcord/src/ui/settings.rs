@@ -328,19 +328,21 @@ fn soon(ui: &mut Ui, t: &Theme, title: &str, desc: &str) {
     locked_row(ui, t, title, desc, Locked::Soon);
 }
 
-/// Title and description with a button on the right. True when clicked.
-fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, danger: bool) -> bool {
+/// Title and description with a button on the right, centred on the text
+/// beside it as Discord's are. True when clicked.
+fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind: ButtonKind) -> bool {
+    let size = button_size(ui, label);
     let mut clicked = false;
     ui.horizontal_top(|ui| {
-        let w = ui.available_width() - 180.0;
-        row_text(ui, t, title, desc, w, false);
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            clicked = if danger {
-                ui.add(Button::new(RichText::new(label).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).clicked()
-            } else {
-                secondary_button(ui, t, label).clicked()
-            };
-        });
+        let right = ui.max_rect().right();
+        // The text keeps clear of the button, with a 16 px gap.
+        let w = (ui.available_width() - size.x - 16.0).max(120.0);
+        let text = ui.scope(|ui| row_text(ui, t, title, desc, w, false)).response.rect;
+        let top = (text.center().y - size.y / 2.0).max(text.top());
+        let rect = Rect::from_min_size(pos2(right - size.x, top).round(), size);
+        let resp = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        paint_button(ui, t, &resp, label, kind);
+        clicked = resp.clicked();
     });
     ui.add_space(16.0);
     clicked
@@ -460,12 +462,74 @@ fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
     ui.painter().galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, t.header_primary);
 }
 
-pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 36.0)))
+/// Discord's button looks (its --control-* tokens).
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ButtonKind {
+    /// Blurple, white label.
+    Primary,
+    /// The translucent grey fill with a faint edge.
+    Secondary,
+    /// Solid red, white label ("critical-primary": Delete Account).
+    Critical,
+    /// The grey fill with a red label ("critical-secondary": Disable Account).
+    CriticalSecondary,
 }
 
-fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 36.0)))
+/// Fills of Discord's solid buttons, the same in every theme: at rest,
+/// hovered, pressed.
+const BRAND_FILLS: [Color32; 3] = [BRAND, Color32::from_rgb(68, 82, 187), Color32::from_rgb(58, 72, 163)];
+const CRITICAL_FILLS: [Color32; 3] = [Color32::from_rgb(210, 45, 57), Color32::from_rgb(169, 35, 46), Color32::from_rgb(151, 29, 40)];
+
+/// Height of Discord's settings buttons, and their side padding.
+const BUTTON_H: f32 = 36.0;
+const BUTTON_PAD: f32 = 16.0;
+
+/// The size `label` needs as a button.
+fn button_size(ui: &Ui, label: &str) -> egui::Vec2 {
+    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x;
+    vec2((w + 2.0 * BUTTON_PAD).max(60.0), BUTTON_H)
+}
+
+/// Paint a button over `resp`'s rect, label centred: 8 px corners, 14 px
+/// medium label, Discord's own colours at rest, hovered and pressed.
+fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: ButtonKind) {
+    let state = if resp.is_pointer_button_down_on() {
+        2
+    } else if resp.hovered() {
+        1
+    } else {
+        0
+    };
+    let c = &t.controls;
+    let grey = [overlay(0.12), c.hover, c.active][state];
+    let (fill, edge, text) = match kind {
+        ButtonKind::Primary => (BRAND_FILLS[state], Stroke::NONE, Color32::WHITE),
+        ButtonKind::Critical => (CRITICAL_FILLS[state], Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)), Color32::WHITE),
+        ButtonKind::Secondary => (grey, Stroke::new(1.0_f32, c.border), t.header_primary),
+        ButtonKind::CriticalSecondary => (grey, Stroke::new(1.0_f32, c.border), c.critical_text),
+    };
+    let p = ui.painter();
+    p.rect(resp.rect, 8.0, fill, edge);
+    let g = p.layout_no_wrap(label.to_string(), crate::style::medium(14.0), text);
+    // (Whole pixels, a hair up: the font's line box sits low, see `keycap`.)
+    let at = (resp.rect.center() - g.size() / 2.0 - vec2(0.0, 0.5)).round();
+    p.galley(at, g, text);
+}
+
+/// A button as wide as its label, where the layout puts it.
+pub(super) fn action_button(ui: &mut Ui, t: &Theme, label: &str, kind: ButtonKind) -> egui::Response {
+    let (_, resp) = ui.allocate_exact_size(button_size(ui, label), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_button(ui, t, &resp, label, kind);
+    resp
+}
+
+pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
+    action_button(ui, t, label, ButtonKind::Secondary)
+}
+
+fn primary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
+    action_button(ui, t, label, ButtonKind::Primary)
 }
 
 /// One page of the sidebar: its sections are listed under it while it's open.
@@ -482,6 +546,10 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 }
 
 /// The sidebar, as Discord's (2026): group, pages, each page's sections.
+/// System's sections. Discord's General (what the title bar's X does) is on
+/// Linux only for now (see `RustCord::tray_available`).
+const SYSTEM_SECTIONS: &[&str] = if cfg!(target_os = "linux") { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
+
 const NAV: &[(&str, &[Page])] = &[
     (
         "General",
@@ -508,7 +576,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
             page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
-            page(SettingsTab::System, "System", "system", &["Custom Keybinds", "Default Keybinds"]),
+            page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
         ],
     ),
@@ -652,7 +720,7 @@ impl RustCord {
     /// Save the RustCord-only preferences and apply them.
     pub(super) fn save_prefs(&self) {
         crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
-        crate::features::apply_prefs(&self.ctx, &self.prefs);
+        crate::features::apply_prefs(&self.prefs);
     }
 
     pub fn settings_window(&mut self, ctx: &egui::Context) {
@@ -918,7 +986,7 @@ impl RustCord {
                             SettingsTab::Experimental => self.experimental_tab(ui, &t),
                             SettingsTab::Plugins => self.plugins_tab(ui, &t),
                             SettingsTab::Themes => self.themes_tab(ui, &t),
-                            SettingsTab::About => about_tab(ui, &t),
+                            SettingsTab::About => self.about_tab(ui, &t),
                         }
                         ui.add_space(64.0);
                     });
@@ -1136,15 +1204,15 @@ impl RustCord {
         }
 
         section(ui, t, 3, "Family Centre");
-        if button_row(ui, t, "Set up Family Centre", "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you'll always see exactly what they see.", "Open on discord.com", false) {
+        if button_row(ui, t, "Set up Family Centre", "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you'll always see exactly what they see.", "Open on discord.com", ButtonKind::Secondary) {
             self.open_discord(ui, "set up Family Centre");
         }
         ui.add_space(8.0);
         // Never done from here: both need your password on discord.com.
-        if button_row(ui, t, "Disable your account", "Temporarily disable your account.", "Disable Account", true) {
+        if button_row(ui, t, "Disable your account", "Temporarily disable your account.", "Disable Account", ButtonKind::CriticalSecondary) {
             self.open_discord(ui, "disable your account");
         }
-        if button_row(ui, t, "Close your account", "Permanently close your account.", "Delete Account", true) {
+        if button_row(ui, t, "Close your account", "Permanently close your account.", "Delete Account", ButtonKind::Critical) {
             self.open_discord(ui, "delete your account");
         }
         if self.demo {
@@ -1194,7 +1262,7 @@ impl RustCord {
                 ui.label(RichText::new("Avatar").size(12.0).color(t.header_secondary));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if primary_button(ui, "Change Avatar").clicked() {
+                    if primary_button(ui, t, "Change Avatar").clicked() {
                         self.pick_avatar();
                     }
                 });
@@ -1387,7 +1455,7 @@ impl RustCord {
                 };
                 field(ui, label, &mut e.mfa_data, secret);
                 ui.add_enabled_ui(!busy && !e.mfa_data.trim().is_empty(), |ui| {
-                    verify = primary_button(ui, "Confirm").clicked();
+                    verify = primary_button(ui, t, "Confirm").clicked();
                 });
             } else {
                 match kind {
@@ -1395,7 +1463,7 @@ impl RustCord {
                         field(ui, "NEW USERNAME", &mut e.value, false);
                         field(ui, "CURRENT PASSWORD", &mut e.password, true);
                         ui.add_enabled_ui(!busy && !e.value.trim().is_empty() && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, "Done").clicked() {
+                            if primary_button(ui, t, "Done").clicked() {
                                 send = Some((1, reqwest::Method::PATCH, "/users/@me", Some(json!({ "username": e.value.trim().to_lowercase(), "password": e.password }))));
                             }
                         });
@@ -1404,7 +1472,7 @@ impl RustCord {
                         ui.add(egui::Label::new(RichText::new("To change your email, Discord first sends a verification code to your current address.").size(14.0).color(t.text_normal)).wrap());
                         ui.add_space(10.0);
                         ui.add_enabled_ui(!busy, |ui| {
-                            if primary_button(ui, "Send Verification Code").clicked() {
+                            if primary_button(ui, t, "Send Verification Code").clicked() {
                                 send = Some((10, reqwest::Method::PUT, "/users/@me/email", None));
                             }
                         });
@@ -1414,7 +1482,7 @@ impl RustCord {
                         ui.add_space(10.0);
                         field(ui, "VERIFICATION CODE", &mut e.code, false);
                         ui.add_enabled_ui(!busy && !e.code.trim().is_empty(), |ui| {
-                            if primary_button(ui, "Next").clicked() {
+                            if primary_button(ui, t, "Next").clicked() {
                                 send = Some((11, reqwest::Method::POST, "/users/@me/email/verify-code", Some(json!({ "code": e.code.trim() }))));
                             }
                         });
@@ -1423,7 +1491,7 @@ impl RustCord {
                         field(ui, "NEW EMAIL", &mut e.value, false);
                         field(ui, "CURRENT PASSWORD", &mut e.password, true);
                         ui.add_enabled_ui(!busy && e.value.contains('@') && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, "Done").clicked() {
+                            if primary_button(ui, t, "Done").clicked() {
                                 send = Some((12, reqwest::Method::PATCH, "/users/@me", Some(json!({ "email": e.value.trim(), "email_token": e.email_token, "password": e.password }))));
                             }
                         });
@@ -1438,7 +1506,7 @@ impl RustCord {
                             ui.add_space(6.0);
                         }
                         ui.add_enabled_ui(!busy && matches && e.value.len() >= 8 && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, "Done").clicked() {
+                            if primary_button(ui, t, "Done").clicked() {
                                 send = Some((3, reqwest::Method::PATCH, "/users/@me", Some(json!({ "password": e.password, "new_password": e.value }))));
                             }
                         });
@@ -1823,7 +1891,7 @@ impl RustCord {
         };
         match any_marketing {
             Some(any) => {
-                if button_row(ui, t, "Unsubscribe from all marketing emails", if any { "Turns off announcement, tip and recommendation emails." } else { "You get no marketing emails." }, "Unsubscribe", false) && any {
+                if button_row(ui, t, "Unsubscribe from all marketing emails", if any { "Turns off announcement, tip and recommendation emails." } else { "You get no marketing emails." }, "Unsubscribe", ButtonKind::Secondary) && any {
                     email_patch = Some(json!({ "updates_and_announcements": false, "tips": false, "recommendations_and_events": false }));
                 }
             }
@@ -2022,7 +2090,7 @@ impl RustCord {
                 let r = ui.add(TextEdit::singleline(&mut text).frame(false).hint_text("WUMP-USWU-MPUS-WUMP").desired_width(ui.available_width() - 130.0));
                 look_up |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
-            look_up |= primary_button(ui, "Check Code").clicked();
+            look_up |= primary_button(ui, t, "Check Code").clicked();
         });
         ui.data_mut(|d| d.insert_temp(code_id, text));
         if look_up && !code.is_empty() && !self.demo {
@@ -2070,7 +2138,7 @@ impl RustCord {
                             } else if expired {
                                 ui.label(RichText::new("Expired").size(14.0).color(t.text_muted));
                             } else {
-                                redeem = primary_button(ui, "Redeem").clicked();
+                                redeem = primary_button(ui, t, "Redeem").clicked();
                             }
                         });
                     });
@@ -2192,7 +2260,7 @@ impl RustCord {
             ui.add_space(16.0);
             return;
         }
-        if button_row(ui, t, "Request my data", about, if open { "Never mind" } else { "Request Data" }, false) {
+        if button_row(ui, t, "Request my data", about, if open { "Never mind" } else { "Request Data" }, ButtonKind::Secondary) {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
         }
         if !open {
@@ -2213,7 +2281,7 @@ impl RustCord {
             }
             ui.add_space(10.0);
             ui.add_enabled_ui(picks.iter().any(|p| *p) && !self.demo, |ui| {
-                send = primary_button(ui, "Request My Data").clicked();
+                send = primary_button(ui, t, "Request My Data").clicked();
             });
         });
         ui.add_space(16.0);
@@ -2325,10 +2393,11 @@ impl RustCord {
         }
         subheading(ui, t, "Zoom Level");
         note(ui, t, "Make everything in RustCord bigger or smaller.");
-        let mut zoom = self.prefs.zoom * 100.0;
-        let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).step_by(10.0).suffix("%"));
+        let mut zoom = ui.ctx().zoom_factor() * 100.0;
+        let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).clamping(egui::SliderClamping::Edits).step_by(10.0).suffix("%"));
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.prefs.zoom = (zoom / 100.0).clamp(0.5, 2.0);
+            crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
             self.save_prefs();
         }
         ui.add_space(12.0);
@@ -2666,7 +2735,20 @@ impl RustCord {
     }
 
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Custom Keybinds");
+        // Discord's General: what the title bar's X does (Linux only for now).
+        let general = usize::from(cfg!(target_os = "linux"));
+        if general == 1 {
+            section(ui, t, 0, "General");
+            if self.tray_available() {
+                if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.close_to_tray) {
+                    self.prefs.close_to_tray = v;
+                    self.save_prefs();
+                }
+            } else {
+                note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
+            }
+        }
+        section(ui, t, general, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -2674,7 +2756,7 @@ impl RustCord {
         }
         self.ptt_shortcut_row(ui, t);
 
-        section(ui, t, 1, "Default Keybinds");
+        section(ui, t, general + 1, "Default Keybinds");
         note(ui, t, "RustCord's built-in keyboard shortcuts.");
         let groups: &[(&str, &[(&str, &[&str])])] = &[
             (
@@ -3057,7 +3139,7 @@ impl RustCord {
                 if secondary_button(ui, t, "Stop Testing").clicked() {
                     self.stop_camera_test();
                 }
-            } else if primary_button(ui, "Test Video").clicked() {
+            } else if primary_button(ui, t, "Test Video").clicked() {
                 self.start_camera_test();
             }
             ui.add_space(8.0);
@@ -3083,7 +3165,7 @@ impl RustCord {
             ui.set_height(40.0);
             ui.label(RichText::new("Shortcut").font(crate::style::medium(16.0)).color(t.header_primary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = if recording { primary_button(ui, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
+                let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
                     ui.data_mut(|d| d.insert_temp(rec_id, !recording));
                 }
@@ -3247,12 +3329,15 @@ impl RustCord {
         if let Some(v) = toggle_row(ui, t, "Noise Suppression", "Reduces background noise from your microphone.", iso) {
             self.voice_ui.set_voice_isolation(v);
         }
+        if let Some(v) = toggle_row(ui, t, "Echo Cancellation", "", self.voice_ui.prefs.echo_cancellation) {
+            self.voice_ui.prefs.echo_cancellation = v;
+            self.voice_ui.changed();
+        }
         if let Some(v) = toggle_row(ui, t, "Automatic Gain Control", "Raises a quiet microphone to a steady speaking level.", self.voice_ui.prefs.automatic_gain_control) {
             self.voice_ui.prefs.automatic_gain_control = v;
             self.voice_ui.changed();
         }
         }
-        locked_row(ui, t, "Echo Cancellation", "", Locked::Soon);
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
         for (on, title, desc) in [
@@ -3347,7 +3432,7 @@ impl RustCord {
             self.prefs.debug_logging = v;
             self.save_prefs();
         }
-        if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", false) {
+        if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", ButtonKind::Secondary) {
             if let Some(dir) = crate::diagnostics::log_path().and_then(|p| p.parent()) {
                 #[cfg(windows)]
                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
@@ -3359,7 +3444,7 @@ impl RustCord {
         }
         let confirm_id = egui::Id::new("settings_voice_reset");
         let sure = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
-        if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, true) {
+        if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Critical) {
             if sure {
                 let old = std::mem::take(&mut self.voice_ui.prefs);
                 let p = &mut self.voice_ui.prefs;
@@ -3447,26 +3532,70 @@ fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
     }
 }
 
-fn about_tab(ui: &mut Ui, t: &Theme) {
-    ui.horizontal(|ui| {
-        ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
-        ui.add_space(12.0);
-        ui.vertical(|ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
-            ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(14.0).color(t.text_muted));
+impl RustCord {
+    fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.add_space(10.0);
+                ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
+                ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(14.0).color(t.text_muted));
+            });
         });
-    });
-    ui.add_space(16.0);
-    ui.label("A native Discord client written in Rust with egui. No Electron, no web runtime.");
-    ui.add_space(8.0);
-    ui.label(
-        "Rencord is RustCord's mod system, inspired by Vencord. Turn its plugins on and off under Rencord Plugins.",
-    );
-    ui.add_space(12.0);
-    ui.label(
-        RichText::new("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.").color(t.text_muted),
-    );
+        ui.add_space(16.0);
+        ui.label("A native Discord client written in Rust with egui. No Electron, no web runtime.");
+        ui.add_space(8.0);
+        ui.label(
+            "Rencord is RustCord's mod system, inspired by Vencord. Turn its plugins on and off under Rencord Plugins.",
+        );
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.").color(t.text_muted),
+        );
+        divider(ui, t);
+        subheading(ui, t, "Updates");
+        let Some(updater) = &mut self.updater else {
+            note(ui, t, "This copy of RustCord wasn't installed with RustCordSetup, so it doesn't update itself. New versions are on GitHub.");
+            if secondary_button(ui, t, "Open Releases").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
+            }
+            return;
+        };
+        let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
+        if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
+            updater.set_enabled(on);
+        }
+        let status = updater.status();
+        let ready = matches!(status, crate::updater::Status::Ready(_));
+        let (title, desc) = update_status(&status, updater.enabled());
+        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
+            if ready {
+                self.install_update(ui.ctx());
+            } else {
+                updater.check_now();
+            }
+        }
+    }
+}
+
+/// Settings → About's line about updates: (title, description).
+fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, String) {
+    use crate::updater::Status;
+    let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+    match status {
+        Status::Idle if automatic => (concat!("RustCord ", env!("CARGO_PKG_VERSION")).into(), "Not checked for a newer version yet.".into()),
+        Status::Idle => (concat!("RustCord ", env!("CARGO_PKG_VERSION")).into(), "Automatic updates are off.".into()),
+        Status::Checking => ("Checking for updates\u{2026}".into(), String::new()),
+        Status::UpToDate(at) => {
+            let clock = if super::hour24() { at.format("%H:%M") } else { at.format("%-I:%M %p") };
+            ("RustCord is up to date".into(), format!("Checked at {clock}."))
+        }
+        Status::Downloading { version, done, total } => (format!("Downloading RustCord {version}\u{2026}"), format!("{:.1} of {:.1} MB", mb(*done), mb(*total))),
+        Status::Installing(version) => (format!("Installing RustCord {version}\u{2026}"), String::new()),
+        Status::Ready(version) => (format!("RustCord {version} is ready"), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
+        Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
+    }
 }
 
 

@@ -5,9 +5,10 @@
 //!
 //! The icon lives on its own thread with a hidden window for its messages
 //! (plain Win32: Shell_NotifyIcon, TrackPopupMenu); picks reach the app over a
-//! channel and wake it.
+//! channel and wake it. On Linux it is a StatusNotifierItem on the session bus
+//! (`ksni`), which is what KDE, XFCE and Cinnamon panels show.
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,16 +21,25 @@ pub enum TrayAction {
     Quit,
     /// A notification of ours was clicked.
     Notification,
+    /// Linux: the desktop started showing status notifier items again.
+    #[cfg(target_os = "linux")]
+    TrayUp,
+    /// Linux: the desktop stopped showing them (a panel restart, or GNOME
+    /// without the AppIndicator extension). The window must not stay hidden.
+    #[cfg(target_os = "linux")]
+    TrayDown,
 }
 
 #[cfg(windows)]
 pub use win::{is_foreground, notify, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus};
+#[cfg(target_os = "linux")]
+pub use linux::{remove, start};
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn remove() {}
 #[cfg(not(windows))]
 pub fn round_corners(_: isize) {}
@@ -72,6 +82,123 @@ pub fn system_light_theme() -> bool {
 #[cfg(not(windows))]
 pub fn system_high_contrast() -> bool {
     false
+}
+
+/// Linux: the notification-area icon, a StatusNotifierItem on D-Bus (what
+/// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::TrayAction;
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    /// The running tray service, kept so it can be taken down before exiting.
+    static TRAY: OnceLock<Mutex<Option<ksni::blocking::Handle<Tray>>>> = OnceLock::new();
+
+    struct Tray {
+        tx: Sender<TrayAction>,
+        ctx: eframe::egui::Context,
+    }
+
+    impl Tray {
+        fn send(&self, action: TrayAction) {
+            let _ = self.tx.send(action);
+            // The window may be hidden: wake the UI so it sees the pick.
+            self.ctx.request_repaint();
+        }
+    }
+
+    impl ksni::Tray for Tray {
+        fn id(&self) -> String {
+            "rustcord".into()
+        }
+        fn title(&self) -> String {
+            "RustCord".into()
+        }
+        fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+            icon()
+        }
+        /// Left click, like Windows' tray icon: bring RustCord up.
+        fn activate(&mut self, _x: i32, _y: i32) {
+            self.send(TrayAction::Open);
+        }
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            use ksni::menu::{MenuItem, StandardItem};
+            // (Windows also offers Reset; its native message box asks first.
+            // There's no confirmation dialog here yet, so it's left out.)
+            vec![
+                StandardItem { label: "Open".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+                StandardItem { label: "About".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
+                StandardItem { label: "Restart".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
+                MenuItem::Separator,
+                StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
+            ]
+        }
+        /// A panel restart takes the watcher away for a moment: keep the
+        /// service waiting, and tell the app so a hidden window comes back.
+        fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+            self.send(TrayAction::TrayDown);
+            true
+        }
+        fn watcher_online(&self) {
+            self.send(TrayAction::TrayUp);
+        }
+    }
+
+    /// RustCord's icon at the sizes panels ask for. A host scales whatever it
+    /// gets, but a few exact sizes stay crisp.
+    fn icon() -> Vec<ksni::Icon> {
+        static ICON: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
+        ICON.get_or_init(|| {
+            let img = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+                Ok(img) => img,
+                Err(e) => {
+                    log::warn!("tray: couldn't decode the icon ({e})");
+                    return Vec::new();
+                }
+            };
+            [16u32, 22, 24, 32, 48]
+                .into_iter()
+                .map(|size| {
+                    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
+                    let (width, height) = img.dimensions();
+                    let mut data = img.into_vec();
+                    // ksni wants ARGB32 in network byte order; image gives RGBA.
+                    for pixel in data.as_chunks_mut::<4>().0 {
+                        pixel.rotate_right(1);
+                    }
+                    ksni::Icon { width: width as i32, height: height as i32, data }
+                })
+                .collect()
+        })
+        .clone()
+    }
+
+    /// Start the tray icon. Picks arrive on the returned channel. `None` when
+    /// the desktop has no StatusNotifier host.
+    pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
+        use ksni::blocking::TrayMethods;
+        let (tx, rx) = std::sync::mpsc::channel();
+        match (Tray { tx, ctx }).spawn() {
+            Ok(handle) => {
+                *TRAY.get_or_init(|| Mutex::new(None)).lock().ok()? = Some(handle);
+                log::info!("tray: Linux status notifier started");
+                Some(rx)
+            }
+            Err(e) => {
+                // GNOME without its AppIndicator extension is the usual case.
+                log::info!("tray: no notification-area icon on this desktop ({e})");
+                None
+            }
+        }
+    }
+
+    /// Take the icon away before exiting.
+    pub fn remove() {
+        if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
+            let _ = handle.shutdown();
+        }
+    }
 }
 
 /// What the taskbar button's badge shows.

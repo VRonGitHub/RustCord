@@ -3,7 +3,11 @@ use std::sync::Arc;
 
 use emath::{pos2, vec2, Align, NumExt, Pos2, Rect, Vec2};
 
-use crate::{stroke::PathStroke, text::font::Font, Color32, Mesh, Stroke, Vertex};
+use crate::{
+    stroke::PathStroke,
+    text::font::{Font, UvRect},
+    Color32, Mesh, Stroke, Vertex,
+};
 
 use super::{FontsImpl, Galley, Glyph, LayoutJob, LayoutSection, Row, RowVisuals};
 
@@ -90,6 +94,9 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
     for (section_index, section) in job.sections.iter().enumerate() {
         layout_section(fonts, &job, section_index as u32, section, &mut paragraphs);
     }
+    for paragraph in &mut paragraphs {
+        resolve_bidi_levels(paragraph);
+    }
 
     let point_scale = PointScale::new(fonts.pixels_per_point());
 
@@ -102,6 +109,9 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
                 last_row.rect.max.x = last.max_x();
             }
         }
+    }
+    for row in &mut rows {
+        reorder_bidi_row(point_scale, row);
     }
 
     let justify = job.justify && job.wrap.max_width.is_finite();
@@ -166,8 +176,20 @@ fn layout_section(
     let emoji_chars: Vec<char> = if emoji { section_text.chars().collect() } else { Vec::new() };
     // Characters left of the sequence being skipped.
     let mut emoji_rest = 0usize;
+    // RustCord: where the shaped run being skipped ends.
+    let mut shaped_end = 0;
 
-    for (chr_index, chr) in section_text.chars().enumerate() {
+    for (chr_index, (byte, chr)) in section_text.char_indices().enumerate() {
+        if byte < shaped_end {
+            continue; // laid out with its run
+        }
+        if emoji_rest == 0 && starts_shaped_run(chr) {
+            if let Some(end) = layout_shaped_run(font, section_text, byte, paragraph, line_height, section_index) {
+                shaped_end = end;
+                last_glyph_id = None;
+                continue;
+            }
+        }
         if job.break_on_newline && chr == '\n' {
             emoji_rest = 0;
             out_paragraphs.push(Paragraph::from_section_index(section_index));
@@ -193,6 +215,8 @@ fn layout_section(
                 font_ascent: font.ascent(),
                 uv_rect: Default::default(),
                 section_index,
+                bidi_level: 0,
+                unsnapped: false,
             });
             paragraph.cursor_x += advance_width;
             last_glyph_id = None;
@@ -205,22 +229,8 @@ fn layout_section(
                 }
             }
 
-            // RustCord: subpixel positioning. The glyph sits on the whole pixel
-            // left of the pen, shifted right by the nearest third of a pixel
-            // of the remainder: glyph images have a texel per LCD subpixel
-            // (see `FontImpl::allocate_glyph`), so that is one or two texels.
-            let x_pixels = paragraph.cursor_x * pixels_per_point;
-            let mut x_whole = x_pixels.floor();
-            let mut third = ((x_pixels - x_whole) * 3.0).round() as u16;
-            if third >= 3 {
-                third = 0;
-                x_whole += 1.0;
-            }
             let mut uv_rect = glyph_info.uv_rect;
-            if third != 0 && !uv_rect.is_nothing() && uv_rect.min[0] >= third {
-                uv_rect.min[0] -= third;
-                uv_rect.max[0] -= third;
-            }
+            let x_whole = place_on_pixel_grid(paragraph.cursor_x * pixels_per_point, &mut uv_rect);
 
             paragraph.glyphs.push(Glyph {
                 chr,
@@ -233,6 +243,8 @@ fn layout_section(
                 font_ascent: font.ascent(),
                 uv_rect,
                 section_index,
+                bidi_level: 0,
+                unsnapped: false,
             });
 
             // RustCord: the pen keeps its fractional position (each glyph is
@@ -242,6 +254,149 @@ fn layout_section(
             last_glyph_id = Some(glyph_info.id);
         }
     }
+}
+
+/// RustCord: subpixel positioning. A glyph sits on the whole pixel left of
+/// the pen (`x_pixels`), shifted right by the nearest third of a pixel of the
+/// remainder: glyph images have a texel per LCD subpixel (see
+/// `FontImpl::allocate_glyph`), so that is one or two texels. Returns the
+/// whole pixel.
+fn place_on_pixel_grid(x_pixels: f32, uv_rect: &mut UvRect) -> f32 {
+    let mut x_whole = x_pixels.floor();
+    let mut third = ((x_pixels - x_whole) * 3.0).round() as u16;
+    if third >= 3 {
+        third = 0;
+        x_whole += 1.0;
+    }
+    if third != 0 && !uv_rect.is_nothing() && uv_rect.min[0] >= third {
+        uv_rect.min[0] -= third;
+        uv_rect.max[0] -= third;
+    }
+    x_whole
+}
+
+/// RustCord: a letter of a script whose letters join (bidi class AL: Arabic,
+/// Syriac, Thaana, N'Ko), which starts a run laid out by
+/// [`layout_shaped_run`].
+fn starts_shaped_run(c: char) -> bool {
+    c >= '\u{600}' && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL
+}
+
+/// RustCord: what a shaped run goes on with: more such letters, the marks on
+/// them and the joiners between them.
+fn continues_shaped_run(c: char) -> bool {
+    use unicode_bidi::BidiClass::{AL, NSM};
+    matches!(c, '\u{200C}' | '\u{200D}') || matches!(unicode_bidi::bidi_class(c), AL | NSM)
+}
+
+/// RustCord: lays out a run of joining letters from `start` as a whole
+/// (laid out a character at a time they would all take their standalone
+/// forms): shaped (see `FontImpl::shape_run`), one glyph per character in the
+/// text's order, the first of each cluster carrying its picture and width and
+/// the rest none. They are placed on the pixel grid by [`reorder_bidi_row`].
+/// Returns where the run ends, or `None` when no font draws its first letter.
+fn layout_shaped_run(
+    font: &Font,
+    text: &str,
+    start: usize,
+    paragraph: &mut Paragraph,
+    line_height: f32,
+    section_index: u32,
+) -> Option<usize> {
+    let font_impl = font.font_impl_for(text[start..].chars().next()?)?;
+    // As far as this font draws it.
+    let end = text[start..]
+        .char_indices()
+        .find(|&(_, c)| !(continues_shaped_run(c) && font_impl.covers(c)))
+        .map_or(text.len(), |(i, _)| start + i);
+    let clusters = font_impl.shape_run(&text[start..end])?;
+
+    let mut byte = start;
+    for cluster in clusters {
+        let cluster_end = (byte + cluster.byte_len).min(end);
+        for (i, chr) in text[byte..cluster_end].chars().enumerate() {
+            let first = i == 0;
+            paragraph.glyphs.push(Glyph {
+                chr,
+                pos: pos2(paragraph.cursor_x, f32::NAN),
+                advance_width: if first { cluster.advance_width } else { 0.0 },
+                line_height,
+                font_impl_height: font_impl.row_height(),
+                font_impl_ascent: font_impl.ascent(),
+                font_height: font.row_height(),
+                font_ascent: font.ascent(),
+                uv_rect: if first { cluster.uv_rect } else { UvRect::default() },
+                section_index,
+                bidi_level: 0,
+                unsnapped: true,
+            });
+        }
+        paragraph.cursor_x += cluster.advance_width;
+        byte = cluster_end;
+    }
+    Some(end)
+}
+
+/// RustCord: the Unicode bidirectional algorithm over a paragraph that has
+/// right-to-left text, with a left-to-right base direction as Discord's
+/// messages have (no `dir`): each glyph gets its level, for
+/// [`reorder_bidi_row`]. Other paragraphs keep level 0 and cost one compare
+/// per character.
+fn resolve_bidi_levels(paragraph: &mut Paragraph) {
+    use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
+    let rtl = |c: char| c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI);
+    if !paragraph.glyphs.iter().any(|g| rtl(g.chr)) {
+        return;
+    }
+    let text: String = paragraph.glyphs.iter().map(|g| g.chr).collect();
+    let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    for (glyph, (byte, _)) in paragraph.glyphs.iter_mut().zip(text.char_indices()) {
+        glyph.bidi_level = info.levels[byte].number();
+    }
+}
+
+/// RustCord: puts a row with right-to-left text in visual order (rules L1
+/// and L2 of the bidirectional algorithm). Only positions change: the glyphs
+/// stay in the text's order, for the cursor and selection. A left-to-right
+/// stretch keeps its spacing (kerning) and moves by whole pixels; other
+/// glyphs go one after another, shaped clusters to the nearest third of a
+/// pixel so joined letters meet.
+fn reorder_bidi_row(point_scale: PointScale, row: &mut Row) {
+    if !row.glyphs.iter().any(Glyph::is_rtl) {
+        return;
+    }
+    // L1: whitespace that ends the row takes the paragraph's level.
+    for glyph in row.glyphs.iter_mut().rev().take_while(|g| g.chr.is_whitespace()) {
+        glyph.bidi_level = 0;
+    }
+    let levels: Vec<unicode_bidi::Level> = row
+        .glyphs
+        .iter()
+        .map(|g| unicode_bidi::Level::new(g.bidi_level).unwrap_or_else(|_| unicode_bidi::Level::ltr()))
+        .collect();
+    let order = unicode_bidi::BidiInfo::reorder_visual(&levels);
+    let logical_x: Vec<f32> = row.glyphs.iter().map(|g| g.pos.x).collect();
+    let pixels_per_point = point_scale.pixels_per_point();
+
+    let mut pen = row.rect.min.x;
+    for (k, &i) in order.iter().enumerate() {
+        let glyph = &mut row.glyphs[i];
+        // The room it takes: up to the next glyph when that comes next in
+        // the text too, else its advance.
+        let width = if !glyph.is_rtl() && order.get(k + 1) == Some(&(i + 1)) {
+            logical_x[i + 1] - logical_x[i]
+        } else {
+            glyph.advance_width
+        };
+        if glyph.unsnapped {
+            glyph.pos.x = place_on_pixel_grid(pen * pixels_per_point, &mut glyph.uv_rect) / pixels_per_point;
+            glyph.unsnapped = false;
+        } else {
+            glyph.pos.x = point_scale.round_to_pixel(pen);
+        }
+        pen += width;
+    }
+    row.rect.max.x = row.glyphs.iter().map(Glyph::max_x).fold(row.rect.min.x, f32::max);
 }
 
 /// We ignore y at this stage
@@ -459,6 +614,8 @@ fn replace_last_glyph_with_overflow_character(
             font_ascent: font.ascent(),
             uv_rect: replacement_glyph_info.uv_rect,
             section_index,
+            bidi_level: 0,
+            unsnapped: false,
         });
     } else {
         let section_index = row.section_index_at_start;
@@ -481,6 +638,8 @@ fn replace_last_glyph_with_overflow_character(
             font_ascent: font.ascent(),
             uv_rect: replacement_glyph_info.uv_rect,
             section_index,
+            bidi_level: 0,
+            unsnapped: false,
         });
     }
 
@@ -587,8 +746,21 @@ fn halign_and_justify_row(
     let num_glyphs_in_range = glyph_range.1 - glyph_range.0;
     assert!(num_glyphs_in_range > 0);
 
-    let original_min_x = row.glyphs[glyph_range.0].logical_rect().min.x;
-    let original_max_x = row.glyphs[glyph_range.1 - 1].logical_rect().max.x;
+    // RustCord: with right-to-left text the row's first and last characters
+    // needn't be at its ends (and it isn't justified).
+    let bidi = row.glyphs.iter().any(Glyph::is_rtl);
+    let justify = justify && !bidi;
+    let (original_min_x, original_max_x) = if bidi {
+        row.glyphs[glyph_range.0..glyph_range.1]
+            .iter()
+            .map(Glyph::logical_rect)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), r| (min.min(r.min.x), max.max(r.max.x)))
+    } else {
+        (
+            row.glyphs[glyph_range.0].logical_rect().min.x,
+            row.glyphs[glyph_range.1 - 1].logical_rect().max.x,
+        )
+    };
     let original_width = original_max_x - original_min_x;
 
     let target_width = if justify && num_glyphs_in_range > 1 {
@@ -765,8 +937,23 @@ fn tessellate_row(
     mesh.reserve_triangles(row.glyphs.len() * 2);
     mesh.reserve_vertices(row.glyphs.len() * 4);
 
+    // RustCord: backgrounds and lines go across the row in visual order.
+    let visual;
+    let glyphs = if (format_summary.any_background || format_summary.any_underline || format_summary.any_strikethrough)
+        && row.glyphs.iter().any(Glyph::is_rtl)
+    {
+        visual = {
+            let mut glyphs = row.glyphs.clone();
+            glyphs.sort_by(|a, b| a.pos.x.total_cmp(&b.pos.x).then(a.max_x().total_cmp(&b.max_x())));
+            glyphs
+        };
+        &visual
+    } else {
+        &row.glyphs
+    };
+
     if format_summary.any_background {
-        add_row_backgrounds(job, row, &mut mesh);
+        add_row_backgrounds(job, glyphs, &mut mesh);
     }
 
     let glyph_index_start = mesh.indices.len();
@@ -775,7 +962,7 @@ fn tessellate_row(
     let glyph_vertex_end = mesh.vertices.len();
 
     if format_summary.any_underline {
-        add_row_hline(point_scale, row, &mut mesh, |glyph| {
+        add_row_hline(point_scale, glyphs, &mut mesh, |glyph| {
             let format = &job.sections[glyph.section_index as usize].format;
             let stroke = format.underline;
             // RustCord: just under the baseline, on whole pixels, where a
@@ -788,7 +975,7 @@ fn tessellate_row(
     }
 
     if format_summary.any_strikethrough {
-        add_row_hline(point_scale, row, &mut mesh, |glyph| {
+        add_row_hline(point_scale, glyphs, &mut mesh, |glyph| {
             let format = &job.sections[glyph.section_index as usize].format;
             let stroke = format.strikethrough;
             let y = glyph.logical_rect().center().y;
@@ -808,8 +995,8 @@ fn tessellate_row(
 
 /// Create background for glyphs that have them.
 /// Creates as few rectangular regions as possible.
-fn add_row_backgrounds(job: &LayoutJob, row: &Row, mesh: &mut Mesh) {
-    if row.glyphs.is_empty() {
+fn add_row_backgrounds(job: &LayoutJob, glyphs: &[Glyph], mesh: &mut Mesh) {
+    if glyphs.is_empty() {
         return;
     }
 
@@ -824,7 +1011,7 @@ fn add_row_backgrounds(job: &LayoutJob, row: &Row, mesh: &mut Mesh) {
     let mut run_start = None;
     let mut last_rect = Rect::NAN;
 
-    for glyph in &row.glyphs {
+    for glyph in glyphs {
         let format = &job.sections[glyph.section_index as usize].format;
         let color = format.background;
         let rect = glyph.logical_rect();
@@ -909,7 +1096,7 @@ fn tessellate_glyphs(point_scale: PointScale, job: &LayoutJob, row: &Row, mesh: 
 /// Add a horizontal line over a row of glyphs with a stroke and y decided by a callback.
 fn add_row_hline(
     point_scale: PointScale,
-    row: &Row,
+    glyphs: &[Glyph],
     mesh: &mut Mesh,
     stroke_and_y: impl Fn(&Glyph) -> (Stroke, f32),
 ) {
@@ -922,7 +1109,7 @@ fn add_row_hline(
     let mut line_start = None;
     let mut last_right_x = f32::NAN;
 
-    for glyph in &row.glyphs {
+    for glyph in glyphs {
         let (stroke, y) = stroke_and_y(glyph);
 
         if stroke == Stroke::NONE {

@@ -38,6 +38,7 @@ mod media_copy;
 mod store;
 mod style;
 mod ui;
+mod updater;
 mod video;
 
 use eframe::egui;
@@ -64,6 +65,8 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Before anything (the log, the saved accounts) is written there.
+    cache::make_folders_private();
     #[cfg(target_os = "linux")]
     linux::prefer_x11();
     // The uninstaller's "delete my saved login": end every saved session at
@@ -102,7 +105,11 @@ fn main() -> eframe::Result<()> {
     let result = eframe::run_native(
         "RustCord",
         options,
-        Box::new(move |cc| Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))),
+        Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            linux::keep_x_errors_apart(cc);
+            Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))
+        }),
     );
     // No icon left behind in the notification area.
     tray::remove();

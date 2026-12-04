@@ -645,8 +645,25 @@ impl Store {
         self.channels.insert(ch.id, ch);
     }
 
+    /// CHANNEL_RECIPIENT_ADD / CHANNEL_RECIPIENT_REMOVE: someone joined or
+    /// left a group DM (`{channel_id, user}`).
+    pub fn group_recipient(&mut self, v: &Value, added: bool) {
+        let (Some(channel), Ok(user)) = (Id::from_value(&v["channel_id"]), User::deserialize(&v["user"])) else { return };
+        let Some(ch) = self.channels.get_mut(&channel) else { return };
+        ch.recipients.retain(|u| u.id != user.id);
+        if added && Some(user.id) != self.me.as_ref().map(|m| m.id) {
+            ch.recipients.push(user);
+        }
+    }
+
     pub fn remove_channel(&mut self, v: &Value) {
         let Some(id) = Id::from_value(&v["id"]) else { return };
+        self.remove_channel_by_id(id);
+    }
+
+    /// Drop a channel and its cached per-channel state (messages, read state,
+    /// DM pin, typing, voice roster) from the local store.
+    pub fn remove_channel_by_id(&mut self, id: Id) {
         if let Some(ch) = self.channels.remove(&id) {
             if let Some(g) = ch.guild_id.and_then(|g| self.guilds.get_mut(&g)) {
                 g.channels.retain(|c| *c != id);
@@ -654,6 +671,11 @@ impl Store {
         }
         self.messages.remove(&id);
         self.joined_threads.remove(&id);
+        self.pinned_dms.remove(&id);
+        self.dm_flags.remove(&id);
+        self.read_states.remove(&id);
+        self.typing.remove(&id);
+        self.voice.remove(&id);
     }
 
     /// THREAD_LIST_SYNC: the active threads of a server (or of the channels
@@ -2016,5 +2038,41 @@ mod tests {
         store.message_ack(&json!({ "channel_id": "11", "message_id": "30", "mention_count": 1, "manual": true }));
         assert_eq!(store.read_states[&ch].last_read, Some(Id(30)));
         assert_eq!(store.read_states[&ch].mentions, 1);
+    }
+
+    #[test]
+    fn leaving_group_dm_removes_channel_and_state() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.add_private_channel(&json!({
+            "id": "30", "type": 1, "last_message_id": "100",
+            "recipients": [{ "id": "2", "username": "ferris" }]
+        }));
+        store.add_private_channel(&json!({
+            "id": "31", "type": 3, "name": "crab rave", "last_message_id": "200",
+            "recipients": [{ "id": "2", "username": "ferris" }, { "id": "3", "username": "corro" }]
+        }));
+        let group = Id(31);
+        store.pinned_dms.insert(group);
+        store.dm_flags.insert(group, DM_PINNED);
+        store.messages.entry(group).or_default().loaded = true;
+        store.message_ack(&json!({ "channel_id": "31", "message_id": "150", "mention_count": 2, "manual": true }));
+        store.typing_start(&json!({ "channel_id": "31", "user_id": "2" }));
+        store.voice_state_update(&json!({ "user_id": "2", "channel_id": "31" }));
+
+        assert_eq!(store.dm_list(), [Id(31), Id(30)]);
+        store.remove_channel_by_id(group);
+        assert!(!store.channels.contains_key(&group));
+        assert_eq!(store.dm_list(), [Id(30)]);
+        assert!(!store.pinned_dms.contains(&group));
+        assert!(!store.dm_flags.contains_key(&group));
+        assert!(!store.messages.contains_key(&group));
+        assert!(!store.read_states.contains_key(&group));
+        assert!(!store.typing.contains_key(&group));
+        assert!(!store.voice.contains_key(&group));
+
+        // Idempotent if CHANNEL_DELETE arrives after local removal.
+        store.remove_channel(&json!({ "id": "31", "type": 3 }));
+        assert_eq!(store.dm_list(), [Id(30)]);
     }
 }

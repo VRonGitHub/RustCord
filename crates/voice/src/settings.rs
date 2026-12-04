@@ -1,10 +1,10 @@
 // RustCord addition (not from Serein); MIT OR Apache-2.0 like the rest of the crate.
 //! Audio preferences shared by every call (Settings → Voice & Video): which microphone and
-//! speakers, their volumes and "Voice Isolation" noise suppression, plus the device list and
-//! the settings page's mic test.
+//! speakers, their volumes, echo cancellation and "Voice Isolation" noise suppression, plus
+//! the device list and the settings page's mic test.
 //!
 //! The preferences are process-wide: a running call picks a change up within one audio
-//! worker turn (5 ms). Volumes and noise suppression apply to the next 20 ms frame; a new
+//! worker turn (5 ms). Volumes and processing apply to the next 20 ms frame; a new
 //! microphone reopens only the microphone, a new speaker reopens both directions.
 use crate::Frame;
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -28,6 +28,9 @@ pub struct AudioSettings {
     /// RNNoise noise suppression on the microphone ("Voice Isolation"); off is "Studio":
     /// the microphone as it is.
     pub voice_isolation: bool,
+    /// Echo cancellation (WebRTC's AEC3): what the speakers play is taken back out of the
+    /// microphone, so the others don't hear themselves.
+    pub echo_cancellation: bool,
     /// Automatic gain control: a quiet microphone raised toward a steady speech level.
     pub automatic_gain_control: bool,
     /// Play your own microphone (after processing, before the send gate) on the speakers
@@ -45,6 +48,7 @@ impl Default for AudioSettings {
             input_volume: 1.0,
             output_volume: 1.0,
             voice_isolation: false,
+            echo_cancellation: false,
             automatic_gain_control: false,
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
@@ -61,6 +65,7 @@ static DEVICE_REVISION: AtomicU64 = AtomicU64::new(0);
 static INPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static ISOLATION: AtomicBool = AtomicBool::new(false);
+static ECHO_CANCELLATION: AtomicBool = AtomicBool::new(false);
 static GAIN_CONTROL: AtomicBool = AtomicBool::new(false);
 
 fn devices() -> std::sync::MutexGuard<'static, (Option<String>, Option<String>)> {
@@ -82,6 +87,7 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     INPUT_GAIN.store(gain(settings.input_volume, 1.0).to_bits(), Ordering::Release);
     OUTPUT_GAIN.store(gain(settings.output_volume, 2.0).to_bits(), Ordering::Release);
     ISOLATION.store(settings.voice_isolation, Ordering::Release);
+    ECHO_CANCELLATION.store(settings.echo_cancellation, Ordering::Release);
     GAIN_CONTROL.store(settings.automatic_gain_control, Ordering::Release);
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
     let sensitivity = if settings.input_sensitivity_db.is_finite() {
@@ -107,6 +113,7 @@ pub fn audio_settings() -> AudioSettings {
         input_volume: input_gain(),
         output_volume: output_gain(),
         voice_isolation: ISOLATION.load(Ordering::Acquire),
+        echo_cancellation: ECHO_CANCELLATION.load(Ordering::Acquire),
         automatic_gain_control: GAIN_CONTROL.load(Ordering::Acquire),
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
@@ -185,18 +192,37 @@ pub(crate) fn scale(frame: &mut Frame, gain: f32) {
     }
 }
 
-/// Microphone processing before the send gate: automatic gain control, "Voice Isolation"
-/// (RNNoise at 48 kHz, two 10 ms hops per 20 ms frame, about 10 ms of added latency) and
-/// the microphone volume. The gain control and denoiser only exist while they are on.
+/// Microphone processing before the send gate: echo cancellation (`echo.rs`, about 9 ms of
+/// added latency), automatic gain control, "Voice Isolation" (RNNoise at 48 kHz, two 10 ms
+/// hops per 20 ms frame, about 10 ms of added latency) and the microphone volume. Each stage
+/// only exists while it is on.
 #[derive(Default)]
 pub(crate) struct Processing {
+    echo: Option<Box<crate::echo::Canceller>>,
     agc: Option<crate::agc::Agc>,
     denoiser: Option<Box<nnnoiseless::DenoiseState<'static>>>,
 }
 impl Processing {
+    /// 20 ms the speakers played: the echo canceller's reference (ignored while it is off).
+    pub fn played(&mut self, frame: &Frame) {
+        if ECHO_CANCELLATION.load(Ordering::Acquire) {
+            self.echo.get_or_insert_default().played(frame);
+        }
+    }
+    /// New devices: a new echo path and delay for the canceller to learn from scratch.
+    pub fn reset_echo(&mut self) {
+        self.echo = None;
+    }
     /// Processes `frame` in place; returns the automatic gain it was raised by (dB), which
     /// the send gate discounts so the input sensitivity keeps meaning the microphone's level.
     pub fn apply(&mut self, frame: &mut Frame) -> f32 {
+        // First, as in WebRTC: the gain control and denoiser would change the echo path the
+        // canceller learns.
+        if ECHO_CANCELLATION.load(Ordering::Acquire) {
+            self.echo.get_or_insert_default().capture(frame);
+        } else {
+            self.echo = None;
+        }
         // Before noise suppression, which handles soft speech badly.
         let raised = if GAIN_CONTROL.load(Ordering::Acquire) {
             self.agc.get_or_insert_default().apply(frame)
@@ -334,12 +360,13 @@ mod tests {
             input_volume: 3.0,
             output_volume: f32::NAN,
             voice_isolation: true,
+            echo_cancellation: true,
             automatic_gain_control: true,
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
         });
         let now = audio_settings();
-        assert!(now.listen_to_mic);
+        assert!(now.listen_to_mic && now.echo_cancellation);
         assert_eq!(now.input_sensitivity_db, -80.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
@@ -377,6 +404,39 @@ mod tests {
         INPUT_GAIN.store(1.0f32.to_bits(), Ordering::Release);
     }
 
+    #[test]
+    fn echo_is_cancelled_first_and_freed_when_off() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (far, echo) = crate::echo::test_call(3, 60);
+        let frame = |samples: &[f32], k: usize| -> Frame { samples[k * 960..(k + 1) * 960].try_into().unwrap() };
+        let mut processing = Processing::default();
+        // Off: nothing is kept for the speakers' audio, and the echo goes through.
+        processing.played(&frame(&far, 0));
+        assert!(processing.echo.is_none());
+        ECHO_CANCELLATION.store(true, Ordering::Release);
+        let (mut heard, mut cleaned) = (0.0f64, 0.0f64);
+        for k in 0..far.len() / 960 {
+            processing.played(&frame(&far, k));
+            let mut mic = frame(&echo, k);
+            processing.apply(&mut mic);
+            if k >= 100 {
+                heard += frame(&echo, k).iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+                cleaned += mic.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+            }
+        }
+        assert!(10.0 * (heard / cleaned).log10() > 25.0, "the echo should be gone after two seconds");
+        // A new device starts the canceller over; turning it off frees it.
+        processing.reset_echo();
+        assert!(processing.echo.is_none());
+        processing.played(&frame(&far, 0));
+        assert!(processing.echo.is_some());
+        ECHO_CANCELLATION.store(false, Ordering::Release);
+        let mut mic = frame(&echo, 0);
+        processing.apply(&mut mic);
+        assert!(processing.echo.is_none());
+        assert_eq!(mic, frame(&echo, 0), "off leaves the microphone as it is");
+    }
+
     /// This machine's device list as RustCord sees it:
     /// `cargo test -p voice --lib -- --ignored --nocapture list_devices`.
     #[test]
@@ -412,5 +472,31 @@ mod tests {
         let per_frame = start.elapsed() / frames;
         ISOLATION.store(false, Ordering::Release);
         println!("RNNoise: {per_frame:?} per 20 ms frame = {:.2}% of one core", per_frame.as_secs_f64() / 0.02 * 100.0);
+    }
+
+    /// CPU cost of Echo Cancellation (the played audio and the microphone, while the far end
+    /// talks): `cargo test -p voice --release -- --ignored --nocapture echo_cancellation_cost`.
+    #[test]
+    #[ignore]
+    fn echo_cancellation_cost() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ECHO_CANCELLATION.store(true, Ordering::Release);
+        let mut processing = Processing::default();
+        let (far, echo) = crate::echo::test_call(10, 80);
+        let frames: Vec<(Frame, Frame)> = (0..far.len() / 960)
+            .map(|k| {
+                let range = k * 960..(k + 1) * 960;
+                (far[range.clone()].try_into().unwrap(), echo[range].try_into().unwrap())
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        for (played, heard) in &frames {
+            processing.played(played);
+            let mut frame = *heard;
+            processing.apply(&mut frame);
+        }
+        let per_frame = start.elapsed() / frames.len() as u32;
+        ECHO_CANCELLATION.store(false, Ordering::Release);
+        println!("Echo cancellation: {per_frame:?} per 20 ms frame = {:.2}% of one core", per_frame.as_secs_f64() / 0.02 * 100.0);
     }
 }

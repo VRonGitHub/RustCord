@@ -5,8 +5,9 @@
 //
 // RustCord changes: the system default devices (followed when they change) or the devices
 // chosen in settings (`settings.rs`), microphone/speaker volume and RNNoise "Voice
-// Isolation" from those settings, a loopback mic test, no echo cancellation or preview,
-// a fixed energy gate for sending, and automatic gain control (`agc.rs`).
+// Isolation" from those settings, echo cancellation fed with what the speakers played
+// (`echo.rs`), a loopback mic test, no preview, a fixed energy gate for sending, and
+// automatic gain control (`agc.rs`).
 //! Microphone capture and speaker playback on the chosen or system default devices.
 //!
 //! Devices open only once the call is secured. CPAL callbacks use preallocated
@@ -339,6 +340,7 @@ fn worker(
                         continue;
                     }
                     streams = Some((revision, value));
+                    processing.reset_echo();
                     if open_error.take().is_some() {
                         log::info!("voice audio: audio devices recovered");
                     }
@@ -399,18 +401,35 @@ fn worker(
         }
         if active.input_stream.is_none() && Instant::now() >= next_input_retry {
             next_input_retry = Instant::now() + Duration::from_secs(2);
-            active.try_reopen_input(gate, revision);
+            if active.try_reopen_input(gate, revision) {
+                processing.reset_echo();
+            }
         }
         if gate.flush.swap(false, Ordering::AcqRel) {
             active.send_gate = crate::activity::InputGate::default();
+            // What played meanwhile goes too, so the echo canceller's two streams stay in step.
             for _ in 0..QUEUE {
                 let _ = active.input.pop();
+                let _ = active.played.pop();
             }
         }
         if active.input_stream.is_none() || (!loopback && !gate.capture()) {
             gate.level.store((-100.0f32).to_bits(), Ordering::Release);
             if !loopback {
                 CALL_INPUT_LEVEL.store((-100.0f32).to_bits(), Ordering::Relaxed);
+            }
+        }
+        // What the speakers played since the last turn, before this turn's microphone frames
+        // (the order the devices produced them in): the echo canceller's reference. While
+        // the microphone is muted or missing it is dropped, as are its frames, so both
+        // streams pick up in step.
+        let capturing = active.input_stream.is_some() && gate.capture();
+        for _ in 0..QUEUE {
+            let Ok(played) = active.played.pop() else {
+                break;
+            };
+            if capturing {
+                processing.played(&played);
             }
         }
         let speaker = crate::settings::output_gain();
@@ -482,6 +501,8 @@ struct Streams {
     output: rtrb::Producer<Frame>,
     /// Your own microphone for "Listen to Microphone", mixed into the speakers.
     monitor: rtrb::Producer<Frame>,
+    /// What the speakers played, for the echo canceller.
+    played: rtrb::Consumer<Frame>,
     /// Devices actually opened, so a changed system default can be followed.
     output_id: Option<String>,
     input_id: Option<String>,
@@ -511,7 +532,7 @@ impl Streams {
         let chosen = output_wanted
             .as_deref()
             .and_then(|id| chosen_device(&host, id, false));
-        let ((output_stream, output_write, monitor, output_id), output_wanted) =
+        let (speakers, output_wanted) =
             match chosen.map(|device| build_output(&device, gate, revision)) {
                 Some(Ok(output)) => (output, output_wanted),
                 Some(Err(_)) => (build_output(&default()?, gate, revision)?, None),
@@ -534,7 +555,8 @@ impl Streams {
         {
             return Err("Call ended before audio devices were ready");
         }
-        output_stream
+        speakers
+            .stream
             .play()
             .map_err(|_| "Could not start speaker playback")?;
         Ok(Self {
@@ -543,18 +565,20 @@ impl Streams {
             input_callbacks: gate.input_callbacks.load(Ordering::Acquire),
             input_activity: Instant::now(),
             input_stream,
-            _output_stream: output_stream,
+            _output_stream: speakers.stream,
             input: input_read,
-            output: output_write,
-            monitor,
-            output_id,
+            output: speakers.output,
+            monitor: speakers.monitor,
+            played: speakers.played,
+            output_id: speakers.id,
             input_id,
             output_wanted,
             input_wanted,
             input_error,
         })
     }
-    fn try_reopen_input(&mut self, gate: &Arc<Gate>, revision: u64) {
+    /// True once a microphone is open again.
+    fn try_reopen_input(&mut self, gate: &Arc<Gate>, revision: u64) -> bool {
         // Clear the previous failure before callbacks from the replacement can run.
         gate.input_failed_revision.store(0, Ordering::Release);
         match open_input_stream(&self.host, &mut self.input_wanted, gate, revision) {
@@ -566,6 +590,7 @@ impl Streams {
                 self.input_activity = Instant::now();
                 self.input_error = None;
                 gate.flush.store(true, Ordering::Release);
+                true
             }
             Err(error) => {
                 if self.input_error != Some(error) {
@@ -574,6 +599,7 @@ impl Streams {
                 }
                 gate.input_failed_revision
                     .fetch_max(revision, Ordering::AcqRel);
+                false
             }
         }
     }
@@ -627,28 +653,33 @@ fn chosen_device_changed(
 fn default_device_changed(opened: Option<&str>, lookup: impl FnOnce() -> Option<String>) -> bool {
     opened.is_some_and(|opened| lookup().is_some_and(|current| current != opened))
 }
-/// Build (not start) a speaker stream fed from a fresh ring.
+/// A built (not started) speaker stream and the worker's ends of its rings.
+struct Speakers {
+    stream: cpal::Stream,
+    /// The call's mix to play.
+    output: rtrb::Producer<Frame>,
+    /// "Listen to Microphone": your own voice to play.
+    monitor: rtrb::Producer<Frame>,
+    /// What was played, for the echo canceller.
+    played: rtrb::Consumer<Frame>,
+    id: Option<String>,
+}
+/// Build (not start) a speaker stream fed from fresh rings.
 fn build_output(
     output: &cpal::Device,
     gate: &Arc<Gate>,
     revision: u64,
-) -> Result<
-    (
-        cpal::Stream,
-        rtrb::Producer<Frame>,
-        rtrb::Producer<Frame>,
-        Option<String>,
-    ),
-    &'static str,
-> {
+) -> Result<Speakers, &'static str> {
     let output_id = output.id().ok().map(|id| id.to_string());
     let output_config = output_config(output)?;
     let stream_config = output_config.config();
     let (output_write, output_read) = rtrb::RingBuffer::new(QUEUE);
     // Three frames: at most 60 ms of your own voice waits to be played.
     let (monitor_write, monitor_read) = rtrb::RingBuffer::new(3);
+    let (played_write, played_read) = rtrb::RingBuffer::new(QUEUE);
     let mut render = Playback::new(output_config.sample_rate(), output_read);
     render.monitor = monitor_read;
+    render.played = played_write;
     let output_stream = match output_config.sample_format() {
         cpal::SampleFormat::F32 => {
             output_stream::<f32>(output, stream_config, render, gate.clone(), revision)
@@ -670,7 +701,13 @@ fn build_output(
         output_config.sample_rate(),
         output_config.channels()
     );
-    Ok((output_stream, output_write, monitor_write, output_id))
+    Ok(Speakers {
+        stream: output_stream,
+        output: output_write,
+        monitor: monitor_write,
+        played: played_read,
+        id: output_id,
+    })
 }
 /// A device's name for the log.
 fn label(device: &cpal::Device) -> String {
@@ -1003,6 +1040,11 @@ struct Playback {
     monitor: rtrb::Consumer<Frame>,
     monitor_frame: Frame,
     monitor_index: usize,
+    /// What was played (at 48 kHz, before the device's rate), handed to the worker's echo
+    /// canceller 20 ms at a time.
+    played: rtrb::Producer<Frame>,
+    played_frame: Frame,
+    played_index: usize,
     previous: f32,
     next: f32,
     phase: f64,
@@ -1042,10 +1084,14 @@ impl Playback {
             input,
             frame: [0.0; 960],
             index: 960,
-            // Nothing to listen to until `build_output` connects the microphone's ring.
+            // Nothing to listen to, and nobody told what played, until `build_output`
+            // connects the worker's rings.
             monitor: rtrb::RingBuffer::new(1).1,
             monitor_frame: [0.0; 960],
             monitor_index: 960,
+            played: rtrb::RingBuffer::new(1).0,
+            played_frame: [0.0; 960],
+            played_index: 0,
             previous: 0.0,
             next: 0.0,
             phase: 1.0,
@@ -1067,6 +1113,7 @@ impl Playback {
         while self.monitor.pop().is_ok() {}
         self.monitor_frame.fill(0.0);
         self.monitor_index = 960;
+        self.played_index = 0;
         self.frame.fill(0.0);
         self.index = 960;
         self.previous = 0.0;
@@ -1119,10 +1166,17 @@ impl Playback {
             self.monitor_frame = self.monitor.pop().unwrap_or([0.0; 960]);
             self.monitor_index = 0;
         }
-        let value = self.frame[self.index] + self.monitor_frame[self.monitor_index];
+        let value = sanitize(self.frame[self.index] + self.monitor_frame[self.monitor_index]);
         self.index += 1;
         self.monitor_index += 1;
-        sanitize(value)
+        self.played_frame[self.played_index] = value;
+        self.played_index += 1;
+        if self.played_index == 960 {
+            self.played_index = 0;
+            // A full ring (the worker is 320 ms behind) drops the frame.
+            let _ = self.played.push(self.played_frame);
+        }
+        value
     }
     fn sample(&mut self) -> f32 {
         while self.phase >= 1.0 {
@@ -1175,6 +1229,33 @@ mod tests {
         playback.render(&mut rendered, 1, &gate);
         assert_eq!(rendered, [0.0; 960]);
         assert!(own.push([0.5; 960]).is_ok(), "deafening drains the listen queue");
+    }
+
+    #[test]
+    fn playback_tells_the_echo_canceller_what_it_played() {
+        let gate = ready_gate();
+        let (mut send, receive) = rtrb::RingBuffer::new(8);
+        let (mut own, monitor) = rtrb::RingBuffer::new(3);
+        let (played, mut reference) = rtrb::RingBuffer::new(QUEUE);
+        // A 44.1 kHz device: the reference stays at 48 kHz, in whole 20 ms frames.
+        let mut playback = Playback::new(44_100, receive);
+        playback.monitor = monitor;
+        playback.played = played;
+        send.push([0.25; 960]).unwrap();
+        send.push([0.125; 960]).unwrap();
+        own.push([0.5; 960]).unwrap();
+        let mut rendered = [0.0_f32; 1_000];
+        playback.render(&mut rendered, 1, &gate);
+        assert_eq!(reference.pop().unwrap(), [0.75; 960], "the call and your own voice");
+        assert!(reference.pop().is_err(), "the second frame is not finished yet");
+        // Deafening plays nothing, and the unfinished frame is forgotten.
+        gate.deafened.store(true, Ordering::Release);
+        playback.render(&mut rendered, 1, &gate);
+        gate.deafened.store(false, Ordering::Release);
+        send.push([0.25; 960]).unwrap();
+        send.push([0.25; 960]).unwrap();
+        playback.render(&mut rendered, 1, &gate);
+        assert_eq!(reference.pop().unwrap(), [0.25; 960]);
     }
 
     #[test]

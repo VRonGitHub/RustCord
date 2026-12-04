@@ -34,11 +34,19 @@ pub fn any_pressed() -> Option<u32> {
     (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12)).find(|vk| pressed(*vk))
 }
 
+/// The middle mouse button's code.
+pub const MIDDLE_BUTTON: u32 = 4;
+
+/// Whether `vk` is the Push-to-Talk key right now.
+pub fn is_push_to_talk(vk: u32) -> bool {
+    vk != 0 && PTT_KEY.load(Ordering::Acquire) == vk
+}
+
 /// What to call a key in the settings.
 pub fn name(vk: u32) -> String {
     match vk {
         0 => "None".into(),
-        4 => "Middle Mouse".into(),
+        MIDDLE_BUTTON => "Middle Mouse".into(),
         5 => "Mouse 4".into(),
         6 => "Mouse 5".into(),
         0x08 => "Backspace".into(),

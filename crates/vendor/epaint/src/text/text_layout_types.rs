@@ -634,9 +634,24 @@ pub struct Glyph {
 
     /// Index into [`LayoutJob::sections`]. Decides color etc.
     pub section_index: u32,
+
+    /// RustCord: the Unicode bidirectional level. Odd levels run right to
+    /// left: the character then starts at its glyph's right edge.
+    pub bidi_level: u8,
+
+    /// RustCord: part of a shaped cluster that isn't placed on the pixel grid
+    /// yet (that happens once its row is in visual order): `pos.x` is still the
+    /// exact pen position and `uv_rect` isn't shifted to it.
+    pub(crate) unsnapped: bool,
 }
 
 impl Glyph {
+    /// RustCord: laid out right to left (see [`Self::bidi_level`]).
+    #[inline]
+    pub fn is_rtl(&self) -> bool {
+        self.bidi_level % 2 == 1
+    }
+
     #[inline]
     pub fn size(&self) -> Vec2 {
         Vec2::new(self.advance_width, self.line_height)
@@ -692,6 +707,9 @@ impl Row {
     /// Closest char at the desired x coordinate.
     /// Returns something in the range `[0, char_count_excluding_newline()]`.
     pub fn char_at(&self, desired_x: f32) -> usize {
+        if self.glyphs.iter().any(Glyph::is_rtl) {
+            return self.char_at_bidi(desired_x);
+        }
         for (i, glyph) in self.glyphs.iter().enumerate() {
             if desired_x < glyph.logical_rect().center().x {
                 return i;
@@ -700,11 +718,42 @@ impl Row {
         self.char_count_excluding_newline()
     }
 
-    pub fn x_offset(&self, column: usize) -> f32 {
-        if let Some(glyph) = self.glyphs.get(column) {
-            glyph.pos.x
+    /// RustCord: [`Self::char_at`] for a row with right-to-left text, where
+    /// the characters aren't in order across: the glyph nearest `desired_x`,
+    /// then the side of it the cursor goes (the start of a right-to-left
+    /// character is on its right).
+    fn char_at_bidi(&self, desired_x: f32) -> usize {
+        let nearest = self
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| 0.0 < g.advance_width)
+            .map(|(i, g)| (i, (g.pos.x - desired_x).max(desired_x - g.max_x()).max(0.0)))
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        let Some((i, _)) = nearest else { return 0 };
+        let glyph = &self.glyphs[i];
+        if (desired_x < glyph.logical_rect().center().x) != glyph.is_rtl() {
+            i
         } else {
-            self.rect.right()
+            // After the glyph, and after the rest of its cluster (no width).
+            let mut end = i + 1;
+            while self.glyphs.get(end).is_some_and(|g| g.advance_width == 0.0) {
+                end += 1;
+            }
+            end
+        }
+    }
+
+    pub fn x_offset(&self, column: usize) -> f32 {
+        // RustCord: a right-to-left character starts at its right edge, and a
+        // row ending in one ends at that character's left edge.
+        match self.glyphs.get(column) {
+            Some(glyph) if glyph.is_rtl() => glyph.max_x(),
+            Some(glyph) => glyph.pos.x,
+            None => match self.glyphs.last() {
+                Some(last) if last.is_rtl() => last.pos.x,
+                _ => self.rect.right(),
+            },
         }
     }
 }

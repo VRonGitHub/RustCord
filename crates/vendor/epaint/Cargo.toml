@@ -57,6 +57,15 @@ version = "0.1.8"
 [dependencies.ttf-parser]
 version = "0.25"
 
+# RustCord: shaping (HarfBuzz's rules, in Rust) for scripts whose letters
+# join and change shape with their neighbours, such as Arabic.
+[dependencies.rustybuzz]
+version = "0.20"
+
+# RustCord: the Unicode bidirectional algorithm, for right-to-left text.
+[dependencies.unicode-bidi]
+version = "0.3"
+
 [dependencies.ahash]
 version = "0.8.11"
 features = [
