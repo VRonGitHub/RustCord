@@ -51,6 +51,14 @@ rayon = "=1.12.0"
 # instead of becoming kernel drops. Already in the graph through tokio's `net` feature.
 socket2 = "=0.6.5"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Go Live on Linux: the desktop's ScreenCast portal picks the screen or window (the only
+# way on Wayland, also used on X11), at the version and runtime rfd already builds.
+ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"] }
+pollster = "=0.4.0"
+# Go Live on Linux: the portal's PipeWire stream delivers the pictures.
+pipewire = "=0.10.1"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # 1 ms timer resolution and power-throttling opt-out while a call runs (timer.rs); Go Live
 # screen capture consent, Media Foundation H.264 encoding and decoding (DXVA through a
