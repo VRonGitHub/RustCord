@@ -100,6 +100,15 @@ where
         log::warn!("rpc: every discord-ipc socket is in use; Rich Presence is off");
         return;
     };
+    // Only this user may connect. Without XDG_RUNTIME_DIR the socket sits in
+    // a shared folder, and its mode would otherwise depend on the umask. Games
+    // run as the same user, so nothing changes for them.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            log::warn!("rpc: could not make {} private: {e}", path.display());
+        }
+    }
     log::info!("rpc: serving Rich Presence on {}", path.display());
     let mut next = 1u64;
     loop {
