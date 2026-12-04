@@ -1383,6 +1383,10 @@ impl RustCord {
                     if resp.clicked() && !plus_clicked {
                         toggle = Some(*id);
                     }
+                    // Discord's category menu (Mark As Read, Collapse, Mute…).
+                    if resp.secondary_clicked() {
+                        channel_menu = resp.interact_pointer_pos().map(|p| (*id, p));
+                    }
                 }
                 ChannelRow::Thread { id, name, category, last } => {
                     let selected = self.current_channel == Some(*id) && !page_open;

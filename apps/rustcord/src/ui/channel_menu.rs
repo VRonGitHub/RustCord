@@ -28,6 +28,10 @@ pub enum ChannelAct {
     Create(u8),
     Delete,
     CopyId,
+    /// A category's "Collapse Category" (or expand it again).
+    Collapse,
+    /// "Collapse All Categories" of the server.
+    CollapseAll,
 }
 
 impl RustCord {
@@ -67,36 +71,51 @@ impl RustCord {
     fn channel_menu_rows(&self, ch: Id) -> Option<Vec<Row<ChannelAct>>> {
         let c = self.store.channels.get(&ch)?;
         c.guild_id?;
+        // A category's menu is Discord's category menu: the same rows, worded
+        // for it, plus Collapse; no invite or link.
+        let category = c.kind == channel_kind::GUILD_CATEGORY;
         let voice = channel_kind::is_voice(c.kind);
         let perms = self.store.channel_perms(c).unwrap_or(0);
         let has = |p: u64| perms & p != 0;
-        let unread = self.store.is_unread(ch) || self.store.mentions(ch) > 0;
+        let unread = if category {
+            self.category_children(ch).iter().any(|&k| self.store.is_unread(k) || self.store.mentions(k) > 0)
+        } else {
+            self.store.is_unread(ch) || self.store.mentions(ch) > 0
+        };
         let mut rows = Vec::new();
 
         rows.push(Row::Item { glyph: None, label: "Mark As Read".into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread });
         rows.push(Row::Sep);
-        if has(permissions::CREATE_INSTANT_INVITE) {
-            rows.push(item(None, if voice { "Invite to Voice" } else { "Invite to Channel" }, ChannelAct::Invite));
+        if category {
+            let label = if self.collapsed.contains(&ch) { "Expand Category" } else { "Collapse Category" };
+            rows.push(item(None, label, ChannelAct::Collapse));
+            rows.push(item(None, "Collapse All Categories", ChannelAct::CollapseAll));
+            rows.push(Row::Sep);
+        } else {
+            if has(permissions::CREATE_INSTANT_INVITE) {
+                rows.push(item(None, if voice { "Invite to Voice" } else { "Invite to Channel" }, ChannelAct::Invite));
+            }
+            rows.push(item(None, "Copy Link", ChannelAct::CopyLink));
+            rows.push(Row::Sep);
         }
-        rows.push(item(None, "Copy Link", ChannelAct::CopyLink));
-        rows.push(Row::Sep);
         if voice {
             rows.push(item(None, "Open Chat", ChannelAct::OpenChat));
             rows.push(Row::Sep);
         }
+        let what = if category { "Category" } else { "Channel" };
         if self.store.muted_channels.contains(&ch) {
             let sub = self.store.channel_mute_until.get(&ch).and_then(|end| mute_until_label(end));
-            rows.push(Row::Item { glyph: None, label: "Unmute Channel".into(), sub, act: ChannelAct::Unmute, danger: false, enabled: true });
+            rows.push(Row::Item { glyph: None, label: format!("Unmute {what}"), sub, act: ChannelAct::Unmute, danger: false, enabled: true });
         } else {
             let times = MUTE_TIMES.iter().map(|(s, l)| item(None, l, ChannelAct::Mute(*s))).collect();
-            rows.push(Row::Sub { glyph: None, label: "Mute Channel".into(), sub: None, rows: times });
+            rows.push(Row::Sub { glyph: None, label: format!("Mute {what}"), sub: None, rows: times });
         }
         // Voice channels have no Notification Settings in Discord's menu.
         if !voice {
             let own = self.store.channel_notify.get(&ch).copied();
             let inherited = self.inherited_notify(ch);
             let mut levels = vec![Row::Radio {
-                label: "Use Category Default".into(),
+                label: if category { "Use Server Default" } else { "Use Category Default" }.into(),
                 sub: Some(level_label(inherited).into()),
                 on: own.is_none(),
                 act: ChannelAct::Notify(3),
@@ -109,14 +128,19 @@ impl RustCord {
         }
         if has(permissions::MANAGE_CHANNELS) {
             rows.push(Row::Sep);
-            rows.push(item(None, "Edit Channel", ChannelAct::Edit));
+            rows.push(item(None, &format!("Edit {what}"), ChannelAct::Edit));
             let kind = if voice { 2 } else { 0 };
             rows.push(item(None, if voice { "Create Voice Channel" } else { "Create Text Channel" }, ChannelAct::Create(kind)));
-            rows.push(Row::Item { glyph: None, label: "Delete Channel".into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
+            rows.push(Row::Item { glyph: None, label: format!("Delete {what}"), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
         }
         rows.push(Row::Sep);
-        rows.push(item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId));
+        rows.push(item(Some(icon::ID), &format!("Copy {what} ID"), ChannelAct::CopyId));
         Some(rows)
+    }
+
+    /// The channels in category `cat`.
+    fn category_children(&self, cat: Id) -> Vec<Id> {
+        self.store.channels.values().filter(|c| c.parent_id == Some(cat)).map(|c| c.id).collect()
     }
 
     /// The level a channel without its own setting follows: its category's,
@@ -131,8 +155,27 @@ impl RustCord {
     fn channel_act(&mut self, ch: Id, act: ChannelAct) {
         let Some(c) = self.store.channels.get(&ch) else { return };
         let (guild, parent, kind) = (c.guild_id, c.parent_id, c.kind);
+        let category = kind == channel_kind::GUILD_CATEGORY;
+        // (A category's new channel goes in it.)
+        let parent = if category { Some(ch) } else { parent };
         match act {
+            ChannelAct::MarkRead if category => {
+                for k in self.category_children(ch) {
+                    self.mark_channel_read(k);
+                }
+            }
             ChannelAct::MarkRead => self.mark_channel_read(ch),
+            ChannelAct::Collapse => {
+                if !self.collapsed.remove(&ch) {
+                    self.collapsed.insert(ch);
+                }
+            }
+            ChannelAct::CollapseAll => {
+                if let Some(g) = guild {
+                    let cats: Vec<Id> = self.store.channels.values().filter(|c| c.guild_id == Some(g) && c.kind == channel_kind::GUILD_CATEGORY).map(|c| c.id).collect();
+                    self.collapsed.extend(cats);
+                }
+            }
             ChannelAct::Invite => self.open_invite(ch),
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
