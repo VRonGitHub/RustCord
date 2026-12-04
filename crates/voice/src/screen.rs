@@ -237,6 +237,23 @@ pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Err("Screen sharing is available on Windows and Linux only")
 }
 
+/// RustCord: the other applications playing sound, by name (Linux; elsewhere empty).
+pub(crate) fn audio_apps() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return capture::audio_apps();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// RustCord: limit shared system audio to these applications (`None`: everything). Linux
+/// only; it applies to a running share at once.
+pub(crate) fn set_audio_apps(apps: Option<Vec<String>>) {
+    #[cfg(target_os = "linux")]
+    capture::set_audio_apps(apps);
+    #[cfg(not(target_os = "linux"))]
+    let _ = apps;
+}
+
 /// One still of a source, at most `max_width` wide, as RGBA.
 pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize, Vec<u8>)> {
     #[cfg(target_os = "windows")]

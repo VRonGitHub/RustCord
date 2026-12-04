@@ -8,6 +8,7 @@
 //! Linux screen capture: one ScreenCast portal session and one PipeWire stream per share.
 #[path = "audio_linux.rs"]
 mod audio;
+pub(crate) use audio::{playing as audio_apps, set_shared_apps as set_audio_apps};
 
 use super::{AudioChunk, MAX_RAW_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH, NativeSource, RawFrame, Settings, SourceId};
 use pipewire as pw;
@@ -38,7 +39,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     Ok(vec![NativeSource {
         id: PORTAL_SOURCE,
-        name: "Screen or window (chosen in the system dialog)".into(),
+        name: "Screen or window…".into(),
     }])
 }
 

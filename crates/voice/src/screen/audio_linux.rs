@@ -31,6 +31,89 @@ const MAX_QUEUED: usize = RATE as usize / 5 * CHANNELS;
 /// Applications captured at once; a desktop with more players than this is unusual.
 const MAX_APPS: usize = 32;
 
+/// RustCord: the applications a share's audio includes, by name; `None` is everything.
+/// Read on every mix, so a change applies to a running share at once.
+static SHARED_APPS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+pub(crate) fn set_shared_apps(apps: Option<Vec<String>>) {
+    *SHARED_APPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = apps;
+}
+
+fn shared(name: &str) -> bool {
+    SHARED_APPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_none_or(|apps| apps.iter().any(|app| app == name))
+}
+
+/// The other applications playing sound now, by name, for choosing what a share includes
+/// (blocking, a PipeWire round trip).
+pub(crate) fn playing() -> Vec<String> {
+    std::thread::Builder::new()
+        .name("rustcord-audio-apps".into())
+        .spawn(|| list_playing().unwrap_or_default())
+        .ok()
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default()
+}
+
+fn list_playing() -> Result<Vec<String>, pw::Error> {
+    pw::init();
+    let main_loop = pw::main_loop::MainLoopRc::new(None)?;
+    let context = pw::context::ContextRc::new(&main_loop, None)?;
+    let core = context.connect_rc(None)?;
+    let registry = core.get_registry_rc()?;
+    let names: Rc<RefCell<Vec<String>>> = Rc::default();
+    let _registry = registry
+        .add_listener_local()
+        .global({
+            let names = names.clone();
+            move |global| {
+                let Some(props) = global.props else { return };
+                if global.type_ != pw::types::ObjectType::Node
+                    || props.get(*pw::keys::MEDIA_CLASS) != Some("Stream/Output/Audio")
+                {
+                    return;
+                }
+                let Some(name) = app_name(props) else { return };
+                // RustCord's own playback (the call) is never shared.
+                let mut names = names.borrow_mut();
+                if !name.to_lowercase().contains("rustcord") && !names.iter().any(|known| known == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        })
+        .register();
+    let pending = core.sync(0)?;
+    let _core = core
+        .add_listener_local()
+        .done({
+            let main_loop = main_loop.downgrade();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE
+                    && seq == pending
+                    && let Some(main_loop) = main_loop.upgrade()
+                {
+                    main_loop.quit();
+                }
+            }
+        })
+        .register();
+    main_loop.run();
+    let mut names = names.take();
+    names.sort_by_key(|name| name.to_lowercase());
+    Ok(names)
+}
+
+/// What the person knows an application as.
+fn app_name(props: &spa::utils::dict::DictRef) -> Option<&str> {
+    props
+        .get(*pw::keys::APP_NAME)
+        .or_else(|| props.get(*pw::keys::NODE_NAME))
+        .filter(|name| !name.is_empty())
+}
+
 /// The running capture. Dropping it stops capture and joins its thread.
 pub(crate) struct Audio {
     quit: pw::channel::Sender<()>,
@@ -104,6 +187,7 @@ impl Output {
 
 /// One captured application.
 struct App {
+    name: String,
     queue: Rc<RefCell<VecDeque<f32>>>,
     _listener: pw::stream::StreamListener<()>,
     // After the listener: the stream disconnects when dropped.
@@ -184,7 +268,12 @@ fn run(
                             if apps.contains_key(&id) {
                                 return;
                             }
-                            if let Ok(app) = capture(&core, &serial) {
+                            let name = info
+                                .props()
+                                .and_then(app_name)
+                                .unwrap_or_default()
+                                .to_owned();
+                            if let Ok(app) = capture(&core, &serial, name) {
                                 apps.insert(id, app);
                             }
                         }
@@ -214,6 +303,11 @@ fn run(
                 let mut audible = false;
                 for app in apps.borrow().values() {
                     let mut queue = app.queue.borrow_mut();
+                    if !shared(&app.name) {
+                        // Left out of the share: its sound is discarded, not delayed.
+                        queue.clear();
+                        continue;
+                    }
                     let count = queue.len().min(MIX_SAMPLES) & !1;
                     for (out, sample) in mix.iter_mut().zip(queue.drain(..count)) {
                         *out += sample;
@@ -237,7 +331,7 @@ fn run(
 }
 
 /// A capture stream on one application's playback, converted to 48 kHz stereo float.
-fn capture(core: &pw::core::CoreRc, serial: &str) -> Result<App, pw::Error> {
+fn capture(core: &pw::core::CoreRc, serial: &str, name: String) -> Result<App, pw::Error> {
     let stream = pw::stream::StreamRc::new(
         core.clone(),
         "rustcord-go-live-audio",
@@ -307,6 +401,7 @@ fn capture(core: &pw::core::CoreRc, serial: &str) -> Result<App, pw::Error> {
         &mut [pod],
     )?;
     Ok(App {
+        name,
         queue,
         _listener: listener,
         _stream: stream,
@@ -362,6 +457,16 @@ mod tests {
         }
         println!("captured {samples} samples, peak {peak}");
         assert!(samples > 0 && peak > 0.0);
+    }
+
+    /// Needs a desktop session with something playing: `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn lists_playing_applications() {
+        let apps = playing();
+        println!("playing: {apps:?}");
+        assert!(!apps.is_empty());
+        assert!(apps.iter().all(|app| !app.to_lowercase().contains("rustcord")));
     }
 
     #[test]

@@ -672,6 +672,19 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
         .collect())
 }
 
+/// The other applications playing sound now, by name, for choosing what a share's audio
+/// includes (blocking, a few ms). Linux only; elsewhere the share includes everything and
+/// this is empty.
+pub fn stream_audio_apps() -> Vec<String> {
+    screen::audio_apps()
+}
+
+/// Share only these applications' sound (`None`: everything but RustCord). Linux only;
+/// it also changes a running share at once.
+pub fn set_stream_audio_apps(apps: Option<Vec<String>>) {
+    screen::set_audio_apps(apps);
+}
+
 /// A small still of a source for the picker, at most `max_width` wide (blocking: it starts
 /// a capture session for one frame, up to half a second). `None` if the source is gone,
 /// minimized, protected or unsupported.
