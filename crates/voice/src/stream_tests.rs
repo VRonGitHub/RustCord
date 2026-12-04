@@ -150,6 +150,7 @@ async fn exchange() {
         audio_epoch: epoch.clone(),
         failure: Arc::new(OnceLock::new()),
         stats: Arc::default(),
+        retuned: Arc::default(),
     };
     let sender_url = url.clone();
     let (sender_status, mut sender_statuses) = tokio::sync::mpsc::unbounded_channel();
@@ -469,6 +470,7 @@ async fn capture_failure_ends_the_stream_with_its_reason() {
         audio_epoch: Arc::new(AtomicU64::new(0)),
         failure: failure.clone(),
         stats: Arc::default(),
+        retuned: Arc::default(),
     };
     let sender = tokio::spawn(run_stream(
         credentials(1),

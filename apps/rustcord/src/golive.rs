@@ -82,6 +82,43 @@ pub struct GoLive {
     /// Your own picture on your tile.
     pub preview: Option<egui::TextureHandle>,
     preview_seq: u64,
+    /// RustCord (Linux): share every application's sound, or only the chosen ones.
+    pub audio_all: bool,
+    /// RustCord (Linux): the other applications playing sound, and whether each is chosen.
+    pub audio_apps: Vec<(String, bool)>,
+}
+
+/// RustCord: the stream quality choices, as the picker and the live menu offer them.
+pub const RESOLUTIONS: [(u32, &str); 4] = [(720, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")];
+pub const FRAME_RATES: [u32; 3] = [15, 30, 60];
+
+/// RustCord: what Go Live in the picker starts: source, quality, audio, all apps, the apps.
+/// The last is set for the running stream: whether it restarts.
+type GoChoice = (voice::ScreenSource, voice::StreamQuality, bool, bool, Vec<(String, bool)>, Option<bool>);
+
+/// RustCord: which applications' sound to share (`None`: everything).
+fn shared_apps(all: bool, apps: &[(String, bool)]) -> Option<Vec<String>> {
+    (!all).then(|| apps.iter().filter(|(_, on)| *on).map(|(app, _)| app.clone()).collect())
+}
+
+/// RustCord: a fresh list of applications playing sound, keeping the choices made. Chosen
+/// applications stay listed while quiet, so they can be removed.
+fn merge_apps(known: &mut Vec<(String, bool)>, apps: Vec<String>) {
+    known.retain(|(app, on)| *on || apps.contains(app));
+    for app in apps {
+        if !known.iter().any(|(k, _)| *k == app) {
+            known.push((app, false));
+        }
+    }
+}
+
+/// RustCord: a click on an application. From "everything" it picks just that one;
+/// otherwise it adds or removes it.
+fn toggle_app(all: &mut bool, apps: &mut [(String, bool)], i: usize) {
+    for (j, (_, on)) in apps.iter_mut().enumerate() {
+        *on = if j == i { *all || !*on } else { *on && !*all };
+    }
+    *all = false;
 }
 
 /// Someone's stream you're watching.
@@ -144,6 +181,11 @@ pub struct SharePicker {
     audio_all: bool,
     /// RustCord (Linux): the other applications playing sound, and whether each is chosen.
     audio_apps: Vec<(String, bool)>,
+    /// RustCord: opened for the running stream (its source and whether it shares sound):
+    /// the picker applies changes instead of starting a share.
+    live: Option<(String, bool)>,
+    /// RustCord: a source was clicked; on Linux that asks the desktop's dialog again.
+    repicked: bool,
     opened: u64,
 }
 
@@ -198,6 +240,24 @@ impl RustCord {
         if !self.can_go_live() {
             return;
         }
+        self.open_picker();
+    }
+
+    /// RustCord: the same window for the running stream, filled in with its settings.
+    pub fn open_stream_settings(&mut self) {
+        let Some(g) = self.go_live.as_ref() else { return };
+        let (live, quality, audio, audio_all, audio_apps) = ((g.source.id.clone(), g.audio), g.quality, g.audio, g.audio_all, g.audio_apps.clone());
+        self.open_picker();
+        if let Some(pk) = self.share_picker.as_mut() {
+            pk.live = Some(live);
+            pk.quality = quality;
+            pk.audio = audio;
+            pk.audio_all = audio_all;
+            pk.audio_apps = audio_apps;
+        }
+    }
+
+    fn open_picker(&mut self) {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         // Listing windows and grabbing a still of each takes a moment: off the UI thread.
@@ -231,6 +291,8 @@ impl RustCord {
             audio: true,
             audio_all: true,
             audio_apps: Vec::new(),
+            live: None,
+            repicked: false,
             opened: self.ctx.cumulative_pass_nr(),
         });
     }
@@ -259,7 +321,44 @@ impl RustCord {
             requested_at: Instant::now(),
             preview: None,
             preview_seq: 0,
+            audio_all: true,
+            audio_apps: Vec::new(),
         });
+    }
+
+    /// RustCord: change the running share's resolution and frame rate.
+    pub fn set_live_quality(&mut self, quality: voice::StreamQuality) {
+        let Some(g) = self.go_live.as_mut() else { return };
+        let Some(handle) = g.handle.clone() else {
+            self.toast("The stream is still starting.", true);
+            return;
+        };
+        match handle.set_quality(quality) {
+            Ok(()) => {
+                log::info!("go live: quality {}p {} fps", quality.max_height, quality.fps);
+                g.quality = quality;
+            }
+            Err(e) => self.toast(format!("Couldn't change the stream quality: {e}"), true),
+        }
+    }
+
+    /// RustCord: start capture again (another source, or sound on or off) on the same
+    /// Discord stream. Deleting and recreating it would race the old stream's
+    /// STREAM_DELETE, which then ends the new one.
+    fn restart_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        let Some(g) = self.go_live.as_mut() else { return };
+        log::info!("go live: restarting {}", g.key);
+        if let Some(h) = g.handle.take() {
+            h.stop();
+        }
+        g.source = source;
+        g.quality = quality;
+        g.audio = audio;
+        g.connected = false;
+        g.setup.started = false;
+        g.requested_at = Instant::now();
+        g.preview = None;
+        self.maybe_connect_streams();
     }
 
     pub fn stop_go_live(&mut self) {
@@ -1001,12 +1100,13 @@ impl RustCord {
                 PickerMsg::Sources(s) => {
                     // Start on Screens; preselect the first one.
                     if let Ok(list) = &s {
-                        pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone());
+                        let current = pk.live.as_ref().and_then(|(id, _)| list.iter().find(|s| &s.id == id));
+                        pk.selected = current.or_else(|| list.iter().find(|s| !s.is_window)).or(list.first()).map(|s| s.id.clone());
                     }
                     pk.sources = Some(s);
                 }
                 PickerMsg::AudioApps(apps) => {
-                    pk.audio_apps = apps.into_iter().map(|app| (app, false)).collect();
+                    merge_apps(&mut pk.audio_apps, apps);
                 }
                 PickerMsg::Thumb(id, f) => {
                     let mut slot = None;
@@ -1019,7 +1119,7 @@ impl RustCord {
         }
         let screen = ctx.screen_rect();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut go: Option<(voice::ScreenSource, voice::StreamQuality, bool)> = None;
+        let mut go: Option<GoChoice> = None;
         egui::Area::new(egui::Id::new("share_picker_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(160));
@@ -1036,7 +1136,7 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(620.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Screen Share").font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(if pk.live.is_some() { "Stream Settings" } else { "Screen Share" }).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1111,6 +1211,7 @@ impl RustCord {
                                     ui.painter().galley(pos2(cell.left(), thumb.bottom() + 8.0), g, if selected { t.header_primary } else { t.text_normal });
                                     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&s.name).clicked() {
                                         pk.selected = Some(s.id.clone());
+                                        pk.repicked = true;
                                     }
                                 }
                             });
@@ -1133,7 +1234,7 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
-                        for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
+                        for (h, label) in RESOLUTIONS {
                             if chip(ui, label, pk.quality.max_height == h) {
                                 pk.quality.max_height = h;
                             }
@@ -1141,7 +1242,7 @@ impl RustCord {
                         ui.add_space(18.0);
                         ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
-                        for fps in [15u32, 30, 60] {
+                        for fps in FRAME_RATES {
                             if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
                                 pk.quality.fps = fps;
                             }
@@ -1171,12 +1272,7 @@ impl RustCord {
                                 }
                             }
                             if let Some(i) = clicked {
-                                // From "everything", a click picks just that app; otherwise
-                                // it adds or removes it.
-                                for (j, (_, on)) in pk.audio_apps.iter_mut().enumerate() {
-                                    *on = if j == i { all || !*on } else { *on && !all };
-                                }
-                                pk.audio_all = false;
+                                toggle_app(&mut pk.audio_all, &mut pk.audio_apps, i);
                             }
                         });
                     }
@@ -1186,9 +1282,20 @@ impl RustCord {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             let chosen = pk.selected.as_ref().and_then(|id| pk.sources.as_ref()?.as_ref().ok()?.iter().find(|s| &s.id == id).cloned());
                             let enabled = chosen.is_some();
+                            // RustCord: from the running stream, another source (on Linux, any
+                            // new pick in the desktop's dialog) or turning sound on or off
+                            // restarts it; quality and apps change in place.
+                            let restart = pk.live.as_ref().is_some_and(|(id, audio)| {
+                                pk.selected.as_ref() != Some(id) || (cfg!(target_os = "linux") && pk.repicked) || pk.audio != *audio
+                            });
+                            let label = match (&pk.live, restart) {
+                                (None, _) => "Go Live",
+                                (Some(_), true) => "Restart Stream",
+                                (Some(_), false) => "Apply",
+                            };
                             let b = ui.add_enabled(
                                 enabled,
-                                egui::Button::new(RichText::new("Go Live").font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
+                                egui::Button::new(RichText::new(label).font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
                                     .fill(t.accent)
                                     .rounding(8.0)
                                     .min_size(vec2(110.0, 38.0)),
@@ -1197,10 +1304,8 @@ impl RustCord {
                                 if let Some(s) = chosen {
                                     // Applications that start playing later are shared only
                                     // when nothing was deselected.
-                                    let apps = (!pk.audio_all)
-                                        .then(|| pk.audio_apps.iter().filter(|(_, on)| *on).map(|(app, _)| app.clone()).collect());
-                                    voice::set_stream_audio_apps(apps);
-                                    go = Some((s, pk.quality, pk.audio));
+                                    voice::set_stream_audio_apps(shared_apps(pk.audio_all, &pk.audio_apps));
+                                    go = Some((s, pk.quality, pk.audio, pk.audio_all, std::mem::take(&mut pk.audio_apps), pk.live.is_some().then_some(restart)));
                                 }
                             }
                             if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false).min_size(vec2(76.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1210,9 +1315,21 @@ impl RustCord {
                     });
                 });
         });
-        if let Some((s, q, a)) = go {
+        if let Some((s, q, a, audio_all, audio_apps, live)) = go {
             self.share_picker = None;
-            self.start_go_live(s, q, a);
+            match live {
+                None => self.start_go_live(s, q, a),
+                Some(true) => self.restart_go_live(s, q, a),
+                Some(false) => {
+                    if self.go_live.as_ref().is_some_and(|g| g.quality != q) {
+                        self.set_live_quality(q);
+                    }
+                }
+            }
+            if let Some(g) = self.go_live.as_mut() {
+                g.audio_all = audio_all;
+                g.audio_apps = audio_apps;
+            }
         } else if close {
             self.share_picker = None;
         }

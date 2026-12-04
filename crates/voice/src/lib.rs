@@ -829,6 +829,9 @@ struct StreamInner {
     worker: Mutex<Option<screen::Worker>>,
     preview: video_receive::VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    /// RustCord: the quality asked for, and the source's size once capture started.
+    quality: Mutex<StreamQuality>,
+    source_size: Mutex<Option<(u32, u32)>>,
 }
 impl StreamInner {
     fn stop_worker(&self) {
@@ -858,6 +861,28 @@ impl StreamHandle {
     /// before sending and keyframes viewers requested. Zeros until capture starts.
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
+    }
+    /// RustCord: the quality this share was started or last retuned with.
+    pub fn quality(&self) -> StreamQuality {
+        *self.inner.quality.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// RustCord: change the resolution and frame rate of the running share, keeping its
+    /// source and audio. Viewers get a keyframe at the new size; Discord is told the new
+    /// limits. Fails before capture has started.
+    pub fn set_quality(&self, quality: StreamQuality) -> Result<(), &'static str> {
+        let size = (*self
+            .inner
+            .source_size
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+        .ok_or("The stream has not started yet")?;
+        let worker = self.inner.worker.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let worker = worker.as_ref().ok_or("The stream has not started yet")?;
+        let current = worker.settings();
+        let settings = screen::Settings::new(current.source, size, quality, current.audio)?;
+        worker.retune(settings)?;
+        *self.inner.quality.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = quality;
+        Ok(())
     }
 }
 impl Drop for StreamHandle {
@@ -935,6 +960,8 @@ impl VoiceHandle {
             worker: Mutex::new(None),
             preview: preview.clone(),
             preview_wanted: preview_wanted.clone(),
+            quality: Mutex::new(quality),
+            source_size: Mutex::new(None),
         });
         let supervisor = inner.clone();
         let identity = self.shared.identity.clone();
@@ -943,13 +970,14 @@ impl VoiceHandle {
                 let url = transport::endpoint(&cfg.endpoint)?;
                 let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
-                let (worker, video) = tokio::task::spawn_blocking(move || {
+                let (size, (worker, video)) = tokio::task::spawn_blocking(move || {
                     let size = screen::source_size(id)?;
                     let settings = screen::Settings::new(id, size, quality, with_audio)?;
-                    screen::Worker::start(settings, preview, preview_wanted)
+                    screen::Worker::start(settings, preview, preview_wanted).map(|started| (size, started))
                 })
                 .await
                 .map_err(|_| "Screen capture worker could not start")??;
+                *supervisor.source_size.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(size);
                 {
                     let mut slot = supervisor
                         .worker

@@ -15,7 +15,7 @@ use pipewire as pw;
 use pw::spa;
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     mpsc::{self, Receiver, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -69,6 +69,8 @@ pub(crate) struct Outputs {
     pub stop: Arc<AtomicBool>,
     /// A frame the encoder has not taken yet; capture skips frames meanwhile.
     pub pending: Arc<AtomicBool>,
+    /// RustCord: the share's frame rate, which a retune changes while it runs.
+    pub fps: Arc<AtomicU32>,
 }
 
 /// The running capture of one share. Dropping it ends the PipeWire stream and the portal
@@ -94,6 +96,7 @@ impl Capture {
             audio_epoch,
             stop,
             pending,
+            fps,
         } = outputs;
         let ended = session.shared.ended.load(Ordering::Acquire);
         *lock(&session.shared.sink) = Some(Sink {
@@ -101,7 +104,7 @@ impl Capture {
             recycle,
             stop: stop.clone(),
             pending,
-            interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
+            fps,
             next_frame: Instant::now(),
         });
         if ended {
@@ -122,7 +125,7 @@ struct Sink {
     recycle: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
     pending: Arc<AtomicBool>,
-    interval: Duration,
+    fps: Arc<AtomicU32>,
     next_frame: Instant,
 }
 
@@ -405,7 +408,9 @@ fn run_pipewire(
             }
             let delivered = copy_frame(&mut buffer, format, sink);
             if delivered {
-                sink.next_frame = (sink.next_frame + sink.interval).max(now + sink.interval / 2);
+                let interval =
+                    Duration::from_secs_f64(1.0 / f64::from(sink.fps.load(Ordering::Acquire).max(1)));
+                sink.next_frame = (sink.next_frame + interval).max(now + interval / 2);
             } else {
                 sink.pending.store(false, Ordering::Release);
             }

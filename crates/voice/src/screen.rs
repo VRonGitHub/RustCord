@@ -227,6 +227,8 @@ pub(crate) struct Video {
     pub failure: Arc<std::sync::OnceLock<&'static str>>,
     /// The share's statistics, also written by the capture/encode worker.
     pub stats: Arc<Counters>,
+    /// RustCord: new settings for a running share, for the transport to announce.
+    pub retuned: Arc<std::sync::Mutex<Option<Settings>>>,
 }
 
 /// Monitors first, then windows.
@@ -292,6 +294,12 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
 pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    /// RustCord: new settings for the encoder, and for the transport's announcement.
+    retune: Arc<std::sync::Mutex<Option<Settings>>>,
+    retuned: Arc<std::sync::Mutex<Option<Settings>>>,
+    /// The capture's frame rate, followed live.
+    fps: Arc<AtomicU32>,
+    settings: std::sync::Mutex<Settings>,
 }
 
 impl Worker {
@@ -311,6 +319,9 @@ impl Worker {
         let keyframe = Arc::new(AtomicBool::new(true));
         let bitrate = Arc::new(AtomicU32::new(settings.bit_rate()));
         let failure = Arc::new(std::sync::OnceLock::new());
+        let retune = Arc::new(std::sync::Mutex::new(None));
+        let retuned = Arc::new(std::sync::Mutex::new(None));
+        let fps = Arc::new(AtomicU32::new(settings.fps));
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
         // A few frames of slack absorbs send jitter without forcing keyframes on every hiccup.
@@ -330,6 +341,8 @@ impl Worker {
             audio_epoch: audio_epoch.clone(),
             preview,
             preview_wanted,
+            retune: retune.clone(),
+            fps: fps.clone(),
         };
         let worker_failure = failure.clone();
         std::thread::Builder::new()
@@ -350,6 +363,10 @@ impl Worker {
             Self {
                 stop,
                 ready: ready.clone(),
+                retune,
+                retuned: retuned.clone(),
+                fps,
+                settings: std::sync::Mutex::new(settings),
             },
             Video {
                 settings,
@@ -361,8 +378,31 @@ impl Worker {
                 audio_epoch,
                 failure,
                 stats,
+                retuned,
             },
         ))
+    }
+
+    /// RustCord: the running share's settings.
+    pub fn settings(&self) -> Settings {
+        *self.settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// RustCord: change a running share's size and frame rate (same source). The encoder
+    /// restarts with a keyframe and the transport announces the new quality.
+    pub fn retune(&self, settings: Settings) -> Result<(), &'static str> {
+        let current = self.settings();
+        if !settings.valid() || settings.source != current.source {
+            return Err("Screen sharing is unavailable for these settings");
+        }
+        let lock = |slot: &std::sync::Mutex<Option<Settings>>| {
+            *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(settings);
+        };
+        *self.settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        self.fps.store(settings.fps, Ordering::Release);
+        lock(&self.retune);
+        lock(&self.retuned);
+        Ok(())
     }
 
     pub fn stop(&self) {
@@ -388,6 +428,8 @@ struct Shared {
     audio_epoch: Arc<AtomicU64>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    retune: Arc<std::sync::Mutex<Option<Settings>>>,
+    fps: Arc<AtomicU32>,
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -416,8 +458,10 @@ fn encode_loop(
         audio_epoch,
         preview,
         preview_wanted,
+        retune,
+        fps,
     } = shared;
-    let settings = *settings;
+    let mut settings = *settings;
     if stop.load(Ordering::Acquire) || send.is_closed() {
         return Ok(());
     }
@@ -456,6 +500,7 @@ fn encode_loop(
                     audio_epoch: audio_epoch.clone(),
                     pending: raw_pending.clone(),
                     cancel: stop.clone(),
+                    fps: fps.clone(),
                 },
             )?),
         ),
@@ -472,6 +517,7 @@ fn encode_loop(
                 audio_epoch: audio_epoch.clone(),
                 stop: capture_stop.clone(),
                 pending: raw_pending.clone(),
+                fps: fps.clone(),
             },
         )?
     };
@@ -483,6 +529,19 @@ fn encode_loop(
     let mut last_preview: Option<Instant> = None;
 
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
+        // RustCord: a retuned share restarts its encoder at the new size, from a keyframe.
+        if let Some(new) = retune
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            settings = new;
+            encoding = None;
+            next_frame = Instant::now();
+            bitrate.store(settings.bit_rate(), Ordering::Release);
+            preview.stats.set_size(settings.width as usize, settings.height as usize);
+            keyframe.store(true, Ordering::Release);
+        }
         if capture_stop.load(Ordering::Acquire) {
             return Err(if matches!(settings.source, SourceId::Camera(_)) {
                 "The camera stopped; it may have been unplugged"

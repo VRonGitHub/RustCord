@@ -995,6 +995,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         audio_epoch: Arc::new(AtomicU64::new(0)),
         failure: Arc::default(),
         stats: Arc::default(),
+        retuned: Arc::default(),
     };
     camera_tx.send(Some(video)).unwrap();
     let feeder = tokio::spawn(async move {
