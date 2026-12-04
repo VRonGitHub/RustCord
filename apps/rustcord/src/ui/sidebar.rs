@@ -306,6 +306,8 @@ struct RowExtras {
     private: bool,
     can_invite: bool,
     can_edit: bool,
+    /// A voice channel's user limit: (people in it, limit).
+    limit: Option<(usize, u32)>,
 }
 
 struct RowOut {
@@ -317,7 +319,7 @@ struct RowOut {
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
-    let resp = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, ex.can_edit as u8 + ex.can_invite as u8);
+    let resp = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, ex.can_edit as u8 + ex.can_invite as u8, ex.limit);
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit) = (false, false);
@@ -349,7 +351,10 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
 /// `buttons`: how many hover buttons (invite, edit) the caller draws at the
 /// row's right while it is hovered or selected; they replace the mention
 /// badge, and the name is cut with "…" before either, like Discord's.
-fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, buttons: u8) -> Response {
+/// `limit`: a voice channel's "04/06" (people in it, user limit), hidden
+/// under the hover buttons as in Discord.
+#[allow(clippy::too_many_arguments)]
+fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, buttons: u8, limit: Option<(usize, u32)>) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
@@ -389,10 +394,13 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
     };
     let show_buttons = buttons > 0 && (selected || ui.rect_contains_pointer(rect));
     let mentions = if show_buttons { 0 } else { mentions };
+    let limit = limit.filter(|_| !show_buttons && mentions == 0);
     let reserve = if show_buttons {
         buttons as f32 * 20.0 + 9.0
     } else if mentions > 0 {
         30.0
+    } else if limit.is_some() {
+        48.0
     } else {
         4.0
     };
@@ -405,6 +413,16 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
             .rect_filled(Rect::from_center_size(pos2(rect.left(), rect.center().y), vec2(8.0, 8.0)), 4.0, t.header_primary);
     }
     mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
+    // Discord's user-limit pill: the count on the darker half, the limit on the lighter.
+    if let Some((n, max)) = limit {
+        let pill = Rect::from_min_size(pos2(inner.right() - 44.0, inner.center().y - 8.0), vec2(40.0, 16.0));
+        let (left, right) = (pill.with_max_x(pill.center().x), pill.with_min_x(pill.center().x));
+        ui.painter().rect_filled(left, egui::Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, t.bg_tertiary);
+        ui.painter().rect_filled(right, egui::Rounding { nw: 0.0, sw: 0.0, ne: 4.0, se: 4.0 }, crate::style::overlay(0.12));
+        let font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        ui.painter().text(left.center(), Align2::CENTER_CENTER, format!("{n:02}"), font.clone(), t.text_normal);
+        ui.painter().text(right.center(), Align2::CENTER_CENTER, format!("{max:02}"), font, t.text_normal);
+    }
     resp
 }
 
@@ -1116,7 +1134,7 @@ impl RustCord {
             let unread = this.store.is_unread(f.id);
             let muted = this.store.muted_channels.contains(&f.id);
             let guild = c.guild_id.and_then(|g| this.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
-            if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, 0).on_hover_text(guild).clicked() {
+            if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, 0, None).on_hover_text(guild).clicked() {
                 *select = Some(f.id);
             }
         };
@@ -1410,6 +1428,7 @@ impl RustCord {
                         private: ch.is_some_and(|c| self.store.is_private(c)),
                         can_invite,
                         can_edit: can_manage,
+                        limit: ch.filter(|c| channel_kind::is_voice(c.kind) && c.user_limit > 0).map(|c| (self.store.voice.get(id).map_or(0, Vec::len), c.user_limit)),
                     };
                     let mut out = channel_row_ex(ui, t, selected, unread, muted, mentions, glyph, name, ex);
                     if can_manage {

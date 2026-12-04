@@ -1045,6 +1045,9 @@ pub struct Channel {
     pub topic: Option<String>,
     /// Voice channels: the bitrate (bit/s) members' voices are encoded at.
     pub bitrate: Option<u32>,
+    /// Voice channels: how many people may be in it at once (0: no limit).
+    #[serde(deserialize_with = "null_default")]
+    pub user_limit: u32,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,
