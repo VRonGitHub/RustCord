@@ -482,6 +482,10 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 }
 
 /// The sidebar, as Discord's (2026): group, pages, each page's sections.
+/// System's sections. Discord's General (what the title bar's X does) is on
+/// Linux only for now (see `RustCord::tray_available`).
+const SYSTEM_SECTIONS: &[&str] = if cfg!(target_os = "linux") { &["General", "Custom Keybinds", "Default Keybinds"] } else { &["Custom Keybinds", "Default Keybinds"] };
+
 const NAV: &[(&str, &[Page])] = &[
     (
         "General",
@@ -508,7 +512,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
             page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
-            page(SettingsTab::System, "System", "system", &["Custom Keybinds", "Default Keybinds", "Window"]),
+            page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
         ],
     ),
@@ -2666,7 +2670,20 @@ impl RustCord {
     }
 
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        section(ui, t, 0, "Custom Keybinds");
+        // Discord's General: what the title bar's X does (Linux only for now).
+        let general = usize::from(cfg!(target_os = "linux"));
+        if general == 1 {
+            section(ui, t, 0, "General");
+            if self.tray_available() {
+                if let Some(v) = toggle_row(ui, t, "Minimize RustCord to System Tray", "Clicking X minimizes RustCord instead of closing it completely.", self.prefs.close_to_tray) {
+                    self.prefs.close_to_tray = v;
+                    self.save_prefs();
+                }
+            } else {
+                note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
+            }
+        }
+        section(ui, t, general, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -2674,7 +2691,7 @@ impl RustCord {
         }
         self.ptt_shortcut_row(ui, t);
 
-        section(ui, t, 1, "Default Keybinds");
+        section(ui, t, general + 1, "Default Keybinds");
         note(ui, t, "RustCord's built-in keyboard shortcuts.");
         let groups: &[(&str, &[(&str, &[&str])])] = &[
             (
@@ -2712,16 +2729,6 @@ impl RustCord {
                     });
                 });
             }
-        }
-
-        section(ui, t, 2, "Window");
-        if self.tray_available() {
-            if let Some(v) = toggle_row(ui, t, "Minimize to tray when closing", "Closing the window hides it; click the RustCord icon in the notification area to bring it back.", self.prefs.close_to_tray) {
-                self.prefs.close_to_tray = v;
-                self.save_prefs();
-            }
-        } else {
-            note(ui, t, "Closing the window quits RustCord: this desktop doesn't show a notification-area icon.");
         }
     }
 

@@ -448,8 +448,6 @@ pub struct RustCord {
     tray_usable: bool,
     /// The window is hidden in the notification area.
     window_hidden: bool,
-    /// Closing for real (Quit or Restart), not hiding to the tray.
-    quitting: bool,
     /// Automatic updates (an installed copy on Windows only).
     pub updater: Option<crate::updater::Updater>,
     /// Discord's "Briefly leave voice?" before restarting into an update.
@@ -753,7 +751,6 @@ impl RustCord {
             tray,
             tray_usable,
             window_hidden: false,
-            quitting: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
@@ -921,9 +918,21 @@ impl RustCord {
         self.restore_nav = nav.as_ref().map(|n| (n.guild, n.channel));
     }
 
-    /// Whether closing the window can hide it to a notification-area icon.
+    /// Whether the title bar's X can hide the window in the notification
+    /// area. Linux only for now: on Windows a hidden window gets no frames,
+    /// so RustCord would stop handling anything (the tray's picks included)
+    /// until it is shown again.
     pub fn tray_available(&self) -> bool {
-        self.tray.is_some() && self.tray_usable
+        cfg!(target_os = "linux") && self.tray.is_some() && self.tray_usable
+    }
+
+    /// "Minimize RustCord to System Tray": the title bar's X hides the window
+    /// (only that X: a close from outside, like the updater's or a second
+    /// launch's, still quits, so settings get saved).
+    pub fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_hidden = true;
+        log::info!("window: hidden in the notification area");
     }
 
     /// Bring the window back from the notification area.
@@ -958,14 +967,13 @@ impl RustCord {
                         self.select_channel(Some(channel));
                     }
                 }
-                TrayAction::Quit => {
-                    self.quitting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
+                TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 TrayAction::Restart => self.restart(ctx),
                 // Linux: the desktop's notification-area host went away or
                 // came back. Never leave the window hidden without an icon.
+                #[cfg(target_os = "linux")]
                 TrayAction::TrayUp => self.tray_usable = true,
+                #[cfg(target_os = "linux")]
                 TrayAction::TrayDown => {
                     self.tray_usable = false;
                     if self.window_hidden {
@@ -1004,8 +1012,6 @@ impl RustCord {
     /// An installed copy starts the installed program: after an update, the
     /// new version.
     pub fn restart(&mut self, ctx: &egui::Context) {
-        // Not "minimize to tray": this window is really going away.
-        self.quitting = true;
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
             let mut cmd = std::process::Command::new(exe);
@@ -3764,14 +3770,6 @@ impl eframe::App for RustCord {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
-        // Closing the window with "Minimize to tray" on hides it instead of
-        // quitting. Quit and Restart set `quitting`, so those still close.
-        if !self.quitting && self.prefs.close_to_tray && self.tray_available() && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.window_hidden = true;
-            log::info!("window: closed to the tray");
-        }
         crate::emoji::pump_text_emoji(ctx);
         if !self.corners_rounded {
             self.corners_rounded = true;

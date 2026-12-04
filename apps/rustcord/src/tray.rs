@@ -22,9 +22,11 @@ pub enum TrayAction {
     /// A notification of ours was clicked.
     Notification,
     /// Linux: the desktop started showing status notifier items again.
+    #[cfg(target_os = "linux")]
     TrayUp,
     /// Linux: the desktop stopped showing them (a panel restart, or GNOME
     /// without the AppIndicator extension). The window must not stay hidden.
+    #[cfg(target_os = "linux")]
     TrayDown,
 }
 

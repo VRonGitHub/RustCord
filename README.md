@@ -55,9 +55,9 @@ administrator rights needed.
   `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
 - Chat, voice calls and everything else work; Go Live screen sharing and the camera are
   Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
-- Closing the window can leave RustCord running in the notification area instead of quitting
-  (System → Window). KDE, XFCE and Cinnamon show the icon out of the box; on GNOME, install
-  the AppIndicator extension first.
+- RustCord has a notification-area icon, and clicking X can leave it running there instead of
+  quitting (System → General → Minimize RustCord to System Tray). KDE, XFCE and Cinnamon show
+  the icon out of the box; on GNOME, install the AppIndicator extension first.
 - New on Linux, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
   Check your download with `sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256`.
 
