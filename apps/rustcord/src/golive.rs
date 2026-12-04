@@ -924,7 +924,11 @@ impl RustCord {
                         });
                     });
                     ui.add_space(8.0);
-                    let (pic, _) = ui.allocate_exact_size(vec2(256.0, 144.0), Sense::hover());
+                    // Clicking the picture watches too, like the button.
+                    let (pic, pic_resp) = ui.allocate_exact_size(vec2(256.0, 144.0), if watching { Sense::hover() } else { Sense::click() });
+                    if !watching {
+                        watch |= pic_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    }
                     ui.painter().rect_filled(pic, 8.0, Color32::BLACK);
                     match &preview {
                         Some(u) => egui::Image::new(u.as_str()).rounding(Rounding::same(8.0)).paint_at(ui, pic),
@@ -969,7 +973,7 @@ impl RustCord {
                             .rounding(8.0)
                             .min_size(vec2(256.0, 36.0)),
                     );
-                    watch = b.clicked();
+                    watch |= b.clicked();
                 });
         });
         if area.response.hovered() || ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.contains(p)) {
