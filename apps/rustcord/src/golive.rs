@@ -987,6 +987,8 @@ impl RustCord {
     /// each, then Resolution, Frame Rate, "Share audio" and Go Live.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
+        // Above 720p and 30 FPS is Nitro's, as in Discord (the default already follows it).
+        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0);
         let Some(pk) = self.share_picker.as_mut() else { return };
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
@@ -1106,11 +1108,16 @@ impl RustCord {
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                     ui.add_space(14.0);
                     // Quality and audio.
-                    let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
+                    // A Nitro-only choice without Nitro is greyed and can't be picked.
+                    let chip = |ui: &mut Ui, label: &str, on: bool, locked: bool| -> bool {
                         let g = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                        let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), Sense::click());
-                        ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() { 0.16 } else { 0.08 }) }, Stroke::NONE);
-                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, if on { Color32::WHITE } else { t.text_normal });
+                        let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), if locked { Sense::hover() } else { Sense::click() });
+                        ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() && !locked { 0.16 } else { 0.08 }) }, Stroke::NONE);
+                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, if on { Color32::WHITE } else if locked { t.text_muted } else { t.text_normal });
+                        if locked {
+                            resp.on_hover_text("Requires Nitro");
+                            return false;
+                        }
                         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
                     ui.horizontal(|ui| {
@@ -1118,7 +1125,7 @@ impl RustCord {
                         ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, label, pk.quality.max_height == h) {
+                            if chip(ui, label, pk.quality.max_height == h, !nitro && h != 720) {
                                 pk.quality.max_height = h;
                             }
                         }
@@ -1126,7 +1133,7 @@ impl RustCord {
                         ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for fps in [15u32, 30, 60] {
-                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
+                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps, !nitro && fps > 30) {
                                 pk.quality.fps = fps;
                             }
                         }

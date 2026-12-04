@@ -583,6 +583,7 @@ impl RustCord {
         let tray_usable = tray.is_some();
         let window_file = crate::window_place::file(demo);
         let window_place = crate::window_place::load(window_file.as_deref());
+        let voice_ui = crate::voice_call::VoiceUi::load();
 
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -702,8 +703,9 @@ impl RustCord {
             api_results: HashMap::new(),
             api_pending: HashSet::new(),
             profile_requested: HashSet::new(),
-            self_mute: false,
-            self_deaf: false,
+            // Muted / deafened as you left it, like Discord.
+            self_mute: voice_ui.prefs.self_mute,
+            self_deaf: voice_ui.prefs.self_deaf,
             custom_status_dialog: None,
             reactions_dialog: None,
             viewer: None,
@@ -739,7 +741,7 @@ impl RustCord {
             last_call_saved: last_call,
             call_check: None,
             dismissed_calls: Default::default(),
-            voice_ui: crate::voice_call::VoiceUi::load(),
+            voice_ui,
             soundboard: Default::default(),
             rpc_activities: Default::default(),
             rpc_sent: None,

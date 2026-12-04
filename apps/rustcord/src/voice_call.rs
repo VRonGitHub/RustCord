@@ -204,6 +204,9 @@ pub struct VoicePrefs {
     pub ptt_key: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
+    /// Muted / deafened, kept across restarts as Discord does.
+    pub self_mute: bool,
+    pub self_deaf: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
     pub camera_device: Option<String>,
     pub camera_device_name: Option<String>,
@@ -238,6 +241,8 @@ impl Default for VoicePrefs {
             push_to_talk: false,
             ptt_key: 0,
             custom_profile: false,
+            self_mute: false,
+            self_deaf: false,
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
@@ -758,6 +763,11 @@ impl RustCord {
 
     /// Mute / deafen changed in the user panel.
     pub fn voice_mute_changed(&mut self) {
+        let p = &mut self.voice_ui.prefs;
+        if (p.self_mute, p.self_deaf) != (self.self_mute, self.self_deaf) {
+            (p.self_mute, p.self_deaf) = (self.self_mute, self.self_deaf);
+            self.voice_ui.changed();
+        }
         if self.voice.is_some() {
             // Deafening mutes too, as in Discord's own voice states.
             log::info!("voice: self mute {} deaf {}", self.self_mute || self.self_deaf, self.self_deaf);

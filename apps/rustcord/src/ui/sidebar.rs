@@ -1527,6 +1527,8 @@ impl RustCord {
         }
         if let Some(id) = join_voice {
             self.join_voice(id);
+            // Discord shows the call you just joined.
+            self.open_call_view();
         }
         if let Some((id, at)) = channel_menu {
             self.open_channel_menu(id, at);

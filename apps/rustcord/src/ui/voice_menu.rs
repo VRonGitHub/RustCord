@@ -75,6 +75,7 @@ pub struct VoiceMenu {
 enum Act {
     PickDevice { input: bool, id: Option<String>, name: Option<String> },
     Isolation(bool),
+    CustomProfile,
     InputVolume(f32, bool),
     OutputVolume(f32, bool),
     ToggleDeafen,
@@ -358,6 +359,7 @@ impl RustCord {
         let in_sub = self.device_subtitle(true);
         let out_sub = self.device_subtitle(false);
         let iso = self.voice_ui.prefs.voice_isolation;
+        let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
         let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
         let mut in_vol = self.voice_ui.prefs.input_volume;
@@ -426,7 +428,7 @@ impl RustCord {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
-                    let profile = if iso { "Voice Isolation" } else { "Studio" };
+                    let profile = if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" };
                     match kind {
                         VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
                             sub(ui, Sub::InputDevice, "Input Device", &in_sub);
@@ -665,11 +667,15 @@ impl RustCord {
                         }
                         None => {
                             for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
-                                let r = radio_row(ui, &t, title, iso == on);
+                                let r = radio_row(ui, &t, title, !custom && iso == on);
                                 let r = r.on_hover_text(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." });
                                 if r.clicked() {
                                     acts.push(Act::Isolation(on));
                                 }
+                            }
+                            // As in Discord's menu and the settings page: the switches you set yourself.
+                            if radio_row(ui, &t, "Custom", custom).on_hover_text("Your own processing switches (Settings → Voice & Video).").clicked() {
+                                acts.push(Act::CustomProfile);
                             }
                         }
                     }
@@ -693,7 +699,15 @@ impl RustCord {
                     close = true;
                 }
                 Act::Isolation(on) => {
+                    // A profile picked here replaces Custom, as on the settings page.
+                    self.voice_ui.prefs.custom_profile = false;
                     self.voice_ui.set_voice_isolation(on);
+                    self.voice_ui.changed();
+                    close = true;
+                }
+                Act::CustomProfile => {
+                    self.voice_ui.prefs.custom_profile = true;
+                    self.voice_ui.changed();
                     close = true;
                 }
                 Act::InputVolume(v, done) => {
