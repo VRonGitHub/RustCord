@@ -206,6 +206,12 @@ fn is_regular(m: &Message) -> bool {
     matches!(m.kind, 0 | 19)
 }
 
+/// Discord offers Edit only on your own text messages: not on system messages
+/// ("started a call"), forwards or polls.
+fn editable(m: &Message) -> bool {
+    is_regular(m) && !m.is_forward() && m.poll.is_none()
+}
+
 /// Width of an emoji picture in the message box.
 const COMPOSER_EMOJI: f32 = 22.0;
 
@@ -2071,7 +2077,7 @@ impl RustCord {
             }
             tools.push(Tool::Reply);
             tools.push(Tool::Forward);
-            if Some(m.author.id) == me {
+            if Some(m.author.id) == me && editable(m) {
                 tools.push(Tool::Edit);
             }
         }
@@ -2789,7 +2795,11 @@ impl RustCord {
             } else {
                 ui.rect_contains_pointer(rect)
             };
-        let mentions_me = me.is_some_and(|me| m.mentions.iter().any(|u| u.id == me)) || m.mention_everyone;
+        // Highlighted like Discord: you, @everyone / @here, or one of your roles.
+        let my_roles = m.guild_id.and_then(|g| self.store.my_roles.get(&g));
+        let mentions_me = me.is_some_and(|me| m.mentions.iter().any(|u| u.id == me))
+            || m.mention_everyone
+            || my_roles.is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id)));
         // Rencord's MessageSelect: a circle beside the message while Ctrl +
         // Shift is held (and on the checked ones after), the row one big button.
         let picked = self.picked_msgs.0 == m.channel_id && self.picked_msgs.1.contains(&m.id);
@@ -4121,7 +4131,7 @@ impl RustCord {
                 cm.list
                     .iter()
                     .rev()
-                    .find(|m| Some(m.author.id) == me && !m.meta.deleted && !m.meta.pending)
+                    .find(|m| Some(m.author.id) == me && !m.meta.deleted && !m.meta.pending && editable(m))
                     .map(|m| m.id)
             });
             if let Some(msg) = last {
@@ -4420,7 +4430,7 @@ impl RustCord {
                                 }
                                 menu_separator(ui, &t);
                             }
-                            if mine && menu_row(ui, &t, icon::EDIT, "Edit Message", false, false).clicked() {
+                            if mine && editable(&m) && menu_row(ui, &t, icon::EDIT, "Edit Message", false, false).clicked() {
                                 choice = Some(Choice::Edit);
                             }
                             if menu_row(ui, &t, icon::REPLY, "Reply", false, false).clicked() {
@@ -4510,7 +4520,7 @@ impl RustCord {
                 Choice::MarkUnread => self.mark_unread(c, id),
                 Choice::CopyLink => self.copy_link(c, id),
                 Choice::Speak => self.speak(c, id),
-                Choice::Delete => self.delete_message(c, id),
+                Choice::Delete => self.ask_delete(m.clone()),
                 Choice::CopyId => ctx.copy_text(m.id.to_string()),
                 Choice::Plugin(p, a) => self.run_plugin_action(c, id, p, a),
                 Choice::CopyImage => {

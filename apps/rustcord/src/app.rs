@@ -3099,7 +3099,10 @@ impl RustCord {
             return;
         }
         if e.text.trim().is_empty() {
-            self.backend.send(Command::Delete { channel: e.channel, id: e.msg });
+            // Emptied: Discord asks whether to delete the message instead.
+            if let Some(m) = self.store.message(e.channel, e.msg).cloned() {
+                self.ask_delete(m);
+            }
             return;
         }
         if !self.rencord.before_edit(e.channel, &mut e.text) {

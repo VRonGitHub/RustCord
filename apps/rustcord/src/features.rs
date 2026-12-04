@@ -13,6 +13,8 @@ pub struct PinConfirm {
     pub message: discord::model::Message,
     /// Pin it (true) or remove the pin.
     pub pin: bool,
+    /// Discord's "Delete Message" question instead (same card).
+    pub delete: bool,
 }
 
 const MAX_UPLOADS: usize = 10;
@@ -831,8 +833,17 @@ impl RustCord {
                     PickedEmoji::Unicode(e) => e.clone(),
                     PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
                 };
+                // At the message box's caret, which moves past it, as in Discord
+                // (at the end when the box has no caret yet).
+                let (ctx, id) = (self.ctx.clone(), egui::Id::new(("composer", channel.0)));
+                let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
                 let draft = self.drafts.entry(*channel).or_default();
-                draft.push_str(&text);
+                let len = draft.chars().count();
+                let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
+                let byte = draft.char_indices().nth(at).map_or(draft.len(), |(b, _)| b);
+                draft.insert_str(byte, &text);
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
+                st.store(&ctx, id);
             }
         }
         if let PickedEmoji::Unicode(e) = &picked {
@@ -1101,7 +1112,17 @@ impl RustCord {
         if self.ctx.input(|i| i.modifiers.shift) {
             self.set_pinned(message.channel_id, message.id, pin);
         } else {
-            self.pin_confirm = Some(PinConfirm { message, pin });
+            self.pin_confirm = Some(PinConfirm { message, pin, delete: false });
+        }
+    }
+
+    /// Delete `message` once you've confirmed it, like Discord — or at once
+    /// with Shift held (or when it never reached Discord).
+    pub fn ask_delete(&mut self, message: discord::model::Message) {
+        if self.ctx.input(|i| i.modifiers.shift) || message.meta.failed || message.meta.pending {
+            self.delete_message(message.channel_id, message.id);
+        } else {
+            self.pin_confirm = Some(PinConfirm { message, pin: false, delete: true });
         }
     }
 

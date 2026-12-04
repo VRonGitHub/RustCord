@@ -508,7 +508,9 @@ impl RustCord {
             Some(c) if c.guild_id.is_some() => format!("#{}", Store::channel_label(c)),
             _ => "this conversation".into(),
         };
-        let (title, subtitle, ok_label, ok_fill) = if pc.pin {
+        let (title, subtitle, ok_label, ok_fill) = if pc.delete {
+            ("Delete Message", "Are you sure you want to delete this message?".to_string(), "Delete", Color32::from_rgb(210, 45, 57))
+        } else if pc.pin {
             (
                 "Pin It. Pin It Good.",
                 format!("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?"),
@@ -601,7 +603,11 @@ impl RustCord {
         }
         if confirm {
             ctx.memory_mut(|mem| mem.surrender_focus(ok_id));
-            self.set_pinned(m.channel_id, m.id, pc.pin);
+            if pc.delete {
+                self.delete_message(m.channel_id, m.id);
+            } else {
+                self.set_pinned(m.channel_id, m.id, pc.pin);
+            }
         } else if cancel {
             ctx.memory_mut(|mem| mem.surrender_focus(ok_id));
         } else {
