@@ -6,7 +6,8 @@
 //   POST /v1/bye     {"key": "<64 hex>"}        hide that row (the badge setting, off)
 //   POST /v1/lookup  {"keys": ["<64 hex>", …]}  are these RustCord users? (50 at most)
 //
-// Every answer is {"now": <unix s>, "users": {"<key>": [joined, seen]}} with
+// Requests are sent with content-type: application/json (anything else gets
+// 415). Every answer is {"now": <unix s>, "users": {"<key>": [joined, seen]}} with
 // only the keys that were asked about (hello: your own). There is no way to
 // list the rows: you can only ask about a user whose ID you already have.
 //
@@ -34,6 +35,11 @@ export async function handle(request, store, now = Math.floor(Date.now() / 1000)
   if (request.method !== "POST" || !["/v1/hello", "/v1/bye", "/v1/lookup"].includes(pathname)) {
     return json({ error: "not found" }, 404);
   }
+  // A web page can make its visitors' browsers send text/plain POSTs to any
+  // site without asking first; application/json needs a preflight, which this
+  // service never answers, so browsers can't be used to write rows.
+  const type = (request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+  if (type !== "application/json") return json({ error: "send application/json" }, 415);
   // 50 keys and their JSON wrapping: anything much longer isn't one of ours.
   const text = await request.text();
   if (text.length > 4096) return json({ error: "too long" }, 413);
