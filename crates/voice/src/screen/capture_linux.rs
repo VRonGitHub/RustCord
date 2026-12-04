@@ -6,12 +6,15 @@
 // portal session waits there until `Capture::start` takes it, and its pictures arrive as
 // shared-memory BGRx/RGBx buffers, copied once into the encoder's recycled buffers.
 //! Linux screen capture: one ScreenCast portal session and one PipeWire stream per share.
+#[path = "audio_linux.rs"]
+mod audio;
+
 use super::{AudioChunk, MAX_RAW_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH, NativeSource, RawFrame, Settings, SourceId};
 use pipewire as pw;
 use pw::spa;
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc::{self, Receiver, SyncSender},
 };
 use std::time::{Duration, Instant};
@@ -56,9 +59,11 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
 pub(crate) struct Outputs {
     pub frames: SyncSender<RawFrame>,
     pub recycle: Receiver<Vec<u8>>,
-    /// System audio is not captured on Linux yet; the sender is held so the share's audio
-    /// track simply stays silent.
+    /// System audio (everything but RustCord), when the share asked for it.
     pub audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    /// Secure stream media (gates system audio).
+    pub ready: Arc<AtomicBool>,
+    pub audio_epoch: Arc<AtomicU64>,
     /// Set by capture when the source closes or fails.
     pub stop: Arc<AtomicBool>,
     /// A frame the encoder has not taken yet; capture skips frames meanwhile.
@@ -68,8 +73,8 @@ pub(crate) struct Outputs {
 /// The running capture of one share. Dropping it ends the PipeWire stream and the portal
 /// session (the desktop's "sharing" indicator goes away).
 pub(crate) struct Capture {
+    _audio: Option<audio::Audio>,
     _session: Session,
-    _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
 }
 
 impl Capture {
@@ -84,6 +89,8 @@ impl Capture {
             frames,
             recycle,
             audio,
+            ready,
+            audio_epoch,
             stop,
             pending,
         } = outputs;
@@ -99,9 +106,11 @@ impl Capture {
         if ended {
             stop.store(true, Ordering::Release);
         }
+        // A share without its audio still shows the picture, as on Windows.
+        let audio = audio.and_then(|send| audio::Audio::start(send, ready, audio_epoch).ok());
         Ok(Self {
-            _session: session,
             _audio: audio,
+            _session: session,
         })
     }
 }

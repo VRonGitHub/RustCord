@@ -445,13 +445,14 @@ fn encode_loop(
     };
     #[cfg(target_os = "linux")]
     let _native = {
-        let _ = (ready, audio_epoch);
         capture::Capture::start(
             settings,
             capture::Outputs {
                 frames: raw_send,
                 recycle,
                 audio,
+                ready: ready.clone(),
+                audio_epoch: audio_epoch.clone(),
                 stop: capture_stop.clone(),
                 pending: raw_pending.clone(),
             },
