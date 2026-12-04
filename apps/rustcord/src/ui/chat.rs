@@ -3528,6 +3528,7 @@ impl RustCord {
                             let hidden = !self.spoiler_shown((m.id, k));
                             let (bg_hidden, bg_hover, bg_shown) = spoiler_colors(t);
                             let (pos, galley, r) = Label::new(rt).sense(if hidden { Sense::click() } else { Sense::hover() }).layout_in_ui(ui);
+                            let r = if hidden { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
                             let bg = if !hidden {
                                 bg_shown
                             } else if r.hovered() {
@@ -3557,6 +3558,7 @@ impl RustCord {
                         let _ = url;
                         let rt = RichText::new(text).size(size).color(Color32::TRANSPARENT);
                         let (pos, galley, r) = Label::new(rt).sense(Sense::click()).layout_in_ui(ui);
+                        let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                         let (bg, bg_hover, _) = spoiler_colors(t);
                         for row in &galley.rows {
                             let line = row.rect.translate(pos.to_vec2());
@@ -3964,7 +3966,8 @@ impl RustCord {
                         if !first {
                             ui.add_space(8.0);
                         }
-                        ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click())
+                        let (r, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                        (r, b.on_hover_cursor(egui::CursorIcon::PointingHand))
                     };
 
                     // Gift button: a gift box (opens Nitro gifting).

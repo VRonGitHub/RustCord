@@ -1850,6 +1850,7 @@ impl RustCord {
                     let pill = |ui: &mut Ui, text: &str, tip: &str| -> bool {
                         let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), subtle(t));
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         let fill = if resp.hovered() { overlay(0.12) } else { Color32::TRANSPARENT };
                         ui.painter().rect(rect.shrink(0.5), 8.0, fill, Stroke::new(1.0_f32, edge));
                         ui.painter().galley(pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, subtle(t));

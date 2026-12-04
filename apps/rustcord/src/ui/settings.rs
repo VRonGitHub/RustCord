@@ -1313,7 +1313,7 @@ impl RustCord {
                             self.profiles.remove(&(me.id, None));
                             self.profile_requested.remove(&(me.id, None));
                         }
-                        if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).clicked() {
+                        if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             edit = original.clone();
                         }
                     });
