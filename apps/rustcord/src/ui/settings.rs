@@ -328,19 +328,19 @@ fn soon(ui: &mut Ui, t: &Theme, title: &str, desc: &str) {
     locked_row(ui, t, title, desc, Locked::Soon);
 }
 
-/// Title and description with a button on the right. True when clicked.
-fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, danger: bool) -> bool {
+/// Title and description with a button on the right, centred on the text
+/// beside it as Discord's are. True when clicked.
+fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind: ButtonKind) -> bool {
+    let size = button_size(ui, label);
     let mut clicked = false;
     ui.horizontal_top(|ui| {
-        let w = ui.available_width() - 180.0;
-        row_text(ui, t, title, desc, w, false);
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            clicked = if danger {
-                ui.add(Button::new(RichText::new(label).size(14.0).color(Color32::WHITE)).fill(t.danger).rounding(8.0).min_size(vec2(0.0, 36.0))).clicked()
-            } else {
-                secondary_button(ui, t, label).clicked()
-            };
-        });
+        let right = ui.max_rect().right();
+        // The text keeps clear of the button, with a 16 px gap.
+        let w = (ui.available_width() - size.x - 16.0).max(120.0);
+        let text = ui.scope(|ui| row_text(ui, t, title, desc, w, false)).response.rect;
+        let top = (text.center().y - size.y / 2.0).max(text.top());
+        let rect = Rect::from_min_size(pos2(right - size.x, top).round(), size);
+        clicked = paint_button(ui, rect, label, kind, t.danger, t.header_primary).clicked();
     });
     ui.add_space(16.0);
     clicked
@@ -460,12 +460,69 @@ fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
     ui.painter().galley(rect.center() - g.size() / 2.0 - vec2(0.0, 1.0), g, t.header_primary);
 }
 
+/// Discord's button looks.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ButtonKind {
+    /// Blurple, white label.
+    Primary,
+    /// The translucent grey "mod" fill with a faint 1 px edge.
+    Secondary,
+    /// Red, white label (an action that can be undone, such as disabling).
+    Danger,
+    /// A red edge and red label, filled red when hovered (one that can't).
+    DangerOutline,
+}
+
+/// Height of Discord's settings buttons, and their side padding.
+const BUTTON_H: f32 = 36.0;
+const BUTTON_PAD: f32 = 16.0;
+
+/// The size `label` needs as a button.
+fn button_size(ui: &Ui, label: &str) -> egui::Vec2 {
+    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x;
+    vec2((w + 2.0 * BUTTON_PAD).max(60.0), BUTTON_H)
+}
+
+/// Paint a button over `rect`, label centred whatever the layout: 8 px
+/// corners, 14 px medium label, lighter when hovered, darker while pressed.
+/// (`danger` and `label_color` are the theme's red and header text.)
+fn paint_button(ui: &mut Ui, rect: Rect, label: &str, kind: ButtonKind, danger: Color32, label_color: Color32) -> egui::Response {
+    let r = ui.allocate_rect(rect, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (hovered, pressed) = (r.hovered(), r.is_pointer_button_down_on());
+    // Solid fills darken on hover and more while pressed, as Discord's do.
+    let shade = |c: Color32| {
+        let k = if pressed { 0.78 } else if hovered { 0.88 } else { 1.0 };
+        Color32::from_rgb((c.r() as f32 * k) as u8, (c.g() as f32 * k) as u8, (c.b() as f32 * k) as u8)
+    };
+    let (fill, edge, text) = match kind {
+        ButtonKind::Primary => (shade(BRAND), Stroke::NONE, Color32::WHITE),
+        ButtonKind::Danger => (shade(danger), Stroke::NONE, Color32::WHITE),
+        ButtonKind::Secondary => (overlay(if pressed { 0.2 } else if hovered { 0.16 } else { 0.12 }), Stroke::new(1.0_f32, crate::style::rgba(143, 143, 152, 10)), label_color),
+        ButtonKind::DangerOutline if hovered || pressed => (shade(danger), Stroke::NONE, Color32::WHITE),
+        ButtonKind::DangerOutline => (Color32::TRANSPARENT, Stroke::new(1.0_f32, danger), danger),
+    };
+    let p = ui.painter();
+    p.rect(rect, 8.0, fill, edge);
+    let g = p.layout_no_wrap(label.to_string(), crate::style::medium(14.0), text);
+    // (Whole pixels, a hair up: the font's line box sits low, see `keycap`.)
+    let at = (rect.center() - g.size() / 2.0 - vec2(0.0, 0.5)).round();
+    p.galley(at, g, text);
+    r
+}
+
+/// A button as wide as its label, where the layout puts it.
+pub(super) fn action_button(ui: &mut Ui, t: &Theme, label: &str, kind: ButtonKind) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(button_size(ui, label), Sense::hover());
+    paint_button(ui, rect, label, kind, t.danger, t.header_primary)
+}
+
 pub(super) fn secondary_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 36.0)))
+    action_button(ui, t, label, ButtonKind::Secondary)
 }
 
 fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(Button::new(RichText::new(label).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 36.0)))
+    let (rect, _) = ui.allocate_exact_size(button_size(ui, label), Sense::hover());
+    paint_button(ui, rect, label, ButtonKind::Primary, Color32::WHITE, Color32::WHITE)
 }
 
 /// One page of the sidebar: its sections are listed under it while it's open.
@@ -1136,15 +1193,15 @@ impl RustCord {
         }
 
         section(ui, t, 3, "Family Centre");
-        if button_row(ui, t, "Set up Family Centre", "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you'll always see exactly what they see.", "Open on discord.com", false) {
+        if button_row(ui, t, "Set up Family Centre", "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you'll always see exactly what they see.", "Open on discord.com", ButtonKind::Secondary) {
             self.open_discord(ui, "set up Family Centre");
         }
         ui.add_space(8.0);
         // Never done from here: both need your password on discord.com.
-        if button_row(ui, t, "Disable your account", "Temporarily disable your account.", "Disable Account", true) {
+        if button_row(ui, t, "Disable your account", "Temporarily disable your account.", "Disable Account", ButtonKind::Danger) {
             self.open_discord(ui, "disable your account");
         }
-        if button_row(ui, t, "Close your account", "Permanently close your account.", "Delete Account", true) {
+        if button_row(ui, t, "Close your account", "Permanently close your account.", "Delete Account", ButtonKind::DangerOutline) {
             self.open_discord(ui, "delete your account");
         }
         if self.demo {
@@ -1823,7 +1880,7 @@ impl RustCord {
         };
         match any_marketing {
             Some(any) => {
-                if button_row(ui, t, "Unsubscribe from all marketing emails", if any { "Turns off announcement, tip and recommendation emails." } else { "You get no marketing emails." }, "Unsubscribe", false) && any {
+                if button_row(ui, t, "Unsubscribe from all marketing emails", if any { "Turns off announcement, tip and recommendation emails." } else { "You get no marketing emails." }, "Unsubscribe", ButtonKind::Secondary) && any {
                     email_patch = Some(json!({ "updates_and_announcements": false, "tips": false, "recommendations_and_events": false }));
                 }
             }
@@ -2192,7 +2249,7 @@ impl RustCord {
             ui.add_space(16.0);
             return;
         }
-        if button_row(ui, t, "Request my data", about, if open { "Never mind" } else { "Request Data" }, false) {
+        if button_row(ui, t, "Request my data", about, if open { "Never mind" } else { "Request Data" }, ButtonKind::Secondary) {
             ui.data_mut(|d| d.insert_temp(open_id, !open));
         }
         if !open {
@@ -3350,7 +3407,7 @@ impl RustCord {
             self.prefs.debug_logging = v;
             self.save_prefs();
         }
-        if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", false) {
+        if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", ButtonKind::Secondary) {
             if let Some(dir) = crate::diagnostics::log_path().and_then(|p| p.parent()) {
                 #[cfg(windows)]
                 let _ = std::process::Command::new("explorer").arg(dir).spawn();
@@ -3362,7 +3419,7 @@ impl RustCord {
         }
         let confirm_id = egui::Id::new("settings_voice_reset");
         let sure = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
-        if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, true) {
+        if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Danger) {
             if sure {
                 let old = std::mem::take(&mut self.voice_ui.prefs);
                 let p = &mut self.voice_ui.prefs;
@@ -3487,7 +3544,7 @@ impl RustCord {
         let status = updater.status();
         let ready = matches!(status, crate::updater::Status::Ready(_));
         let (title, desc) = update_status(&status, updater.enabled());
-        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, false) && !status.busy() {
+        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
             if ready {
                 self.install_update(ui.ctx());
             } else {
