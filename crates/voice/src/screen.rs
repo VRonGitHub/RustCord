@@ -25,6 +25,9 @@ mod capture;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_windows.rs"]
 pub(crate) mod camera;
+#[cfg(target_os = "windows")]
+#[path = "screen/camera_dshow_windows.rs"]
+mod camera_dshow;
 #[cfg(any(test, target_os = "windows"))]
 #[path = "screen/convert.rs"]
 mod convert;
