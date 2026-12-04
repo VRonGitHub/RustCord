@@ -53,8 +53,9 @@ administrator rights needed.
 - Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
   with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
   `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
-- Chat, voice calls and everything else work; Go Live screen sharing and the camera are
-  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- Chat, voice calls and everything else work. Go Live shares a screen or window through the
+  desktop's own picker (xdg-desktop-portal and PipeWire, as on any current KDE or GNOME); the
+  camera is Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
 - RustCord has a notification-area icon, and closing the window leaves it running there, as
   Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
   and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.
@@ -161,7 +162,7 @@ Install Rust, Git and the development libraries, then build and pack it:
 ```sh
 # Ubuntu / Debian
 sudo apt install build-essential pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev libpipewire-0.3-dev libclang-dev
 cargo build --release -p rustcord     # the program: target/release/rustcord
 sh packaging/linux/package.sh         # dist/RustCord-<version>-linux-x86_64.tar.gz
 ```
