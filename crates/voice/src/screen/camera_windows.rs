@@ -19,8 +19,8 @@ use windows::{
 };
 
 const UNAVAILABLE: &str = "Cameras are unavailable on this computer";
-const OPEN_FAILED: &str = "The camera could not be opened; another app may be using it";
-const NOT_FOUND: &str = "The selected camera is not connected";
+pub(super) const OPEN_FAILED: &str = "The camera could not be opened; another app may be using it";
+pub(super) const NOT_FOUND: &str = "The selected camera is not connected";
 const READ_FAILED: &str = "The camera stopped sending pictures";
 const STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
@@ -58,7 +58,7 @@ impl Drop for Runtime {
     }
 }
 
-fn id_of(link: &str) -> u64 {
+pub(super) fn id_of(link: &str) -> u64 {
     // FNV-1a; never zero (zero is "no source").
     link.bytes()
         .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
@@ -85,7 +85,7 @@ unsafe fn text(activate: &IMFActivate, key: &GUID) -> Option<String> {
 
 /// # Safety
 /// Media Foundation must be started on this thread.
-unsafe fn activates() -> Result<Vec<(IMFActivate, Device)>, &'static str> {
+unsafe fn activates() -> Result<Vec<(IMFActivate, Device, String)>, &'static str> {
     // SAFETY: Plain Media Foundation enumeration; the returned array is freed below.
     unsafe {
         let mut attributes = None;
@@ -117,6 +117,7 @@ unsafe fn activates() -> Result<Vec<(IMFActivate, Device)>, &'static str> {
                         id: id_of(&link),
                         name,
                     },
+                    link.to_lowercase(),
                 ));
             }
             CoTaskMemFree(Some(list.cast()));
@@ -138,12 +139,18 @@ fn on_thread<T: Send + 'static>(
         .map_err(|_| UNAVAILABLE)?
 }
 
-/// Connected cameras (blocking, tens of milliseconds).
+/// Connected cameras (blocking, tens of milliseconds): Media Foundation's, then those
+/// only DirectShow offers (virtual cameras such as OBS's).
 pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
     on_thread("rustcord-cameras", || {
         let _runtime = Runtime::open()?;
-        // SAFETY: Media Foundation runs on this thread for the call.
-        Ok(unsafe { activates() }?.into_iter().map(|(_, device)| device).collect())
+        // SAFETY: COM and Media Foundation run on this thread for the call.
+        let found = unsafe { activates() }.unwrap_or_default();
+        let links: Vec<String> = found.iter().map(|(_, _, link)| link.clone()).collect();
+        let mut devices: Vec<Device> = found.into_iter().map(|(_, device, _)| device).collect();
+        // SAFETY: As above.
+        devices.extend(unsafe { super::camera_dshow::devices(&links) });
+        Ok(devices)
     })
 }
 
@@ -180,9 +187,9 @@ fn frame_size(kind: &IMFMediaType) -> Option<(u32, u32)> {
 unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static str> {
     // SAFETY: Media Foundation calls on objects created here.
     unsafe {
-        let (activate, _) = activates()?
+        let (activate, _, _) = activates()?
             .into_iter()
-            .find(|(_, device)| device.id == id)
+            .find(|(_, device, _)| device.id == id)
             .ok_or(NOT_FOUND)?;
         let source: IMFMediaSource = activate.ActivateObject().map_err(|_| OPEN_FAILED)?;
         // (From here on, dropping `source` releases the camera.)
@@ -246,9 +253,13 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
 pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
     on_thread("rustcord-camera-probe", move || {
         let _runtime = Runtime::open()?;
-        // SAFETY: Media Foundation runs on this thread for the call.
-        let (_reader, width, height) = unsafe { open(id, want) }?;
-        Ok((width, height))
+        // SAFETY: COM and Media Foundation run on this thread for the call.
+        match unsafe { open(id, want) } {
+            Ok((_reader, width, height)) => Ok((width, height)),
+            // SAFETY: As above.
+            Err(NOT_FOUND) => unsafe { super::camera_dshow::size(id, want) },
+            Err(error) => Err(error),
+        }
     })
 }
 
@@ -348,6 +359,13 @@ impl Camera {
                     Ok(reader) => {
                         let _ = opened_send.send(Ok(()));
                         reader
+                    }
+                    // Not a Media Foundation camera: one only DirectShow offers.
+                    Err(NOT_FOUND) => {
+                        // SAFETY: COM runs on this thread until the end of the closure.
+                        unsafe { super::camera_dshow::run(id, want, outputs, &stopping, opened_send) };
+                        drop(runtime);
+                        return;
                     }
                     Err(error) => {
                         let _ = opened_send.send(Err(error));
