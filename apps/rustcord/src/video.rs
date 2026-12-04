@@ -28,10 +28,6 @@ const MAX_FRAMES: usize = 150;
 /// plays every tile in view at once.
 const MAX_THUMB_FRAMES: usize = 75;
 const THUMB_TAG: &str = "@thumb=";
-/// A profile effect clip (see [`effect_key`]) keeps at most this many: its
-/// layers are big pictures, several of them play at once on a card, and an
-/// intro of a few seconds still moves at 15+ frames a second.
-const MAX_EFFECT_FRAMES: usize = 75;
 const EFFECT_TAG: &str = "@effect=";
 /// Largest size a profile effect layer is decoded to (Discord's are smaller).
 const EFFECT_MAX: (usize, usize) = (640, 1100);
@@ -63,7 +59,7 @@ fn decode_limits_within(key: &str, normal: (usize, usize)) -> (usize, usize, usi
     let fragment = key.rsplit('#').next().unwrap_or("");
     if let Some(w) = fragment.strip_prefix(EFFECT_TAG).and_then(|w| w.parse::<usize>().ok()) {
         // As wide as the card; the height follows the picture's shape.
-        return (w.clamp(1, EFFECT_MAX.0), EFFECT_MAX.1, MAX_EFFECT_FRAMES);
+        return (w.clamp(1, EFFECT_MAX.0), EFFECT_MAX.1, MAX_FRAMES);
     }
     let thumb = fragment.rsplit_once(THUMB_TAG).and_then(|(_, s)| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.trim_end_matches('~').parse().ok()?)));
     match thumb {
@@ -1053,7 +1049,7 @@ mod tests {
         let key = effect_key(url, 300.0);
         assert_eq!(key, format!("{url}#{EFFECT_TAG}320"));
         assert_eq!(effect_key(url, 290.0), key);
-        assert_eq!(decode_limits_within(&key, EFFECT_MAX), (320, EFFECT_MAX.1, MAX_EFFECT_FRAMES));
+        assert_eq!(decode_limits_within(&key, EFFECT_MAX), (320, EFFECT_MAX.1, MAX_FRAMES));
         assert_eq!(decode_limits_within(&effect_key(url, 4000.0), EFFECT_MAX).0, EFFECT_MAX.0);
         assert_eq!(decode_limits_within(&effect_key(url, 0.0), EFFECT_MAX).0, 64);
         // A layer without the tag (avatar decorations) keeps the usual limits.
