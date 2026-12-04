@@ -2633,7 +2633,8 @@ impl RustCord {
         let at = (self.prefs.saturation.clamp(0.0, 1.0) * 10.0).round() as usize;
         if let Some(i) = marks_slider(ui, t, "Saturation", "Reduce the saturation of colours within the app, for those with colour sensitivities. This does not affect the saturation of images, videos, role colours or other user content.", &["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"], at) {
             self.prefs.saturation = i as f32 / 10.0;
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            // (Through apply_prefs too, so role colours follow at once.)
+            self.save_prefs();
             self.apply_theme();
         }
         if let Some(v) = toggle_row(ui, t, "Apply saturation setting to custom colours", "Apply the above setting to custom colour choices, like role colours.", self.prefs.saturation_custom) {

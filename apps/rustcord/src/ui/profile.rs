@@ -1342,7 +1342,7 @@ impl RustCord {
             // shows); it opens the full profile at the note.
             let note = Rect::from_min_size(pos2(beside, name_rect.center().y - 12.0), vec2(24.0, 24.0));
             let on_card = ui.ctx().pointer_hover_pos().is_some_and(|p| ui.clip_rect().contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
-            if small && !is_me && !user.bot && note.right() <= name_rect.right() && on_card {
+            if small && !is_me && !user.bot && note.right() <= name_rect.right() && on_card && !self.prefs.streaming_hides(|p| p.streamer_hide_personal) {
                 let written = match self.api_results.get(&format!("note:{}", user.id)) {
                     Some(Ok(v)) => v["note"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
                     _ => None,
@@ -2257,6 +2257,7 @@ impl RustCord {
             }
         } else if out.edit_profile {
             self.profile = None;
+            self.settings_tab = crate::app::SettingsTab::Profiles;
             self.settings_open = true;
         } else if !menu_open && self.profile_more.is_none() && ((area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape))) {
             self.profile = None;
@@ -2916,6 +2917,8 @@ impl RustCord {
             self.open_custom_status_dialog();
         } else if out.edit_profile {
             self.account_menu = None;
+            // Straight to Profiles, as Discord's Edit Profile does.
+            self.settings_tab = crate::app::SettingsTab::Profiles;
             self.settings_open = true;
         } else if (clicked_outside && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.account_menu = None;
@@ -3147,7 +3150,9 @@ impl RustCord {
                     Frame::none().inner_margin(Margin { left: 32.0, right: 24.0, top: 0.0, bottom: 32.0 }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let accounts = profile.as_ref().map(|p| p.connected_accounts.clone()).unwrap_or_default();
-                        if !accounts.is_empty() || is_me {
+                        // (Your own connected accounts are hidden by Streamer Mode, as its setting says.)
+                        let hide_mine = is_me && self.prefs.streaming_hides(|p| p.streamer_hide_personal);
+                        if (!accounts.is_empty() || is_me) && !hide_mine {
                             ui.add_space(24.0);
                             heading(ui, &ct, "Connections");
                             ui.add_space(12.0);
@@ -3167,7 +3172,8 @@ impl RustCord {
                                 }
                             }
                         }
-                        if !is_me {
+                        // Streamer Mode's "personal information" covers your notes.
+                        if !is_me && !self.prefs.streaming_hides(|p| p.streamer_hide_personal) {
                             if let Some(note) = self.note_section(ui, &ct, &user, guild) {
                                 out.note = Some(note);
                             }
