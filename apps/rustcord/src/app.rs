@@ -552,7 +552,8 @@ impl RustCord {
         let prefs = crate::features::load_prefs(config_dir.as_deref());
         let last_call = if demo { None } else { crate::ui::voice_notice::load(config_dir.as_deref()) };
         crate::emoji::set_skin_tone(prefs.skin_tone);
-        crate::features::apply_prefs(&cc.egui_ctx, &prefs);
+        crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
+        crate::features::apply_prefs(&prefs);
         let Launch { accounts, session } = launch;
         let nav = crate::features::load_nav(crate::features::nav_file(session.as_ref().map(|(id, _)| *id)).as_deref());
 

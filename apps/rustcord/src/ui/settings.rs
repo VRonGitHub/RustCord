@@ -652,7 +652,7 @@ impl RustCord {
     /// Save the RustCord-only preferences and apply them.
     pub(super) fn save_prefs(&self) {
         crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
-        crate::features::apply_prefs(&self.ctx, &self.prefs);
+        crate::features::apply_prefs(&self.prefs);
     }
 
     pub fn settings_window(&mut self, ctx: &egui::Context) {
@@ -2325,10 +2325,11 @@ impl RustCord {
         }
         subheading(ui, t, "Zoom Level");
         note(ui, t, "Make everything in RustCord bigger or smaller.");
-        let mut zoom = self.prefs.zoom * 100.0;
-        let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).step_by(10.0).suffix("%"));
+        let mut zoom = ui.ctx().zoom_factor() * 100.0;
+        let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).clamping(egui::SliderClamping::Edits).step_by(10.0).suffix("%"));
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.prefs.zoom = (zoom / 100.0).clamp(0.5, 2.0);
+            crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
             self.save_prefs();
         }
         ui.add_space(12.0);
