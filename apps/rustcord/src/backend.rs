@@ -734,18 +734,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     // Our camera is on in the call (voice states say so: `self_video`).
     let mut video_on = false;
-    let voice_state = |guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool, video: bool| {
-        serde_json::json!({
-            "op": 4,
-            "d": {
-                "guild_id": guild.map(|g| g.to_string()),
-                "channel_id": channel.map(|c| c.to_string()),
-                "self_mute": mute,
-                "self_deaf": deaf,
-                "self_video": video,
-            }
-        })
-    };
+    // Discord's ranked optimal voice regions (`GET /voice/regions`) for this session.
+    let preferred_regions: std::sync::Arc<tokio::sync::RwLock<Vec<String>>> = Default::default();
     // Per-person volumes (and local mutes as 0), applied to every call.
     let mut user_volumes: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
     // The voice channel's bitrate, applied to every call (64 kbit/s until the app says).
@@ -800,6 +790,20 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em = base.for_session(session);
                 presence_cache::set_account(account);
                 http = Http::new(Some(token.clone()));
+                preferred_regions.write().await.clear();
+                {
+                    let regions_http = http.clone();
+                    let regions_slot = preferred_regions.clone();
+                    tokio::spawn(async move {
+                        if let Ok(v) = regions_http.request(reqwest::Method::GET, "/voice/regions", None).await {
+                            let list = optimal_voice_regions(&v);
+                            if !list.is_empty() {
+                                log::info!("voice: optimal regions {:?}", list);
+                                *regions_slot.write().await = list;
+                            }
+                        }
+                    });
+                }
                 // Show the account as it was last time while the gateway
                 // connects (READY for a big account takes a few seconds).
                 if let Some(account) = account {
@@ -1077,7 +1081,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Camera(Ok(None)));
                 }
                 if let Some(g) = &gateway {
-                    let _ = g.send(GatewayCommand::Send(voice_state(guild, channel, mute, deaf, false)));
+                    let regions = preferred_regions.read().await.clone();
+                    let _ = g.send(GatewayCommand::Send(voice_state_payload(guild, channel, mute, deaf, false, &regions)));
                 }
             }
             Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
@@ -1356,7 +1361,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 };
                 if video_on != was_on {
                     if let (Some((guild, channel, mute, deaf)), Some(g)) = (voice_where, &gateway) {
-                        let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                        let regions = preferred_regions.read().await.clone();
+                        let _ = g.send(GatewayCommand::Send(voice_state_payload(guild, Some(channel), mute, deaf, video_on, &regions)));
                     }
                 }
                 em.emit(Event::Camera(result));
@@ -1370,7 +1376,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 if let (Some((guild, channel, _, _)), Some(g)) = (voice_where, &gateway) {
                     voice_where = Some((guild, channel, mute, deaf));
-                    let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    let regions = preferred_regions.read().await.clone();
+                    let _ = g.send(GatewayCommand::Send(voice_state_payload(guild, Some(channel), mute, deaf, video_on, &regions)));
                 } else {
                     log::warn!("voice: mute/deafen changed but no voice channel is known to the backend");
                 }
@@ -1781,4 +1788,62 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
         return Ok(json!({ "__mfa": v["mfa"] }));
     }
     Err(Http::error_message(&v))
+}
+
+/// Extract Discord's optimal, active voice region IDs from `GET /voice/regions`.
+fn optimal_voice_regions(v: &serde_json::Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["optimal"].as_bool() == Some(true) && r["deprecated"].as_bool() != Some(true) && r["custom"].as_bool() != Some(true))
+        .filter_map(|r| r["id"].as_str().filter(|id| !id.is_empty()).map(str::to_string))
+        .collect()
+}
+
+/// Build an op 4 VOICE_STATE_UPDATE payload, attaching preferred regions on channel join.
+fn voice_state_payload(guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool, video: bool, preferred_regions: &[String]) -> serde_json::Value {
+    let mut d = serde_json::Map::new();
+    d.insert("guild_id".into(), serde_json::json!(guild.map(|g| g.to_string())));
+    d.insert("channel_id".into(), serde_json::json!(channel.map(|c| c.to_string())));
+    d.insert("self_mute".into(), serde_json::json!(mute));
+    d.insert("self_deaf".into(), serde_json::json!(deaf));
+    d.insert("self_video".into(), serde_json::json!(video));
+    if channel.is_some() && !preferred_regions.is_empty() {
+        d.insert("preferred_regions".into(), serde_json::json!(preferred_regions));
+        d.insert("preferred_region".into(), serde_json::json!(preferred_regions[0]));
+    }
+    serde_json::json!({ "op": 4, "d": serde_json::Value::Object(d) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_only_active_optimal_voice_regions() {
+        let v = json!([
+            { "id": "brazil", "name": "Brazil", "optimal": true, "deprecated": false, "custom": false },
+            { "id": "santiago", "name": "Santiago", "optimal": true, "deprecated": false, "custom": false },
+            { "id": "old-sa", "name": "Old SA", "optimal": true, "deprecated": true, "custom": false },
+            { "id": "vip-sa", "name": "VIP SA", "optimal": true, "deprecated": false, "custom": true },
+            { "id": "us-east", "name": "US East", "optimal": false, "deprecated": false, "custom": false }
+        ]);
+        assert_eq!(optimal_voice_regions(&v), vec!["brazil", "santiago"]);
+    }
+
+    #[test]
+    fn voice_state_payload_includes_preferred_regions_only_when_joining() {
+        let regions = vec!["brazil".to_string(), "santiago".to_string()];
+        let join = voice_state_payload(Some(Id(1)), Some(Id(2)), false, false, false, &regions);
+        assert_eq!(join["d"]["preferred_regions"], json!(["brazil", "santiago"]));
+        assert_eq!(join["d"]["preferred_region"], json!("brazil"));
+
+        let leave = voice_state_payload(Some(Id(1)), None, false, false, false, &regions);
+        assert!(leave["d"].get("preferred_regions").is_none());
+        assert!(leave["d"].get("preferred_region").is_none());
+
+        let empty = voice_state_payload(Some(Id(1)), Some(Id(2)), true, false, false, &[]);
+        assert!(empty["d"].get("preferred_regions").is_none());
+    }
 }

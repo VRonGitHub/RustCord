@@ -456,6 +456,8 @@ struct ChanDraft {
     /// Voice only, from a fresh GET (the gateway copy doesn't keep them).
     bitrate: Option<u32>,
     user_limit: Option<u32>,
+    rtc_region: Option<String>,
+    rtc_region_loaded: bool,
 }
 
 impl ChanDraft {
@@ -467,6 +469,8 @@ impl ChanDraft {
             nsfw: c.nsfw,
             bitrate: None,
             user_limit: None,
+            rtc_region: None,
+            rtc_region_loaded: false,
         }
     }
 
@@ -478,6 +482,8 @@ impl ChanDraft {
             nsfw: vbool(v, "nsfw"),
             bitrate: v.get("bitrate").and_then(Value::as_u64).map(|b| b as u32),
             user_limit: v.get("user_limit").and_then(Value::as_u64).map(|b| b as u32),
+            rtc_region: v.get("rtc_region").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from),
+            rtc_region_loaded: true,
         }
     }
 }
@@ -1238,19 +1244,30 @@ impl RustCord {
                         if let Some(g) = guild {
                             self.api_get_once(&tag_guild(g), format!("/guilds/{g}"));
                         }
+                        if self.store.channels.get(&c).is_some_and(|ch| matches!(ch.kind, channel_kind::GUILD_VOICE | channel_kind::GUILD_STAGE_VOICE)) {
+                            self.api_get_once("ss:voice-regions", "/voice/regions");
+                        }
                         if st.chan.is_none() {
                             if let Some(ch) = self.store.channels.get(&c) {
                                 st.chan = Some(Edit::new(ChanDraft::from_channel(ch)));
                             }
                         }
-                        // Bitrate / user limit only come with the REST copy.
+                        // Bitrate / user limit / region override only come with the REST copy.
                         if let (Some(e), Some(Ok(v))) = (st.chan.as_mut(), self.api_result(&tag_channel(c))) {
-                            if e.orig.bitrate.is_none() && v.get("bitrate").is_some() {
+                            if (e.orig.bitrate.is_none() && v.get("bitrate").is_some()) || !e.orig.rtc_region_loaded {
                                 let fresh = ChanDraft::from_value(v);
-                                e.orig.bitrate = fresh.bitrate;
-                                e.cur.bitrate = fresh.bitrate;
-                                e.orig.user_limit = fresh.user_limit;
-                                e.cur.user_limit = fresh.user_limit;
+                                if e.orig.bitrate.is_none() && fresh.bitrate.is_some() {
+                                    e.orig.bitrate = fresh.bitrate;
+                                    e.cur.bitrate = fresh.bitrate;
+                                    e.orig.user_limit = fresh.user_limit;
+                                    e.cur.user_limit = fresh.user_limit;
+                                }
+                                if !e.orig.rtc_region_loaded {
+                                    e.orig.rtc_region = fresh.rtc_region.clone();
+                                    e.cur.rtc_region = fresh.rtc_region;
+                                    e.orig.rtc_region_loaded = true;
+                                    e.cur.rtc_region_loaded = true;
+                                }
                             }
                         }
                     }
@@ -1538,6 +1555,9 @@ impl RustCord {
                 }
                 if let (Some(n), true) = (c.user_limit, c.user_limit != o.user_limit) {
                     b.insert("user_limit".into(), json!(n));
+                }
+                if c.rtc_region_loaded && c.rtc_region != o.rtc_region {
+                    b.insert("rtc_region".into(), json!(c.rtc_region));
                 }
                 if b.is_empty() {
                     st.reset();
@@ -2685,6 +2705,33 @@ impl RustCord {
                         ui.spinner();
                     }
                 }
+            }
+            divider(ui, t);
+            section(ui, t, "REGION OVERRIDE");
+            if !d.rtc_region_loaded {
+                ui.spinner();
+            } else {
+                let regions: Vec<(String, String)> = match self.api_result("ss:voice-regions") {
+                    Some(Ok(v)) => parse_voice_regions(v),
+                    _ => Vec::new(),
+                };
+                let selected = match d.rtc_region.as_deref() {
+                    None => "Automatic",
+                    Some(id) => regions.iter().find(|(rid, _)| rid == id).map(|(_, name)| name.as_str()).unwrap_or(id),
+                };
+                let w = ui.available_width();
+                combo(ui, "ss_rtc_region", w, RichText::new(selected).color(t.text_normal).into(), |ui| {
+                    if ui.selectable_label(d.rtc_region.is_none(), "Automatic").clicked() {
+                        d.rtc_region = None;
+                    }
+                    for (id, name) in &regions {
+                        if ui.selectable_label(d.rtc_region.as_deref() == Some(id.as_str()), name).clicked() {
+                            d.rtc_region = Some(id.clone());
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                help(ui, t, "Anyone in the voice channel will connect to the selected region. Automatic picks the closest region for the first person who joins.");
             }
         }
     }
@@ -4020,4 +4067,43 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn voice_regions_parse_and_sort_by_name() {
+        let v = json!([
+            { "id": "us-east", "name": "US East", "deprecated": false, "custom": false },
+            { "id": "brazil", "name": "Brazil", "deprecated": false, "custom": false },
+            { "id": "vip-us", "name": "VIP US", "deprecated": false, "custom": true },
+            { "id": "old", "name": "Old Region", "deprecated": true, "custom": false }
+        ]);
+        assert_eq!(parse_voice_regions(&v), vec![("brazil".into(), "Brazil".into()), ("us-east".into(), "US East".into())]);
+    }
+
+    #[test]
+    fn channel_draft_reads_rtc_region_from_rest_copy() {
+        let auto = ChanDraft::from_value(&json!({ "name": "Voice", "rtc_region": null }));
+        assert_eq!(auto.rtc_region, None);
+        assert!(auto.rtc_region_loaded);
+
+        let brazil = ChanDraft::from_value(&json!({ "name": "Voice", "rtc_region": "brazil" }));
+        assert_eq!(brazil.rtc_region.as_deref(), Some("brazil"));
+        assert!(brazil.rtc_region_loaded);
+    }
+}
+
+/// Active, non-custom voice regions from `GET /voice/regions` sorted by display name.
+fn parse_voice_regions(v: &Value) -> Vec<(String, String)> {
+    let mut regions: Vec<(String, String)> = v
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["deprecated"].as_bool() != Some(true) && r["custom"].as_bool() != Some(true))
+        .filter_map(|r| {
+            let id = r["id"].as_str().filter(|s| !s.is_empty())?;
+            let name = r["name"].as_str().filter(|s| !s.is_empty())?;
+            Some((id.to_string(), name.to_string()))
+        })
+        .collect();
+    regions.sort_by_key(|(_, name)| name.to_lowercase());
+    regions
 }
