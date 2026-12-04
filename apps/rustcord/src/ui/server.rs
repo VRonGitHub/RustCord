@@ -70,7 +70,7 @@ impl RustCord {
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
-        let bold14 = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let bold14 = crate::style::medium(14.0);
 
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
@@ -88,13 +88,16 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // glyph, label, danger?, checkbox state; true when clicked
                         let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
                             }
                             super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), vec2(18.0, 18.0)), glyph, color);
-                            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, bold14.clone(), color);
+                            // Long labels are cut at the checkbox, as Discord's are.
+                            let room = if check.is_some() { 44.0 } else { 12.0 };
+                            let clip = Rect::from_min_max(r.left_top(), pos2(r.right() - room, r.bottom()));
+                            ui.painter().with_clip_rect(clip).text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, bold14.clone(), color);
                             if let Some(on) = check {
                                 let b = Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
                                 if on {
@@ -121,7 +124,7 @@ impl RustCord {
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
                         if let Some((tag, badge)) = &tag {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                             let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, overlay(0.16));
@@ -160,9 +163,7 @@ impl RustCord {
                         pick(row(ui, icon::BELL, "Notification Settings", false, None), GuildAct::Notifications);
                         pick(row(ui, icon::SHIELD, "Privacy Settings", false, None), GuildAct::Privacy);
                         sep(ui);
-                        if has(permissions::CHANGE_NICKNAME) {
-                            pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
-                        }
+                        pick(row(ui, icon::EDIT, "Edit Per-server Profile", false, None), GuildAct::PerServerProfile);
                         pick(row(ui, icon::EYE_SLASH, "Hide Muted Channels", false, Some(hide_muted)), GuildAct::HideMuted);
                         if moderator || !owner {
                             sep(ui);
