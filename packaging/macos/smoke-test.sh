@@ -16,6 +16,9 @@ rm -rf /Applications/RustCord.app
 cp -R "$mount/RustCord.app" /Applications/
 hdiutil detach "$mount" >/dev/null
 codesign --verify --strict --verbose=1 /Applications/RustCord.app
+if [ "${GITHUB_EVENT_NAME:-}" = release ]; then
+    spctl --assess --type execute --verbose /Applications/RustCord.app
+fi
 echo "architectures: $(lipo -archs /Applications/RustCord.app/Contents/MacOS/rustcord)"
 
 system_profiler SPDisplaysDataType | grep -E "Chipset Model|Metal|Resolution" || true

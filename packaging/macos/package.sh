@@ -34,9 +34,12 @@ done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/RustCord.icns"
 rm -rf "$iconset"
 
-# Signed ad hoc (Apple Silicon runs nothing unsigned), not with a Developer
-# ID: the first start needs "Open Anyway", see the README.
-codesign --force --sign - "$app"
+if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+    codesign --force --keychain "$SIGNING_KEYCHAIN" --sign "$SIGNING_IDENTITY" --timestamp \
+        --options runtime --entitlements packaging/macos/entitlements.plist "$app"
+else
+    codesign --force --sign - "$app"
+fi
 
 ln -s /Applications "$stage/Applications"
 rm -f "dist/$name.dmg"
@@ -47,6 +50,19 @@ for attempt in 1 2 3; do
     sleep 10
 done
 [ -f "dist/$name.dmg" ]
+if [ -n "${SIGNING_KEYCHAIN:-}" ]; then
+    codesign --keychain "$SIGNING_KEYCHAIN" --sign "$SIGNING_IDENTITY" --timestamp "dist/$name.dmg"
+    xcrun notarytool submit "dist/$name.dmg" --key "$NOTARY_KEY_FILE" \
+        --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait --output-format plist > "$NOTARY_RESULT"
+    status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$NOTARY_RESULT")
+    if [ "$status" != Accepted ]; then
+        echo "Apple notarization returned $status (submission $(/usr/libexec/PlistBuddy -c 'Print :id' "$NOTARY_RESULT"))" >&2
+        exit 1
+    fi
+    xcrun stapler staple "dist/$name.dmg"
+    xcrun stapler validate "dist/$name.dmg"
+    spctl --assess --type open --context context:primary-signature "dist/$name.dmg"
+fi
 (cd dist && shasum -a 256 "$name.dmg" > "$name.dmg.sha256")
 rm -rf "$stage"
 echo "dist/$name.dmg"
