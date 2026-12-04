@@ -2990,6 +2990,9 @@ impl RustCord {
         if self.new_since.is_some_and(|n| n.channel == channel) {
             self.new_since = None;
         }
+        // The chat goes down to it (see `message_list`), and doesn't come back up here later.
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("sent_to_bottom", channel.0)), true));
+        self.scroll_marks.borrow_mut().remove(&channel);
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);

@@ -85,6 +85,8 @@ pub enum UiAction {
     HideNewBar(Id),
     /// Open a thread (fetched first if RustCord doesn't know it yet).
     OpenThread(Id),
+    /// Alt+click: unread from this message ("Mark Unread").
+    MarkUnreadFrom { channel: Id, msg: Id },
     /// Rencord's MessageSelect: check a message off (or un-check it).
     PickMessage { channel: Id, msg: Id },
 }
@@ -1235,6 +1237,7 @@ impl RustCord {
                 self.jump_to_message(ch, first.unwrap_or(n.last_read), 0);
             }
             UiAction::MarkRead(ch) => self.mark_channel_read(ch),
+            UiAction::MarkUnreadFrom { channel, msg } => self.mark_unread(channel, msg),
             UiAction::HideNewBar(ch) => {
                 if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch) {
                     n.bar = false;
@@ -1862,6 +1865,18 @@ impl RustCord {
                 ui.add_space(23.0);
                 ui.data_mut(|d| d.insert_temp(heights_id, (width, std::sync::Arc::new(heights))));
                 let at_bottom = viewport.bottom() >= ui.cursor().top() - origin - 2.0;
+                // Page Up / Page Down scroll the open chat a screen at a time, as in Discord
+                // (not a chat beside it, and not under a dialog).
+                if self.current_channel == Some(ch) && !self.settings_open && self.full_profile.is_none() {
+                    let page = ui.input(|i| i32::from(i.key_pressed(Key::PageUp)) - i32::from(i.key_pressed(Key::PageDown)));
+                    if page != 0 {
+                        ui.scroll_with_delta(vec2(0.0, page as f32 * viewport.height() * 0.9));
+                    }
+                }
+                // A message you just sent: down to it, wherever you'd scrolled (Discord does).
+                if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(("sent_to_bottom", ch.0)))).unwrap_or(false) && !at_bottom {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
                 if let Some((_, msg, off, pages)) = restoring {
                     if let Some(target) = restore_to {
                         log::info!("nav: {ch} back at {msg} (view top {:.0} -> {target:.0})", viewport.top());
@@ -2853,6 +2868,10 @@ impl RustCord {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
             }
+            // Discord's Alt+click: unread from this message.
+            if ui.input(|i| i.pointer.primary_clicked() && i.modifiers.alt) {
+                actions.push(UiAction::MarkUnreadFrom { channel: m.channel_id, msg: m.id });
+            }
         }
     }
 
@@ -3745,7 +3764,12 @@ impl RustCord {
         let mut send_clicked = false;
         // (With the right-click menu open, Escape just closes the menu.)
         if focused && self.compose.text_menu.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            if self.reply.is_some() {
+            if ui.input(|i| i.modifiers.shift) {
+                // Discord's Shift+Esc: the whole server read.
+                if let Some(g) = self.current_guild {
+                    self.mark_guild_read(g);
+                }
+            } else if self.reply.is_some() {
                 cancel_reply = true;
             } else if self.new_since.is_some_and(|n| n.channel == ch) || self.unread_marker.contains_key(&ch) {
                 // Discord: Escape marks the channel read (bar and NEW line go).
@@ -3869,6 +3893,17 @@ impl RustCord {
                         let job = composer_layout(ui, text, FontId::proportional(text_px()), text_color, wrap);
                         ui.fonts(|f| f.layout_job(job))
                     };
+                    // Typing or pasting with nothing else focused goes back into
+                    // the message box (even after clicking in the chat), as in
+                    // Discord; focused before the box reads this frame's input.
+                    if self.compose.blurred == Some(ch)
+                        && self.editing.is_none()
+                        && ui.memory(|m| m.focused().is_none())
+                        && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))))
+                    {
+                        self.compose.blurred = None;
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -4087,8 +4122,16 @@ impl RustCord {
                     self.send_scheduled(ch, text);
                 }
             } else if !text.is_empty() || has_uploads {
-                draft.clear();
-                self.send_message(ch, text);
+                // Discord's limit (4,000 with Nitro): an over-long message isn't
+                // sent, and stays in the box instead of failing and being lost.
+                let limit = if self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2) { 4000 } else { 2000 };
+                let len = text.chars().count();
+                if len > limit {
+                    self.toast(format!("Your message is too long: {len} characters, and the limit is {limit}."), true);
+                } else {
+                    draft.clear();
+                    self.send_message(ch, text);
+                }
             }
         }
         self.drafts.insert(ch, draft);
