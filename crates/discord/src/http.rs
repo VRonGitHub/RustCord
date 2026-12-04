@@ -283,6 +283,22 @@ pub fn account_locale() -> Option<String> {
     ACCOUNT_LOCALE.read().ok().and_then(|l| l.clone())
 }
 
+/// Redirects for clients that fetch addresses from elsewhere (images, theme
+/// files, uploads): those are checked to be https before the request, so a
+/// redirect may not lead to plain http either. Otherwise reqwest's usual limit
+/// of 10.
+pub fn https_only_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error("redirected to an address that isn't https")
+        } else if attempt.previous().len() > 10 {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 fn discord_headers() -> reqwest::header::HeaderMap {
     use reqwest::header::{HeaderMap, HeaderValue};
     let mut h = HeaderMap::new();
@@ -312,6 +328,7 @@ impl Http {
         let plain = Client::builder()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
+            .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
         Self { client, plain, token, spotify: Default::default() }
