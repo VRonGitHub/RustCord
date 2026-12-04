@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, opens_at_login, others_running, remove, round_corners, set_badge, set_open_at_login, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -86,6 +86,20 @@ pub fn system_light_theme() -> bool {
 #[cfg(not(windows))]
 pub fn system_high_contrast() -> bool {
     false
+}
+// shortcut: starting at sign-in is Windows-only (the settings hide it elsewhere); add XDG autostart / macOS login items to upgrade.
+#[cfg(not(windows))]
+pub fn opens_at_login() -> bool {
+    false
+}
+#[cfg(not(windows))]
+pub fn set_open_at_login(_: bool, _: bool) -> bool {
+    false
+}
+
+/// Started by Windows at sign-in with "Start Minimized" on: straight to the tray.
+pub fn start_minimized() -> bool {
+    cfg!(windows) && std::env::args().any(|a| a == "--start-minimized")
 }
 
 /// Linux: the notification-area icon, a StatusNotifierItem on D-Bus (what
@@ -378,6 +392,35 @@ mod win {
         let mut size = 4u32;
         let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut value as *mut u32 as *mut core::ffi::c_void, &mut size) };
         ok == 0 && value != 0
+    }
+
+    /// Windows' list of what starts when you sign in (Task Manager → Startup apps).
+    const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const RUN_NAME: &str = "RustCord";
+
+    /// Discord's "Open Discord": does Windows start RustCord when you sign in?
+    pub fn opens_at_login() -> bool {
+        use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        let (key, name) = (wide(RUN_KEY), wide(RUN_NAME));
+        let mut size = 0u32;
+        // SAFETY: NUL-terminated names; no buffer, only the size is asked for.
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) == 0 }
+    }
+
+    /// Have Windows start this RustCord at sign-in (straight to the tray with
+    /// `minimized`, Discord's "Start Minimized"), or not. False if it couldn't.
+    pub fn set_open_at_login(on: bool, minimized: bool) -> bool {
+        use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+        let (key, name) = (wide(RUN_KEY), wide(RUN_NAME));
+        if !on {
+            // SAFETY: NUL-terminated names; removes only RustCord's own value.
+            let r = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) };
+            return r == 0 || r == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+        }
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let command = wide(&format!("\"{}\"{}", exe.display(), if minimized { " --start-minimized" } else { "" }));
+        // SAFETY: `command` is a NUL-terminated string of `len * 2` bytes, as REG_SZ wants.
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), REG_SZ, command.as_ptr().cast(), (command.len() * 2) as u32) == 0 }
     }
 
     /// 5×7 digits and "+", a row per byte (bit 4 = left).

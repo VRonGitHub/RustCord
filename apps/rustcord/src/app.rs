@@ -995,6 +995,10 @@ impl RustCord {
     fn show_window(&mut self, ctx: &egui::Context) {
         if cfg!(windows) && self.window_hidden {
             crate::tray::from_tray(self.hwnd);
+            // Started minimized, the window was made hidden: tell eframe it's shown now.
+            if crate::tray::start_minimized() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            }
             // Its taskbar button is a new one: put the badge back on it once
             // the taskbar has made it.
             self.badge = crate::tray::Badge::None;
@@ -3978,6 +3982,15 @@ impl eframe::App for RustCord {
                     if let Some(place) = &self.window_place {
                         crate::window_place::apply(self.hwnd, place);
                     }
+                }
+            }
+            // Started at sign-in with "Start Minimized": the window was made hidden.
+            // Off to the tray, or shown after all if there's no tray to come back from.
+            if crate::tray::start_minimized() {
+                if self.tray_available() {
+                    self.hide_to_tray(ctx);
+                } else {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 }
             }
         }
