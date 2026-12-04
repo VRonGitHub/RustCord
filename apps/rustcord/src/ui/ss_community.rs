@@ -17,6 +17,7 @@ use eframe::egui::{
 };
 use reqwest::Method;
 use serde_json::{json, Value};
+use crate::ui::PointerCursorExt;
 
 /// Stands in for a channel id when "Create one for me" is picked: Discord
 /// makes the channel itself.
@@ -870,6 +871,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: &mut bool, ena
     let w = ui.available_width();
     let desc = ui.painter().layout(desc.to_string(), FontId::proportional(13.0), t.text_muted, (w - 36.0).max(80.0));
     let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0 + desc.size().y), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let bx = egui::Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(22.0, 22.0));
     if *on {
         ui.painter().rect_filled(bx, 4.0, if enabled { t.accent } else { t.accent.gamma_multiply(0.5) });

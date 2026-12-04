@@ -9,6 +9,7 @@ use eframe::egui::{
     self, pos2, scroll_area::ScrollBarVisibility, vec2, Align2, CentralPanel, Color32, FontId, Frame, Label, Margin,
     Rect, Response, ScrollArea, Sense, Stroke, TopBottomPanel, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 /// Discord's server-rail tooltip: a dark bubble with an arrow, right of the
 /// icon, shown straight away on hover (egui's own tooltips wait and follow
@@ -190,6 +191,7 @@ const BADGE_RED: Color32 = Color32::from_rgb(210, 45, 57);
 /// flush with the row's top, 8 px to the next one.
 fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let icon_rect = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
     let hot = a.selected || resp.hovered();
     let drawn = a.url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_rect, url));
@@ -244,6 +246,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
 /// icon.
 fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
     let fill = if resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
     super::fill_squircle(ui.painter(), tile, fill);
@@ -315,7 +318,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
             }
             let b = Rect::from_center_size(pos2(x, inner.center().y), vec2(18.0, 18.0));
             x -= 20.0;
-            let br = ui.interact(b, ui.id().with(("chan_btn", r.min.y as i64, which)), Sense::click());
+            let br = ui.interact(b, ui.id().with(("chan_btn", r.min.y as i64, which)), Sense::click()).pointer_cursor();
             let c = if br.hovered() || selected { t.header_primary } else { t.interactive_normal };
             ui.painter().text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), c);
             if br.on_hover_text(tip).clicked() {
@@ -335,6 +338,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
 /// badge, and the name is cut with "…" before either, like Discord's.
 fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, buttons: u8) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
+    let resp = resp.pointer_cursor();
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let hovered = resp.hovered();
     let bg = if selected {
@@ -395,6 +399,7 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
 /// into the row, the name in the channel font. `last`: the spine ends here.
 fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, name: &str, last: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
+    let resp = resp.pointer_cursor();
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let hovered = resp.hovered();
     if selected || hovered {
@@ -917,6 +922,7 @@ impl RustCord {
                     if home {
                         // Discord's grey button, label centred in 14 px medium.
                         let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
+                        let b = b.pointer_cursor();
                         let fill = crate::style::rgba(148, 148, 156, if b.hovered() { 51 } else { 31 });
                         ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(153, 153, 153, 10)));
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, "Find or start a conversation", crate::style::medium(14.0), t.header_primary);
@@ -935,6 +941,7 @@ impl RustCord {
                         let full = ui.available_width();
                         let w = (badge_w + name_w + 8.0 + 22.0 + 6.0).min(full - invite_w);
                         let (r, b) = ui.allocate_exact_size(vec2(w, super::dense(34.0)), Sense::click());
+                        let b = b.pointer_cursor();
                         if b.hovered() || menu_open {
                             ui.painter().rect_filled(r, 6.0, overlay(0.12));
                         }
@@ -959,6 +966,7 @@ impl RustCord {
                         if can_invite {
                             ui.add_space((full - w - 32.0).max(0.0));
                             let (ir, ib) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                            let ib = ib.pointer_cursor();
                             if ib.hovered() {
                                 ui.painter().rect_filled(ir, 8.0, overlay(0.12));
                             }
@@ -1090,6 +1098,7 @@ impl RustCord {
             ui.add_space(14.0);
             let collapsed = self.collapsed.contains(&cat.id) || cat.collapsed && !self.collapsed.contains(&Id(!cat.id.0));
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+            let resp = resp.pointer_cursor();
             let c = if resp.hovered() { t.interactive_hover } else { t.text_muted };
             let painter = ui.painter_at(r);
             let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
@@ -1315,6 +1324,7 @@ impl RustCord {
                     ui.add_space(16.0);
                     let collapsed = self.collapsed.contains(id);
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     let resp = if can_manage { resp.interact(Sense::drag()) } else { resp };
                     if can_manage {
                         targets.push((r, *id, true));
@@ -1334,7 +1344,7 @@ impl RustCord {
                     let mut plus_clicked = false;
                     if can_manage {
                         let p = Rect::from_center_size(pos2(r.right() - 25.0, r.center().y), vec2(18.0, 18.0));
-                        let pr = ui.interact(p, ui.id().with(("cat_plus", id.0)), Sense::click());
+                        let pr = ui.interact(p, ui.id().with(("cat_plus", id.0)), Sense::click()).pointer_cursor();
                         ui.painter().text(p.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), if pr.hovered() { t.header_primary } else { t.channel_default });
                         if pr.on_hover_text("Create Channel").clicked() {
                             create_in = Some(*id);
@@ -1406,6 +1416,7 @@ impl RustCord {
                             let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
                             let uname = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| "Loading…".into());
                             let (r, vresp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
+                            let vresp = vresp.pointer_cursor();
                             let row = Rect::from_min_max(pos2(r.left() + 36.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
                             if vresp.hovered() {
                                 ui.painter().rect_filled(row, 4.0, t.bg_hover);
@@ -1517,6 +1528,7 @@ impl RustCord {
         ui.spacing_mut().item_spacing.y = 0.0;
         // Friends row: 20 px icon 8 px in, 16 px medium label at 40 px, 8 px corners.
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(40.0)), Sense::click());
+        let resp = resp.pointer_cursor();
         let inner = rect.shrink2(vec2(8.0, 1.0));
         let sel = self.friends_open && !self.requests_open && self.store_page.is_none();
         if sel || resp.hovered() {
@@ -1543,6 +1555,7 @@ impl RustCord {
             (icon::QUESTS, "Quests", Some(StorePage::Quests), 0),
         ] {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(40.0)), Sense::click());
+            let resp = resp.pointer_cursor();
             let inner = rect.shrink2(vec2(8.0, 1.0));
             let selected = self.friends_open
                 && match page {
@@ -1608,6 +1621,7 @@ impl RustCord {
             let tag = recipient.and_then(|u| u.server_tag());
 
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+            let resp = resp.pointer_cursor();
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
             let bg = if selected {
                 t.bg_selected
@@ -1855,7 +1869,7 @@ impl RustCord {
         // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide.
         let buttons_left = row.right() - 13.0 - 146.0;
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
-        let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click());
+        let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).pointer_cursor();
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
         let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
         if let Some(me) = &me {

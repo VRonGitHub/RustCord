@@ -11,6 +11,7 @@ use crate::style::{medium, overlay, Theme};
 use discord::reqlog::{self, Entry, Kind};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Order, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui};
 use std::time::Duration;
+use crate::ui::PointerCursorExt;
 
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 const AMBER: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
@@ -179,7 +180,7 @@ impl RustCord {
             ui.checkbox(&mut st.api, "API");
             ui.checkbox(&mut st.media, "Pictures & media");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                clear = ui.button("Clear").clicked();
+                clear = ui.button("Clear").pointer_cursor().clicked();
                 let paused = st.paused.is_some();
                 if ui.selectable_label(paused, if paused { "Paused" } else { "Pause" }).clicked() {
                     st.paused = if paused { None } else { Some(reqlog::latest()) };
@@ -238,6 +239,7 @@ impl RustCord {
             ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
                 for e in &rows[range] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
+                    let resp = resp.pointer_cursor();
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 4.0, overlay(0.06));
                     }

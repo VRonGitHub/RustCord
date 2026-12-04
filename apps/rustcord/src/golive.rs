@@ -17,6 +17,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 /// Segoe Fluent "screen" (share) and full-screen glyphs.
 pub const SCREEN: &str = "\u{E7F4}";
@@ -618,7 +619,7 @@ impl RustCord {
         }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
         let streamer = w.streamer;
-        let resp = ui.interact(stage, egui::Id::new("watch_video"), Sense::click());
+        let resp = ui.interact(stage, egui::Id::new("watch_video"), Sense::click()).pointer_cursor();
         if resp.double_clicked() {
             self.toggle_watch_fullscreen();
         }
@@ -895,6 +896,7 @@ impl RustCord {
                         ui.label(RichText::new("Screen Share").font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            let r = r.pointer_cursor();
                             if r.hovered() {
                                 ui.painter().rect_filled(x, 6.0, overlay(0.16));
                             }
@@ -910,6 +912,7 @@ impl RustCord {
                             let on = pk.windows_tab == windows;
                             let g = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
                             let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 12.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             if on || resp.hovered() {
                                 ui.painter().rect_filled(r, 8.0, overlay(if on { 0.16 } else { 0.08 }));
                             }
@@ -942,6 +945,7 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
                                 for s in shown {
                                     let (cell, resp) = ui.allocate_exact_size(vec2(190.0, 136.0), Sense::click());
+                                    let resp = resp.pointer_cursor();
                                     let selected = pk.selected.as_deref() == Some(s.id.as_str());
                                     let thumb = Rect::from_min_size(cell.min, vec2(190.0, 107.0));
                                     ui.painter().rect_filled(thumb, 8.0, Color32::BLACK);
@@ -1019,7 +1023,7 @@ impl RustCord {
                                     go = Some((s, pk.quality, pk.audio));
                                 }
                             }
-                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).pointer_cursor().clicked() {
                                 close = true;
                             }
                         });

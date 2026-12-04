@@ -12,6 +12,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Ord
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 /// Ping samples kept for the stats graph: five minutes at the voice heartbeat's 5 s.
 const PING_HISTORY: usize = 60;
@@ -1096,7 +1097,7 @@ impl RustCord {
         let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
         let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
         let status = Rect::from_min_size(pos2(rect.left(), rect.top() + 1.0), vec2(label_w + 30.0, 22.0));
-        let sresp = ui.interact(status, egui::Id::new("voice_status"), Sense::click());
+        let sresp = ui.interact(status, egui::Id::new("voice_status"), Sense::click()).pointer_cursor();
         if sresp.hovered() || stats_open {
             ui.painter().rect_filled(status, 4.0, t.bg_hover);
         }
@@ -1110,7 +1111,7 @@ impl RustCord {
         let toggle_stats = sresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         // Channel / server: opens the call view.
         let line = Rect::from_min_max(pos2(rect.left(), rect.top() + 24.0), pos2(rect.right() - 76.0, rect.bottom()));
-        let lresp = ui.interact(line, egui::Id::new("voice_channel_line"), Sense::click());
+        let lresp = ui.interact(line, egui::Id::new("voice_channel_line"), Sense::click()).pointer_cursor();
         let fg = if lresp.hovered() { t.interactive_hover } else { t.text_muted };
         let p = ui.painter_at(line);
         let text = p.text(pos2(line.left() + 6.0, line.center().y), Align2::LEFT_CENTER, place_line, FontId::proportional(12.5), fg);
@@ -1121,7 +1122,7 @@ impl RustCord {
         // Voice isolation, then hang up.
         let iso_on = self.voice_ui.prefs.voice_isolation;
         let iso = Rect::from_center_size(pos2(rect.right() - 52.0, rect.center().y), vec2(32.0, 32.0));
-        let iresp = ui.interact(iso, egui::Id::new("voice_isolation_toggle"), Sense::click());
+        let iresp = ui.interact(iso, egui::Id::new("voice_isolation_toggle"), Sense::click()).pointer_cursor();
         if iresp.hovered() {
             ui.painter().rect_filled(iso, 6.0, t.bg_hover);
         }
@@ -1135,7 +1136,7 @@ impl RustCord {
             self.voice_ui.set_voice_isolation(!iso_on);
         }
         let hang = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
-        let resp = ui.interact(hang, egui::Id::new("voice_hangup"), Sense::click());
+        let resp = ui.interact(hang, egui::Id::new("voice_hangup"), Sense::click()).pointer_cursor();
         if resp.hovered() {
             ui.painter().rect_filled(hang, 6.0, t.bg_hover);
         }

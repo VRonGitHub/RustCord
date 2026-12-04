@@ -12,6 +12,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
+use crate::ui::PointerCursorExt;
 
 /// Members asked for per search; "Load more" asks for this many more, up to
 /// Discord's limit of 1000.
@@ -172,6 +173,7 @@ impl RustCord {
         let mut menu: Option<(User, Pos2)> = None;
         for e in list {
             let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
+            let resp = resp.pointer_cursor();
             // Parsed only when on screen: the list can be a thousand long.
             if !ui.is_rect_visible(row) {
                 continue;

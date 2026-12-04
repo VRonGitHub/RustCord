@@ -3,6 +3,7 @@
 
 use crate::app::RustCord;
 use eframe::egui::{self, vec2, Align2, Button, CentralPanel, Color32, Frame, Rect, RichText, Sense, Stroke, UiBuilder};
+use crate::ui::PointerCursorExt;
 
 /// Discord's notice bar: 36 px, 14 px medium text, centred.
 const NOTICE: f32 = 36.0;
@@ -21,7 +22,7 @@ impl RustCord {
                 ui.painter().rect_filled(bar, 0.0, if adding { t.accent } else { t.danger });
                 ui.painter().text(bar.center(), Align2::CENTER_CENTER, text, crate::style::medium(14.0), Color32::WHITE);
                 let close = Rect::from_center_size(egui::pos2(bar.right() - NOTICE / 2.0, bar.center().y), vec2(24.0, 24.0));
-                let b = ui.interact(close, egui::Id::new("login_notice_close"), Sense::click());
+                let b = ui.interact(close, egui::Id::new("login_notice_close"), Sense::click()).pointer_cursor();
                 let c = if b.hovered() { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 200) };
                 let (m, h) = (ui.painter().round_pos_to_pixels(close.center()), 4.5);
                 ui.painter().line_segment([m + vec2(-h, -h), m + vec2(h, h)], Stroke::new(1.5_f32, c));

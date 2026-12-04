@@ -12,6 +12,7 @@ use eframe::egui::{
     Stroke, TextEdit, Ui,
 };
 use serde_json::json;
+use crate::ui::PointerCursorExt;
 
 fn shadow() -> Shadow {
     Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
@@ -89,6 +90,7 @@ impl RustCord {
                         // glyph, label, danger?, checkbox state; true when clicked
                         let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
@@ -122,6 +124,7 @@ impl RustCord {
                         // The tag's chip in front of "Server Tag".
                         if let Some((tag, badge)) = &tag {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                             if resp.hovered() {
                                 ui.painter().rect_filled(r, 4.0, overlay(0.16));
@@ -261,18 +264,18 @@ impl RustCord {
                     ui.horizontal(|ui| {
                         if *confirm_delete {
                             ui.label(RichText::new("Delete this channel for good?").color(t.danger));
-                            if ui.add(Button::new(bold("Delete").color(Color32::WHITE)).fill(t.danger)).clicked() {
+                            if ui.add(Button::new(bold("Delete").color(Color32::WHITE)).fill(t.danger)).pointer_cursor().clicked() {
                                 self.backend.send(Command::DeleteChannel(channel));
                                 done = true;
                             }
-                            if ui.button("Keep it").clicked() {
+                            if ui.button("Keep it").pointer_cursor().clicked() {
                                 *confirm_delete = false;
                             }
-                        } else if ui.add(Button::new(RichText::new("Delete Channel").color(t.danger)).frame(false)).clicked() {
+                        } else if ui.add(Button::new(RichText::new("Delete Channel").color(t.danger)).frame(false)).pointer_cursor().clicked() {
                             *confirm_delete = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Button::new(bold("Save Changes").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).clicked() {
+                            if ui.add(Button::new(bold("Save Changes").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).pointer_cursor().clicked() {
                                 let mut patch = json!({ "name": name.trim() });
                                 if is_text {
                                     patch["topic"] = json!(topic.trim());
@@ -282,7 +285,7 @@ impl RustCord {
                                 self.backend.send(Command::EditChannel { channel, patch });
                                 done = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button("Cancel").pointer_cursor().clicked() {
                                 done = true;
                             }
                         });
@@ -348,7 +351,7 @@ impl RustCord {
                     }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold("Save").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).clicked() {
+                        if ui.add(Button::new(bold("Save").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).pointer_cursor().clicked() {
                             let n = nick.trim();
                             // An empty nickname clears it.
                             let mut body = json!({ "nick": (!n.is_empty()).then_some(n) });
@@ -368,7 +371,7 @@ impl RustCord {
                             self.api("pp:save", reqwest::Method::PATCH, format!("/guilds/{guild}/members/@me"), Some(body));
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button("Cancel").pointer_cursor().clicked() {
                             done = true;
                         }
                     });
@@ -382,11 +385,11 @@ impl RustCord {
                     ui.label(RichText::new("You won't be able to rejoin this server unless you are re-invited.").color(t.text_normal));
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold("Leave Server").color(Color32::WHITE)).fill(t.danger).rounding(6.0)).clicked() {
+                        if ui.add(Button::new(bold("Leave Server").color(Color32::WHITE)).fill(t.danger).rounding(6.0)).pointer_cursor().clicked() {
                             self.backend.send(Command::LeaveGuild(guild));
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button("Cancel").pointer_cursor().clicked() {
                             done = true;
                         }
                     });
@@ -401,11 +404,11 @@ impl RustCord {
                     ui.label(RichText::new(format!("Are you sure you want to delete {what}? This cannot be undone.")).color(t.text_normal));
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold(title).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).clicked() {
+                        if ui.add(Button::new(bold(title).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).pointer_cursor().clicked() {
                             self.backend.send(Command::DeleteChannel(channel));
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button("Cancel").pointer_cursor().clicked() {
                             done = true;
                         }
                     });
@@ -456,7 +459,7 @@ fn create_channel_dialog(
                     ui.label(RichText::new(format!("in {p}")).size(14.0).color(t.text_muted));
                 }
                 let x = Rect::from_center_size(pos2(top.x + 412.0 - 10.0, top.y + 12.0), vec2(24.0, 24.0));
-                let xr = ui.interact(x, egui::Id::new("create_channel_close"), Sense::click());
+                let xr = ui.interact(x, egui::Id::new("create_channel_close"), Sense::click()).pointer_cursor();
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 close |= xr.clicked();
                 ui.add_space(24.0);
@@ -470,6 +473,7 @@ fn create_channel_dialog(
                         (15, "Forum", "Create a space for organised discussions"),
                     ] {
                         let (row, resp) = ui.allocate_exact_size(vec2(412.0, 58.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         let sel = *kind == k;
                         let c = pos2(row.left() + 10.0, row.top() + 14.0);
                         ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { BRAND } else { t.interactive_normal }));

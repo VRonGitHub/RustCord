@@ -12,6 +12,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke,
     TopBottomPanel, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
@@ -224,7 +225,7 @@ impl RustCord {
                     let heading = if plain { title.to_uppercase() } else { format!("{} QUEST", title.to_uppercase()) };
                     ui.label(RichText::new(heading).font(strong(13.0)).color(BRAND_TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(if plain { "Close" } else { "Close (progress so far is kept)" }).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(if plain { "Close" } else { "Close (progress so far is kept)" }).pointer_cursor().clicked() {
                             close = true;
                         }
                     });
@@ -313,6 +314,7 @@ impl RustCord {
                 let selected = claimed_tab == on;
                 let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(16.0), Color32::PLACEHOLDER);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 8.0, 48.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 let fg = if selected || resp.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().galley(pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0), g, fg);
                 if selected {
@@ -328,7 +330,7 @@ impl RustCord {
 
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(24.0, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.quests, "Quests") {
-                if matches!(self.quests, Some(Err(_))) && ui.button("Try again").clicked() {
+                if matches!(self.quests, Some(Err(_))) && ui.button("Try again").pointer_cursor().clicked() {
                     action = Some(StoreAction::Retry(StorePage::Quests));
                 }
                 return;
@@ -399,7 +401,7 @@ impl RustCord {
         let nitro = self.has_nitro();
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(24.0, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.shop, "the Shop") {
-                if matches!(self.shop, Some(Err(_))) && ui.button("Try again").clicked() {
+                if matches!(self.shop, Some(Err(_))) && ui.button("Try again").pointer_cursor().clicked() {
                     action = Some(StoreAction::Retry(StorePage::Shop));
                 }
                 return;
@@ -412,6 +414,7 @@ impl RustCord {
                     let w = ui.available_width();
                     let banner_h = (w * 0.27).clamp(150.0, 300.0);
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, banner_h), Sense::click());
+                    let resp = resp.pointer_cursor();
                     if ui.is_rect_visible(rect) {
                         ui.painter().rect_filled(rect, 12.0, t.bg_secondary);
                         if let Some(url) = cat.hero_banner_url.as_deref().or(cat.catalog_banner_url.as_deref()) {
@@ -515,7 +518,7 @@ impl RustCord {
                     }
                     Some(Err(e)) => {
                         ui.label(RichText::new(format!("Couldn't load your subscription: {e}")).size(14.0).color(t.text_muted));
-                        if ui.button("Try again").clicked() {
+                        if ui.button("Try again").pointer_cursor().clicked() {
                             action = Some(StoreAction::Retry(StorePage::Nitro));
                         }
                     }
@@ -813,6 +816,7 @@ fn quest_text(q: &Quest, reward: &str) -> String {
 fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::model::User, nitro: bool) -> Option<StoreAction> {
     let h = w + 92.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let resp = resp.pointer_cursor();
     if !ui.is_rect_visible(rect) {
         return None;
     }

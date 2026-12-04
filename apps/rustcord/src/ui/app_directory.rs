@@ -8,6 +8,7 @@ use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
+use crate::ui::PointerCursorExt;
 
 /// What the App Directory remembers between frames.
 #[derive(Clone, Default)]
@@ -86,11 +87,11 @@ impl RustCord {
                     ui.set_height(size.y);
                     ui.horizontal(|ui| {
                         if dir.app.is_some() {
-                            back |= ui.add(egui::Button::new(RichText::new(icon::BACK).font(crate::style::icon_font(16.0)).color(t.interactive_normal)).frame(false)).clicked();
+                            back |= ui.add(egui::Button::new(RichText::new(icon::BACK).font(crate::style::icon_font(16.0)).color(t.interactive_normal)).frame(false)).pointer_cursor().clicked();
                         }
                         ui.label(bold("App Directory").size(20.0).color(t.header_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            close |= ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(15.0)).color(t.interactive_normal)).frame(false)).clicked();
+                            close |= ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(15.0)).color(t.interactive_normal)).frame(false)).pointer_cursor().clicked();
                         });
                     });
                     ui.add_space(14.0);
@@ -222,6 +223,7 @@ fn app_icon(app: &Value) -> Option<String> {
 /// One app in a list: icon, name and a line of its description.
 fn app_row(ui: &mut Ui, t: &Theme, app: &Value) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let resp = resp.pointer_cursor();
     if resp.hovered() {
         ui.painter().rect_filled(r, 8.0, t.bg_hover);
     }

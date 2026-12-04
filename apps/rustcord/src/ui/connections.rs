@@ -19,6 +19,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use crate::ui::PointerCursorExt;
 
 /// How a platform links.
 #[derive(Clone, Copy, PartialEq)]
@@ -190,7 +191,7 @@ impl RustCord {
         let mut clicked = None;
         for (i, (kind, name, flow)) in PLATFORMS.iter().enumerate() {
             let tile = Rect::from_min_size(pos2(grid.left() + (i % per_row) as f32 * 52.0, grid.top() + (i / per_row) as f32 * 53.0), vec2(44.0, 44.0));
-            let resp = ui.interact(tile, egui::Id::new(("conn_add", *kind)), Sense::click());
+            let resp = ui.interact(tile, egui::Id::new(("conn_add", *kind)), Sense::click()).pointer_cursor();
             ui.painter().rect_filled(tile, 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }));
             ui.painter().rect_stroke(tile.shrink(0.5), 8.0, Stroke::new(1.0_f32, overlay(0.04)));
             if let Some(src) = add_icon(kind) {
@@ -548,7 +549,7 @@ impl RustCord {
                             ui.add_space(24.0);
                             ui.horizontal(|ui| {
                                 let other = if d.https { "Verify using DNS" } else { "Verify using HTTPS" };
-                                if ui.add(egui::Button::new(egui::RichText::new(other).font(crate::style::medium(14.0)).color(t.text_link)).frame(false)).clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new(other).font(crate::style::medium(14.0)).color(t.text_link)).frame(false)).pointer_cursor().clicked() {
                                     switch_way = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -662,7 +663,7 @@ fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
 fn primary(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> egui::Response {
     let brand = crate::style::rgba(0x58, 0x65, 0xf2, 255);
     let text = if busy { "…" } else { label };
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(brand).rounding(8.0).min_size(vec2(96.0, 38.0)))
+    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(brand).rounding(8.0).min_size(vec2(96.0, 38.0))).pointer_cursor()
 }
 
 /// Cancel (secondary) and the action, on the right. (cancelled, confirmed)
@@ -671,7 +672,7 @@ fn dialog_buttons(ui: &mut Ui, t: &Theme, cancel: &str, action: &str, enabled: b
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         a = primary(ui, action, enabled, busy).clicked();
         ui.add_space(8.0);
-        c = ui.add(egui::Button::new(egui::RichText::new(cancel).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).clicked();
+        c = ui.add(egui::Button::new(egui::RichText::new(cancel).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).pointer_cursor().clicked();
     });
     (c, a)
 }

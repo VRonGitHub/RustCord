@@ -17,6 +17,7 @@ use eframe::egui::{
     self, epaint::Shadow, pos2, vec2, Align2, Button, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText,
     Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 /// Popouts and the account card (a profile theme adds its 2 px border on
 /// each side; the DM panel's card is 304 with 2 px padding).
@@ -250,6 +251,7 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, rem
 fn more_badges(ui: &mut Ui, t: &crate::style::Theme, hidden: usize) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(format!("+{hidden}"), FontId::proportional(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 4.0).max(20.0), 20.0), Sense::click());
+    let resp = resp.pointer_cursor();
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.header_primary);
     resp
 }
@@ -406,7 +408,7 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
     let id = egui::Id::new(("conn_name", &a.kind, &a.id));
     match link {
         Some(url) => {
-            let resp = ui.interact(hit, id, Sense::click());
+            let resp = ui.interact(hit, id, Sense::click()).pointer_cursor();
             let ext = Rect::from_min_size(pos2(x + name_w + 2.0, y + 1.0), vec2(16.0, 16.0));
             egui::Image::new(brand::link_external()).tint(t.text_normal).paint_at(ui, ext);
             if resp.hovered() {
@@ -762,6 +764,7 @@ impl RustCord {
                 // (16 px pictures overlapping by 3, then 4 px.)
                 let av_w = if n > 0 { 16.0 + (n - 1) as f32 * 13.0 + 4.0 } else { 0.0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(av_w + galley.size().x, row_h), Sense::click());
+                let resp = resp.pointer_cursor();
                 for (i, u) in avatars.iter().take(3).enumerate() {
                     let a = Rect::from_min_size(pos2(r.left() + i as f32 * 13.0, r.center().y - 8.0), vec2(16.0, 16.0));
                     if i > 0 {
@@ -825,6 +828,7 @@ impl RustCord {
         ui.add_space(8.0);
         let galley = ui.painter().layout_no_wrap("View Full Bio".into(), FontId::proportional(12.0), t.header_primary);
         let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x, 17.0), Sense::click());
+        let resp = resp.pointer_cursor();
         let pos = pos2(r.left(), r.center().y - galley.size().y / 2.0);
         let text_rect = Rect::from_min_size(pos, galley.size());
         ui.painter().galley(pos, galley, t.header_primary);
@@ -995,6 +999,7 @@ impl RustCord {
     fn game_collection(&self, ui: &mut Ui, t: &crate::style::Theme, games: &[Id], themed: bool, label_px: f32) -> bool {
         const SLOTS: usize = 4;
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let resp = resp.pointer_cursor();
         // --background-surface-higher; on a profile theme, mod 16 %.
         let fill = match (themed, resp.hovered()) {
             (true, hovered) => overlay(if hovered { 0.24 } else { 0.16 }),
@@ -1344,7 +1349,7 @@ impl RustCord {
                     Some(Ok(v)) => v["note"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
                     _ => None,
                 };
-                let resp = ui.interact(note, egui::Id::new(("profile_add_note", user.id.0, kind as u8)), Sense::click());
+                let resp = ui.interact(note, egui::Id::new(("profile_add_note", user.id.0, kind as u8)), Sense::click()).pointer_cursor();
                 let (uri, svg) = if written.is_some() { ("bytes://paper.svg", PAPER_SVG) } else { ("bytes://paper-plus.svg", PAPER_PLUS_SVG) };
                 let tint = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(svg.as_bytes()) })
@@ -1435,6 +1440,7 @@ impl RustCord {
                     }
                     if pick_tag {
                         let (r, resp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() || self.tag_picker.is_some() {
                             ui.painter().rect_filled(r, 4.0, overlay(0.16));
                         }
@@ -1561,6 +1567,7 @@ impl RustCord {
                     let primary = |ui: &mut Ui, glyph: &str, text: &str| -> egui::Response {
                         let label = ui.painter().layout_no_wrap(text.into(), crate::style::medium(14.0), Color32::WHITE);
                         let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 16.0 + 4.0 + label.size().x + 12.0, 32.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         // Brand, or the theme's own button colour (darker under the pointer).
                         let brand = self.theme_colors(user.id, guild).map_or(Color32::from_rgb(0x58, 0x65, 0xf2), |(primary, _)| theme::button_color(primary));
                         let fill = if resp.hovered() { brand.lerp_to_gamma(Color32::BLACK, 0.19) } else { brand };
@@ -1612,6 +1619,7 @@ impl RustCord {
             if small && user.bot && !user.system {
                 ui.add_space(12.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                let resp = resp.pointer_cursor();
                 ui.painter().rect(r.shrink(0.5), 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, t.border_subtle));
                 let label = ui.painter().layout_no_wrap("Add App".into(), crate::style::medium(14.0), t.header_primary);
                 let x = r.center().x - (20.0 + label.size().x) / 2.0;
@@ -1876,6 +1884,7 @@ impl RustCord {
                             }
                             for r in options {
                                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                                let resp = resp.pointer_cursor();
                                 if resp.hovered() {
                                     ui.painter().rect_filled(row, 4.0, overlay(0.16));
                                 }
@@ -1912,6 +1921,7 @@ impl RustCord {
                     let fill = self.card_theme(user.id, guild).map(|(_, _, primary)| primary).unwrap_or(t.accent);
                     // A 32 px primary button: a 16 px pencil, 4 px, 14 px medium.
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     let fill = if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.19) } else { fill };
                     ui.painter().rect(r.shrink(0.5), 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                     let label = ui.painter().layout_no_wrap("Edit Profile".into(), crate::style::medium(14.0), Color32::WHITE);
@@ -2613,6 +2623,7 @@ impl RustCord {
         // One menu row: icon (or status dot), label, optional chevron.
         let row = |ui: &mut Ui, glyph: Option<&str>, dot: Option<&str>, label: &str, chevron: bool, color: Color32| -> egui::Response {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+            let resp = resp.pointer_cursor();
             if resp.hovered() {
                 ui.painter().rect_filled(r, 8.0, overlay(0.16));
             }
@@ -2769,6 +2780,7 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 for (glyph, label, page) in [(icon::QUESTS, "Quests", crate::features::StorePage::Quests), (icon::SHOP, "Shop", crate::features::StorePage::Shop)] {
                                     let (r, resp) = ui.allocate_exact_size(vec2(148.0, 40.0), Sense::click());
+                                    let resp = resp.pointer_cursor();
                                     ui.painter().rect_filled(r, 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }));
                                     let galley = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(16.0), t.header_primary);
                                     let x = r.center().x - (galley.size().x + 26.0) / 2.0;
@@ -2807,6 +2819,7 @@ impl RustCord {
                                 ] {
                                     let h = if hint.is_empty() { 36.0 } else { 52.0 };
                                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                                    let resp = resp.pointer_cursor();
                                     if resp.hovered() {
                                         ui.painter().rect_filled(r, 6.0, overlay(0.16));
                                     }
@@ -2946,6 +2959,7 @@ impl RustCord {
                                 field.request_focus();
                                 save |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                                 let (x, b) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                let b = b.pointer_cursor();
                                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
                                 clear |= b.on_hover_text("Clear status").clicked();
                             });
@@ -2953,8 +2967,8 @@ impl RustCord {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                save |= ui.add(Button::new(bold("Save").size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).clicked();
-                                cancel |= ui.add(Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).clicked();
+                                save |= ui.add(Button::new(bold("Save").size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).pointer_cursor().clicked();
+                                cancel |= ui.add(Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).pointer_cursor().clicked();
                             });
                         });
                     });
@@ -3090,7 +3104,7 @@ impl RustCord {
                 }
             }
             let x = Rect::from_min_size(pos2(modal.right() - 40.0, modal.top() + 8.0 + bar), vec2(32.0, 32.0));
-            let xr = ui.interact(x, egui::Id::new("full_profile_close"), Sense::click());
+            let xr = ui.interact(x, egui::Id::new("full_profile_close"), Sense::click()).pointer_cursor();
             ui.painter().rect(x, 8.0, if xr.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), t.header_primary);
             close |= xr.clicked();
@@ -3197,6 +3211,7 @@ impl RustCord {
                     let selected = tab == *kind;
                     let g = ui.painter().layout_no_wrap(label.clone(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, 30.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     // Discord: the selected tab in the strong text colour, over
                     // a 2 px bar that also shows under the pointer; its 14 px
                     // line of text at the top of the 30 px tab.
@@ -3246,6 +3261,7 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         for f in list {
                             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+                            let resp = resp.pointer_cursor();
                             if resp.hovered() {
                                 ui.painter().rect_filled(row, 4.0, overlay(0.12));
                             }
@@ -3388,6 +3404,7 @@ impl RustCord {
         for mg in list {
             let Some(gs) = self.store.guilds.get(&mg.id) else { continue };
             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+            let resp = resp.pointer_cursor();
             if resp.hovered() {
                 ui.painter().rect_filled(row, 4.0, overlay(0.12));
             }
@@ -3573,7 +3590,7 @@ impl RustCord {
             }
             // Close, over the banner.
             let x = Rect::from_center_size(pos2(banner.right() - 24.0, banner.top() + 24.0), vec2(30.0, 30.0));
-            let xr = ui.interact(x, egui::Id::new("bot_profile_close"), Sense::click());
+            let xr = ui.interact(x, egui::Id::new("bot_profile_close"), Sense::click()).pointer_cursor();
             ui.painter().circle_filled(x.center(), 15.0, Color32::from_black_alpha(if xr.hovered() { 190 } else { 140 }));
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), Color32::WHITE);
             close |= xr.clicked();
@@ -3626,6 +3643,7 @@ impl RustCord {
                     let selected = tab == *kind;
                     let g = ui.painter().layout_no_wrap(label.clone(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, 26.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     let fg = if selected || resp.hovered() { t.header_primary } else { t.interactive_normal };
                     ui.painter().galley(pos2(r.left(), r.top()), g, fg);
                     if selected {
@@ -3778,6 +3796,7 @@ impl RustCord {
                 ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     let row = |ui: &mut Ui, selected: bool| -> (Rect, egui::Response) {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() || selected {
                             ui.painter().rect_filled(r, 6.0, overlay(if selected { 0.12 } else { 0.16 }));
                         }
@@ -3894,6 +3913,7 @@ impl RustCord {
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (i, (label, sub, avatar, _)) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() || (i == 0 && !q.is_empty()) {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
                         }

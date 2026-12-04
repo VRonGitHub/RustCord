@@ -9,6 +9,7 @@ use discord::model::{Component, Id, SelectOption};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 /// A click that got no answer at all (connection trouble) gives up after this.
@@ -247,7 +248,7 @@ impl RustCord {
                     let p = ui.painter_at(Rect::from_min_max(pos2(x, head.top()), pos2(head.right() - 44.0, head.bottom())));
                     super::paint_text_emoji(ui, &p, pos2(x, head.center().y), &modal.title, strong(24.0), t.header_primary);
                     let xr = Rect::from_center_size(pos2(head.right() - 4.0, head.top() + 4.0), vec2(40.0, 40.0));
-                    let xb = ui.interact(xr, egui::Id::new("bot_modal_close"), Sense::click());
+                    let xb = ui.interact(xr, egui::Id::new("bot_modal_close"), Sense::click()).pointer_cursor();
                     if xb.hovered() {
                         ui.painter().rect_filled(xr, 8.0, t.bg_hover);
                     }
@@ -281,6 +282,7 @@ impl RustCord {
                         close |= b.on_hover_cursor(CursorIcon::PointingHand).clicked();
                         let on = ready && !busy;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), if on { Sense::click() } else { Sense::hover() });
+                        let b = b.pointer_cursor();
                         let fill = if b.hovered() && on { Color32::from_rgb(0x47, 0x52, 0xc4) } else { BRAND };
                         ui.painter().rect(r, 8.0, fill.gamma_multiply(if on || busy { 1.0 } else { 0.5 }), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         if busy {
@@ -448,6 +450,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             let shown: Vec<&str> = options.iter().filter(|o| picked.contains(&o.value)).map(|o| o.label.as_str()).collect();
             let text = if shown.is_empty() { placeholder.clone() } else { shown.join(", ") };
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), if busy { Sense::hover() } else { Sense::click() });
+            let resp = resp.pointer_cursor();
             ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { BRAND } else { crate::style::overlay(0.2) }));
             let p = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
             super::paint_text_emoji(ui, &p, pos2(rect.left() + 12.0, rect.center().y), &text, medium(16.0), if shown.is_empty() { t.text_muted } else { t.text_normal });
@@ -463,6 +466,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
                         for o in options.iter() {
                             let on = picked.contains(&o.value);
                             let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), if o.description.is_some() { 56.0 } else { 40.0 }), Sense::click());
+                            let b = b.pointer_cursor();
                             if b.hovered() || on {
                                 ui.painter().rect_filled(r.shrink(2.0), 6.0, t.bg_hover);
                             }

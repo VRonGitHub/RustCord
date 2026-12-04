@@ -9,6 +9,7 @@ use discord::model::Id;
 use eframe::egui::{
     self, pos2, text::LayoutJob, vec2, Align2, Color32, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect, Rounding, Sense, Stroke, TextFormat, Ui,
 };
+use crate::ui::PointerCursorExt;
 
 /// gg sans Semibold.
 fn bold_font(size: f32) -> FontId {
@@ -176,7 +177,7 @@ impl RustCord {
             // Adopt Tag (off while you wear it, a spinner while it saves) / Edit Profile.
             let b1 = Rect::from_min_size(pos2(x, y), vec2(w, 40.0));
             let can = !wearing && !st.adopting;
-            let r1 = ui.interact(b1, egui::Id::new("tag_adopt_btn"), if can { Sense::click() } else { Sense::hover() });
+            let r1 = ui.interact(b1, egui::Id::new("tag_adopt_btn"), if can { Sense::click() } else { Sense::hover() }).pointer_cursor();
             let fill = if can && r1.hovered() { Color32::from_rgb(71, 82, 196) } else { BRAND };
             let mut bp = p.clone();
             if wearing {

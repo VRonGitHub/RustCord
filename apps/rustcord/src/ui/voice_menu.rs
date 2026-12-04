@@ -13,6 +13,7 @@ use crate::app::{RustCord, SettingsTab};
 use crate::style::{icon, icon_font, overlay, rgba, Theme};
 use discord::model::{permissions, Id};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, Rounding, Sense, Stroke, Ui};
+use crate::ui::PointerCursorExt;
 
 /// Discord's menu: 222 px wide, 8 px padding.
 const MENU_W: f32 = 222.0;
@@ -131,6 +132,7 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
 /// "Input Device / Default ›": a two-line row that opens a submenu.
 fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let fg = row_bg(ui, t, row, resp.hovered() || open);
     if open && !resp.hovered() {
         ui.painter().rect_filled(row, 4.0, hover_fill());
@@ -145,6 +147,7 @@ fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::
 /// A one-line row, with an optional icon on the left (Discord's "⚙ Voice Settings").
 fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bool) -> egui::Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let fg = if danger {
         if resp.hovered() {
             ui.painter().rect_filled(row, 4.0, MUTED_RED);
@@ -167,6 +170,7 @@ fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bo
 /// A row with Discord's checkbox on the right.
 fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), fg);
     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(18.0, 18.0));
@@ -182,6 +186,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
 /// A row with Discord's radio on the right.
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
     let c = pos2(row.right() - 18.0, row.center().y);

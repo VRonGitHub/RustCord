@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use crate::ui::PointerCursorExt;
 
 #[path = "server_tag.rs"]
 mod tag_page;
@@ -2436,7 +2437,7 @@ impl RustCord {
                 }
 
                 let x = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(24.0, 24.0));
-                let xr = ui.interact(x, egui::Id::new(("ss_emoji_delete", id.0)), if can { Sense::click() } else { Sense::hover() });
+                let xr = ui.interact(x, egui::Id::new(("ss_emoji_delete", id.0)), if can { Sense::click() } else { Sense::hover() }).pointer_cursor();
                 let deleting = st.busy(|p| matches!(p, Pending::DeleteEmoji(d) if *d == id));
                 if deleting {
                     ui.put(x, egui::Spinner::new().size(14.0));
@@ -2509,7 +2510,7 @@ impl RustCord {
             painter.text(pos2(row.left() + cols[3], row.center().y), Align2::LEFT_CENTER, expires_in(vstr(inv, "expires_at")), FontId::monospace(14.0), t.text_normal);
 
             let x = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(24.0, 24.0));
-            let xr = ui.interact(x, egui::Id::new(("ss_revoke", code)), Sense::click());
+            let xr = ui.interact(x, egui::Id::new(("ss_revoke", code)), Sense::click()).pointer_cursor();
             let revoking = st.busy(|p| matches!(p, Pending::RevokeInvite { code: c, .. } if c == code));
             if revoking {
                 ui.put(x, egui::Spinner::new().size(14.0));
@@ -3131,6 +3132,7 @@ fn btn(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Response
     let galley = ui.painter().layout_no_wrap(text.to_string(), bold_font(14.0), fg);
     let size = vec2((galley.size().x + 32.0).max(64.0), 36.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     if ui.is_rect_visible(rect) {
         let hot = enabled && resp.hovered();
         let fill = match kind {
@@ -3173,6 +3175,7 @@ fn link(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let galley = ui.painter().layout_no_wrap(text.to_string(), bold_font(14.0), color);
     let gsize = galley.size();
     let (rect, resp) = ui.allocate_exact_size(gsize + vec2(8.0, 12.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let pos = rect.center() - gsize / 2.0;
     ui.painter().galley(pos, galley, color);
     if resp.hovered() && ui.is_enabled() {
@@ -3191,6 +3194,7 @@ fn back_link(ui: &mut Ui, t: &Theme) -> Response {
 
 fn icon_button(ui: &mut Ui, t: &Theme, glyph: &str, enabled: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let hot = enabled && resp.hovered();
     if hot {
         ui.painter().rect_filled(r, 6.0, overlay(0.16));
@@ -3210,6 +3214,7 @@ fn side_header(ui: &mut Ui, text: WidgetText) {
 
 fn side_item(ui: &mut Ui, t: &Theme, label: &str, selected: bool, danger: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let hovered = resp.hovered();
     if selected {
         ui.painter().rect_filled(r, 6.0, t.bg_selected);
@@ -3277,6 +3282,7 @@ fn add_overwrite_popover(
                     ui.add_space(6.0);
                     let row = |ui: &mut Ui, tag: &str| -> (Rect, Response) {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                        let resp = resp.pointer_cursor();
                         if resp.hovered() {
                             ui.painter().rect_filled(r, 4.0, overlay(0.08));
                         }
@@ -3342,6 +3348,7 @@ fn add_overwrite_popover(
 
 fn role_list_row(ui: &mut Ui, t: &Theme, label: &str, color: u32, selected: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let resp = resp.pointer_cursor();
     if ui.is_rect_visible(r) {
         if selected {
             ui.painter().rect_filled(r, 6.0, t.bg_selected);
@@ -3366,6 +3373,7 @@ fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize
             let on = i == selected;
             let w = ui.painter().layout_no_wrap(name.to_string(), bold_font(15.0), t.header_primary).size().x;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+            let resp = resp.pointer_cursor();
             let color = if on || resp.hovered() { t.header_primary } else { t.interactive_normal };
             ui.painter().text(pos2(r.left(), r.center().y - 2.0), Align2::LEFT_CENTER, *name, bold_font(15.0), color);
             if on {
@@ -3403,6 +3411,7 @@ fn switch_row(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: &mut 
 
 fn radio(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let resp = resp.pointer_cursor();
     let fill = if on {
         overlay(0.16)
     } else if resp.hovered() {
@@ -3424,6 +3433,7 @@ fn radio(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
 /// A colour square; selected ones carry a check.
 fn swatch(ui: &mut Ui, color: u32, size: Vec2, selected: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+    let resp = resp.pointer_cursor();
     ui.painter().rect_filled(r, 4.0, rgb(color));
     if selected {
         paint_check(ui, r, color);
@@ -3554,7 +3564,7 @@ fn tri(ui: &mut Ui, t: &Theme, id: egui::Id, state: i8) -> Option<i8> {
     let mut out = None;
     for (i, s) in [-1i8, 0, 1].into_iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(cell.x * i as f32, 0.0), cell);
-        let resp = ui.interact(r, id.with(i), Sense::click());
+        let resp = ui.interact(r, id.with(i), Sense::click()).pointer_cursor();
         let active = state == s;
         let fill = match (s, active) {
             (-1, true) => t.danger,

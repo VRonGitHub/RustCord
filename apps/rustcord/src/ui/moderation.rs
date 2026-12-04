@@ -19,6 +19,7 @@ use eframe::egui::{
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use crate::ui::PointerCursorExt;
 
 // Discord's permission bits the menu needs that `permissions` doesn't name.
 const KICK_MEMBERS: u64 = 1 << 1;
@@ -176,6 +177,7 @@ impl Rows<'_> {
 /// role's colour as a dot before the label).
 fn check_row(ui: &mut Ui, t: &Theme, dot: Option<Color32>, label: &str, checked: bool, enabled: bool) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let hovered = enabled && resp.hovered();
     if hovered {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
@@ -220,6 +222,7 @@ fn button(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Respo
     let fg = if kind == Btn::Secondary { t.header_primary } else { Color32::WHITE };
     let galley = ui.painter().layout_no_wrap(text.to_string(), bold_font(14.0), fg);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 32.0).max(96.0), 38.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.pointer_cursor();
     let hot = enabled && resp.hovered();
     let fill = match kind {
         Btn::Primary => t.accent,
@@ -266,6 +269,7 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], sel
             let on = value == selected;
             let galley = ui.painter().layout_no_wrap(text.to_string(), medium(14.0), t.header_primary);
             let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 32.0), Sense::click());
+            let resp = resp.pointer_cursor();
             let fill = if on {
                 super::voice_menu::BLURPLE
             } else if resp.hovered() {
@@ -287,6 +291,7 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], sel
 /// A radio row (Ban's reasons).
 fn radio_row(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let resp = resp.pointer_cursor();
     if resp.hovered() {
         ui.painter().rect_filled(r, 6.0, overlay(0.06));
     }
@@ -969,6 +974,7 @@ impl RustCord {
                     // Discord's select: the choice and a chevron; its list opens below.
                     let current = BAN_HISTORY.iter().find(|(s, _)| s == history).map_or("", |(_, l)| *l);
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                    let resp = resp.pointer_cursor();
                     ui.painter().rect(r, 8.0, t.input_bg, Stroke::new(1.0_f32, if *history_open { t.text_link } else { overlay(0.2) }));
                     ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, current, FontId::proportional(15.0), t.text_normal);
                     let chevron = if *history_open { super::voice_menu::CHEVRON_UP } else { icon::CHEVRON_DOWN };

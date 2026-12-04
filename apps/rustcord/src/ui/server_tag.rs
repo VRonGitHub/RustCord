@@ -7,6 +7,7 @@ use super::*;
 use crate::style::{medium, rgba};
 use crate::ui::tag_badges::{self, DEFAULT_BADGES, PACKS, PRESETS};
 use eframe::egui::{text::LayoutJob, Galley, Painter, Pos2};
+use crate::ui::PointerCursorExt;
 
 /// Discord's --brand-500 (buttons, the switch) and --brand-400 (selection).
 const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
@@ -186,7 +187,7 @@ fn chevron(p: &Painter, c: Pos2, up: bool, color: Color32) {
 /// One square of a picker grid. Returns its response (clickable when `live`).
 #[allow(clippy::too_many_arguments)]
 fn tile(ui: &Ui, p: &Painter, t: &Theme, rect: Rect, id: egui::Id, selected: bool, live: bool, form_on: bool) -> Response {
-    let resp = ui.interact(rect, id, if live { Sense::click() } else { Sense::hover() });
+    let resp = ui.interact(rect, id, if live { Sense::click() } else { Sense::hover() }).pointer_cursor();
     p.rect_filled(rect, 4.0, modc(0.08));
     let border = if selected {
         if form_on {
@@ -660,7 +661,7 @@ impl RustCord {
             p.text(pos2(tx, at.y + 30.0), Align2::LEFT_CENTER, "wow, this looks so cool", medium(16.0), t.text_normal);
             let b = Rect::from_min_size(pos2(own.left() + 16.0, at.y + 52.0), vec2(SIDE_W - 32.0, 40.0));
             let can = !wearing && !adopting;
-            let b_resp = ui.interact(b, egui::Id::new("ss_tag_adopt"), if can { Sense::click() } else { Sense::hover() });
+            let b_resp = ui.interact(b, egui::Id::new("ss_tag_adopt"), if can { Sense::click() } else { Sense::hover() }).pointer_cursor();
             let fill = if can && b_resp.hovered() { darken(BRAND, 0.85) } else { BRAND };
             let ba = if can { 1.0 } else { 0.5 };
             p.rect_filled(b, 8.0, fade(fill, ba));

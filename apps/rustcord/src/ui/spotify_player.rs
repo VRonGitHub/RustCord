@@ -10,6 +10,7 @@ use crate::style::{icon_font, Theme};
 use discord::spotify::{Command as Sp, Device, Player, Playlist};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Order, Rect, ScrollArea, Sense, Stroke, Ui};
 use std::time::{Duration, Instant};
+use crate::ui::PointerCursorExt;
 
 /// Heights of the panel: playing, and the one-line "nothing playing" form.
 const FULL: f32 = 112.0;
@@ -295,7 +296,7 @@ impl RustCord {
     /// Spotify per change, not one per frame of the drag).
     fn spotify_volume_ui(&mut self, ui: &mut Ui, at: egui::Pos2, volume: Option<u8>, t: &Theme) -> Option<u8> {
         let button = Rect::from_center_size(at, vec2(24.0, 24.0));
-        let resp = ui.interact(button, egui::Id::new("spotify_volume"), Sense::click());
+        let resp = ui.interact(button, egui::Id::new("spotify_volume"), Sense::click()).pointer_cursor();
         let Some(volume) = volume else {
             // Phones and some speakers don't let Spotify Connect set their volume.
             ui.painter().text(at, Align2::CENTER_CENTER, crate::style::icon::SPEAK, icon_font(16.0), t.text_muted.gamma_multiply(0.5));
@@ -429,6 +430,7 @@ impl RustCord {
                         ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).show(ui, |ui| {
                             for pl in list {
                                 let (r, resp) = ui.allocate_exact_size(vec2(260.0, 40.0), Sense::click());
+                                let resp = resp.pointer_cursor();
                                 if resp.hovered() {
                                     ui.painter().rect_filled(r, 4.0, crate::style::overlay(0.08));
                                 }
