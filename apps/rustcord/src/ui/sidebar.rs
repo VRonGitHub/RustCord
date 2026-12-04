@@ -519,7 +519,8 @@ impl RustCord {
                     clicked = Some(None);
                 }
                 // DMs with unread mentions, newest first, each with its count.
-                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
+                // RustCord: muted DMs stay quiet here too.
+                for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0 && !self.store.channel_muted(*c)) {
                     let Some(c) = self.store.channels.get(&id) else { continue };
                     let name = self.store.label(c);
                     let r = server_icon(
@@ -1641,8 +1642,10 @@ impl RustCord {
             let group_icon = c.icon.as_ref().filter(|_| recipient.is_none()).map(|h| format!("https://cdn.discordapp.com/channel-icons/{}/{h}.png?size=64", id.0));
             let avatar = recipient.map(|u| u.avatar_or_default(64)).or(group_icon);
             let selected = self.current_channel == Some(id) && !self.friends_open;
-            let unread = self.store.is_unread(id);
-            let mentions = self.store.mentions(id);
+            // RustCord: a muted DM shows no unread mark or count, as in Discord.
+            let muted = self.store.channel_muted(id);
+            let unread = self.store.is_unread(id) && !muted;
+            let mentions = if muted { 0 } else { self.store.mentions(id) };
 
             // Sub line: game / custom status, or member count for groups.
             let sub: Option<super::SubLine> = match recipient {
@@ -1792,6 +1795,7 @@ impl RustCord {
         self.guild_menu = None;
         self.channel_menu = None;
         self.dm_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
     }
 
     /// Close a 1:1 DM from the sidebar (stays in history).
@@ -1812,6 +1816,9 @@ impl RustCord {
         if let Some(Err(e)) = self.api_take("dm-pin") {
             self.toast(format!("Couldn't save the pin: {e}"), true);
         }
+        if let Some(Err(e)) = self.api_take("dm-mute") {
+            self.toast(format!("Couldn't save the mute: {e}"), true);
+        }
         let Some((id, at, opened)) = self.dm_menu else { return };
         let Some(chan) = self.store.channels.get(&id) else {
             self.dm_menu = None;
@@ -1825,54 +1832,67 @@ impl RustCord {
         let can_invite = is_group && chan.recipients.len() + 1 < super::group_dm::MAX_MEMBERS;
         let unread = self.store.is_unread(id);
         let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
+        let muted = self.store.channel_muted(id);
+        let mute_until = self.store.channel_mute_until.get(&id).and_then(|end| super::guild_menu::mute_until_label(end));
+        let who = match &person {
+            Some(u) => format!("@{}", u.username),
+            None => "Conversation".into(),
+        };
+        // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin, the person's /
+        // group's rows, Mute, and the ID row with its icon on the left.
+        use super::guild_menu::{item, Row, MUTE_TIMES};
+        let mut rows: Vec<Row<u8>> = Vec::new();
+        // Discord: "Mark As Read" while unread, else "Mark Unread" (its newest message
+        // becomes the first unread one).
+        if unread {
+            rows.push(item(None, "Mark As Read", 0));
+        } else {
+            rows.push(Row::Item { glyph: None, label: "Mark Unread".into(), sub: None, act: 6, danger: false, enabled: last_msg.is_some() });
+        }
+        rows.push(Row::Sep);
+        rows.push(item(Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, 1));
+        rows.push(Row::Sep);
+        if person.is_some() {
+            rows.push(item(None, "Profile", 2));
+        }
+        rows.push(item(None, "Call", 3));
+        if let Some(label) = nickname_row {
+            rows.push(item(None, label, 7));
+        }
+        rows.push(Row::Sep);
+        // RustCord: mute a DM like a server channel (no notifications, no unread mark).
+        if muted {
+            rows.push(Row::Item { glyph: None, label: format!("Unmute {who}"), sub: mute_until, act: 9, danger: false, enabled: true });
+        } else {
+            let times = MUTE_TIMES.iter().enumerate().map(|(i, (_, l))| item(None, l, 20 + i as u8)).collect();
+            rows.push(Row::Sub { glyph: None, label: format!("Mute {who}"), sub: None, rows: times });
+        }
+        if is_group {
+            if can_invite {
+                rows.push(item(None, "Invite to Group DM", 8));
+            }
+            rows.push(Row::Sep);
+            rows.push(Row::Item { glyph: None, label: "Leave Group".into(), sub: None, act: 4, danger: true, enabled: true });
+        } else {
+            rows.push(item(None, "Close DM", 4));
+        }
+        rows.push(Row::Sep);
+        rows.push(item(Some(icon::ID), "Copy Channel ID", 5));
         let mut pick: Option<u8> = None;
-        let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
-            // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
-            // the person's / group's rows, and the ID row with its icon on the left.
-            super::ctx_menu_frame(&t).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.set_width(180.0);
-                let mut row = |ui: &mut Ui, glyph: Option<&str>, label: &str, danger: bool, enabled: bool, n: u8| {
-                    if super::ctx_row(ui, &t, glyph, label, None, danger, enabled).clicked() {
-                        pick = Some(n);
-                    }
-                };
-                // Discord: "Mark As Read" while unread, else "Mark Unread" (its
-                // newest message becomes the first unread one).
-                if unread {
-                    row(ui, None, "Mark As Read", false, true, 0);
-                } else {
-                    row(ui, None, "Mark Unread", false, last_msg.is_some(), 6);
-                }
-                super::ctx_separator(ui, &t);
-                row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1);
-                super::ctx_separator(ui, &t);
-                if person.is_some() {
-                    row(ui, None, "Profile", false, true, 2);
-                }
-                row(ui, None, "Call", false, true, 3);
-                if let Some(label) = nickname_row {
-                    row(ui, None, label, false, true, 7);
-                }
-                if is_group {
-                    if can_invite {
-                        row(ui, None, "Invite to Group DM", false, true, 8);
-                    }
-                    super::ctx_separator(ui, &t);
-                    row(ui, None, "Leave Group", true, true, 4);
-                } else {
-                    row(ui, None, "Close DM", false, true, 4);
-                }
-                super::ctx_separator(ui, &t);
-                row(ui, Some(icon::ID), "Copy Channel ID", false, true, 5);
-            });
-        });
+        let mut rects = Vec::new();
+        super::guild_menu::draw_menu(ctx, &t, egui::Id::new("dm_menu"), at, &rows, 0, &mut pick, &mut rects);
         let now = ctx.cumulative_pass_nr();
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &egui::Rect| r.contains(p))));
         if pick.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dm_menu = None;
         }
         match pick {
+            Some(9) => self.mute_channel(id, None),
+            Some(n @ 20..) => {
+                if let Some((secs, _)) = MUTE_TIMES.get(usize::from(n - 20)) {
+                    self.mute_channel(id, Some(*secs));
+                }
+            }
             Some(0) => self.mark_channel_read(id),
             Some(6) => {
                 if let Some(m) = last_msg {
