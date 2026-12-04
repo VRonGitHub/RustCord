@@ -44,6 +44,8 @@ pub enum Command {
     FetchBytes(String),
     /// Change status / custom status live (op 3) and save it to the account.
     SetStatus { status: String, custom: Option<discord::settings_proto::CustomStatus> },
+    /// Away from the PC (Discord's automatic Idle) or back: send the presence again.
+    Away(bool),
     /// Mark read up to `msg`.
     Ack { channel: Id, msg: Id },
     /// Mark unread from `msg`.
@@ -641,7 +643,7 @@ fn settings_from_ready(ready: &serde_json::Value, sent: &serde_json::Value, gate
     let apply = move |s: discord::settings_proto::UserSettings| {
         let fresh = gateway::presence_payload(&s.status, s.custom_status.as_ref());
         if fresh != sent {
-            let _ = gateway.send(gateway::presence_update(fresh.clone()));
+            let _ = gateway.send(gateway::presence_update(crate::rpc::compose(&fresh, &[])));
         }
         presence_cache::save(&fresh);
         em.emit(Event::Settings(s));
@@ -893,6 +895,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         em.emit(Event::Error(format!("Couldn't save your status: {e:#}")));
                     }
                 });
+            }
+            Command::Away(away) => {
+                let since = if away { crate::app::now_ms().max(1) } else { 0 };
+                crate::rpc::AWAY_SINCE.store(since, std::sync::atomic::Ordering::Relaxed);
+                if let (Some(g), Some(p)) = (&gateway, presence_cache::load()) {
+                    let mut extra = rpc_extra.lock().map(|e| e.clone()).unwrap_or_default();
+                    extra.extend(spotify_now.lock().ok().and_then(|s| s.clone()));
+                    let _ = g.send(gateway::presence_update(crate::rpc::compose(&p, &extra)));
+                }
             }
             Command::Ack { channel, msg } => {
                 let (http, tok) = (http.clone(), ack_token.clone());

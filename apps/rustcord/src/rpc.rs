@@ -378,9 +378,24 @@ pub fn spotify_same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
+/// Since when you've been away from the PC (ms since 1970; 0: you're here). While
+/// set, an Online presence goes out as Discord's automatic Idle (`RustCord::auto_idle`).
+pub static AWAY_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Discord's automatic Idle on a presence: only Online turns Idle (Do Not
+/// Disturb and Invisible stay), with `since` and `afk` set as its client does.
+fn mark_away(p: &mut Value, since: u64) {
+    if since > 0 && p["status"].as_str() == Some("online") {
+        p["status"] = json!("idle");
+        p["since"] = json!(since);
+        p["afk"] = json!(true);
+    }
+}
+
 /// Your presence with the games' activities added (none while invisible).
 pub fn compose(base: &Value, extra: &[Value]) -> Value {
     let mut p = base.clone();
+    mark_away(&mut p, AWAY_SINCE.load(std::sync::atomic::Ordering::Relaxed));
     if p["status"].as_str() == Some("invisible") || extra.is_empty() {
         return p;
     }
@@ -474,6 +489,20 @@ mod tests {
         assert_eq!(p["activities"].as_array().unwrap().len(), 2);
         let inv = json!({ "status": "invisible", "since": 0, "activities": [], "afk": false });
         assert_eq!(compose(&inv, &[game])["activities"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn away_turns_online_idle_and_leaves_the_others() {
+        let mut p = json!({ "status": "online", "since": 0, "activities": [], "afk": false });
+        mark_away(&mut p, 0);
+        assert_eq!(p["status"], "online");
+        mark_away(&mut p, 1_700_000_000_000);
+        assert_eq!((p["status"].as_str(), p["since"].as_u64(), p["afk"].as_bool()), (Some("idle"), Some(1_700_000_000_000), Some(true)));
+        for status in ["dnd", "invisible", "idle"] {
+            let mut p = json!({ "status": status, "since": 0, "afk": false });
+            mark_away(&mut p, 1_700_000_000_000);
+            assert_eq!((p["status"].as_str(), p["afk"].as_bool()), (Some(status), Some(false)));
+        }
     }
 
     #[tokio::test]

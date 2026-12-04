@@ -234,6 +234,8 @@ pub struct RustCord {
     /// within a few seconds does it).
     pub suppress_armed: Option<(Id, Instant)>,
     pub last_ack: Option<Instant>,
+    /// Shown as Idle because you're away from the PC (see `auto_idle`).
+    pub away: bool,
     /// Friends page is showing (Home → Friends).
     pub friends_open: bool,
     pub friends_tab: crate::features::FriendsTab,
@@ -553,6 +555,24 @@ pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// Time since the last key press or mouse move anywhere on the PC.
+#[cfg(windows)]
+fn system_idle() -> Option<Duration> {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: `info` is a LASTINPUTINFO with its size filled in, as the call requires.
+    let ok = unsafe { GetLastInputInfo(&mut info) } != 0;
+    // SAFETY: No arguments. Both are 32-bit tick counts, so wrapping_sub survives the 49-day wrap.
+    ok.then(|| Duration::from_millis(u64::from(unsafe { GetTickCount() }.wrapping_sub(info.dwTime))))
+}
+
+// shortcut: no PC-wide idle time off Windows yet, so no automatic Idle there; add the X11 / Wayland / macOS idle APIs to upgrade.
+#[cfg(not(windows))]
+fn system_idle() -> Option<Duration> {
+    None
+}
+
 impl RustCord {
     pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch) -> Self {
         backend.attach(cc.egui_ctx.clone());
@@ -648,6 +668,7 @@ impl RustCord {
             embed_request: None,
             suppress_armed: None,
             last_ack: None,
+            away: false,
             friends_open: false,
             friends_tab: Default::default(),
             friends_search: String::new(),
@@ -2904,6 +2925,20 @@ impl RustCord {
         }
     }
 
+    /// Discord's automatic Idle: Online and no key or mouse anywhere on the PC
+    /// for 10 minutes (a game you're playing counts as being here), you show as
+    /// Idle until you're back. Not while you're in a call. Only what's sent
+    /// changes; your chosen status stays Online.
+    fn auto_idle(&mut self) {
+        const AFTER: Duration = Duration::from_secs(10 * 60);
+        let away = self.store.my_status == "online" && self.voice.is_none() && system_idle().is_some_and(|d| d >= AFTER);
+        if away != self.away {
+            self.away = away;
+            log::info!("status: {}", if away { "idle (away for 10 minutes)" } else { "back from idle" });
+            self.backend.send(Command::Away(away));
+        }
+    }
+
     /// Request history for a channel if it's not loaded (or stale).
     pub fn ensure_loaded(&mut self, channel: Id) {
         self.store.touch_messages(channel);
@@ -4023,6 +4058,7 @@ impl eframe::App for RustCord {
         self.update_badge();
         self.follow_device_theme();
         self.auto_ack(ctx);
+        self.auto_idle();
         if self.screen == Screen::Main {
             self.track_navigation();
         }

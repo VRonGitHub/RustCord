@@ -81,6 +81,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
+    # Time since the last key or mouse anywhere (Discord's automatic Idle).
+    "Win32_System_SystemInformation",
     # Sealing the on-disk caches (DPAPI, see src/cache.rs).
     "Win32_Security", "Win32_Security_Cryptography"] }
 # Video decoding (Media Foundation), the spell checker and COM helpers.
