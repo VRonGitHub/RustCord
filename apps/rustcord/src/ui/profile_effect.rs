@@ -100,7 +100,10 @@ impl RustCord {
         // The clock starts once every layer is ready to play.
         let now = ctx.input(|i| i.time);
         let clock_id = egui::Id::new(("profile_effect_clock", slot));
-        let ready = layers.iter().filter_map(|l| l["src"].as_str()).all(|src| crate::video::frame_at(&ctx, src, 0, false).is_some());
+        // Each layer decoded as wide as the card is on screen, not at its own size.
+        let card_px = rect.width() * ctx.pixels_per_point();
+        let key = |src: &str| crate::video::effect_key(src, card_px);
+        let ready = layers.iter().filter_map(|l| l["src"].as_str()).all(|src| crate::video::frame_at(&ctx, &key(src), 0, false).is_some());
         let clock = ctx.data(|d| d.get_temp::<Clock>(clock_id)).filter(|c| ready && c.0 == sku.0 && c.1 == opening);
         let Some((_, _, start)) = clock else {
             ctx.data_mut(|d| d.insert_temp::<Clock>(clock_id, (sku.0, opening, now)));
@@ -113,7 +116,7 @@ impl RustCord {
             let num = |key: &str| layer[key].as_f64().unwrap_or(0.0);
             match phase(time, num("start"), num("duration"), layer["loop"].as_bool().unwrap_or(false), num("loopDelay")) {
                 Phase::Showing { at, looping } => {
-                    if let Some(uri) = crate::video::frame_at(&ctx, src, at as u64, looping) {
+                    if let Some(uri) = crate::video::frame_at(&ctx, &key(src), at as u64, looping) {
                         draw(&canvas, uri, Some(layer));
                     }
                     // (A layer at its last frame asks for nothing: come back when it ends.)
