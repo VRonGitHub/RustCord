@@ -357,12 +357,18 @@ impl RustCord {
                         if !frequent.is_empty() {
                             section(ui, "Frequently Used", None, Some("\u{E823}"), frequent.iter().map(|(_, s)| s).collect());
                         }
-                        for (g, name, icon_url) in &guilds {
-                            let list: Vec<&Sound> = self.soundboard.guild_sounds.get(g).map(|l| l.iter().collect()).unwrap_or_default();
-                            section(ui, name, icon_url.clone(), None, list);
+                        // What you can play first: the call's server and Discord's own sounds,
+                        // then other servers' (Nitro only), which otherwise buried the usable ones.
+                        let sounds_of = |g: &Id| -> Vec<&Sound> { self.soundboard.guild_sounds.get(g).map(|l| l.iter().collect()).unwrap_or_default() };
+                        let (here, elsewhere): (Vec<_>, Vec<_>) = guilds.iter().partition(|(g, _, _)| Some(*g) == call_guild);
+                        for (g, name, icon_url) in here {
+                            section(ui, name, icon_url.clone(), None, sounds_of(g));
                         }
                         if !defaults.is_empty() {
                             section(ui, "Discord", None, Some(SOUNDBOARD), defaults.iter().collect());
+                        }
+                        for (g, name, icon_url) in elsewhere {
+                            section(ui, name, icon_url.clone(), None, sounds_of(g));
                         }
                         if loading {
                             ui.add_space(20.0);
