@@ -79,6 +79,50 @@ pub enum GuildAct {
     CopyId,
 }
 
+/// Default folder colour swatches in Discord's Folder Settings modal.
+const FOLDER_COLORS: [u32; 10] = [
+    0x5865F2,
+    0x23A55A,
+    0xF0B232,
+    0xE67E22,
+    0xDA373C,
+    0xEB459E,
+    0x9B59B6,
+    0x1ABC9C,
+    0x3498DB,
+    0x99AAB5,
+];
+
+/// Something a server folder menu row does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FolderAct {
+    MarkRead,
+    Settings,
+    ToggleExpand,
+    CloseAll,
+    Remove,
+}
+
+/// Dialog state for editing a server folder's name and tint colour.
+#[derive(Clone)]
+pub struct FolderDialog {
+    pub folder: u64,
+    pub name: String,
+    pub color: Option<u32>,
+    pub hex: String,
+}
+
+impl FolderDialog {
+    fn from_folder(folder: u64, f: &discord::settings_proto::Folder) -> Self {
+        Self {
+            folder,
+            name: f.name.clone().unwrap_or_default(),
+            color: f.color,
+            hex: f.color.map(format_hex_color).unwrap_or_default(),
+        }
+    }
+}
+
 /// A dialog opened from a server menu.
 #[derive(Clone)]
 pub enum GuildDialog {
@@ -132,9 +176,95 @@ impl RustCord {
     pub fn open_guild_menu(&mut self, guild: Id, at: Pos2) {
         self.server_menu = None;
         self.channel_menu = None;
+        self.folder_menu = None;
         self.dm_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Right-click on a server folder header or collapsed tile.
+    pub fn open_folder_menu(&mut self, folder: u64, at: Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Server folder right-click context menu.
+    pub fn folder_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((fid, at, opened)) = self.folder_menu else { return };
+        let Some(rows) = self.folder_menu_rows(fid) else {
+            self.folder_menu = None;
+            return;
+        };
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("folder_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.folder_menu = None;
+        }
+        if let Some(act) = picked {
+            self.folder_act(fid, act);
+        }
+    }
+
+    fn folder_menu_rows(&self, folder: u64) -> Option<Vec<Row<FolderAct>>> {
+        let f = self.store.folders.iter().find(|f| f.id == Some(folder))?;
+        let any_unread = f.guild_ids.iter().any(|g| self.store.guilds.contains_key(g) && self.store.guild_unread(*g));
+        let expanded = self.expanded_folders.contains(&folder);
+        let mut rows = Vec::new();
+        rows.push(Row::Item {
+            glyph: None,
+            label: "Mark Folder as Read".into(),
+            sub: None,
+            act: FolderAct::MarkRead,
+            danger: false,
+            enabled: any_unread,
+        });
+        rows.push(Row::Sep);
+        rows.push(item(None, "Folder Settings", FolderAct::Settings));
+        rows.push(item(None, if expanded { "Collapse Folder" } else { "Expand Folder" }, FolderAct::ToggleExpand));
+        if !self.expanded_folders.is_empty() {
+            rows.push(item(None, "Close All Folders", FolderAct::CloseAll));
+        }
+        rows.push(Row::Sep);
+        rows.push(Row::Item {
+            glyph: None,
+            label: "Remove Folder".into(),
+            sub: None,
+            act: FolderAct::Remove,
+            danger: true,
+            enabled: true,
+        });
+        Some(rows)
+    }
+
+    fn folder_act(&mut self, folder: u64, act: FolderAct) {
+        match act {
+            FolderAct::MarkRead => self.mark_folder_read(folder),
+            FolderAct::Settings => {
+                if let Some(f) = self.store.folders.iter().find(|f| f.id == Some(folder)) {
+                    self.folder_dialog = Some(FolderDialog::from_folder(folder, f));
+                }
+            }
+            FolderAct::ToggleExpand => {
+                if !self.expanded_folders.remove(&folder) {
+                    self.expanded_folders.insert(folder);
+                }
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+            FolderAct::CloseAll => {
+                self.expanded_folders.clear();
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+            FolderAct::Remove => self.remove_folder(folder),
+        }
     }
 
     /// Discord's guild context menu (the server icon's right-click menu).
@@ -370,14 +500,44 @@ impl RustCord {
         }
     }
 
-    /// "Mark as Read": every unread channel and thread of the server, in one
-    /// bulk ack like Discord's.
-    pub fn mark_guild_read(&mut self, g: Id) {
+    /// Update a server folder's name and tint colour and save the list to your account.
+    pub fn edit_folder(&mut self, folder: u64, name: Option<String>, color: Option<u32>) {
+        match self.account_proto.edit_folder(folder, name, color) {
+            Ok(Some(patch)) => {
+                self.store.folders = self.account_proto.folders();
+                self.api("gm:folder", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
+            }
+            Ok(None) => {}
+            Err(_) => self.toast("Couldn't read your server list to update this folder.", true),
+        }
+    }
+
+    /// Dissolve a server folder back into individual servers and save the list.
+    pub fn remove_folder(&mut self, folder: u64) {
+        match self.account_proto.remove_folder(folder) {
+            Ok(Some(patch)) => {
+                self.store.folders = self.account_proto.folders();
+                if self.expanded_folders.remove(&folder) {
+                    crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+                }
+                self.api("gm:folder", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
+            }
+            Ok(None) => {}
+            Err(_) => self.toast("Couldn't read your server list to remove this folder.", true),
+        }
+    }
+
+    /// "Mark as Read": every unread channel and thread across the given servers,
+    /// in batches of up to 100 like Discord's bulk ack endpoint.
+    pub fn mark_guilds_read(&mut self, guilds: &[Id]) {
+        if guilds.is_empty() {
+            return;
+        }
         let ids: Vec<Id> = self
             .store
             .channels
             .values()
-            .filter(|c| c.guild_id == Some(g) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
+            .filter(|c| c.guild_id.is_some_and(|cg| guilds.contains(&cg)) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
         let mut states = Vec::new();
@@ -387,13 +547,28 @@ impl RustCord {
                 states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
             }
         }
-        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id == Some(g))) {
+        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id.is_some_and(|cg| guilds.contains(&cg)))) {
             self.new_since = None;
         }
         // Discord's client sends at most 100 per request.
         for chunk in states.chunks(100) {
             self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
         }
+    }
+
+    /// "Mark as Read": every unread channel and thread of the server, in one
+    /// bulk ack like Discord's.
+    pub fn mark_guild_read(&mut self, g: Id) {
+        self.mark_guilds_read(&[g]);
+    }
+
+    /// "Mark Folder as Read": every unread channel and thread across all servers
+    /// inside `folder`.
+    pub fn mark_folder_read(&mut self, folder: u64) {
+        let Some(guilds) = self.store.folders.iter().find(|f| f.id == Some(folder)).map(|f| f.guild_ids.clone()) else {
+            return;
+        };
+        self.mark_guilds_read(&guilds);
     }
 
     /// "Show All Channels" (Community servers): switch between every channel
@@ -447,7 +622,8 @@ impl RustCord {
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
         self.channel_menu_ui(ctx);
-        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
+        self.folder_menu_ui(ctx);
+        for tag in ["gm:move", "gm:folder", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
             match self.api_take(tag) {
                 Some(Err(e)) => self.toast(format!("{}: {e}", failure(tag)), true),
                 Some(Ok(v)) if tag == "gm:incident" => {
@@ -460,6 +636,7 @@ impl RustCord {
                 _ => {}
             }
         }
+        self.folder_dialog_ui(ctx);
         let Some(mut d) = self.guild_dialog.take() else { return };
         if !self.store.guilds.contains_key(&dialog_guild(&d)) {
             return;
@@ -473,6 +650,114 @@ impl RustCord {
         };
         if !close && self.guild_dialog.is_none() {
             self.guild_dialog = Some(d);
+        }
+    }
+
+    fn folder_dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.folder_dialog.take() else { return };
+        if !self.store.folders.iter().any(|f| f.id == Some(d.folder)) {
+            return;
+        }
+        let t = self.theme.clone();
+        let mut save = false;
+        let mut cancel = false;
+        let out = dialog(ctx, &t, "Folder Settings", None, 400.0, |ui| {
+            ui.label(bold("FOLDER NAME").size(12.0).color(t.text_muted));
+            ui.add_space(6.0);
+            Frame::none()
+                .fill(t.input_bg)
+                .rounding(6.0)
+                .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                .inner_margin(Margin::symmetric(10.0, 8.0))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut d.name)
+                            .id(egui::Id::new("folder_name_input"))
+                            .frame(false)
+                            .char_limit(100)
+                            .hint_text("Server Folder")
+                            .font(FontId::proportional(15.0))
+                            .text_color(t.text_normal)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                ui.label(bold("FOLDER COLOR").size(12.0).color(t.text_muted));
+                if d.color.is_some() || !d.hex.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let reset = ui
+                            .add(egui::Label::new(RichText::new("Reset").size(12.0).color(t.text_link)).selectable(false).sense(Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if reset.clicked() {
+                            d.color = None;
+                            d.hex.clear();
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for &c in &FOLDER_COLORS {
+                    let selected = d.color == Some(c);
+                    let rgb = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+                    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                    ui.painter().rect_filled(rect, 6.0, rgb);
+                    if selected {
+                        ui.painter().rect_stroke(rect, 6.0, Stroke::new(2.0_f32, Color32::WHITE));
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::CHECK, crate::style::icon_font(13.0), Color32::WHITE);
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        d.color = Some(c);
+                        d.hex = format_hex_color(c);
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let preview = d.color.map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).unwrap_or(t.accent);
+                let (swatch, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                ui.painter().rect_filled(swatch, 6.0, preview);
+                ui.painter().rect_stroke(swatch, 6.0, Stroke::new(1.0_f32, t.border_subtle));
+                ui.add_space(6.0);
+                Frame::none()
+                    .fill(t.input_bg)
+                    .rounding(6.0)
+                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .inner_margin(Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut d.hex)
+                                .id(egui::Id::new("folder_hex_input"))
+                                .frame(false)
+                                .char_limit(7)
+                                .hint_text("#5865F2")
+                                .font(FontId::proportional(14.0))
+                                .text_color(t.text_normal)
+                                .desired_width(96.0),
+                        );
+                        if resp.changed() {
+                            if d.hex.trim().is_empty() {
+                                d.color = None;
+                            } else if let Some(c) = parse_hex_color(&d.hex) {
+                                d.color = Some(c);
+                            }
+                        }
+                    });
+            });
+            ui.add_space(18.0);
+            footer(ui, |ui| {
+                save = primary(ui, &t, "Save").clicked();
+                cancel = secondary(ui, &t, "Cancel").clicked();
+            });
+        });
+        if save {
+            let final_color = if d.hex.trim().is_empty() { None } else { parse_hex_color(&d.hex).or(d.color) };
+            self.edit_folder(d.folder, Some(d.name.clone()), final_color);
+        }
+        if !(save || cancel || out) && self.folder_dialog.is_none() {
+            self.folder_dialog = Some(d);
         }
     }
 
@@ -888,12 +1173,26 @@ fn dialog_guild(d: &GuildDialog) -> Id {
 fn failure(tag: &str) -> &'static str {
     match tag {
         "gm:move" => "Couldn't save your server list",
+        "gm:folder" => "Couldn't save your folder changes",
         "gm:ack" => "Couldn't mark the server as read",
         "gm:privacy" => "Couldn't save the privacy setting",
         "gm:raid" => "Couldn't report the raid",
         "pp:save" => "Couldn't save your server profile",
         _ => "Couldn't save the security actions",
     }
+}
+
+fn format_hex_color(c: u32) -> String {
+    format!("#{:06X}", c & 0xff_ffff)
+}
+
+fn parse_hex_color(input: &str) -> Option<u32> {
+    let s = input.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok()
 }
 
 pub(super) fn level_label(level: u8) -> &'static str {
@@ -1207,5 +1506,16 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS_PAGES.len());
+    }
+
+    #[test]
+    fn folder_hex_color_round_trips() {
+        assert_eq!(parse_hex_color("#5865F2"), Some(0x5865F2));
+        assert_eq!(parse_hex_color("23a55a"), Some(0x23A55A));
+        assert_eq!(parse_hex_color("  #000000  "), Some(0));
+        assert_eq!(parse_hex_color("#12345"), None);
+        assert_eq!(parse_hex_color("#12345G"), None);
+        assert_eq!(format_hex_color(0x5865F2), "#5865F2");
+        assert_eq!(format_hex_color(0xFF00_00AB), "#0000AB");
     }
 }
