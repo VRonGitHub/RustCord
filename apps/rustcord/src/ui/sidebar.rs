@@ -1114,7 +1114,7 @@ impl RustCord {
             let glyph = super::channel_icon(c.kind);
             let selected = this.current_channel == Some(f.id);
             let unread = this.store.is_unread(f.id);
-            let muted = this.store.muted_channels.contains(&f.id);
+            let muted = this.store.channel_muted(f.id);
             let guild = c.guild_id.and_then(|g| this.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
             if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, 0).on_hover_text(guild).clicked() {
                 *select = Some(f.id);
@@ -1391,7 +1391,7 @@ impl RustCord {
                     if category.is_some_and(|p| self.collapsed.contains(&p)) && !selected && !unread && mentions == 0 {
                         continue;
                     }
-                    let muted = self.store.muted_channels.contains(id);
+                    let muted = self.store.channel_muted(*id);
                     if thread_row(ui, t, selected, unread, muted, mentions, name, *last).clicked() {
                         select = Some(*id);
                     }
@@ -1404,7 +1404,7 @@ impl RustCord {
                         continue;
                     }
                     let glyph = super::channel_icon(*kind);
-                    let muted = self.store.muted_channels.contains(id);
+                    let muted = self.store.channel_muted(*id);
                     let ch = self.store.channels.get(id);
                     let ex = RowExtras {
                         private: ch.is_some_and(|c| self.store.is_private(c)),

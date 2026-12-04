@@ -234,6 +234,8 @@ pub struct Store {
     pub hide_muted: HashSet<Id>,
     /// Notification level per server: 0 all, 1 @mentions, 2 nothing.
     pub notify_level: HashMap<Id, u8>,
+    /// Each server's default notification level (0 all, 1 only @mentions).
+    pub default_notify: HashMap<Id, u8>,
     /// Per-channel notification overrides (0 all, 1 @mentions, 2 nothing; absent = category / server default).
     pub channel_notify: HashMap<Id, u8>,
     /// The rest of each server's notification settings (the server menus' toggles).
@@ -327,6 +329,11 @@ fn ids(v: &Value) -> Vec<Id> {
 
 /// Discord's channel-override flag FAVORITED: on a DM, "pinned".
 pub const DM_PINNED: u64 = 2048;
+
+/// A timed mute whose end time (RFC 3339, from Discord) has passed.
+fn mute_ran_out(end: Option<&String>) -> bool {
+    end.and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()).is_some_and(|t| t < chrono::Utc::now())
+}
 
 impl Store {
     pub fn me_id(&self) -> Option<Id> {
@@ -579,6 +586,9 @@ impl Store {
         let mut guild = Guild::deserialize(g).unwrap_or_default();
         // Boost count etc. sit next to `properties` on user READY guilds.
         guild.apply_extras(g);
+        if let Some(n) = g["default_message_notifications"].as_u64().or_else(|| g["properties"]["default_message_notifications"].as_u64()) {
+            self.default_notify.insert(id, n as u8);
+        }
         if let Some(p) = g.get("properties") {
             if let Some(n) = p["name"].as_str() {
                 guild.name = n.to_string();
@@ -1104,7 +1114,7 @@ impl Store {
 
     /// [`is_unread`] with the server's [`base_perms`] already known.
     fn is_unread_with(&self, c: &Channel, base: Option<u64>) -> bool {
-        if !channel_kind::is_text(c.kind) || self.muted_channels.contains(&c.id) {
+        if !channel_kind::is_text(c.kind) || self.channel_muted(c.id) {
             return false;
         }
         let Some(last) = c.last_message_id else { return false };
@@ -1133,7 +1143,7 @@ impl Store {
     /// Drawn for every server every frame: the role scan happens once per
     /// server here, not once per channel.
     pub fn guild_unread(&self, gid: Id) -> bool {
-        if self.muted_guilds.contains(&gid) {
+        if self.guild_muted(gid) {
             return false;
         }
         let base = self.base_perms(gid);
@@ -1162,19 +1172,77 @@ impl Store {
         rs.last_read = Some(Id(msg.0.saturating_sub(1)));
     }
 
-    /// Does this message ping you (direct, @everyone/@here, or one of your roles)?
-    pub fn mentions_me(&self, m: &Message) -> bool {
+    /// Does `m` ping you, as Discord counts it (the red badge, "Only
+    /// @mentions"): every DM message, a direct @mention, and @everyone / @here
+    /// or one of your roles unless the server's "Suppress …" setting is on.
+    pub fn pings_me(&self, m: &Message) -> bool {
         let Some(me) = self.me_id() else { return false };
         if m.author.id == me {
             return false;
         }
-        if m.guild_id.is_none() {
-            return true; // every DM message counts, like Discord's badge
-        }
-        let roles = m.guild_id.and_then(|g| self.my_roles.get(&g));
+        let Some(g) = m.guild_id else { return true };
+        let n = self.guild_notify.get(&g);
         m.mentions.iter().any(|u| u.id == me)
-            || m.mention_everyone
-            || roles.is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id)))
+            || (m.mention_everyone && !n.is_some_and(|n| n.suppress_everyone))
+            || (!n.is_some_and(|n| n.suppress_roles) && self.my_roles.get(&g).is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id))))
+    }
+
+    /// Whether `m` alerts you (sound, notification), from your notification
+    /// settings as Discord applies them: nothing from muted channels, categories
+    /// or servers; in a server, the level from [`notify_level_for`].
+    pub fn should_alert(&self, m: &Message) -> bool {
+        if self.me_id().is_none_or(|me| m.author.id == me) {
+            return false;
+        }
+        if self.channel_muted(m.channel_id) || m.guild_id.is_some_and(|g| self.guild_muted(g)) {
+            return false;
+        }
+        if m.guild_id.is_none() {
+            return true;
+        }
+        match self.notify_level_for(m.channel_id) {
+            0 => true,
+            1 => self.pings_me(m),
+            _ => false,
+        }
+    }
+
+    /// The notification level for `ch` (0 all messages, 1 only @mentions,
+    /// 2 nothing), worked out as Discord does: the channel's own override, then
+    /// its category's (a thread: its channel's, then that category's), then the
+    /// server's setting, then the server's default. A thread you haven't joined
+    /// alerts at most for @mentions.
+    pub fn notify_level_for(&self, ch: Id) -> u8 {
+        let c = self.channels.get(&ch);
+        let parent = c.and_then(|c| c.parent_id);
+        let grand = parent.and_then(|p| self.channels.get(&p)).and_then(|p| p.parent_id);
+        let own = [Some(ch), parent, grand].into_iter().flatten().find_map(|id| self.channel_notify.get(&id).copied().filter(|n| *n <= 2));
+        let g = c.and_then(|c| c.guild_id);
+        let level = own
+            .or_else(|| g.and_then(|g| self.notify_level.get(&g).copied().filter(|n| *n <= 2)))
+            .or_else(|| g.and_then(|g| self.default_notify.get(&g).copied().filter(|n| *n <= 1)))
+            .unwrap_or(1);
+        let unjoined_thread = c.is_some_and(|c| channel_kind::is_thread(c.kind)) && !self.joined_threads.contains(&ch);
+        if unjoined_thread {
+            level.max(1)
+        } else {
+            level
+        }
+    }
+
+    /// Is `ch` muted: by itself, through its category, or (a thread) through
+    /// its channel or that channel's category? A timed mute that has run out
+    /// doesn't count (Discord checks the end time itself).
+    pub fn channel_muted(&self, ch: Id) -> bool {
+        let muted = |id: Id| self.muted_channels.contains(&id) && !mute_ran_out(self.channel_mute_until.get(&id));
+        let parent = self.channels.get(&ch).and_then(|c| c.parent_id);
+        let grand = parent.and_then(|p| self.channels.get(&p)).and_then(|p| p.parent_id);
+        [Some(ch), parent, grand].into_iter().flatten().any(muted)
+    }
+
+    /// Is the server muted (and not a timed mute that has run out)?
+    pub fn guild_muted(&self, g: Id) -> bool {
+        self.muted_guilds.contains(&g) && !mute_ran_out(self.guild_notify.get(&g).and_then(|n| n.mute_until.as_ref()))
     }
 
     pub fn message_ack(&mut self, v: &Value) {
@@ -1195,9 +1263,18 @@ impl Store {
 
     pub fn apply_guild_settings(&mut self, s: &Value) {
         let Some(gid) = Id::from_value(&s["guild_id"]) else {
-            // The private settings (no server): which DMs are pinned.
+            // The private settings (no server): which DMs are pinned or muted.
             for o in s["channel_overrides"].as_array().into_iter().flatten() {
                 if let Some(ch) = Id::from_value(&o["channel_id"]) {
+                    if o["muted"].as_bool() == Some(true) {
+                        self.muted_channels.insert(ch);
+                    } else {
+                        self.muted_channels.remove(&ch);
+                    }
+                    match o["mute_config"]["end_time"].as_str() {
+                        Some(end) => self.channel_mute_until.insert(ch, end.to_string()),
+                        None => self.channel_mute_until.remove(&ch),
+                    };
                     let flags = o["flags"].as_u64().unwrap_or(0);
                     self.dm_flags.insert(ch, flags);
                     if flags & DM_PINNED != 0 {
@@ -2038,6 +2115,48 @@ mod tests {
         assert!(!store.voice_flags.contains_key(&Id(2)) && store.voice_flags.contains_key(&Id(3)));
         assert_eq!(store.members[&(Id(500), Id(4))].nick.as_deref(), Some("Four"));
         assert_eq!(store.users[&Id(4)].username, "four");
+    }
+
+    /// Notification settings decide alerts as in Discord: the channel's level,
+    /// else its category's, else the server's (then its default); Suppress
+    /// @everyone stops those pings; a muted category mutes its channels, a timed
+    /// mute that ran out doesn't count, and a DM muted in Discord stays quiet.
+    #[test]
+    fn notification_settings_decide_alerts_like_discord() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "default_message_notifications": 1, "channels": [
+            { "id": "30", "type": 4, "name": "cat" },
+            { "id": "10", "type": 0, "name": "a", "parent_id": "30" },
+            { "id": "11", "type": 0, "name": "b" },
+        ] }));
+        let msg = |ch: &str, everyone: bool, mention_me: bool| {
+            Message::deserialize(&json!({
+                "id": "99", "channel_id": ch, "guild_id": if ch == "40" { Value::Null } else { json!("500") },
+                "author": { "id": "2", "username": "a" }, "content": "hi", "timestamp": "2026-01-01T00:00:00+00:00",
+                "mention_everyone": everyone, "mentions": if mention_me { json!([{ "id": "1", "username": "me" }]) } else { json!([]) },
+            }))
+            .unwrap()
+        };
+        // The server's default: only @mentions.
+        assert!(!store.should_alert(&msg("11", false, false)));
+        assert!(store.should_alert(&msg("11", false, true)));
+        // "All Messages" on the category reaches its channel, not the other one.
+        store.apply_guild_settings(&json!({ "guild_id": "500", "message_notifications": 3, "channel_overrides": [{ "channel_id": "30", "message_notifications": 0 }] }));
+        assert!(store.should_alert(&msg("10", false, false)));
+        assert!(!store.should_alert(&msg("11", false, false)));
+        // @everyone pings until the server suppresses it.
+        assert!(store.should_alert(&msg("11", true, false)));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "suppress_everyone": true, "channel_overrides": [] }));
+        assert!(!store.pings_me(&msg("11", true, false)) && !store.should_alert(&msg("11", true, false)));
+        // A muted category mutes its channel; once its timed mute has run out, it doesn't.
+        store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [{ "channel_id": "30", "muted": true, "mute_config": { "end_time": "2999-01-01T00:00:00+00:00" } }] }));
+        assert!(store.channel_muted(Id(10)) && !store.should_alert(&msg("10", false, true)));
+        store.apply_guild_settings(&json!({ "guild_id": "500", "channel_overrides": [{ "channel_id": "30", "muted": true, "mute_config": { "end_time": "2000-01-01T00:00:00+00:00" } }] }));
+        assert!(!store.channel_muted(Id(10)));
+        // A DM muted in Discord's private settings doesn't alert.
+        store.apply_guild_settings(&json!({ "guild_id": null, "channel_overrides": [{ "channel_id": "40", "muted": true }] }));
+        assert!(!store.should_alert(&msg("40", false, false)));
     }
 
     /// A burst of reactions sent as one event counts each person once.

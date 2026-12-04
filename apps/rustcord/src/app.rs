@@ -1815,13 +1815,15 @@ impl RustCord {
                 self.rencord.message_create(&mut msg);
                 let channel = msg.channel_id;
                 let author = msg.author.id;
-                let pings = self.store.mentions_me(&msg);
+                // A ping as Discord counts it (Suppress @everyone / roles honoured);
+                // whether it alerts follows your notification settings.
+                let pings = self.store.pings_me(&msg);
                 // "Only you can see this" replies never make a channel unread.
                 let ephemeral = msg.flags & (1 << 6) != 0;
                 // (Someone accepting your friend request: its text is your own note,
                 // so the alert says what happened instead.)
                 let text = if msg.kind == 67 { "Accepted your friend request.".to_string() } else { msg.content.clone() };
-                let alert = (pings && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| msg.display_name().to_string()), text));
+                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| msg.display_name().to_string()), text));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
                 }
@@ -3267,7 +3269,7 @@ impl RustCord {
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
     fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str) {
-        let muted = self.store.muted_channels.contains(&channel) || guild.is_some_and(|g| self.store.muted_guilds.contains(&g));
+        let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
         if muted || blocked || self.store.my_status == "dnd" {
             return;
@@ -3326,7 +3328,7 @@ impl RustCord {
         let badge = if !self.prefs.unread_badge || self.screen != Screen::Main {
             Badge::None
         } else {
-            let mentions: u32 = self.store.read_states.iter().filter(|(c, _)| !self.store.muted_channels.contains(c)).map(|(_, r)| r.mentions).sum();
+            let mentions: u32 = self.store.read_states.iter().filter(|(c, _)| !self.store.channel_muted(**c)).map(|(_, r)| r.mentions).sum();
             if mentions > 0 {
                 Badge::Count(mentions)
             } else if self.store.guilds.keys().any(|g| self.store.guild_unread(*g)) {
