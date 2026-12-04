@@ -201,6 +201,9 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// Global custom keybinds for toggling self-mute and self-deafen (Windows virtual-key codes; 0 = unset).
+    pub mute_key: u32,
+    pub deafen_key: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
@@ -236,6 +239,8 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            mute_key: 0,
+            deafen_key: 0,
             custom_profile: false,
             camera_device: None,
             camera_device_name: None,
@@ -306,6 +311,10 @@ impl VoiceUi {
         voice::set_video_hardware_acceleration(self.prefs.video_hardware_acceleration);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
+        crate::hotkey::set_toggle_keys(
+            (self.prefs.mute_key != 0).then_some(self.prefs.mute_key),
+            (self.prefs.deafen_key != 0).then_some(self.prefs.deafen_key),
+        );
     }
 
     /// Apply and save.
@@ -1377,5 +1386,14 @@ mod tests {
         assert!(!studio.audio().echo_cancellation);
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+    }
+
+    #[test]
+    fn toggle_keybinds_default_to_unset_and_round_trip() {
+        let missing: VoicePrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!((missing.mute_key, missing.deafen_key), (0, 0));
+
+        let loaded: VoicePrefs = serde_json::from_str(r#"{"mute_key": 77, "deafen_key": 68}"#).unwrap();
+        assert_eq!((loaded.mute_key, loaded.deafen_key), (77, 68));
     }
 }

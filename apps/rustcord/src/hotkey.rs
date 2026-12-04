@@ -4,12 +4,20 @@
 //! While Push to Talk is on, a small thread looks at the key every 8 ms and
 //! tells the voice engine whether to send; with it off the thread sleeps.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Once;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::{Once, OnceLock};
 
 /// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
+static MUTE_KEY: AtomicU32 = AtomicU32::new(0);
+static DEAFEN_KEY: AtomicU32 = AtomicU32::new(0);
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static PENDING_TOGGLES: AtomicU8 = AtomicU8::new(0);
 static WATCHER: Once = Once::new();
+static REPAINT_CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+const TOGGLE_MUTE_BIT: u8 = 1 << 0;
+const TOGGLE_DEAFEN_BIT: u8 = 1 << 1;
 
 /// How long you keep sending after letting go (Discord's default release delay).
 const RELEASE_MS: u64 = 20;
@@ -97,6 +105,38 @@ pub fn name(vk: u32) -> String {
     }
 }
 
+/// Register the UI context so background toggle keybinds wake the window even
+/// while RustCord is unfocused.
+pub fn set_repaint_ctx(ctx: eframe::egui::Context) {
+    let _ = REPAINT_CTX.set(ctx);
+}
+
+/// Suppress toggle hotkeys while Settings is recording a new keybind.
+pub fn set_recording(on: bool) {
+    RECORDING.store(on, Ordering::Release);
+}
+
+/// Drain any queued `(mute, deafen)` keybind presses since the last frame.
+pub fn take_pending_toggles() -> (bool, bool) {
+    let bits = PENDING_TOGGLES.swap(0, Ordering::AcqRel);
+    (bits & TOGGLE_MUTE_BIT != 0, bits & TOGGLE_DEAFEN_BIT != 0)
+}
+
+fn edge_triggered(prev_down: bool, now_down: bool, recording: bool) -> bool {
+    !prev_down && now_down && !recording
+}
+
+/// System → Custom Keybinds: global hotkeys to toggle mute and deafen.
+pub fn set_toggle_keys(mute: Option<u32>, deafen: Option<u32>) {
+    let mute = mute.filter(|k| *k != 0).unwrap_or(0);
+    let deafen = deafen.filter(|k| *k != 0).unwrap_or(0);
+    MUTE_KEY.store(mute, Ordering::Release);
+    DEAFEN_KEY.store(deafen, Ordering::Release);
+    if mute != 0 || deafen != 0 {
+        ensure_watcher();
+    }
+}
+
 /// Voice & Video → Input Mode: `Some(key)` sends your microphone only while
 /// that key is held; `None` goes back to voice activity.
 pub fn set_push_to_talk(key: Option<u32>) {
@@ -111,33 +151,113 @@ pub fn set_push_to_talk(key: Option<u32>) {
     if before == 0 {
         voice::set_push_to_talk(Some(false));
     }
+    ensure_watcher();
+}
+
+fn ensure_watcher() {
     WATCHER.call_once(|| {
         let _ = std::thread::Builder::new().name("rustcord-ptt".into()).spawn(|| {
             let mut released_at: Option<std::time::Instant> = None;
             let mut sending = false;
+            let mut last_mute = 0u32;
+            let mut last_deafen = 0u32;
+            let mut mute_down = false;
+            let mut deafen_down = false;
             loop {
                 let vk = PTT_KEY.load(Ordering::Acquire);
-                if vk == 0 {
+                let mute = MUTE_KEY.load(Ordering::Acquire);
+                let deafen = DEAFEN_KEY.load(Ordering::Acquire);
+                if vk == 0 && mute == 0 && deafen == 0 {
                     sending = false;
+                    last_mute = 0;
+                    last_deafen = 0;
+                    mute_down = false;
+                    deafen_down = false;
                     std::thread::sleep(std::time::Duration::from_millis(250));
                     continue;
                 }
-                let want = if pressed(vk) {
+                if vk == 0 {
+                    sending = false;
                     released_at = None;
-                    true
                 } else {
-                    let since = *released_at.get_or_insert_with(std::time::Instant::now);
-                    sending && since.elapsed() < std::time::Duration::from_millis(RELEASE_MS)
-                };
-                if want != sending {
-                    sending = want;
-                    // (Checked again: the mode may have changed while we looked.)
-                    if PTT_KEY.load(Ordering::Acquire) != 0 {
-                        voice::set_push_to_talk(Some(sending));
+                    let want = if pressed(vk) {
+                        released_at = None;
+                        true
+                    } else {
+                        let since = *released_at.get_or_insert_with(std::time::Instant::now);
+                        sending && since.elapsed() < std::time::Duration::from_millis(RELEASE_MS)
+                    };
+                    if want != sending {
+                        sending = want;
+                        // (Checked again: the mode may have changed while we looked.)
+                        if PTT_KEY.load(Ordering::Acquire) != 0 {
+                            voice::set_push_to_talk(Some(sending));
+                        }
                     }
+                }
+                let recording = RECORDING.load(Ordering::Acquire);
+                if mute != last_mute {
+                    last_mute = mute;
+                    // Avoid firing immediately when binding a key that is still held down.
+                    mute_down = mute != 0 && pressed(mute);
+                } else if mute != 0 {
+                    let now = pressed(mute);
+                    if edge_triggered(mute_down, now, recording) {
+                        PENDING_TOGGLES.fetch_or(TOGGLE_MUTE_BIT, Ordering::AcqRel);
+                        if let Some(c) = REPAINT_CTX.get() {
+                            c.request_repaint();
+                        }
+                    }
+                    mute_down = now;
+                }
+                if deafen != last_deafen {
+                    last_deafen = deafen;
+                    deafen_down = deafen != 0 && pressed(deafen);
+                } else if deafen != 0 {
+                    let now = pressed(deafen);
+                    if edge_triggered(deafen_down, now, recording) {
+                        PENDING_TOGGLES.fetch_or(TOGGLE_DEAFEN_BIT, Ordering::AcqRel);
+                        if let Some(c) = REPAINT_CTX.get() {
+                            c.request_repaint();
+                        }
+                    }
+                    deafen_down = now;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(8));
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_triggers_only_on_rising_edge_when_not_recording() {
+        assert!(edge_triggered(false, true, false));
+        assert!(!edge_triggered(true, true, false));
+        assert!(!edge_triggered(true, false, false));
+        assert!(!edge_triggered(false, false, false));
+        assert!(!edge_triggered(false, true, true));
+    }
+
+    #[test]
+    fn pending_toggles_drain_independently() {
+        PENDING_TOGGLES.store(0, Ordering::Release);
+        assert_eq!(take_pending_toggles(), (false, false));
+        PENDING_TOGGLES.fetch_or(TOGGLE_MUTE_BIT, Ordering::AcqRel);
+        assert_eq!(take_pending_toggles(), (true, false));
+        assert_eq!(take_pending_toggles(), (false, false));
+        PENDING_TOGGLES.fetch_or(TOGGLE_DEAFEN_BIT | TOGGLE_MUTE_BIT, Ordering::AcqRel);
+        assert_eq!(take_pending_toggles(), (true, true));
+        assert_eq!(take_pending_toggles(), (false, false));
+    }
+
+    #[test]
+    fn names_common_virtual_keys() {
+        assert_eq!(name(0), "None");
+        assert_eq!(name(MIDDLE_BUTTON), "Middle Mouse");
+        assert_eq!(name(0x4d), "M");
+    }
 }

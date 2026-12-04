@@ -947,6 +947,10 @@ impl RustCord {
             }
 
             // Header: where you are, and the close button.
+            if !matches!(self.settings_tab, SettingsTab::System | SettingsTab::VoiceVideo) {
+                ui.data_mut(|d| d.remove::<&'static str>(keybind_rec_id()));
+                crate::hotkey::set_recording(false);
+            }
             let title = NAV.iter().flat_map(|(_, pages)| pages.iter()).find(|p| p.tab == self.settings_tab).map_or("Profiles", |p| p.label);
             ui.painter().text(pos2(side.right() + 16.0, modal.top() + 25.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
             let x = Rect::from_center_size(pos2(modal.right() - 25.0, modal.top() + 25.0), vec2(32.0, 32.0));
@@ -2760,12 +2764,24 @@ impl RustCord {
             }
         }
         section(ui, t, general, "Custom Keybinds");
-        note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
+        note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. On Windows, they work even when RustCord is in the background.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
             self.voice_ui.changed();
         }
         self.ptt_shortcut_row(ui, t);
+        let mut mute_key = self.voice_ui.prefs.mute_key;
+        if self.keybind_row(ui, t, "mute", "Toggle Mute", "Mute or unmute your microphone.", &mut mute_key) {
+            self.voice_ui.prefs.mute_key = mute_key;
+            self.voice_ui.changed();
+        }
+        ui.add_space(6.0);
+        let mut deafen_key = self.voice_ui.prefs.deafen_key;
+        if self.keybind_row(ui, t, "deafen", "Toggle Deafen", "Deafen or undeafen your audio.", &mut deafen_key) {
+            self.voice_ui.prefs.deafen_key = deafen_key;
+            self.voice_ui.changed();
+        }
+        ui.add_space(8.0);
 
         section(ui, t, general + 1, "Default Keybinds");
         use super::shortcuts::{groups, hint, key_text, COMBOS_TOGGLE, MAC};
@@ -3150,37 +3166,78 @@ impl RustCord {
         note(ui, t, "Your camera is sent end-to-end encrypted, like your voice.");
     }
 
-    /// The Push-to-Talk shortcut: its key, and a button that records the
-    /// next key (or extra mouse button) you press, wherever the pointer is.
-    fn ptt_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
-        let rec_id = egui::Id::new("settings_ptt_recording");
-        let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
-        let key = self.voice_ui.prefs.ptt_key;
+    /// A custom keybind row (`slot` = `"ptt"`, `"mute"`, or `"deafen"`): shows
+    /// its keycap, a Clear button when set, and a button that records the next
+    /// key or extra mouse button you press. Returns `true` when `key` changes.
+    fn keybind_row(&self, ui: &mut Ui, t: &Theme, slot: &'static str, title: &str, desc: &str, key: &mut u32) -> bool {
+        let rec_id = keybind_rec_id();
+        let active = ui.data(|d| d.get_temp::<&'static str>(rec_id));
+        let recording = active == Some(slot);
+        let mut changed = false;
+        let mut clear_clicked = false;
         ui.horizontal(|ui| {
             ui.set_height(40.0);
-            ui.label(RichText::new("Shortcut").font(crate::style::medium(16.0)).color(t.header_primary));
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).font(crate::style::medium(16.0)).color(t.header_primary));
+                if !desc.is_empty() {
+                    ui.label(RichText::new(desc).size(13.0).color(t.text_muted));
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
+                let b = if recording {
+                    primary_button(ui, t, "Press a key…")
+                } else {
+                    secondary_button(ui, t, if *key == 0 { "Record Keybind" } else { "Edit Keybind" })
+                };
                 if b.clicked() {
-                    ui.data_mut(|d| d.insert_temp(rec_id, !recording));
+                    let next = (!recording).then_some(slot);
+                    ui.data_mut(|d| match next {
+                        Some(s) => d.insert_temp(rec_id, s),
+                        None => d.remove::<&'static str>(rec_id),
+                    });
+                    crate::hotkey::set_recording(next.is_some());
+                }
+                if *key != 0 && !recording {
+                    ui.add_space(6.0);
+                    if secondary_button(ui, t, "Clear").clicked() {
+                        *key = 0;
+                        changed = true;
+                        clear_clicked = true;
+                    }
                 }
                 ui.add_space(8.0);
-                if key != 0 {
-                    keycap(ui, t, &crate::hotkey::name(key).to_uppercase());
+                if *key != 0 {
+                    keycap(ui, t, &crate::hotkey::name(*key).to_uppercase());
                 } else {
                     ui.label(RichText::new("No keybind set").size(14.0).color(t.text_muted));
                 }
             });
         });
-        if recording {
+        if recording && !clear_clicked {
+            crate::hotkey::set_recording(true);
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
+                ui.data_mut(|d| d.remove::<&'static str>(rec_id));
+                crate::hotkey::set_recording(false);
             } else if let Some(vk) = crate::hotkey::any_pressed().filter(|vk| *vk != 0x1b) {
-                self.voice_ui.prefs.ptt_key = vk;
-                self.voice_ui.changed();
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
+                *key = vk;
+                changed = true;
+                ui.data_mut(|d| d.remove::<&'static str>(rec_id));
+                crate::hotkey::set_recording(false);
             }
+        } else if active.is_none() {
+            crate::hotkey::set_recording(false);
+        }
+        changed
+    }
+
+    /// The Push-to-Talk shortcut: its key, and a button that records the
+    /// next key (or extra mouse button) you press, wherever the pointer is.
+    fn ptt_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
+        let mut key = self.voice_ui.prefs.ptt_key;
+        if self.keybind_row(ui, t, "ptt", "Shortcut", "", &mut key) {
+            self.voice_ui.prefs.ptt_key = key;
+            self.voice_ui.changed();
         }
         if self.voice_ui.prefs.push_to_talk && self.voice_ui.prefs.ptt_key == 0 {
             note(ui, t, "Until a shortcut is set, RustCord keeps sending while you speak.");
@@ -3658,4 +3715,8 @@ fn plan_name(plan: &str) -> &'static str {
         "590665538238152709" => "Server Boost Yearly",
         _ => "Subscription",
     }
+}
+
+fn keybind_rec_id() -> egui::Id {
+    egui::Id::new("settings_keybind_recording")
 }

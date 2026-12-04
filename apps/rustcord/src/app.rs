@@ -3885,6 +3885,10 @@ impl eframe::App for RustCord {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
+        crate::hotkey::set_repaint_ctx(ctx.clone());
+        if !self.settings_open {
+            crate::hotkey::set_recording(false);
+        }
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -3909,6 +3913,15 @@ impl eframe::App for RustCord {
             crate::linux::pump(ctx, web_page_open);
         }
         self.tray_actions(ctx);
+        let (mute_kb, deaf_kb) = crate::hotkey::take_pending_toggles();
+        if self.screen == Screen::Main {
+            if mute_kb {
+                self.toggle_self_mute();
+            }
+            if deaf_kb {
+                self.toggle_self_deaf();
+            }
+        }
         self.handle_shortcuts(ctx);
         self.pump_events();
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
