@@ -407,6 +407,8 @@ pub struct LocalPrefs {
     pub sound_ring: bool,
     /// "Disable All Notification Sounds" (voice chimes included).
     pub sounds_off: bool,
+    /// Volume for notification sounds, incoming rings, and voice chimes (0–100).
+    pub notification_volume: f32,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -511,6 +513,11 @@ impl LocalPrefs {
     pub fn sounds_allowed(&self) -> bool {
         !self.sounds_off && !self.streaming_hides(|p| p.streamer_no_sounds)
     }
+
+    /// Gain (0.0–1.0) for notification sounds, rings, and voice chimes.
+    pub fn notification_gain(&self) -> f32 {
+        (self.notification_volume / 100.0).clamp(0.0, 1.0)
+    }
 }
 
 impl Default for LocalPrefs {
@@ -527,6 +534,7 @@ impl Default for LocalPrefs {
             sound_current_channel: false,
             sound_ring: true,
             sounds_off: false,
+            notification_volume: 100.0,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
@@ -1598,5 +1606,21 @@ mod tests {
         assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), None, &now), now);
         // A field the file doesn't have yet (a newer RustCord's) is added.
         assert_eq!(merge_changed(Some(json!({ "zoom": 1.5 })), Some(&now), &now), json!({ "zoom": 1.5, "hour24": true }));
+    }
+
+    #[test]
+    fn notification_volume_defaults_to_full_when_missing_from_json() {
+        let prefs: super::LocalPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.notification_volume, 100.0);
+        assert_eq!(prefs.notification_gain(), 1.0);
+    }
+
+    #[test]
+    fn notification_gain_clamps_to_unit_range() {
+        let mut prefs = super::LocalPrefs::default();
+        for (vol, expected) in [(0.0, 0.0), (50.0, 0.5), (100.0, 1.0), (-10.0, 0.0), (250.0, 1.0)] {
+            prefs.notification_volume = vol;
+            assert_eq!(prefs.notification_gain(), expected, "vol={vol}");
+        }
     }
 }

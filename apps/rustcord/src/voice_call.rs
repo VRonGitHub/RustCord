@@ -451,7 +451,7 @@ impl RustCord {
     /// Discord's voice cue for `cue`, if sounds are on.
     pub fn voice_cue(&mut self, cue: crate::audio::Cue) {
         if self.voice_ui.prefs.sounds && self.prefs.sounds_allowed() && !self.prefs.muted_cues.iter().any(|c| c == cue.name()) {
-            self.audio.cue(cue, self.voice_ui.prefs.output_volume / 100.0);
+            self.audio.cue(cue, self.prefs.notification_gain());
         }
     }
 
@@ -624,7 +624,7 @@ impl RustCord {
         let ring = ring.filter(|_| crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none());
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
-        self.audio.set_ring(ring, self.voice_ui.prefs.output_volume / 100.0);
+        self.audio.set_ring(ring, self.prefs.notification_gain());
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
