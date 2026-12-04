@@ -2444,7 +2444,10 @@ impl RustCord {
         } else {
             web(ui, t, "Show spoiler content", "On click, on servers I moderate, or always.");
         }
-        soon(ui, t, "Open threads in split view", "");
+        if let Some(v) = toggle_row(ui, t, "Open threads in split view", "", self.prefs.thread_split) {
+            self.prefs.thread_split = v;
+            self.save_prefs();
+        }
         if let Some(v) = toggle_row(ui, t, "Show user avatars", "Show a small avatar beside each name in the Compact chat display (Accessibility → Chat Message Display).", self.prefs.compact_avatars) {
             self.prefs.compact_avatars = v;
             self.save_prefs();

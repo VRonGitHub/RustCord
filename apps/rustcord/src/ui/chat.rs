@@ -697,8 +697,7 @@ impl RustCord {
             Some(Ok(v)) => {
                 self.store.upsert_channel(&v);
                 if let Some(id) = Id::from_value(&v["id"]) {
-                    self.current_guild = self.store.channels.get(&id).and_then(|c| c.guild_id);
-                    self.select_channel(Some(id));
+                    self.open_thread(id);
                 }
             }
             Some(Err(e)) => self.toast(format!("Couldn't open the thread: {e}"), true),
@@ -1087,10 +1086,28 @@ impl RustCord {
     /// A voice channel's text chat beside the call (Discord's chat bubble):
     /// header with ×, the messages, and the message box. Returns true when
     /// it should close.
+    /// Open a thread: beside its channel when that's the one open and "Open
+    /// threads in split view" is on (Discord's default), else in the chat's place.
+    fn open_thread(&mut self, id: Id) {
+        let Some(c) = self.store.channels.get(&id) else { return };
+        if self.prefs.thread_split && c.parent_id.is_some() && c.parent_id == self.current_channel {
+            self.thread_panel = Some(id);
+        } else {
+            self.current_guild = c.guild_id;
+            self.select_channel(Some(id));
+        }
+    }
+
+    /// The thread open beside the current channel, if any.
+    pub(super) fn split_thread(&self) -> Option<Id> {
+        self.thread_panel.filter(|th| self.store.channels.get(th).is_some_and(|c| c.parent_id.is_some() && c.parent_id == self.current_channel))
+    }
+
     pub(super) fn voice_chat_panel(&mut self, ui: &mut Ui, ch: Id) -> bool {
         let t = self.theme.clone();
         let Some(channel) = self.store.channels.get(&ch).cloned() else { return true };
         let name = self.store.label(&channel);
+        let thread = channel_kind::is_thread(channel.kind);
         let mut close = false;
         ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg_primary);
         TopBottomPanel::top("vc_chat_header")
@@ -1098,7 +1115,7 @@ impl RustCord {
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(14.0, 0.0)))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new(icon::MESSAGE).font(icon_font(16.0)).color(t.interactive_normal));
+                    ui.label(RichText::new(if thread { icon::THREAD } else { icon::MESSAGE }).font(icon_font(16.0)).color(t.interactive_normal));
                     ui.add(Label::new(bold(&name).size(15.0).color(t.header_primary)).truncate());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
@@ -1107,7 +1124,7 @@ impl RustCord {
                             ui.painter().rect_filled(r, 6.0, t.bg_hover);
                         }
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), t.interactive_normal);
-                        close = resp.on_hover_text("Close Chat").clicked();
+                        close = resp.on_hover_text(if thread { "Close Thread" } else { "Close Chat" }).clicked();
                     });
                 });
             });
@@ -1241,9 +1258,8 @@ impl RustCord {
                 }
             }
             UiAction::OpenThread(id) => {
-                if let Some(c) = self.store.channels.get(&id) {
-                    self.current_guild = c.guild_id;
-                    self.select_channel(Some(id));
+                if self.store.channels.contains_key(&id) {
+                    self.open_thread(id);
                 } else {
                     self.api("open-thread", reqwest::Method::GET, format!("/channels/{id}"), None);
                 }
