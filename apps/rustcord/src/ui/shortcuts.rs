@@ -226,7 +226,13 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
 
 /// One zoom step, in tenths, within Settings → Appearance's 50–200%.
 pub fn zoom_step(current: f32, delta: f32) -> f32 {
-    (((current + delta) * 10.0).round() / 10.0).clamp(0.5, 2.0)
+    // Discord's zoom levels (its Zoom Level slider's marks), not 10 % steps.
+    const LEVELS: [f32; 11] = [0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
+    if delta > 0.0 {
+        LEVELS.into_iter().find(|z| *z > current + 0.001).unwrap_or(2.0)
+    } else {
+        LEVELS.into_iter().rev().find(|z| *z < current - 0.001).unwrap_or(0.5)
+    }
 }
 
 /// A keyboard zoom goes to prefs.json once the keys have rested this long
@@ -765,6 +771,10 @@ mod tests {
         assert_eq!(zoom_step(1.0, -0.1), 0.9);
         assert_eq!(zoom_step(2.0, 0.1), 2.0);
         assert_eq!(zoom_step(0.5, -0.1), 0.5);
+        // Discord's levels, from wherever the slider left it.
+        assert_eq!(zoom_step(1.1, 0.1), 1.25);
+        assert_eq!(zoom_step(0.9, -0.1), 0.8);
+        assert_eq!(zoom_step(1.3, -0.1), 1.25);
     }
 
     #[test]
