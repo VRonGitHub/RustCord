@@ -373,11 +373,17 @@ impl RustCord {
     /// "Mark as Read": every unread channel and thread of the server, in one
     /// bulk ack like Discord's.
     pub fn mark_guild_read(&mut self, g: Id) {
+        self.mark_guilds_read(&[g]);
+    }
+
+    /// Mark as Read for several servers at once (Rencord's Read All): their
+    /// channels go in one list, so it takes as few requests as one server.
+    pub fn mark_guilds_read(&mut self, guilds: &[Id]) {
         let ids: Vec<Id> = self
             .store
             .channels
             .values()
-            .filter(|c| c.guild_id == Some(g) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
+            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
         let mut states = Vec::new();
@@ -387,7 +393,7 @@ impl RustCord {
                 states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
             }
         }
-        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id == Some(g))) {
+        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)))) {
             self.new_since = None;
         }
         // Discord's client sends at most 100 per request.
