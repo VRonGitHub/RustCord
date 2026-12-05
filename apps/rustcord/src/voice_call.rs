@@ -745,7 +745,70 @@ impl RustCord {
         self.select_channel(Some(channel));
     }
 
+    /// Discord's Noise Suppression popover over the Voice Connected box: the
+    /// switch (RustCord's Voice Isolation), what it does, and a mic test to
+    /// hear the difference. Closes on a click outside or Escape.
+    fn noise_suppression_popover(&mut self, ctx: &egui::Context, button: Rect, id: egui::Id) {
+        let t = self.theme.clone();
+        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let mut on = self.voice_ui.prefs.voice_isolation;
+        let area = egui::Area::new(id).order(Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(button.left_top() + vec2(0.0, -8.0)).constrain(true).show(ctx, |ui| {
+            Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+                ui.set_width(250.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Noise Suppression").font(bold(15.0)).color(t.header_primary));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| crate::ui::toggle_switch(ui, &mut on, &t));
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("Cuts background noise, like typing or a fan, while you speak, so people hear just your voice. Make some noise while you test to hear the difference.").size(13.0).color(t.text_normal));
+                ui.add_space(14.0);
+                ui.label(RichText::new("Mic Test").font(bold(15.0)).color(t.header_primary));
+                ui.add_space(8.0);
+                if self.voice_ui.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.error().is_none()) {
+                    self.voice_ui.mic_test = None;
+                }
+                let testing = self.voice_ui.mic_test.as_ref().is_some_and(|m| m.is_running());
+                ui.horizontal(|ui| {
+                    let b = egui::Button::new(RichText::new(if testing { "Stop" } else { "Test" }).font(bold(13.0)).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(6.0).min_size(vec2(64.0, 32.0));
+                    if ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.voice_ui.mic_test = if testing { None } else { Some(voice::MicTest::start()) };
+                    }
+                    // Discord's bar of ticks, lit up to your level.
+                    let level = self.voice_ui.mic_test.as_ref().filter(|m| m.is_running()).map_or(-100.0, |m| m.level_db());
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                    let n = ((r.width() - 8.0) / 5.0).max(1.0) as usize;
+                    let lit = (((level + 70.0) / 60.0).clamp(0.0, 1.0) * n as f32).round() as usize;
+                    for i in 0..n {
+                        let x = r.left() + 8.0 + i as f32 * 5.0;
+                        let c = if i < lit { VOICE_GREEN } else { crate::style::overlay(0.12) };
+                        ui.painter().line_segment([pos2(x, r.top() + 6.0), pos2(x, r.bottom() - 6.0)], Stroke::new(2.0_f32, c));
+                    }
+                    if testing {
+                        ui.ctx().request_repaint_after(Duration::from_millis(33));
+                    }
+                });
+                if let Some(e) = self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(e).size(12.0).color(t.danger));
+                }
+                ui.add_space(14.0);
+                ui.label(RichText::new("Powered by RNNoise").size(12.0).color(t.text_muted));
+            });
+        });
+        if on != self.voice_ui.prefs.voice_isolation {
+            self.voice_ui.set_voice_isolation(on);
+        }
+        // (The click on the button itself toggles it there.)
+        let on_button = ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| button.contains(p));
+        if (area.response.clicked_elsewhere() && !on_button) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.data_mut(|d| d.insert_temp(id, false));
+            self.voice_ui.mic_test = None;
+        }
+    }
+
     pub fn leave_voice(&mut self) {
+        // The Noise Suppression popover and its mic test go with the call.
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new("noise_suppression_popover"), false));
         self.ring_when_connected = None;
         self.camera_when_connected = None;
         self.end_streams();
@@ -1131,9 +1194,17 @@ impl RustCord {
         if !iso_on {
             ui.painter().line_segment([iso.center() + vec2(-8.0, -8.0), iso.center() + vec2(8.0, 8.0)], Stroke::new(2.0_f32, ic));
         }
-        let tip = if iso_on { "Voice Isolation: on (click for Studio, no processing)" } else { "Voice Isolation: off (click to cut background noise)" };
-        if iresp.on_hover_text(tip).clicked() {
-            self.voice_ui.set_voice_isolation(!iso_on);
+        // Discord's Noise Suppression popover (the switch, what it does, a mic test).
+        let popover = egui::Id::new("noise_suppression_popover");
+        if iresp.on_hover_text("Noise Suppression").clicked() {
+            let open = !ui.data(|d| d.get_temp::<bool>(popover).unwrap_or(false));
+            ui.data_mut(|d| d.insert_temp(popover, open));
+            if !open {
+                self.voice_ui.mic_test = None;
+            }
+        }
+        if ui.data(|d| d.get_temp::<bool>(popover).unwrap_or(false)) {
+            self.noise_suppression_popover(ui.ctx(), iso, popover);
         }
         let hang = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
         let resp = ui.interact(hang, egui::Id::new("voice_hangup"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
