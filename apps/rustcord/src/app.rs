@@ -1035,6 +1035,19 @@ impl RustCord {
                         self.settings_open = true;
                     }
                 }
+                TrayAction::CheckForUpdates => {
+                    self.show_window(ctx);
+                    self.settings_tab = SettingsTab::About;
+                    self.settings_open = true;
+                    if let Some(u) = &self.updater {
+                        u.check_now();
+                    }
+                }
+                TrayAction::Plugins | TrayAction::Themes => {
+                    self.show_window(ctx);
+                    self.settings_tab = if pick == TrayAction::Plugins { SettingsTab::Plugins } else { SettingsTab::Themes };
+                    self.settings_open = true;
+                }
                 TrayAction::Notification => {
                     self.show_window(ctx);
                     if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {

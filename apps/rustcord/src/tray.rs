@@ -1,6 +1,7 @@
 //! The notification-area (tray) icon, like Discord's and Vesktop's: click it
-//! to bring RustCord up; right-click for Open, About, Reset RustCord,
-//! Restart and Quit (in a dark menu). Also: closing the window to it on
+//! to bring RustCord up; right-click for its menu (in a dark menu; on
+//! Windows laid out like Discord's: the name, Open, Rencord › Plugins /
+//! Themes, Check for Updates…, About, Reset RustCord, Restart, Quit). Also: closing the window to it on
 //! Windows, and Windows 11's rounded corners for the frameless window.
 //!
 //! The icon lives on its own thread with a hidden window for its messages
@@ -15,6 +16,11 @@ use std::sync::mpsc::Receiver;
 pub enum TrayAction {
     Open,
     About,
+    /// "Check for Updates…": About, checking right away.
+    CheckForUpdates,
+    /// The "Rencord" submenu: Settings at Plugins or Themes.
+    Plugins,
+    Themes,
     /// Confirmed: log out, clear RustCord's settings and cache, restart.
     Reset,
     Restart,
@@ -232,6 +238,9 @@ mod win {
     const ID_RESET: usize = 3;
     const ID_RESTART: usize = 4;
     const ID_QUIT: usize = 5;
+const ID_UPDATES: usize = 6;
+const ID_PLUGINS: usize = 7;
+const ID_THEMES: usize = 8;
 
     static TX: OnceLock<Mutex<Sender<TrayAction>>> = OnceLock::new();
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
@@ -596,15 +605,28 @@ mod win {
     }
 
     unsafe fn show_menu(hwnd: HWND) {
+        // Discord's layout: the app's name on top (greyed), Open and the mod's
+        // submenu ("Vencord" there, "Rencord" here), the updates and the rest,
+        // then Restart and Quit.
         let menu = CreatePopupMenu();
-        let items: [(usize, &str); 5] = [(ID_OPEN, "Open"), (ID_ABOUT, "About"), (ID_RESET, "Reset RustCord"), (ID_RESTART, "Restart"), (ID_QUIT, "Quit")];
-        for (id, label) in items {
-            if id == ID_RESTART {
-                AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-            }
+        let add = |menu, flags, id: usize, label: &str| {
             let w = wide(label);
-            AppendMenuW(menu, MF_STRING, id, w.as_ptr());
-        }
+            AppendMenuW(menu, flags, id, w.as_ptr());
+        };
+        add(menu, MF_STRING | MF_GRAYED, 0, "RustCord");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(menu, MF_STRING, ID_OPEN, "Open");
+        let rencord = CreatePopupMenu();
+        add(rencord, MF_STRING, ID_PLUGINS, "Plugins");
+        add(rencord, MF_STRING, ID_THEMES, "Themes");
+        add(menu, MF_POPUP, rencord as usize, "Rencord");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(menu, MF_STRING, ID_UPDATES, "Check for Updates…");
+        add(menu, MF_STRING, ID_ABOUT, "About");
+        add(menu, MF_STRING, ID_RESET, "Reset RustCord");
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        add(menu, MF_STRING, ID_RESTART, "Restart");
+        add(menu, MF_STRING, ID_QUIT, "Quit RustCord");
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -631,6 +653,9 @@ mod win {
                 match wparam & 0xffff {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
+                    ID_UPDATES => send(TrayAction::CheckForUpdates),
+                    ID_PLUGINS => send(TrayAction::Plugins),
+                    ID_THEMES => send(TrayAction::Themes),
                     ID_RESET => {
                         let text = wide("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards.");
                         let title = wide("Reset RustCord");
