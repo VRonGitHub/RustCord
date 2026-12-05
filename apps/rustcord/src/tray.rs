@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, flash_taskbar, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -59,6 +59,8 @@ pub fn set_window_icons(_: isize) {}
 pub fn notify(_: &str, _: &str) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
+#[cfg(not(windows))]
+pub fn flash_taskbar(_: isize) {}
 
 /// macOS: the badge on RustCord's Dock icon, as Discord's app shows it: the
 /// mention count, or a dot for unread messages.
@@ -455,6 +457,18 @@ mod win {
         DeleteObject(color as _);
         DeleteObject(mask as _);
         icon
+    }
+
+    /// Flash RustCord's taskbar button until you come back to the window, as
+    /// Discord's `flashFrame` does. (Windows stops it itself once the window
+    /// is in front.)
+    pub fn flash_taskbar(hwnd: isize) {
+        if hwnd == 0 {
+            return;
+        }
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: hwnd as HWND, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
+        // SAFETY: a filled-in FLASHWINFO for RustCord's own window.
+        unsafe { FlashWindowEx(&info) };
     }
 
     /// Put the badge on RustCord's taskbar button (call from the UI thread).

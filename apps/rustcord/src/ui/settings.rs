@@ -1859,6 +1859,12 @@ impl RustCord {
             self.prefs.unread_badge = v;
             self.save_prefs();
         }
+        if cfg!(windows) {
+            if let Some(v) = toggle_row(ui, t, "Enable Taskbar Flashing", "Flashes RustCord's taskbar button when a direct message or mention arrives while you're in another window.", self.prefs.taskbar_flashing) {
+                self.prefs.taskbar_flashing = v;
+                self.save_prefs();
+            }
+        }
 
         section(ui, t, 3, "Email");
         if !self.demo {

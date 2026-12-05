@@ -3277,6 +3277,10 @@ impl RustCord {
         if sound && self.prefs.sounds_allowed() {
             self.audio.cue(crate::audio::Cue::Message, self.voice_ui.prefs.output_volume / 100.0);
         }
+        // Settings → Notifications → Enable Taskbar Flashing, while you're in another window.
+        if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) && !self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
+            crate::tray::flash_taskbar(self.hwnd);
+        }
         if reading || !self.prefs.desktop_notifications || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
             return;
         }
