@@ -1782,6 +1782,13 @@ impl RustCord {
             "MESSAGE_POLL_VOTE_REMOVE" => self.store.poll_vote_event(false, &d),
             "MESSAGE_REACTION_ADD_MANY" | "MESSAGE_POLL_VOTE_ADD_MANY" => self.store.add_many(name, &d),
             "PASSIVE_UPDATE_V2" => self.store.passive_update(&d),
+            // Voice channels' statuses and call start times (asked for with op 43).
+            "CHANNEL_INFO" => {
+                for c in d["channels"].as_array().into_iter().flatten() {
+                    self.store.voice_channel_info(c);
+                }
+            }
+            "VOICE_CHANNEL_STATUS_UPDATE" | "VOICE_CHANNEL_START_TIME_UPDATE" => self.store.voice_channel_info(&d),
             "GUILD_CREATE" => {
                 self.store.upsert_guild(&d);
             }
@@ -2002,6 +2009,10 @@ impl RustCord {
 
     pub fn select_guild(&mut self, guild: Option<Id>) {
         self.current_guild = guild;
+        // Its voice channels' statuses and call timers, as Discord asks for them.
+        if let Some(g) = guild.filter(|g| self.store.guilds.contains_key(g)) {
+            self.backend.send(Command::GatewaySend(serde_json::json!({ "op": 43, "d": { "guild_id": g.to_string(), "fields": ["status", "voice_start_time"] } })));
+        }
         // (One you can see, and not a kind the channel list leaves out, e.g.
         // the server hub; and still in this server.)
         let remembered = self

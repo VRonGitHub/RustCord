@@ -1081,6 +1081,8 @@ pub struct Channel {
     /// Voice channels: how many people may be in it at once (0 = no limit).
     #[serde(deserialize_with = "null_default")]
     pub user_limit: u32,
+    /// Voice channels: the status someone set ("Set a channel status").
+    pub status: Option<String>,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,

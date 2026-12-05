@@ -44,6 +44,54 @@ impl RustCord {
     }
 }
 
+/// A call's running time for the voice channel row: "4:05" or "7:53:59".
+fn call_timer(secs: u64) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+impl RustCord {
+    /// Discord's "Set a channel status" box for the voice channel you're in:
+    /// up to 500 characters; saving it empty clears the status.
+    fn voice_status_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(Err(e)) = self.api_take("voice-status") {
+            self.toast(format!("Couldn't set the channel status: {e}"), true);
+        }
+        let key = egui::Id::new("voice_status_edit");
+        let Some((channel, mut text)) = ctx.data(|d| d.get_temp::<(Id, String)>(key)) else { return };
+        let t = self.theme.clone();
+        let (mut close, mut save) = (ctx.input(|i| i.key_pressed(egui::Key::Escape)), false);
+        egui::Area::new(egui::Id::new("voice_status_dialog")).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            Frame::none().fill(t.bg_floating).rounding(12.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(20.0)).show(ui, |ui| {
+                ui.set_width(380.0);
+                ui.label(egui::RichText::new("Set a channel status").font(FontId::new(18.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("Everyone sees it under the voice channel.").size(13.0).color(t.text_muted));
+                ui.add_space(12.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut text).char_limit(500).hint_text("What's going on in here?").desired_width(f32::INFINITY));
+                r.request_focus();
+                save |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    save |= ui.button("Save").clicked();
+                    close |= ui.button("Cancel").clicked();
+                });
+            });
+        });
+        if save {
+            let status = text.trim();
+            let body = serde_json::json!({ "status": if status.is_empty() { serde_json::Value::Null } else { status.into() } });
+            self.api("voice-status", reqwest::Method::PUT, format!("/channels/{channel}/voice-status"), Some(body));
+            close = true;
+        }
+        ctx.data_mut(|d| if close { d.remove::<(Id, String)>(key) } else { d.insert_temp(key, (channel, text)) });
+    }
+}
+
 /// Discord's server-rail tooltip: a dark bubble with an arrow, right of the
 /// icon, shown straight away on hover (egui's own tooltips wait and follow
 /// the pointer).
@@ -1629,6 +1677,35 @@ impl RustCord {
                         ui.interact(marks, egui::Id::new(("typing_dots", id.0)), Sense::hover()).on_hover_text(tip);
                         ui.ctx().request_repaint_after(ends);
                     }
+                    if channel_kind::is_voice(*kind) {
+                        // Discord's call timer on the row (while nothing else is on its right).
+                        let row = out.resp.rect;
+                        let people = self.store.voice.get(id).is_some_and(|v| !v.is_empty());
+                        if let Some(start) = self.store.voice_started.get(id).copied().filter(|_| people && users.is_none() && !ui.rect_contains_pointer(row)) {
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                            ui.painter().text(pos2(row.right() - 16.0, row.center().y), Align2::RIGHT_CENTER, call_timer(now.saturating_sub(start)), FontId::monospace(12.0), crate::voice_call::VOICE_GREEN);
+                            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                        }
+                        // Its status under it, or for the call you're in (when you
+                        // may set one) Discord's "Set a channel status".
+                        const SET_VOICE_CHANNEL_STATUS: u64 = 1 << 48;
+                        let status = ch.and_then(|c| c.status.clone());
+                        let in_it = self.voice.as_ref().is_some_and(|v| v.channel == *id);
+                        let can_set = in_it && ch.is_some_and(|c| self.store.channel_perms(c).is_none_or(|p| p & SET_VOICE_CHANNEL_STATUS != 0));
+                        if status.is_some() || can_set {
+                            let (r, sr) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), if can_set { Sense::click() } else { Sense::hover() });
+                            let hot = can_set && sr.hovered();
+                            let text = status.clone().unwrap_or_else(|| "Set a channel status".into());
+                            let clip = ui.painter_at(r.with_max_x(r.right() - 12.0));
+                            let end = super::paint_text_emoji(ui, &clip, pos2(r.left() + 44.0, r.center().y), &text, FontId::proportional(12.0), if hot { t.interactive_hover } else { t.text_muted });
+                            if can_set {
+                                clip.text(pos2(end.right() + 6.0, r.center().y), Align2::LEFT_CENTER, icon::EDIT, icon_font(11.0), if hot { t.interactive_hover } else { t.text_muted });
+                                if sr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    ui.data_mut(|d| d.insert_temp(egui::Id::new("voice_status_edit"), (*id, status.unwrap_or_default())));
+                                }
+                            }
+                        }
+                    }
                     // Who's in this voice channel: avatar, server nickname,
                     // and Discord's mute / deafen / LIVE / camera marks.
                     if channel_kind::is_voice(*kind) {
@@ -1740,6 +1817,7 @@ impl RustCord {
         if let Some(id) = invite {
             self.open_invite(id);
         }
+        self.voice_status_dialog(ui.ctx());
         if let Some(id) = edit {
             self.open_channel_settings(id);
         }
@@ -2300,5 +2378,14 @@ impl RustCord {
         if let Some(at) = open_menu {
             self.toggle_account_menu(at);
         }
+    }
+}
+
+#[cfg(test)]
+mod call_timer_tests {
+    #[test]
+    fn the_row_timer_reads_like_discords() {
+        assert_eq!(super::call_timer(245), "4:05");
+        assert_eq!(super::call_timer(28_439), "7:53:59");
     }
 }
