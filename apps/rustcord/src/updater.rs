@@ -9,9 +9,12 @@
 //!
 //! Whether it does this is one registry value, `HKCU\Software\RustCord\
 //! AutoUpdate` (0 = off, missing = on), set on the installer's last page and
-//! in Settings → About. "Check for Updates" there works either way. Copies
-//! that weren't installed (development builds, the Linux and macOS builds)
-//! never check.
+//! in Settings → About. "Check for Updates" there works either way.
+//!
+//! A release build that wasn't installed (run from a folder of its own) only
+//! looks: when a newer version is out, the same green button shows, and it
+//! opens the release page instead of installing anything over the copy.
+//! Development builds, and the Linux and macOS builds, never check.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -39,6 +42,8 @@ pub enum Status {
     Installing(String),
     /// Installed: RustCord starts as this version from now on.
     Ready(String),
+    /// Out, for a copy that doesn't update itself (not installed).
+    Available(String),
     Failed(String),
 }
 
@@ -51,6 +56,9 @@ impl Status {
 
 pub struct Updater {
     status: Arc<Mutex<Status>>,
+    /// Installed with RustCordSetup: updates install themselves. Otherwise
+    /// new versions are only announced.
+    installs: bool,
     enabled: bool,
     check_now: Sender<()>,
     dir: PathBuf,
@@ -77,7 +85,8 @@ impl Updater {
             }
             exe.parent()?.to_path_buf()
         };
-        if !dir.join(UNINSTALLER).exists() {
+        let installs = pretend.is_some() || dir.join(UNINSTALLER).exists();
+        if !installs && cfg!(debug_assertions) {
             return None;
         }
         let first = if pretend.is_some() { Duration::from_secs(5) } else { FIRST_CHECK };
@@ -85,8 +94,8 @@ impl Updater {
         let status = Arc::new(Mutex::new(Status::Idle));
         let (check_now, wake) = std::sync::mpsc::channel();
         let (shared, ctx, folder) = (status.clone(), ctx.clone(), dir.clone());
-        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &folder, version, first)).ok()?;
-        Some(Self { status, enabled: enabled(), check_now, dir })
+        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &folder, version, first, installs)).ok()?;
+        Some(Self { status, installs, enabled: enabled(), check_now, dir })
     }
 
     pub fn status(&self) -> Status {
@@ -114,11 +123,16 @@ impl Updater {
         }
     }
 
-    /// The title bar's button: Some(true) when an update is ready, Some(false)
-    /// while one is being fetched.
+    /// Whether updates install themselves (else they're only announced).
+    pub fn installs(&self) -> bool {
+        self.installs
+    }
+
+    /// The title bar's button: Some(true) when an update is ready (or, for a
+    /// copy that doesn't update itself, out), Some(false) while one is fetched.
     pub fn title_bar_button(&self) -> Option<bool> {
         match self.status() {
-            Status::Ready(_) => Some(true),
+            Status::Ready(_) | Status::Available(_) => Some(true),
             Status::Downloading { .. } | Status::Installing(_) => Some(false),
             _ => None,
         }
@@ -132,7 +146,7 @@ impl Updater {
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, dir: &Path, mut installed: String, first: Duration) {
+fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, dir: &Path, mut installed: String, first: Duration, installs: bool) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -158,6 +172,21 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         }
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
+        if !installs {
+            // Only look: this copy wasn't installed, so nothing goes over it.
+            match runtime.block_on(latest(&client, &installed)) {
+                Ok(Some((version, _))) => {
+                    log::info!("updater: RustCord {version} is out");
+                    set(Status::Available(version));
+                }
+                Ok(None) => set(Status::UpToDate(chrono::Local::now())),
+                Err(e) => {
+                    log::warn!("updater: {e}");
+                    set(Status::Failed(e));
+                }
+            }
+            continue;
+        }
         match runtime.block_on(update(&client, dir, &installed, &set)) {
             Ok(Some(version)) => {
                 log::info!("updater: RustCord {version} is installed and starts next time");
@@ -174,9 +203,9 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     }
 }
 
-/// Install the latest release if it is newer than `installed`: its version
-/// when it was.
-async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+/// The latest release, when it is newer than `installed`: its version and
+/// GitHub's description of it.
+async fn latest(client: &reqwest::Client, installed: &str) -> Result<Option<(String, serde_json::Value)>, String> {
     let offline = |e: reqwest::Error| format!("Couldn't reach GitHub ({e})");
     let release: serde_json::Value = client
         .get(LATEST)
@@ -189,9 +218,13 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
         .await
         .map_err(offline)?;
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or("GitHub's answer had no version in it")?;
-    if !newer(&version, installed) {
-        return Ok(None);
-    }
+    Ok(newer(&version, installed).then_some((version, release)))
+}
+
+/// Install the latest release if it is newer than `installed`: its version
+/// when it was.
+async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+    let Some((version, release)) = latest(client, installed).await? else { return Ok(None) };
     let name = format!("RustCordSetup-{version}.exe");
     let asset = |file: &str| {
         release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == file).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
