@@ -673,6 +673,7 @@ impl RustCord {
 #[allow(clippy::too_many_arguments)]
 fn square_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Color32, glyph: &str, color: Color32, tip: &str) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, tip);
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(20.0), color);
     resp.on_hover_text(tip)
