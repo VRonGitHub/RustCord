@@ -40,7 +40,7 @@ impl RustCord {
     pub fn app_directory_ui(&mut self, ctx: &egui::Context) {
         let Some(mut dir) = ctx.data(|d| d.get_temp::<Dir>(state_id())) else { return };
         match self.api_take(AUTHORIZE) {
-            Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast("App added to the server.", false),
+            Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast(crate::i18n::tr("App added to the server."), false),
             Some(Err(e)) => {
                 // Captcha or anything else Discord wants a browser for: its own page.
                 self.toast(format!("Couldn't add the app here ({e}); opening Discord's page for it."), true);
@@ -88,7 +88,7 @@ impl RustCord {
                         if dir.app.is_some() {
                             back |= ui.add(egui::Button::new(RichText::new(icon::BACK).font(crate::style::icon_font(16.0)).color(t.interactive_normal)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         }
-                        ui.label(bold("App Directory").size(20.0).color(t.header_primary));
+                        ui.label(bold(crate::i18n::tr("App Directory")).size(20.0).color(t.header_primary));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close |= ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(15.0)).color(t.interactive_normal)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         });
@@ -100,7 +100,7 @@ impl RustCord {
                     }
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut dir.query)
-                            .hint_text("Search apps")
+                            .hint_text(crate::i18n::tr("Search apps"))
                             .desired_width(f32::INFINITY)
                             .margin(vec2(10.0, 8.0))
                             .font(FontId::proportional(15.0)),
@@ -131,7 +131,7 @@ impl RustCord {
                                     }
                                 }
                                 Some(Err(e)) => {
-                                    ui.label(RichText::new(format!("Couldn't load the App Directory: {e}")).color(t.danger));
+                                    ui.label(RichText::new(crate::i18n::trf("Couldn't load the App Directory: {e}", &[("e", &e)])).color(t.danger));
                                 }
                                 None => {
                                     ui.spinner();
@@ -142,7 +142,7 @@ impl RustCord {
                                 Some(Ok(v)) => {
                                     let results: Vec<&Value> = v["results"].as_array().into_iter().flatten().filter(|r| r["type"] == 1).map(|r| &r["data"]).collect();
                                     if results.is_empty() {
-                                        ui.label(RichText::new("No apps found. Try a different search.").color(t.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("No apps found. Try a different search.")).color(t.text_muted));
                                     }
                                     for a in results {
                                         if app_row(ui, &t, a) {
@@ -151,7 +151,7 @@ impl RustCord {
                                     }
                                 }
                                 Some(Err(e)) => {
-                                    ui.label(RichText::new(format!("Couldn't search: {e}")).color(t.danger));
+                                    ui.label(RichText::new(crate::i18n::trf("Couldn't search: {e}", &[("e", &e)])).color(t.danger));
                                 }
                                 None => {
                                     ui.spinner();
@@ -254,11 +254,11 @@ fn app_page(ui: &mut Ui, t: &Theme, app: &Value, can_add: bool, busy: bool) -> b
         ui.vertical(|ui| {
             ui.label(bold(app["name"].as_str().unwrap_or_default()).size(22.0).color(t.header_primary));
             if app["is_verified"].as_bool() == Some(true) {
-                ui.label(RichText::new("Verified app").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Verified app")).size(13.0).color(t.text_muted));
             }
             ui.add_space(6.0);
             if can_add {
-                let label = if busy { "Adding…" } else { "Add App" };
+                let label = crate::i18n::tr(if busy { "Adding…" } else { "Add App" });
                 add = ui
                     .add_enabled(!busy, egui::Button::new(bold(label).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(110.0, 36.0)))
                     .clicked();
@@ -271,7 +271,7 @@ fn app_page(ui: &mut Ui, t: &Theme, app: &Value, can_add: bool, busy: bool) -> b
         ui.add_space(14.0);
         for (key, label) in [("terms_of_service_url", "Terms of Service"), ("privacy_policy_url", "Privacy Policy")] {
             if let Some(url) = app[key].as_str() {
-                ui.hyperlink_to(RichText::new(label).color(t.text_link), url);
+                ui.hyperlink_to(RichText::new(crate::i18n::tr(label)).color(t.text_link), url);
             }
         }
     });

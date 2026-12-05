@@ -83,11 +83,11 @@ fn ago(ms: u64) -> String {
     let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let mins = now.saturating_sub(ms) / 60_000;
     match mins {
-        0 => "just now".into(),
-        1..=59 => format!("{mins}m ago"),
-        60..=1439 => format!("{}h ago", mins / 60),
-        1440..=43_199 => format!("{}d ago", mins / 1440),
-        _ => ">30d ago".into(),
+        0 => crate::i18n::tr("just now").into(),
+        1..=59 => crate::i18n::trf("{mins}m ago", &[("mins", &mins)]),
+        60..=1439 => crate::i18n::trf("{h}h ago", &[("h", &(mins / 60))]),
+        1440..=43_199 => crate::i18n::trf("{d}d ago", &[("d", &(mins / 1440))]),
+        _ => crate::i18n::tr(">30d ago").into(),
     }
 }
 
@@ -242,7 +242,7 @@ fn post_card(ui: &mut Ui, t: &Theme, c: &Card) -> Response {
             }
         }
         Some(None) => {
-            clip.text(pos2(left, y + 9.0), Align2::LEFT_CENTER, "Original message was deleted", FontId::proportional(14.0), t.text_muted);
+            clip.text(pos2(left, y + 9.0), Align2::LEFT_CENTER, crate::i18n::tr("Original message was deleted"), FontId::proportional(14.0), t.text_muted);
         }
     }
     y += 26.0;
@@ -464,7 +464,7 @@ impl RustCord {
                 self.forum.channel = None;
                 return;
             }
-            Some(Err(e)) => self.toast(format!("Couldn't create the post: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't create the post: {e}", &[("e", &e)]), true),
             None => {}
         }
 
@@ -499,13 +499,13 @@ impl RustCord {
                                 super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)), glyph, t.interactive_normal);
                                 ui.add_space(8.0);
                                 let buttons = if can_post && !drafting { 117.0 } else { 12.0 };
-                                let hint = if drafting {
+                                let hint = crate::i18n::tr(if drafting {
                                     "Title"
                                 } else if can_post {
                                     "Search or create a post…"
                                 } else {
                                     "Search posts…"
-                                };
+                                });
                                 let edit = ui.add_sized(
                                     vec2((ui.available_width() - buttons).max(60.0), 32.0),
                                     TextEdit::singleline(&mut self.forum.query)
@@ -526,7 +526,7 @@ impl RustCord {
                                     let fill = if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                                     ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)), icon::FORUM, Color32::WHITE);
-                                    ui.painter().text(pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, "New Post", medium(14.0), Color32::WHITE);
+                                    ui.painter().text(pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("New Post"), medium(14.0), Color32::WHITE);
                                     start |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                 }
                                 if start {
@@ -544,7 +544,7 @@ impl RustCord {
                                         .frame(false)
                                         .desired_rows(4)
                                         .desired_width(ui.available_width())
-                                        .hint_text(RichText::new("Enter a message…").color(t.text_muted))
+                                        .hint_text(RichText::new(crate::i18n::tr("Enter a message…")).color(t.text_muted))
                                         .font(FontId::proportional(16.0))
                                         .text_color(t.text_normal)
                                         .char_limit(2000),
@@ -576,18 +576,18 @@ impl RustCord {
                                 ui.horizontal(|ui| {
                                     ui.set_height(32.0);
                                     if need_tag {
-                                        ui.label(RichText::new("Posts here need at least one tag.").size(14.0).color(t.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("Posts here need at least one tag.")).size(14.0).color(t.text_muted));
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                         let (r, resp) = ui.allocate_exact_size(vec2(64.0, 32.0), if ready { Sense::click() } else { Sense::hover() });
                                         let fill = if !ready { t.accent.gamma_multiply(0.5) } else if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                                         ui.painter().rect_filled(r, 8.0, fill);
-                                        let label = if posting { "Posting…" } else { "Post" };
+                                        let label = crate::i18n::tr(if posting { "Posting…" } else { "Post" });
                                         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, medium(14.0), if ready { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 140) });
                                         submit = ready && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                         ui.add_space(8.0);
                                         let (r, resp) = ui.allocate_exact_size(vec2(72.0, 32.0), Sense::click());
-                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Cancel", medium(14.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
+                                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(14.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
                                         cancel = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                     });
                                 });
@@ -601,7 +601,7 @@ impl RustCord {
                     ui.add_space(16.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        let label = if self.forum.by_creation { "Date Posted" } else { "Recently Active" };
+                        let label = crate::i18n::tr(if self.forum.by_creation { "Date Posted" } else { "Recently Active" });
                         let r = pill(ui, &t, label, None, Some(icon::CHEVRON_DOWN), self.forum.sort_menu.is_some(), false, Sense::click());
                         if r.clicked() {
                             sort_at = Some(r.rect.left_bottom() + vec2(0.0, 6.0));
@@ -673,25 +673,25 @@ impl RustCord {
                     };
                     if searching {
                         if found.is_none() {
-                            note(ui, "Searching…");
+                            note(ui, crate::i18n::tr("Searching…"));
                         } else if shown == 0 {
-                            note(ui, "No posts match.");
+                            note(ui, crate::i18n::tr("No posts match."));
                         }
                     } else if let Some(e) = &self.forum.error {
-                        note(ui, &format!("Couldn't load the posts: {e}"));
+                        note(ui, &crate::i18n::trf("Couldn't load the posts: {e}", &[("e", &e)]));
                         ui.vertical_centered(|ui| {
-                            if ui.link("Try again").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if ui.link(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 reload = true;
                             }
                         });
                     } else if !self.forum.loaded || (shown == 0 && !self.forum.active_loaded) {
-                        note(ui, "Loading posts…");
+                        note(ui, crate::i18n::tr("Loading posts…"));
                     } else if shown == 0 && !self.forum.has_more {
-                        note(ui, if self.forum.tags.is_empty() { "There are no posts here yet." } else { "No posts match." });
+                        note(ui, crate::i18n::tr(if self.forum.tags.is_empty() { "There are no posts here yet." } else { "No posts match." }));
                     } else if self.forum.has_more {
                         // Reaching the end of the list brings the next page.
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Loading more posts…", FontId::proportional(14.0), t.text_muted);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Loading more posts…"), FontId::proportional(14.0), t.text_muted);
                         more = ui.is_rect_visible(r) && self.forum.tag.is_none();
                     }
                 });
@@ -759,13 +759,13 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     ui.set_width(204.0);
                     let (r, _) = ui.allocate_exact_size(vec2(204.0, 24.0), Sense::hover());
-                    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Sort by", strong(12.0), t.text_muted);
+                    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Sort by"), strong(12.0), t.text_muted);
                     for (label, by_creation) in [("Recently Active", false), ("Date Posted", true)] {
                         let (r, resp) = ui.allocate_exact_size(vec2(204.0, 32.0), Sense::click());
                         if resp.hovered() {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
                         }
-                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, medium(14.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
+                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(14.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
                         // Discord's radio mark on the right.
                         let c = pos2(r.right() - 16.0, r.center().y);
                         let on = self.forum.by_creation == by_creation;

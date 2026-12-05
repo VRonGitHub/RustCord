@@ -4,6 +4,7 @@
 //! `/guilds/{id}/profile`.
 
 use super::*;
+use crate::i18n::{tr, trf};
 use crate::style::{medium, rgba};
 use crate::ui::tag_badges::{self, DEFAULT_BADGES, PACKS, PRESETS};
 use crate::ui::SizedOffScreen;
@@ -318,17 +319,17 @@ impl RustCord {
         let origin = ui.cursor().min;
         let col_w = ui.available_width();
         let p = ui.painter().clone();
-        p.text(pos2(origin.x, origin.y + 12.0), Align2::LEFT_CENTER, "Server Tag", bold_font(20.0), t.header_primary);
+        p.text(pos2(origin.x, origin.y + 12.0), Align2::LEFT_CENTER, tr("Server Tag"), bold_font(20.0), t.header_primary);
         let Some(gs) = self.store.guilds.get(&g) else { return };
         // Without the Server Tag perk Discord shows the page with an
         // "Unlock with Boosting" prompt in place of the editor.
         if !super::super::guild_pages::has_feature(&gs.guild, "GUILD_TAGS") {
             ui.add_space(48.0);
-            ui.add(egui::Label::new(RichText::new("Create a tag that your server members can display next to their name! Anyone outside your server can view your Server Profile through the Server Tag and, if applications are enabled, they can apply to join.").font(medium(14.0)).color(t.header_secondary)).wrap());
+            ui.add(egui::Label::new(RichText::new(tr("Create a tag that your server members can display next to their name! Anyone outside your server can view your Server Profile through the Server Tag and, if applications are enabled, they can apply to join.")).font(medium(14.0)).color(t.header_secondary)).wrap());
             ui.add_space(16.0);
-            ui.label(RichText::new("Server Tags are a Boost perk.").font(medium(14.0)).color(t.text_normal));
+            ui.label(RichText::new(tr("Server Tags are a Boost perk.")).font(medium(14.0)).color(t.text_normal));
             ui.add_space(10.0);
-            if super::btn(ui, t, super::Btn::Primary, "Unlock with Boosting", true).clicked() {
+            if super::btn(ui, t, super::Btn::Primary, tr("Unlock with Boosting"), true).clicked() {
                 acts.push(Act::BadgePacks);
             }
             return;
@@ -362,10 +363,10 @@ impl RustCord {
         let intro = wrapped(
             ui,
             &[
-                ("Create a tag that your server members can display next to their name! Anyone outside your server can view your ", subtle),
-                ("Server Profile", t.text_link),
-                (" through the Server Tag and, if applications are enabled, they can ", subtle),
-                ("apply to join", t.text_link),
+                (tr("Create a tag that your server members can display next to their name! Anyone outside your server can view your "), subtle),
+                (tr("Server Profile"), t.text_link),
+                (tr(" through the Server Tag and, if applications are enabled, they can "), subtle),
+                (tr("apply to join"), t.text_link),
                 (".", subtle),
             ],
             medium(14.0),
@@ -384,14 +385,14 @@ impl RustCord {
             y += 16.0;
             let warn = wrapped(
                 ui,
-                &[("Your Server Profile is private. Users will not be able to see it from a Server Tag. ", t.text_normal), ("Edit Setting", t.text_link)],
+                &[(tr("Your Server Profile is private. Users will not be able to see it from a Server Tag. "), t.text_normal), (tr("Edit Setting"), t.text_link)],
                 medium(12.0),
                 16.0,
                 left_w - 52.0,
             );
             let r = info_box(&p, t, pos2(x0, y), left_w, &warn);
             if text_link(ui, &part_rects(&warn, pos2(r.left() + 43.0, r.top() + 9.0), 1), egui::Id::new("ss_tag_visibility_link"), t.text_link) {
-                acts.push(Act::Note("RustCord can't change a Server Profile's visibility yet."));
+                acts.push(Act::Note(tr("RustCord can't change a Server Profile's visibility yet.")));
             }
             y += r.height();
         }
@@ -400,7 +401,7 @@ impl RustCord {
         // ---- Enable Server Tag ----------------------------------------------------
         let row = Rect::from_min_size(pos2(x0, y), vec2(left_w, 48.0));
         p.rect_filled(row, 4.0, t.bg_secondary);
-        p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, "Enable Server Tag", bold_font(16.0), t.header_primary);
+        p.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, tr("Enable Server Tag"), bold_font(16.0), t.header_primary);
         let sw = Rect::from_min_size(pos2(row.right() - 16.0 - 48.0, row.top() + 12.0), vec2(48.0, 24.0));
         let sw_resp = ui.interact(sw, egui::Id::new("ss_tag_enable"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if sw_resp.clicked() {
@@ -434,7 +435,7 @@ impl RustCord {
         let two_colors = tag_badges::badge(kind).is_some_and(|b| b.colors >= 2);
 
         // Choose Name
-        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, "Choose Name", medium(16.0), t.header_primary);
+        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Choose Name"), medium(16.0), t.header_primary);
         y += 28.0;
         let name_box = Rect::from_min_size(pos2(x0, y), vec2(166.0, 70.0));
         fp.rect_filled(name_box, 4.0, t.bg_tertiary);
@@ -466,7 +467,7 @@ impl RustCord {
             t.border_subtle
         };
         fp.rect_stroke(name_box.shrink(0.5), 4.0, Stroke::new(1.0_f32, box_border));
-        let hint = wrapped(ui, &[("You may use max. 4 characters, alphabet and numbers.", t.text_muted)], medium(12.0), 16.0, (left_w - 178.0).max(60.0));
+        let hint = wrapped(ui, &[(tr("You may use max. 4 characters, alphabet and numbers."), t.text_muted)], medium(12.0), 16.0, (left_w - 178.0).max(60.0));
         fp.galley(pos2(name_box.right() + 12.0, name_box.center().y - rows_h(&hint, 16.0) / 2.0), hint, t.text_muted);
         y += 70.0;
         let letters_now = if on { d.tag.as_str() } else { "" };
@@ -475,8 +476,8 @@ impl RustCord {
             let note = wrapped(
                 ui,
                 &[
-                    ("Updating your Server Tag will require all your members to manually reapply the tag to their profile. We do this to prevent abuse. ", t.text_normal),
-                    ("Learn more", t.text_link),
+                    (tr("Updating your Server Tag will require all your members to manually reapply the tag to their profile. We do this to prevent abuse. "), t.text_normal),
+                    (tr("Learn more"), t.text_link),
                 ],
                 medium(12.0),
                 16.0,
@@ -491,9 +492,9 @@ impl RustCord {
         y += 40.0;
 
         // Choose Badge
-        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, "Choose Badge", medium(16.0), t.header_primary);
+        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Choose Badge"), medium(16.0), t.header_primary);
         y += 24.0;
-        let desc = wrapped(ui, &[("Changing just the badge won’t remove the Server Tag from members.", subtle)], FontId::proportional(14.0), 18.0, left_w);
+        let desc = wrapped(ui, &[(tr("Changing just the badge won’t remove the Server Tag from members."), subtle)], FontId::proportional(14.0), 18.0, left_w);
         let desc_h = rows_h(&desc, 18.0);
         fp.galley(pos2(x0, y), desc, subtle);
         y += desc_h + 8.0;
@@ -532,7 +533,7 @@ impl RustCord {
             mesh.add_triangle(2, 3, 4);
             mesh.add_triangle(3, 4, 5);
             p.add(egui::Shape::mesh(mesh));
-            let label = "Show all badges";
+            let label = tr("Show all badges");
             let w = text_w(&fp, label, bold_font(14.0));
             let lx = band.center().x - (w + 4.0 + 18.0) / 2.0;
             let line = Rect::from_min_size(pos2(lx, band.top() + 22.0), vec2(w + 22.0, 18.0));
@@ -553,7 +554,7 @@ impl RustCord {
                 if hot {
                     svg(ui, "bytes://ss-tag-lock.svg", LOCK_SVG, Rect::from_center_size(r.center(), vec2(24.0, 24.0)), subtle);
                 }
-                if resp.on_hover_text(format!("Unlock with the ‘{pack}’")).clicked() {
+                if resp.on_hover_text(trf("Unlock with the ‘{pack}’", &[("pack", &tr(pack))])).clicked() {
                     acts.push(Act::BadgePacks);
                 }
             }
@@ -561,18 +562,18 @@ impl RustCord {
             // "Stand out with exclusive badges" [Unlock with Boosting]
             let up = Rect::from_min_size(pos2(x0, y), vec2(GRID_W, 62.0));
             fp.rect_stroke(up.shrink(0.5), 8.0, Stroke::new(1.0_f32, t.border_subtle));
-            let pitch = wrapped(ui, &[("Stand out with exclusive badges", t.text_normal)], FontId::proportional(14.0), 18.0, 150.5);
+            let pitch = wrapped(ui, &[(tr("Stand out with exclusive badges"), t.text_normal)], FontId::proportional(14.0), 18.0, 150.5);
             fp.galley(pos2(up.left() + 13.0, up.center().y - rows_h(&pitch, 18.0) / 2.0), pitch, t.text_normal);
             let b = Rect::from_min_size(pos2(up.right() - 13.0 - 171.5, up.center().y - 16.0), vec2(171.5, 32.0));
             let b_resp = ui.interact(b, egui::Id::new("ss_tag_unlock"), if on { Sense::click() } else { Sense::hover() });
             fp.rect_filled(b, 8.0, if on && b_resp.hovered() { Color32::from_gray(225) } else { Color32::WHITE });
             fp.text(pos2(b.left() + 20.0, b.center().y), Align2::CENTER_CENTER, icon::BOOST, icon_font(16.0), Color32::BLACK);
-            fp.text(pos2(b.left() + 32.0, b.center().y), Align2::LEFT_CENTER, "Unlock with Boosting", medium(14.0), Color32::BLACK);
+            fp.text(pos2(b.left() + 32.0, b.center().y), Align2::LEFT_CENTER, tr("Unlock with Boosting"), medium(14.0), Color32::BLACK);
             if on && b_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 acts.push(Act::BadgePacks);
             }
             y += 62.0 + 8.0;
-            let label = "Hide locked badges";
+            let label = tr("Hide locked badges");
             let w = text_w(&fp, label, bold_font(14.0));
             let line = Rect::from_min_size(pos2(x0 + (GRID_W - (w + 22.0)) / 2.0, y), vec2(w + 22.0, 18.0));
             fp.text(line.left_center(), Align2::LEFT_CENTER, label, bold_font(14.0), subtle);
@@ -585,7 +586,7 @@ impl RustCord {
         y += 40.0;
 
         // Choose Colour
-        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, "Choose Colour", medium(16.0), t.header_primary);
+        fp.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Choose Colour"), medium(16.0), t.header_primary);
         y += 28.0;
         let cgrid = pos2(x0, y);
         let unset = d.primary.is_none() && d.secondary.is_none();
@@ -604,7 +605,7 @@ impl RustCord {
             let resp = tile(ui, &fp, t, r, egui::Id::new("ss_tag_color_default"), unset, on, on);
             tag_badges::paint(&fp, Rect::from_center_size(r.center(), vec2(32.0, 32.0)), kind, None, None, 1.0);
             svg(ui, "bytes://ss-tag-refresh.svg", REFRESH_SVG, Rect::from_min_size(r.right_bottom() - vec2(18.0, 18.0), vec2(12.0, 12.0)), fade(t.text_normal, alpha));
-            if resp.on_hover_text("Reset to default colours").clicked() {
+            if resp.on_hover_text(tr("Reset to default colours")).clicked() {
                 d.primary = None;
                 d.secondary = None;
             }
@@ -634,9 +635,9 @@ impl RustCord {
         // "This is how people will see you" / "Would you like to adopt it?"
         if on && saved.letters().is_some() {
             let line = if wearing {
-                "You're currently using this Server Tag. This is how people will see you."
+                tr("You're currently using this Server Tag. This is how people will see you.")
             } else {
-                "You don't have this Server Tag on your own profile yet. Would you like to adopt it?"
+                tr("You don't have this Server Tag on your own profile yet. Would you like to adopt it?")
             };
             let text = wrapped(ui, &[(line, t.text_muted)], medium(12.0), 16.0, SIDE_W - 32.0);
             let text_h = rows_h(&text, 16.0);
@@ -658,7 +659,7 @@ impl RustCord {
             let tx = at.x + 52.0;
             let nr = p.text(pos2(tx, at.y + 10.0), Align2::LEFT_CENTER, &my_name, bold_font(16.0), t.text_normal);
             chip(&p, t, pos2(nr.right() + 4.0, at.y + 2.0), &saved.tag, saved.kind(), saved.primary, saved.secondary);
-            p.text(pos2(tx, at.y + 30.0), Align2::LEFT_CENTER, "wow, this looks so cool", medium(16.0), t.text_normal);
+            p.text(pos2(tx, at.y + 30.0), Align2::LEFT_CENTER, tr("wow, this looks so cool"), medium(16.0), t.text_normal);
             let b = Rect::from_min_size(pos2(own.left() + 16.0, at.y + 52.0), vec2(SIDE_W - 32.0, 40.0));
             let can = !wearing && !adopting;
             let b_resp = ui.interact(b, egui::Id::new("ss_tag_adopt"), if can { Sense::click() } else { Sense::hover() });
@@ -666,7 +667,7 @@ impl RustCord {
             let ba = if can { 1.0 } else { 0.5 };
             p.rect_filled(b, 8.0, fade(fill, ba));
             p.rect_stroke(b.shrink(0.5), 8.0, Stroke::new(1.0_f32, fade(crate::style::rgba(255, 255, 255, 20), ba)));
-            p.text(b.center(), Align2::CENTER_CENTER, "Adopt Tag", medium(16.0), fade(Color32::WHITE, ba));
+            p.text(b.center(), Align2::CENTER_CENTER, tr("Adopt Tag"), medium(16.0), fade(Color32::WHITE, ba));
             if can && b_resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 acts.push(Act::AdoptTag);
             }
@@ -686,7 +687,7 @@ impl RustCord {
                 .show(&ctx, |ui| {
                     Frame::none().fill(t.surface_high).stroke(Stroke::new(1.0_f32, border_strong())).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(16.0, 8.0);
-                        ui.label(RichText::new("Custom Colours").font(medium(14.0)).color(t.text_normal));
+                        ui.label(RichText::new(tr("Custom Colours")).font(medium(14.0)).color(t.text_normal));
                         ui.horizontal_top(|ui| {
                             let n = if two_colors { 2 } else { 1 };
                             for i in 0..n {
@@ -697,7 +698,7 @@ impl RustCord {
                                     ui.set_width(150.0);
                                     let (sw, _) = ui.allocate_exact_size(vec2(150.0, 50.0), Sense::hover());
                                     ui.painter().rect_filled(sw, 3.0, c);
-                                    ui.vertical_centered(|ui| ui.label(RichText::new(if i == 0 { "Primary" } else { "Accent" }).font(medium(12.0)).color(t.text_normal)));
+                                    ui.vertical_centered(|ui| ui.label(RichText::new(if i == 0 { tr("Primary") } else { tr("Accent") }).font(medium(12.0)).color(t.text_normal)));
                                     let mut changed = color_square(ui, &mut tag_ui.hsv[i], &mut c);
                                     // "#rrggbb", typed.
                                     let hex_id = egui::Id::new(("ss_tag_hex", i));
