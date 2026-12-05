@@ -140,12 +140,17 @@ pub struct SharePicker {
     selected: Option<String>,
     quality: voice::StreamQuality,
     audio: bool,
+    /// RustCord (Linux): share every application's sound, or only the chosen ones.
+    audio_all: bool,
+    /// RustCord (Linux): the other applications playing sound, and whether each is chosen.
+    audio_apps: Vec<(String, bool)>,
     opened: u64,
 }
 
 enum PickerMsg {
     Sources(Result<Vec<voice::ScreenSource>, String>),
     Thumb(String, voice::VideoFrame),
+    AudioApps(Vec<String>),
 }
 
 /// Copy a frame into a texture (a video frame is opaque, so straight RGBA is
@@ -200,6 +205,7 @@ impl RustCord {
             let sources = voice::screen_sources();
             let list = sources.clone().unwrap_or_default();
             let _ = tx.send(PickerMsg::Sources(sources));
+            let _ = tx.send(PickerMsg::AudioApps(voice::stream_audio_apps()));
             ctx.request_repaint();
             for s in list {
                 if let Some(f) = voice::screen_thumbnail(&s, 320) {
@@ -223,6 +229,8 @@ impl RustCord {
                 voice::StreamQuality { max_height: 720, fps: 30 }
             },
             audio: true,
+            audio_all: true,
+            audio_apps: Vec::new(),
             opened: self.ctx.cumulative_pass_nr(),
         });
     }
@@ -999,6 +1007,9 @@ impl RustCord {
                     }
                     pk.sources = Some(s);
                 }
+                PickerMsg::AudioApps(apps) => {
+                    pk.audio_apps = apps.into_iter().map(|app| (app, false)).collect();
+                }
                 PickerMsg::Thumb(id, f) => {
                     let mut slot = None;
                     upload(ctx, &mut slot, &format!("share-thumb-{id}"), &f);
@@ -1039,7 +1050,9 @@ impl RustCord {
                         });
                     });
                     ui.add_space(12.0);
-                    // Tabs.
+                    // Tabs (RustCord: not where the desktop's dialog picks windows, as on Linux).
+                    let has_windows = !matches!(&pk.sources, Some(Ok(list)) if list.iter().all(|s| !s.is_window));
+                    if has_windows {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         for (windows, label) in [(false, "Screens"), (true, "Applications")] {
@@ -1056,6 +1069,7 @@ impl RustCord {
                         }
                     });
                     ui.add_space(10.0);
+                    }
                     // Sources.
                     egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
                         None => {
@@ -1116,6 +1130,8 @@ impl RustCord {
                         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
                     ui.horizontal(|ui| {
+                        // Chips are taller than the labels: a known row height centres them.
+                        ui.set_min_height(30.0);
                         ui.spacing_mut().item_spacing.x = 8.0;
                         ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
@@ -1138,9 +1154,38 @@ impl RustCord {
                         crate::ui::toggle_switch(ui, &mut pk.audio, &t);
                         ui.label(RichText::new("Share audio").size(14.0).color(t.text_normal));
                     });
+                    // RustCord (Linux): which applications' sound the share includes.
+                    if pk.audio && !pk.audio_apps.is_empty() {
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_min_height(30.0);
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            ui.label(RichText::new("AUDIO FROM").size(11.5).strong().color(t.header_secondary));
+                            ui.add_space(6.0);
+                            if chip(ui, "All apps", pk.audio_all) {
+                                pk.audio_all = true;
+                            }
+                            let all = pk.audio_all;
+                            let mut clicked = None;
+                            for (i, (app, on)) in pk.audio_apps.iter().enumerate() {
+                                if chip(ui, app, *on && !all) {
+                                    clicked = Some(i);
+                                }
+                            }
+                            if let Some(i) = clicked {
+                                // From "everything", a click picks just that app; otherwise
+                                // it adds or removes it.
+                                for (j, (_, on)) in pk.audio_apps.iter_mut().enumerate() {
+                                    *on = if j == i { all || !*on } else { *on && !all };
+                                }
+                                pk.audio_all = false;
+                            }
+                        });
+                    }
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
                             let chosen = pk.selected.as_ref().and_then(|id| pk.sources.as_ref()?.as_ref().ok()?.iter().find(|s| &s.id == id).cloned());
                             let enabled = chosen.is_some();
                             let b = ui.add_enabled(
@@ -1152,10 +1197,15 @@ impl RustCord {
                             );
                             if b.clicked() {
                                 if let Some(s) = chosen {
+                                    // Applications that start playing later are shared only
+                                    // when nothing was deselected.
+                                    let apps = (!pk.audio_all)
+                                        .then(|| pk.audio_apps.iter().filter(|(_, on)| *on).map(|(app, _)| app.clone()).collect());
+                                    voice::set_stream_audio_apps(apps);
                                     go = Some((s, pk.quality, pk.audio));
                                 }
                             }
-                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false).min_size(vec2(76.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 close = true;
                             }
                         });
