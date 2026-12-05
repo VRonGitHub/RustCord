@@ -532,12 +532,17 @@ fn mention_chip(ui: &mut Ui, t: &crate::style::Theme, text: String, size: f32, r
 /// @everyone): those don't light up or show a hand.
 fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: String, size: f32, role: Option<Color32>, interactive: bool) -> Response {
     let fg = role.unwrap_or(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) });
-    let galley = ui.painter().layout_no_wrap(text, crate::style::medium(size), fg);
+    let font = crate::style::medium(size);
+    let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), fg);
+    // A channel's name is drawn as the channel list draws it: its emoji as
+    // pictures and its "┃" / "」" separators the way Discord shows them.
+    // (Measured with a painter that draws nothing.)
+    let text_w = if glyph.is_some() { super::paint_text_emoji(ui, &ui.painter().with_clip_rect(Rect::NOTHING), Pos2::ZERO, &text, font.clone(), fg).width() } else { galley.size().x };
     // Discord's channel icon: 1 em wide, a little gap before the name.
     let icon_w = if glyph.is_some() { size + 2.0 } else { 0.0 };
     // (In 14 px text the chip stays inside the 18 px line.)
     let h = if size < text_px() { galley.size().y.min((size * 9.0 / 7.0).round()) } else { galley.size().y };
-    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + galley.size().x + 4.0, h), if interactive { Sense::click() } else { Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(vec2(icon_w + text_w + 4.0, h), if interactive { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = interactive && resp.hovered();
     let a = |c: Color32, alpha: f32| crate::style::rgba(c.r(), c.g(), c.b(), (alpha * 255.0).round() as u8);
@@ -549,8 +554,10 @@ fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, 
     ui.painter().rect_filled(rect, 3.0, bg);
     if let Some(g) = glyph {
         ui.painter().text(pos2(rect.left() + 2.0 + size / 2.0, rect.center().y), Align2::CENTER_CENTER, g, icon_font(size * 0.9), fg);
+        super::paint_text_emoji(ui, ui.painter(), pos2(rect.left() + 2.0 + icon_w, rect.center().y), &text, font, fg);
+    } else {
+        ui.painter().galley_with_override_text_color(pos2(rect.left() + 2.0 + icon_w, rect.center().y - galley.size().y / 2.0), galley, fg);
     }
-    ui.painter().galley_with_override_text_color(pos2(rect.left() + 2.0 + icon_w, rect.center().y - galley.size().y / 2.0), galley, fg);
     if interactive {
         resp.on_hover_cursor(CursorIcon::PointingHand)
     } else {
