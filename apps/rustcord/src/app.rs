@@ -2504,7 +2504,7 @@ impl RustCord {
                     "apps" => {
                         self.drafts.insert(ch, "/".into());
                     }
-                    _ => self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false }),
+                    _ => self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false, from: None }),
                 }
                 return;
             }

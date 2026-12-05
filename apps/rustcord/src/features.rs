@@ -167,6 +167,8 @@ pub struct ThreadDraft {
     pub name: String,
     pub message: String,
     pub private: bool,
+    /// The message it starts from ("Create Thread" on a message).
+    pub from: Option<Id>,
 }
 
 /// "Schedule Message → Custom…": a date and a quarter hour.
