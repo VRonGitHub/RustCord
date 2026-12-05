@@ -849,6 +849,41 @@ impl RawSettings {
         Ok(self.store_server_list(entries, &rest))
     }
 
+    /// Update a server folder's name and tint colour (field 3 and field 4), keeping its
+    /// servers, id, and any unknown bytes untouched. Returns the patch for
+    /// `PATCH /users/@me/settings-proto/1`, or `None` when nothing changes.
+    pub fn edit_folder(&mut self, folder: u64, name: Option<String>, color: Option<u32>) -> Result<Option<String>, DecodeError> {
+        let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
+        let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
+        let clean_name: Option<String> = name
+            .map(|n| n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>())
+            .map(|n| n.trim().chars().take(100).collect::<String>())
+            .filter(|n| !n.is_empty());
+        let clean_color = color.map(|c| c & 0xff_ffff);
+        entries[at].1 = with_folder_meta(&entries[at].1, clean_name.as_deref(), clean_color)?;
+        entries[at].0.name = clean_name;
+        entries[at].0.color = clean_color;
+        Ok(self.store_server_list(entries, &rest))
+    }
+
+    /// Dissolve a server folder, turning its servers back into standalone entries at the
+    /// folder's position. Returns the patch for `PATCH /users/@me/settings-proto/1`, or
+    /// `None` when the folder does not exist.
+    pub fn remove_folder(&mut self, folder: u64) -> Result<Option<String>, DecodeError> {
+        let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
+        let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
+        let (removed, _) = entries.remove(at);
+        let loose = removed.guild_ids.into_iter().map(|guild| {
+            let mut body = Vec::new();
+            message(1, &guild.0.to_le_bytes(), &mut body);
+            let mut raw = Vec::new();
+            message(1, &body, &mut raw);
+            (Folder { id: None, name: None, color: None, guild_ids: vec![guild] }, raw)
+        });
+        entries.splice(at..at, loose);
+        Ok(self.store_server_list(entries, &rest))
+    }
+
     /// Put the server list back together from its entries (and the bytes that aren't
     /// entries); the patch when it changed.
     fn store_server_list(&mut self, entries: Vec<ListEntry>, rest: &[u8]) -> Option<String> {
@@ -916,6 +951,29 @@ fn with_guilds(raw: &[u8], ids: &[Id]) -> Result<Vec<u8>, DecodeError> {
         if sub.number != 1 {
             body.extend_from_slice(sub.raw);
         }
+    }
+    let mut out = Vec::new();
+    message(1, &body, &mut out);
+    Ok(out)
+}
+
+/// One server-list entry (`raw`: field 1 of the list, a folder) with its name (field 3) and
+/// colour (field 4) replaced, keeping its servers, id, and any other bytes.
+fn with_folder_meta(raw: &[u8], name: Option<&str>, color: Option<u32>) -> Result<Vec<u8>, DecodeError> {
+    let entry = fields(raw)?.into_iter().next().ok_or(DecodeError)?;
+    let mut body = Vec::new();
+    for sub in fields(entry.message()?)? {
+        if sub.number != 3 && sub.number != 4 {
+            body.extend_from_slice(sub.raw);
+        }
+    }
+    if let Some(name) = name.filter(|n| !n.is_empty()) {
+        string_field(3, name, &mut body);
+    }
+    if let Some(color) = color {
+        let mut w = vec![1 << 3];
+        write_varint(u64::from(color & 0xff_ffff), &mut w);
+        message(4, &w, &mut body);
     }
     let mut out = Vec::new();
     message(1, &body, &mut out);
@@ -1040,6 +1098,46 @@ mod move_tests {
         assert!(s.move_folder(9, GuildMove::After(Id(3))).unwrap().is_none());
         assert!(s.move_folder(7, GuildMove::Last).unwrap().is_none());
         assert_eq!(s.sections.get(&11).cloned(), section11);
+    }
+
+    #[test]
+    fn edits_folder_name_and_color() {
+        let mut body = Vec::new();
+        message(1, &10u64.to_le_bytes(), &mut body);
+        let mut id_wrap = vec![1 << 3];
+        write_varint(9, &mut id_wrap);
+        message(2, &id_wrap, &mut body);
+        string_field(3, "Old", &mut body);
+        message(99, b"keep", &mut body);
+        let mut entry = Vec::new();
+        message(1, &body, &mut entry);
+
+        let mut s = settings(&[folder(&[1], None, None), entry]);
+        assert!(s.edit_folder(9, Some("  Games\nZone  ".into()), Some(0x5865F2)).unwrap().is_some());
+        let f = &s.folders()[1];
+        assert_eq!(f.id, Some(9));
+        assert_eq!(f.guild_ids, vec![Id(10)]);
+        assert_eq!(f.name.as_deref(), Some("Games Zone"));
+        assert_eq!(f.color, Some(0x5865F2));
+
+        // Identical metadata produces no patch; unknown folder produces no patch.
+        assert!(s.edit_folder(9, Some("Games Zone".into()), Some(0x5865F2)).unwrap().is_none());
+        assert!(s.edit_folder(999, Some("Nope".into()), None).unwrap().is_none());
+
+        // Clearing both name and color works.
+        assert!(s.edit_folder(9, Some("   ".into()), None).unwrap().is_some());
+        assert_eq!(s.folders()[1].name, None);
+        assert_eq!(s.folders()[1].color, None);
+    }
+
+    #[test]
+    fn removes_folder_unpacking_guilds() {
+        let mut s = settings(&[folder(&[1], None, None), folder(&[3, 4], Some(9), Some("F")), folder(&[5], Some(8), Some("G"))]);
+        let section11 = s.sections.get(&11).cloned();
+        assert!(s.remove_folder(9).unwrap().is_some());
+        assert_eq!(ids(&s), vec![(None, vec![1]), (None, vec![3]), (None, vec![4]), (Some(8), vec![5])]);
+        assert_eq!(s.sections.get(&11).cloned(), section11);
+        assert!(s.remove_folder(9).unwrap().is_none());
     }
 }
 

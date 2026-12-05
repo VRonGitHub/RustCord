@@ -375,8 +375,12 @@ pub struct RustCord {
     pub guild_menu: Option<(Id, egui::Pos2, u64)>,
     /// A server channel's right-click menu: (channel, where, frame opened).
     pub channel_menu: Option<(Id, egui::Pos2, u64)>,
+    /// A server folder's right-click menu: (folder id, where, frame opened).
+    pub folder_menu: Option<(u64, egui::Pos2, u64)>,
     /// A dialog opened from a server menu (Notification Settings, Privacy…).
     pub guild_dialog: Option<crate::ui::guild_menu::GuildDialog>,
+    /// Folder settings dialog (name & colour).
+    pub folder_dialog: Option<crate::ui::guild_menu::FolderDialog>,
     /// A dialog from the server menu / channel gear.
     pub server_dialog: Option<crate::features::ServerDialog>,
     /// Discord's "Add a Server" dialog (create one or join by invite), while open.
@@ -729,7 +733,9 @@ impl RustCord {
             moderation: Default::default(),
             guild_menu: None,
             channel_menu: None,
+            folder_menu: None,
             guild_dialog: None,
+            folder_dialog: None,
             server_dialog: None,
             add_server: None,
             open_when_joined: None,
@@ -1191,6 +1197,8 @@ impl RustCord {
         self.sticker_popout = None;
         self.tag_picker = None;
         self.server_menu = None;
+        self.folder_menu = None;
+        self.folder_dialog = None;
         self.server_dialog = None;
         self.add_server = None;
         self.open_when_joined = None;

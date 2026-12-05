@@ -49,6 +49,7 @@ impl RustCord {
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
         self.guild_menu = None;
+        self.folder_menu = None;
         self.dm_menu = None;
         self.channel_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
