@@ -593,7 +593,7 @@ impl RustCord {
         match pick {
             Some(Pick::Upload) => self.pick_files(ch),
             Some(Pick::Thread) => {
-                self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false });
+                self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false, from: None });
             }
             Some(Pick::Poll) => {
                 self.compose.poll = Some(PollDraft { channel: ch, question: String::new(), answers: vec![(String::new(), None), (String::new(), None)], hours: 24, multi: false });
@@ -1044,7 +1044,7 @@ impl RustCord {
         let t = self.theme.clone();
         let busy = self.api_busy("thread:create");
         let channel = self.store.channels.get(&d.channel).cloned();
-        let can_private = channel.as_ref().is_some_and(|c| c.kind == 0 && self.store.channel_perms(c).map_or(true, |p| p & CREATE_PRIVATE_THREADS != 0));
+        let can_private = d.from.is_none() && channel.as_ref().is_some_and(|c| c.kind == 0&& self.store.channel_perms(c).map_or(true, |p| p & CREATE_PRIVATE_THREADS != 0));
         let mut close = false;
         let mut submit = false;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
@@ -1099,13 +1099,19 @@ impl RustCord {
                 "" => d.message.trim().chars().take(40).collect::<String>(),
                 n => n.to_string(),
             };
-            let body = json!({
-                "name": name,
-                "type": if d.private { 12 } else { 11 },
-                "auto_archive_duration": 4320,
-                "location": "Plus Button",
-            });
-            self.api("thread:create", Method::POST, format!("/channels/{}/threads", d.channel), Some(body));
+            let (path, body) = match d.from {
+                Some(msg) => (format!("/channels/{}/messages/{msg}/threads", d.channel), json!({ "name": name, "auto_archive_duration": 4320, "location": "Message" })),
+                None => (
+                    format!("/channels/{}/threads", d.channel),
+                    json!({
+                        "name": name,
+                        "type": if d.private { 12 } else { 11 },
+                        "auto_archive_duration": 4320,
+                        "location": "Plus Button",
+                    }),
+                ),
+            };
+            self.api("thread:create", Method::POST, path, Some(body));
         }
         if !close && !ui.input(|i| i.key_pressed(Key::Escape)) {
             self.compose.new_thread = Some(d);
