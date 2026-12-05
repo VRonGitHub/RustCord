@@ -970,6 +970,7 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
         *x = r.right();
     };
     let mut i = 0;
+    let mut after_emoji = false;
     while i < chars.len() {
         if let Some(n) = crate::emoji::emoji_len(&chars, i) {
             flush(&mut run, &mut x);
@@ -980,13 +981,44 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
             }
             x = r.right() + 1.0;
             i += n;
+            after_emoji = true;
         } else {
+            let bracket = bracket_separator(&chars, i, after_emoji);
+            after_emoji = false;
             match chars[i] {
+                // A corner bracket beside an emoji ("📢」news"): the CJK font
+                // draws it small, pressed against the emoji, with a full-width
+                // gap after it, so it read as "┘". Discord shows a bracket with
+                // room on both sides: drawn here the same way.
+                _ if bracket.is_some() => {
+                    flush(&mut run, &mut x);
+                    let (adv, h, hook) = (font.size * 0.6, font.size * 0.8, font.size * 0.22);
+                    let cx = x + adv / 2.0;
+                    let (top, bottom) = (pos.y - h / 2.0, pos.y + h / 2.0);
+                    let s = egui::Stroke::new(1.3_f32, color);
+                    painter.line_segment([pos2(cx, top), pos2(cx, bottom)], s);
+                    if bracket == Some(true) {
+                        painter.line_segment([pos2(cx - hook, bottom), pos2(cx, bottom)], s);
+                    } else {
+                        painter.line_segment([pos2(cx, top), pos2(cx + hook, top)], s);
+                    }
+                    x += adv;
+                }
                 // Joiners / variation selectors on their own have no glyph.
                 '\u{FE0F}' | '\u{FE0E}' | '\u{200D}' => {}
                 // The full-width "・" servers use as a separator: the fallback
                 // font draws it small and high; Discord shows a centred dot.
                 '\u{30FB}' | '\u{FF65}' => run.push_str(" · "),
+                // The vertical bars servers put between an emoji and the name
+                // ("📢┃news"): the fallback font hangs them below the line, beside
+                // the emoji like a corner; Discord shows a bar centred on the text.
+                c if separator_bar(c).is_some() => {
+                    flush(&mut run, &mut x);
+                    let (adv, h) = (font.size * 0.5, font.size * 0.95);
+                    let cx = x + adv / 2.0;
+                    painter.line_segment([pos2(cx, pos.y - h / 2.0), pos2(cx, pos.y + h / 2.0)], egui::Stroke::new(separator_bar(c).unwrap_or(1.0), color));
+                    x += adv;
+                }
                 c => run.push(c),
             }
             i += 1;
@@ -994,6 +1026,29 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
     }
     flush(&mut run, &mut x);
     Rect::from_min_max(pos2(pos.x, pos.y - size / 2.0), pos2(x, pos.y + size / 2.0))
+}
+
+/// A CJK corner bracket used as a separator beside an emoji ("📢」news"):
+/// Some(true) for a closing one (」』), Some(false) for an opening one
+/// (「『). Quotes in Japanese text, not beside an emoji, stay text.
+fn bracket_separator(chars: &[char], i: usize, after_emoji: bool) -> Option<bool> {
+    let closing = match chars[i] {
+        '\u{300D}' | '\u{300F}' => true,
+        '\u{300C}' | '\u{300E}' => false,
+        _ => return None,
+    };
+    let before_emoji = i + 1 < chars.len() && crate::emoji::emoji_len(chars, i + 1).is_some();
+    (after_emoji || before_emoji).then_some(closing)
+}
+
+/// A vertical-bar separator `paint_text_emoji` draws itself, and its stroke:
+/// heavy "┃", light "│", "︱" and the full-width "｜".
+fn separator_bar(c: char) -> Option<f32> {
+    match c {
+        '\u{2503}' => Some(2.0),
+        '\u{2502}' | '\u{FE31}' | '\u{FF5C}' => Some(1.2),
+        _ => None,
+    }
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
@@ -1006,14 +1061,20 @@ pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -
     let (dots, total) = ui.fonts(|f| {
         let mut x = 0.0;
         let mut i = 0;
+        let mut after_emoji = false;
         while i < chars.len() {
             if let Some(n) = crate::emoji::emoji_len(&chars, i) {
                 x += emoji_w;
                 i += n;
+                after_emoji = true;
             } else {
+                let bracket = bracket_separator(&chars, i, after_emoji);
+                after_emoji = false;
                 x += match chars[i] {
+                    _ if bracket.is_some() => font.size * 0.6,
                     '\u{FE0F}' | '\u{FE0E}' | '\u{200D}' => 0.0,
                     '\u{30FB}' | '\u{FF65}' => f.glyph_width(font, ' ') * 2.0 + f.glyph_width(font, '·'),
+                    c if separator_bar(c).is_some() => font.size * 0.5,
                     c => f.glyph_width(font, c),
                 };
                 i += 1;
@@ -2270,5 +2331,20 @@ mod name_gradient_tests {
         assert!(near(to_right_bottom(egui::pos2(0.0, 24.0), size), 0.5));
         // Halfway down a wide name, it runs a quarter to three quarters.
         assert!(near(to_right_bottom(egui::pos2(0.0, 12.0), size), 0.25));
+    }
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::bracket_separator;
+
+    #[test]
+    fn corner_brackets_are_separators_only_beside_an_emoji() {
+        let named: Vec<char> = "📢」announcements".chars().collect();
+        let i = named.iter().position(|c| *c == '」').unwrap();
+        assert_eq!(bracket_separator(&named, i, true), Some(true), "after the emoji: a separator");
+        let quoted: Vec<char> = "「こんにちは」".chars().collect();
+        assert_eq!(bracket_separator(&quoted, 0, false), None, "Japanese quotes stay text");
+        assert_eq!(bracket_separator(&quoted, quoted.len() - 1, false), None);
     }
 }
