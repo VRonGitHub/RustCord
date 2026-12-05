@@ -194,15 +194,26 @@ impl RustCord {
         let Some((ch, anchor, opened)) = self.threads_popout else { return };
         let t = self.theme.clone();
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape)) || self.current_channel != Some(ch);
+        // Discord's "Older Threads": the channel's archived public threads, asked
+        // for while the popout is open and kept like any thread, so one opens.
+        let older_tag = format!("threads-archived:{ch}");
+        self.api_get_once(&older_tag, format!("/channels/{ch}/threads/archived/public?limit=25"));
+        if let Some(Ok(v)) = self.api_results.get(&older_tag).filter(|r| r.as_ref().is_ok_and(|v| !v.is_null())).cloned() {
+            for th in v["threads"].as_array().into_iter().flatten() {
+                self.store.upsert_channel(th);
+            }
+            // Done with it; Null keeps it from being asked for again while open.
+            self.api_results.insert(older_tag.clone(), Ok(serde_json::Value::Null));
+        }
         // Newest first (thread ids are their creation time).
-        let mut threads: Vec<(Id, String)> = self
-            .store
-            .channels
-            .values()
-            .filter(|c| c.parent_id == Some(ch) && discord::model::channel_kind::is_thread(c.kind))
-            .map(|c| (c.id, Store::channel_label(c)))
-            .collect();
-        threads.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut threads: Vec<(Id, String)> = Vec::new();
+        let mut older: Vec<(Id, String)> = Vec::new();
+        for c in self.store.channels.values().filter(|c| c.parent_id == Some(ch) && discord::model::channel_kind::is_thread(c.kind)) {
+            let archived = c.thread_metadata.as_ref().is_some_and(|m| m.archived);
+            if archived { &mut older } else { &mut threads }.push((c.id, Store::channel_label(c)));
+        }
+        threads.sort_by_key(|t| std::cmp::Reverse(t.0));
+        older.sort_by_key(|t| std::cmp::Reverse(t.0));
         let (mut open, mut create) = (None, false);
         let area = egui::Area::new(egui::Id::new("threads_popout"))
             .order(Order::Foreground)
@@ -239,22 +250,30 @@ impl RustCord {
                                         ui.label(RichText::new("Stay focused on a conversation with a thread: a temporary text channel.").size(14.0).color(t.text_muted));
                                     });
                                     ui.add_space(24.0);
-                                    return;
                                 }
-                                let n = threads.len();
-                                ui.label(bold(format!("{n} Active Thread{}", if n == 1 { "" } else { "s" })).size(12.0).color(t.text_muted));
-                                ui.add_space(6.0);
-                                for (id, name) in &threads {
-                                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
-                                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    ui.painter().rect(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_primary }, Stroke::new(1.0_f32, t.border_subtle));
-                                    super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(20.0, 20.0)), icon::THREAD, t.channel_default);
-                                    let clip = ui.painter().with_clip_rect(r.shrink2(vec2(12.0, 0.0)));
-                                    clip.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(16.0), t.header_primary);
-                                    if resp.clicked() {
-                                        open = Some(*id);
+                                let mut list = |ui: &mut Ui, title: String, rows: &[(Id, String)]| {
+                                    ui.label(bold(title).size(12.0).color(t.text_muted));
+                                    ui.add_space(6.0);
+                                    for (id, name) in rows {
+                                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+                                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.painter().rect(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_primary }, Stroke::new(1.0_f32, t.border_subtle));
+                                        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), vec2(20.0, 20.0)), icon::THREAD, t.channel_default);
+                                        let clip = ui.painter().with_clip_rect(r.shrink2(vec2(12.0, 0.0)));
+                                        clip.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(16.0), t.header_primary);
+                                        if resp.clicked() {
+                                            open = Some(*id);
+                                        }
+                                        ui.add_space(8.0);
                                     }
+                                };
+                                if !threads.is_empty() {
+                                    let n = threads.len();
+                                    list(ui, format!("{n} Active Thread{}", if n == 1 { "" } else { "s" }), &threads);
+                                }
+                                if !older.is_empty() {
                                     ui.add_space(8.0);
+                                    list(ui, "Older Threads".into(), &older);
                                 }
                             });
                         });
@@ -274,6 +293,8 @@ impl RustCord {
         }
         if close {
             self.threads_popout = None;
+            // Asked for afresh next time it opens.
+            self.api_results.remove(&older_tag);
         }
     }
 
