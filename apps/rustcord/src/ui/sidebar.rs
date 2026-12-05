@@ -501,8 +501,13 @@ impl RustCord {
                 // Discord's rail starts flush under the title bar. Home's count is
                 // incoming friend requests + message requests (DM pings get
                 // their own icons below it).
-                let home_badge = self.store.incoming_requests() as u32
-                    + self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32;
+                let friend_requests = if self.hides_friend_requests() { 0 } else { self.store.incoming_requests() as u32 };
+                let message_requests = if self.hides_message_requests() {
+                    0
+                } else {
+                    self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
+                };
+                let home_badge = friend_requests + message_requests;
                 let home = server_icon(
                     ui,
                     &t,
@@ -1566,7 +1571,9 @@ impl RustCord {
         let fg = if sel { t.text_normal } else if resp.hovered() { t.interactive_hover } else { t.text_muted };
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(inner.left() + 18.0, inner.center().y), vec2(20.0, 20.0)), icon::FRIENDS, fg);
         ui.painter().text(pos2(inner.left() + 40.0, inner.center().y), Align2::LEFT_CENTER, "Friends", crate::style::medium(16.0), fg);
-        mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), self.store.incoming_requests() as u32);
+        if !self.hides_friend_requests() {
+            mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), self.store.incoming_requests() as u32);
+        }
         if resp.clicked() {
             self.friends_open = true;
             self.requests_open = false;
@@ -1575,7 +1582,11 @@ impl RustCord {
         }
         // Message Requests, Nitro Home, Shop and Quests: in-app pages.
         use crate::features::StorePage;
-        let requests = self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32;
+        let requests = if self.hides_message_requests() {
+            0
+        } else {
+            self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
+        };
         let mut open: Option<Option<StorePage>> = None;
         for (glyph, label, page, badge) in [
             (icon::MAIL, "Message Requests", None, requests),
@@ -1940,11 +1951,14 @@ impl RustCord {
         let mut open_menu: Option<egui::Pos2> = None;
         let (mut toggle_mute, mut toggle_deaf) = (false, false);
         let mut menu_toggle: Option<(super::voice_menu::VoiceMenuKind, Rect)> = None;
+        // Rencord's GameActivityToggle: one more 32 px button, 8 px left of Mute.
+        let game_activity = self.rencord.enabled(rencord::plugins::game_activity_toggle::ID).is_some();
+        let toggle_w = if game_activity { 40.0 } else { 0.0 };
         let status_emoji = self.my_status_emoji().filter(|_| self.conn == ConnState::Online);
         let cy = row.center().y;
         // Discord's geometry: 12 px in from the border on both sides; the
         // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide.
-        let buttons_left = row.right() - 13.0 - 146.0;
+        let buttons_left = row.right() - 13.0 - 146.0 - toggle_w;
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
@@ -2016,11 +2030,28 @@ impl RustCord {
             (false, false) if hovered => t.bg_hover,
             _ => Color32::TRANSPARENT,
         };
+        if game_activity {
+            let sharing = self.discord_setting("show_current_game", true);
+            let r = Rect::from_min_size(pos2(buttons_left, cy - 16.0), vec2(32.0, 32.0));
+            let resp = ui.interact(r, ui.id().with("panel_game_activity"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(r, 8.0, fill(false, resp.hovered()));
+            // Like Vencord: the icon goes red and gains a slash while off.
+            let c = if sharing { icon_c(resp.hovered()) } else { t.danger };
+            let pic = Rect::from_center_size(r.center(), vec2(20.0, 20.0));
+            super::paint_icon(ui.painter(), pic, icon::GAME_CONTROLLER, c);
+            if !sharing {
+                ui.painter().line_segment([pic.left_top() + vec2(3.0, 3.0), pic.right_bottom() - vec2(3.0, 3.0)], Stroke::new(2.0_f32, t.danger));
+            }
+            if resp.on_hover_text(rencord::plugins::game_activity_toggle::tooltip(sharing)).clicked() {
+                self.set_discord_setting("show_current_game", serde_json::Value::Bool(!sharing));
+                self.sync_rpc_presence();
+            }
+        }
         for (which, glyph, on, tip, kind, more) in [
             (0, icon::MIC, self.self_mute || self.self_deaf, if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
             (1, icon::HEADPHONES, self.self_deaf, if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
         ] {
-            let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));
+            let r = Rect::from_min_size(pos2(buttons_left + toggle_w + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));
             let main = Rect::from_min_size(r.min, vec2(32.0, 32.0));
             let nub = Rect::from_min_max(pos2(r.left() + 33.0, r.top()), r.max);
             let open = self.voice_menu_open(kind);

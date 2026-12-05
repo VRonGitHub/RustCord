@@ -738,6 +738,14 @@ impl EmojiItem {
             Self::Custom { id, name, animated, .. } => PickedEmoji::Custom { id: *id, name: name.clone(), animated: *animated },
         }
     }
+
+    /// Rencord's CopyEmojiMarkdown: the Discord markdown for this emoji.
+    fn markdown(&self, copy_unicode: bool) -> String {
+        match self {
+            Self::Unicode { emoji, name } => rencord::plugins::copy_emoji_markdown::unicode(name, emoji, copy_unicode),
+            Self::Custom { id, name, animated, .. } => rencord::plugins::copy_emoji_markdown::custom(name, *id, *animated),
+        }
+    }
 }
 
 /// A GIF in a grid.
@@ -1632,14 +1640,18 @@ impl RustCord {
         shown: &mut Option<(String, String, Option<Id>)>,
         hint: &str,
         focus: bool,
-    ) -> Option<(PickedEmoji, bool)> {
+    ) -> (Option<(PickedEmoji, bool)>, Option<String>) {
         // Discord's skin tone button: 38 px, 12 px right of the search box.
         let tone_button = Rect::from_center_size(pos2(r.search.right() - 19.0, r.search.center().y), vec2(38.0, 38.0));
         let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search.with_max_x(tone_button.left() - 12.0)));
         let (resp, _) = search_field(&mut sui, t, search, hint, salt, focus);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let sections = self.emoji_sections(search, self.emoji_rules(channel), salt == "react");
+        // Rencord's CopyEmojiMarkdown: right-click copies instead of picking.
+        let copy = self.rencord.enabled(rencord::plugins::copy_emoji_markdown::ID);
+        let copy_unicode = copy.is_some_and(|p| p.settings.bool("copyUnicode"));
         let (mut picked, mut hovered, mut anim_now) = (None, None, None);
+        let mut copied = None;
         if sections.is_empty() {
             centred_note(ui, t, r.body, "No emoji match that search.");
         } else {
@@ -1659,7 +1671,8 @@ impl RustCord {
                 let section = &sections[si];
                 let e = &section.items[i];
                 let lock = e.locked();
-                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() });
+                // Clickable even when locked: right-click can still copy it.
+                let resp = ui.interact(cell, mem.with(("cell", si, i)), Sense::click());
                 let mut uri = e.still();
                 if resp.hovered() {
                     ui.painter().rect_filled(cell, 4.0, t.bg_hover);
@@ -1674,6 +1687,10 @@ impl RustCord {
                 let size = (cell.width() - 8.0).clamp(20.0, 40.0);
                 let pic = Rect::from_center_size(cell.center(), vec2(size, size));
                 egui::Image::new(uri).show_loading_spinner(false).paint_at(ui, pic);
+                // Right-click copies even a locked emoji (you just can't send it).
+                if copy.is_some() && resp.secondary_clicked() {
+                    copied = Some(e.markdown(copy_unicode));
+                }
                 if lock {
                     // Discord's locked emoji: 60 % black over it, a 16 px lock.
                     ui.painter().rect_filled(pic, 2.0, Color32::from_black_alpha(153));
@@ -1721,7 +1738,7 @@ impl RustCord {
                 ui.ctx().request_repaint();
             }
         }
-        picked
+        (picked, copied)
     }
 
     fn emoji_tab(&mut self, ui: &mut Ui, t: &Theme, r: &PanelRects, focus: bool) {
@@ -1729,10 +1746,14 @@ impl RustCord {
         let channel = p.channel;
         let mut search = std::mem::take(&mut p.emoji_search);
         let mut shown = p.emoji_hovered.take();
-        let picked = self.emoji_panel(ui, t, r, "expr", Some(channel), &mut search, &mut shown, "Find the perfect emoji", focus);
+        let (picked, copied) = self.emoji_panel(ui, t, r, "expr", Some(channel), &mut search, &mut shown, "Find the perfect emoji", focus);
         if let Some(p) = self.compose.expression.as_mut() {
             p.emoji_search = search;
             p.emoji_hovered = shown;
+        }
+        if let Some(markdown) = copied {
+            ui.ctx().copy_text(markdown);
+            self.toast("Copied emoji markdown", false);
         }
         if let Some((value, keep)) = picked {
             // The composer path of `pick_emoji` (draft text, Frequently Used).

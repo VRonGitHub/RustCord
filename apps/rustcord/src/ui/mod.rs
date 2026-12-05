@@ -59,7 +59,7 @@ pub mod updates;
 
 use crate::app::{RustCord, Screen};
 use crate::style::{color_for, icon, icon_font, Theme};
-use discord::model::channel_kind;
+use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, pos2, vec2, viewport::ResizeDirection, Align2, CentralPanel, Color32, CursorIcon, FontId, Frame, Margin,
     Order, Rect, Response, Sense, SidePanel, Stroke, TopBottomPanel, Ui, ViewportCommand,
@@ -82,6 +82,43 @@ pub const HEADER: f32 = 48.0;
 pub const USER_PANEL_SPACE: f32 = 72.0;
 
 impl RustCord {
+    /// Rencord's NoBlockedMessages: should this author's messages be hidden?
+    pub(crate) fn hides_message(&self, author: Id) -> bool {
+        let Some(plugin) = self.rencord.enabled(rencord::plugins::no_blocked_messages::ID) else {
+            return false;
+        };
+        let rel = self.store.relationships.get(&author);
+        let blocked = rel.is_some_and(|r| r.kind == 2);
+        let ignored = rel.is_some_and(|r| r.user_ignored);
+        rencord::plugins::no_blocked_messages::hides(&plugin.settings, blocked, ignored)
+    }
+
+    /// Rencord's NoBlockedMessages: should this author's incoming messages be
+    /// dropped before the store sees them?
+    pub(crate) fn ignores_message(&self, author: Id) -> bool {
+        let Some(plugin) = self.rencord.enabled(rencord::plugins::no_blocked_messages::ID) else {
+            return false;
+        };
+        let rel = self.store.relationships.get(&author);
+        let blocked = rel.is_some_and(|r| r.kind == 2);
+        let ignored = rel.is_some_and(|r| r.user_ignored);
+        rencord::plugins::no_blocked_messages::ignores(&plugin.settings, blocked, ignored)
+    }
+
+    /// Rencord's NoPendingCount: hide the Friends pending count?
+    pub(crate) fn hides_friend_requests(&self) -> bool {
+        self.rencord
+            .enabled(rencord::plugins::no_pending_count::ID)
+            .is_some_and(|p| rencord::plugins::no_pending_count::hides_friend_requests(&p.settings))
+    }
+
+    /// Rencord's NoPendingCount: hide the Message Requests count?
+    pub(crate) fn hides_message_requests(&self) -> bool {
+        self.rencord
+            .enabled(rencord::plugins::no_pending_count::ID)
+            .is_some_and(|p| rencord::plugins::no_pending_count::hides_message_requests(&p.settings))
+    }
+
     /// Discord-style title bar: where you are in the middle, window buttons on
     /// the right; drag to move, double-click to maximise.
     pub fn title_bar(&mut self, ctx: &egui::Context) {

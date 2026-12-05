@@ -172,6 +172,7 @@ impl RustCord {
         let first_frame = ctx.cumulative_pass_nr() <= opened + 1;
         let (w, h) = (expression::REACT_W, expression::REACT_H);
         let mut picked = None;
+        let mut copied = None;
         let area = egui::Area::new(egui::Id::new("emoji_picker"))
             .order(Order::Foreground)
             .fixed_pos(pos)
@@ -189,13 +190,19 @@ impl RustCord {
                         let rects = expression::panel_rects(full, false, true);
                         ui.painter().hline(full.x_range(), rects.body().top(), Stroke::new(1.0_f32, t.border_subtle));
                         let hint = if reacting { "Find the perfect reaction" } else { "Find the perfect emoji" };
-                        picked = self.emoji_panel(ui, &t, &rects, "react", channel, &mut search, &mut shown, hint, first_frame);
+                        let (p, c) = self.emoji_panel(ui, &t, &rects, "react", channel, &mut search, &mut shown, hint, first_frame);
+                        picked = p;
+                        copied = c;
                     });
             });
 
         if let Some(p) = self.emoji_picker.as_mut() {
             p.search = search;
             p.hovered = shown;
+        }
+        if let Some(markdown) = copied {
+            ctx.copy_text(markdown);
+            self.toast("Copied emoji markdown", false);
         }
         if let Some((value, keep)) = picked {
             self.pick_emoji(value, keep);

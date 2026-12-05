@@ -1792,6 +1792,10 @@ impl RustCord {
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
                 for m in &cm.list {
+                    // Rencord's NoBlockedMessages: draw nothing for them.
+                    if self.hides_message(m.author.id) {
+                        continue;
+                    }
                     let day = local_day(&m.timestamp);
                     let new_day = prev.map(|p| local_day(&p.timestamp)) != Some(day);
                     let unread_here = marker == Some(m.id);

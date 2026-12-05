@@ -1813,6 +1813,9 @@ impl RustCord {
                 }
                 let Ok(mut msg) = Message::deserialize(&d) else { return };
                 self.rencord.message_create(&mut msg);
+                if self.ignores_message(msg.author.id) {
+                    return;
+                }
                 let channel = msg.channel_id;
                 let author = msg.author.id;
                 let pings = self.store.mentions_me(&msg);

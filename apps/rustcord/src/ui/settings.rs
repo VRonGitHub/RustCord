@@ -630,7 +630,7 @@ impl RustCord {
     }
 
     /// Change one of your Discord settings (shown at once, saved in the background).
-    fn set_discord_setting(&mut self, key: &str, value: Value) {
+    pub(crate) fn set_discord_setting(&mut self, key: &str, value: Value) {
         if let Some(l) = value.as_str().filter(|_| key == "locale") {
             discord::http::set_account_locale(l);
         }
