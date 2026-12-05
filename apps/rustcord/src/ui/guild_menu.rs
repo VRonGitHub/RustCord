@@ -370,6 +370,26 @@ impl RustCord {
         }
     }
 
+    fn ack_channels(&mut self, ids: Vec<Id>) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut states = Vec::new();
+        for &ch in &ids {
+            self.unread_marker.remove(&ch);
+            if let Some(msg) = self.store.mark_read(ch) {
+                states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
+            }
+        }
+        if self.new_since.is_some_and(|n| ids.contains(&n.channel)) {
+            self.new_since = None;
+        }
+        // Discord's client sends at most 100 per request.
+        for chunk in states.chunks(100) {
+            self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
+        }
+    }
+
     /// "Mark as Read": every unread channel and thread of the server, in one
     /// bulk ack like Discord's.
     pub fn mark_guild_read(&mut self, g: Id) {
@@ -380,20 +400,22 @@ impl RustCord {
             .filter(|c| c.guild_id == Some(g) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
-        let mut states = Vec::new();
-        for ch in ids {
-            self.unread_marker.remove(&ch);
-            if let Some(msg) = self.store.mark_read(ch) {
-                states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
-            }
-        }
-        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id == Some(g))) {
-            self.new_since = None;
-        }
-        // Discord's client sends at most 100 per request.
-        for chunk in states.chunks(100) {
-            self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
-        }
+        self.ack_channels(ids);
+    }
+
+    /// "Read All": every unread server channel (and optionally DMs), in bulk acks.
+    pub fn mark_all_read(&mut self, include_dms: bool) {
+        let ids: Vec<Id> = self
+            .store
+            .channels
+            .values()
+            .filter(|c| {
+                let target = c.guild_id.is_some() || (include_dms && !c.is_message_request);
+                target && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0)
+            })
+            .map(|c| c.id)
+            .collect();
+        self.ack_channels(ids);
     }
 
     /// "Show All Channels" (Community servers): switch between every channel

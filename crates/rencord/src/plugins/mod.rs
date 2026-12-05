@@ -5,6 +5,7 @@ mod clear_urls;
 mod message_logger;
 pub mod message_select;
 mod no_reply_mention;
+mod read_all;
 mod silent_typing;
 mod text_replace;
 
@@ -12,6 +13,7 @@ pub use clear_urls::ClearUrls;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use no_reply_mention::NoReplyMention;
+pub use read_all::ReadAllNotifications;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
 
@@ -24,6 +26,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(MessageSelect),
         Box::new(SilentTyping),
         Box::new(NoReplyMention),
+        Box::new(ReadAllNotifications),
         Box::new(TextReplace),
     ]
 }

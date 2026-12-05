@@ -457,6 +457,7 @@ impl RustCord {
         let mut clicked: Option<Option<Id>> = None;
         let mut toggle_folder: Option<u64> = None;
         let mut open_dm: Option<Id> = None;
+        let mut read_all: Option<bool> = None;
         let mut add_server = false;
         // A server icon right-clicked: Discord's server context menu.
         let mut guild_menu_at: Option<(Id, egui::Pos2)> = None;
@@ -517,6 +518,41 @@ impl RustCord {
                 );
                 if rail_tip(home, &t, "Direct Messages").clicked() {
                     clicked = Some(None);
+                }
+                if let Some(include_dms) = self.rencord.enabled("ReadAllNotifications").map(|e| e.settings.bool("includeDms")) {
+                    let any_unread = self.store.channels.values().any(|c| {
+                        let target = c.guild_id.is_some() || (include_dms && !c.is_message_request);
+                        target && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0)
+                    });
+                    let (row, _) = ui.allocate_exact_size(vec2(72.0, 28.0), Sense::hover());
+                    let pill = Rect::from_center_size(row.center(), vec2(56.0, 22.0));
+                    let sense = if any_unread { Sense::click() } else { Sense::hover() };
+                    let r = ui.interact(pill, egui::Id::new("rail_read_all"), sense);
+                    let r = if any_unread { r.on_hover_cursor(egui::CursorIcon::PointingHand) } else { r };
+                    let fill = if !any_unread {
+                        t.bg_secondary
+                    } else if r.hovered() {
+                        t.bg_hover
+                    } else {
+                        t.surface_high
+                    };
+                    let fg = if any_unread {
+                        if r.hovered() { t.header_primary } else { t.interactive_normal }
+                    } else {
+                        t.text_muted
+                    };
+                    ui.painter().rect(pill, 11.0, fill, Stroke::new(1.0_f32, t.border_subtle));
+                    ui.painter().text(pill.center(), Align2::CENTER_CENTER, "Read All", crate::style::medium(11.0), fg);
+                    let tip = if !any_unread {
+                        "Everything is read"
+                    } else if include_dms {
+                        "Mark all servers and DMs as read"
+                    } else {
+                        "Mark all servers as read"
+                    };
+                    if rail_tip(r, &t, tip).clicked() && any_unread {
+                        read_all = Some(include_dms);
+                    }
                 }
                 // DMs with unread mentions, newest first, each with its count.
                 for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {
@@ -760,6 +796,9 @@ impl RustCord {
         if let Some(dm) = open_dm {
             self.select_guild(None);
             self.select_channel(Some(dm));
+        }
+        if let Some(include_dms) = read_all {
+            self.mark_all_read(include_dms);
         }
         if add_server {
             self.open_add_server();
