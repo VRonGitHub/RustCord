@@ -2853,6 +2853,14 @@ impl RustCord {
         self.backend.send(Command::Api { tag: tag.to_string(), method, path: path.into(), body });
     }
 
+    /// An interaction with files (a slash command's file option), answered
+    /// like [`Self::api`].
+    pub fn interact_with_files(&mut self, tag: &str, channel: Id, body: Value, uploads: Vec<discord::model::Upload>) {
+        self.api_results.remove(tag);
+        self.api_pending.insert(tag.to_string());
+        self.backend.send(Command::Interact { tag: tag.to_string(), channel, body, uploads });
+    }
+
     /// [`Self::api`], answered whatever the status: `{"status", "body"}`.
     pub fn api_raw(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>) {
         self.api_results.remove(tag);

@@ -1451,7 +1451,18 @@ impl RustCord {
                         } else if kind == 8 {
                             combo(ui, &roles, value, "cmd_role");
                         } else if kind == 11 {
-                            ui.label(RichText::new("File options aren't supported yet").size(13.0).color(t.text_muted));
+                            // A file: its path here, sent with the command.
+                            let picked = std::path::Path::new(value.as_str()).file_name().map(|n| n.to_string_lossy().into_owned());
+                            ui.horizontal(|ui| {
+                                if ui.button(if picked.is_some() { "Change File" } else { "Choose a File" }).clicked() {
+                                    if let Some(p) = rfd::FileDialog::new().set_title("Upload a file").pick_file() {
+                                        *value = p.to_string_lossy().into_owned();
+                                    }
+                                }
+                                if let Some(n) = &picked {
+                                    ui.label(RichText::new(n).size(13.0).color(t.text_normal));
+                                }
+                            });
                         } else {
                             let hint = if matches!(kind, 6 | 9) { format!("{hint} (user ID or username)") } else { hint.clone() };
                             let r = ui.add(
@@ -1496,6 +1507,8 @@ impl RustCord {
         let guild = self.store.channels.get(&d.channel).and_then(|c| c.guild_id);
         let session_id = self.store.session_id.clone().ok_or("Not connected yet, try again in a moment.")?;
         let mut opts = Vec::new();
+        // File options: the value is the file's place in `data.attachments`.
+        let mut uploads = Vec::new();
         for def in option_defs(&d.cmd, &d.path) {
             let name = def["name"].as_str().unwrap_or("");
             let kind = def["type"].as_u64().unwrap_or(3);
@@ -1510,6 +1523,12 @@ impl RustCord {
                 4 => json!(v.parse::<i64>().map_err(|_| format!("{name} needs a whole number."))?),
                 10 => json!(v.parse::<f64>().map_err(|_| format!("{name} needs a number."))?),
                 5 => json!(v == "true"),
+                11 => {
+                    let path = std::path::PathBuf::from(v);
+                    let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                    uploads.push(discord::model::Upload { filename, data: discord::model::UploadData::Disk(path) });
+                    json!(uploads.len() - 1)
+                }
                 6 | 9 => {
                     let id = v.trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@');
                     if id.chars().all(|c| c.is_ascii_digit()) {
@@ -1557,7 +1576,11 @@ impl RustCord {
         if let Some(g) = d.cmd["guild_id"].as_str() {
             body["data"]["guild_id"] = json!(g);
         }
-        self.api("cmd:run", Method::POST, "/interactions", Some(body));
+        if uploads.is_empty() {
+            self.api("cmd:run", Method::POST, "/interactions", Some(body));
+        } else {
+            self.interact_with_files("cmd:run", d.channel, body, uploads);
+        }
         Ok(())
     }
 

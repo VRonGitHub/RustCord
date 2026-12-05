@@ -153,6 +153,10 @@ pub enum Command {
     /// Files put in Discord's storage the way a message's are (a bot form's
     /// file fields): answered as `Event::Api` with their `attachments` entries.
     StoreFiles { tag: String, channel: Id, uploads: Vec<discord::model::Upload> },
+    /// An interaction (`POST /interactions`) with files, such as a slash
+    /// command's file option: stored first, as for a message, and named in
+    /// `data.attachments`. Answered as `Event::Api` with `tag`.
+    Interact { tag: String, channel: Id, body: serde_json::Value, uploads: Vec<discord::model::Upload> },
     /// An account change (username, email, password, logging a device out).
     /// Discord may answer "verify it's you": that comes back as
     /// `Ok({"__mfa": {ticket, methods}})`; send it again with `mfa` =
@@ -1453,6 +1457,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     let result = http.upload_form(&path, &fields, file).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Api { tag, result });
+                });
+            }
+            Command::Interact { tag, channel, mut body, uploads } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    let result = async {
+                        body["data"]["attachments"] = serde_json::Value::Array(http.store_files(channel, &uploads).await?);
+                        http.request(reqwest::Method::POST, "/interactions", Some(body)).await
+                    }
+                    .await
+                    .map_err(|e| format!("{e:#}"));
                     em.emit(Event::Api { tag, result });
                 });
             }
