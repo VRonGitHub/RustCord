@@ -25,6 +25,7 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
+mod overlay;
 mod lottie;
 mod palette;
 mod shortcodes;
@@ -112,7 +113,8 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))
         }),
     );
-    // No icon left behind in the notification area.
+    // No icon or overlay window left behind.
+    overlay::remove();
     tray::remove();
     match &result {
         Ok(()) => log::info!("RustCord exited normally (window closed)"),

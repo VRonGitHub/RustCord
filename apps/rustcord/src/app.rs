@@ -442,7 +442,7 @@ pub struct RustCord {
     /// Your Discord settings (settings-proto), for Settings to read and change.
     pub account_proto: discord::settings_proto::RawSettings,
     /// The main window (0 until it exists), and what its taskbar badge shows.
-    hwnd: isize,
+    pub hwnd: isize,
     badge: crate::tray::Badge,
     badge_at: Option<Instant>,
     /// Where the last Windows notification came from (clicking it goes there).
@@ -520,6 +520,8 @@ pub struct RustCord {
     pub remove_friend: Option<(Id, String)>,
     /// "Invite to Server" picked there: (channel the invite is for, who gets it).
     pub profile_invites: Vec<(Id, Id)>,
+    /// Floating transparent voice overlay (Windows).
+    pub overlay: crate::overlay::OverlayState,
 }
 
 /// What `main` starts before the window exists: the saved accounts are read
@@ -781,6 +783,7 @@ impl RustCord {
             laid_out_at: None,
             window_file,
             window_place,
+            overlay: crate::overlay::OverlayState::start(&cc.egui_ctx),
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
@@ -4058,6 +4061,7 @@ impl eframe::App for RustCord {
         self.registry_tick();
         self.calls_tick();
         self.streams_tick();
+        self.overlay_tick(ctx);
         // An AutoMod alert's "Remove Restrictions" finished.
         match self.api_take("automod_clear_raid") {
             Some(Ok(_)) => self.toast("Restrictions removed.", false),
