@@ -73,7 +73,7 @@ impl RustCord {
         let unread = self.store.is_unread(ch) || self.store.mentions(ch) > 0;
         let mut rows = Vec::new();
 
-        rows.push(Row::Item { glyph: None, label: "Mark As Read".into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread });
+        rows.push(Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread });
         rows.push(Row::Sep);
         if has(permissions::CREATE_INSTANT_INVITE) {
             rows.push(item(None, if voice { "Invite to Voice" } else { "Invite to Channel" }, ChannelAct::Invite));
@@ -81,14 +81,14 @@ impl RustCord {
         rows.push(item(None, "Copy Link", ChannelAct::CopyLink));
         rows.push(Row::Sep);
         if voice {
-            rows.push(item(None, "Open Chat", ChannelAct::OpenChat));
+            rows.push(item(None, crate::i18n::tr("Open Chat"), ChannelAct::OpenChat));
             rows.push(Row::Sep);
         }
         if self.store.muted_channels.contains(&ch) {
             let sub = self.store.channel_mute_until.get(&ch).and_then(|end| mute_until_label(end));
             rows.push(Row::Item { glyph: None, label: "Unmute Channel".into(), sub, act: ChannelAct::Unmute, danger: false, enabled: true });
         } else {
-            let times = MUTE_TIMES.iter().map(|(s, l)| item(None, l, ChannelAct::Mute(*s))).collect();
+            let times = MUTE_TIMES.iter().map(|(s, l)| item(None, crate::i18n::tr(l), ChannelAct::Mute(*s))).collect();
             rows.push(Row::Sub { glyph: None, label: "Mute Channel".into(), sub: None, rows: times });
         }
         // Voice channels have no Notification Settings in Discord's menu.
@@ -97,21 +97,21 @@ impl RustCord {
             let inherited = self.inherited_notify(ch);
             let mut levels = vec![Row::Radio {
                 label: "Use Category Default".into(),
-                sub: Some(level_label(inherited).into()),
+                sub: Some(crate::i18n::tr(level_label(inherited)).into()),
                 on: own.is_none(),
                 act: ChannelAct::Notify(3),
             }];
             for (v, label) in [(0u8, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
-                levels.push(Row::Radio { label: label.into(), sub: None, on: own == Some(v), act: ChannelAct::Notify(v) });
+                levels.push(Row::Radio { label: crate::i18n::tr(label).into(), sub: None, on: own == Some(v), act: ChannelAct::Notify(v) });
             }
             let current = level_label(own.unwrap_or(inherited));
-            rows.push(Row::Sub { glyph: None, label: "Notification Settings".into(), sub: Some(current.into()), rows: levels });
+            rows.push(Row::Sub { glyph: None, label: crate::i18n::tr("Notification Settings").into(), sub: Some(crate::i18n::tr(current).into()), rows: levels });
         }
         if has(permissions::MANAGE_CHANNELS) {
             rows.push(Row::Sep);
             rows.push(item(None, "Edit Channel", ChannelAct::Edit));
             let kind = if voice { 2 } else { 0 };
-            rows.push(item(None, if voice { "Create Voice Channel" } else { "Create Text Channel" }, ChannelAct::Create(kind)));
+            rows.push(item(None, crate::i18n::tr(if voice { "Create Voice Channel" } else { "Create Text Channel" }), ChannelAct::Create(kind)));
             rows.push(Row::Item { glyph: None, label: "Delete Channel".into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
         }
         rows.push(Row::Sep);
@@ -137,7 +137,7 @@ impl RustCord {
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
-                self.toast("Link copied.", false);
+                self.toast(crate::i18n::tr("Link copied."), false);
             }
             ChannelAct::OpenChat => {
                 self.guild_pages.open = None;
@@ -156,7 +156,7 @@ impl RustCord {
             ChannelAct::Delete => self.server_dialog = Some(crate::features::ServerDialog::DeleteChannel { channel: ch, category: kind == channel_kind::GUILD_CATEGORY }),
             ChannelAct::CopyId => {
                 self.ctx.copy_text(ch.to_string());
-                self.toast("Channel ID copied.", false);
+                self.toast(crate::i18n::tr("Channel ID copied."), false);
             }
         }
     }

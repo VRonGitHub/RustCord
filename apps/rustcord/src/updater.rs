@@ -177,7 +177,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
 async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
-    let offline = |e: reqwest::Error| format!("Couldn't reach GitHub ({e})");
+    let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
     let release: serde_json::Value = client
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
@@ -188,7 +188,7 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
         .json()
         .await
         .map_err(offline)?;
-    let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or("GitHub's answer had no version in it")?;
+    let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
         return Ok(None);
     }
@@ -197,14 +197,14 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
         release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == file).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
     };
     let (Some((url, size)), Some((sum_url, _))) = (asset(&name), asset(&format!("{name}.sha256"))) else {
-        return Err(format!("RustCord {version} has no Windows installer yet"));
+        return Err(crate::i18n::trf("RustCord {version} has no Windows installer yet", &[("version", &version)]));
     };
     if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) {
-        return Err(format!("RustCord {version}'s installer isn't on RustCord's release page"));
+        return Err(crate::i18n::trf("RustCord {version}'s installer isn't on RustCord's release page", &[("version", &version)]));
     }
-    let failed = |e: reqwest::Error| format!("Couldn't download RustCord {version} ({e})");
+    let failed = |e: reqwest::Error| crate::i18n::trf("Couldn't download RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
     let sums = client.get(&sum_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
-    let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or(format!("RustCord {version}'s checksum file is unreadable"))?.to_ascii_lowercase();
+    let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or_else(|| crate::i18n::trf("RustCord {version}'s checksum file is unreadable", &[("version", &version)]))?.to_ascii_lowercase();
 
     log::info!("updater: downloading RustCord {version}");
     let file = std::env::temp_dir().join(&name);
@@ -213,12 +213,12 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     let downloaded = async {
         use sha2::Digest;
         use std::io::Write;
-        let mut out = std::fs::File::create(&file).map_err(|e| format!("Couldn't save the download ({e})"))?;
+        let mut out = std::fs::File::create(&file).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
         let mut hash = sha2::Sha256::new();
         let mut done = 0u64;
         let mut shown = u64::MAX;
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            out.write_all(&chunk).map_err(|e| format!("Couldn't save the download ({e})"))?;
+            out.write_all(&chunk).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
             hash.update(&chunk);
             done += chunk.len() as u64;
             // (The page shows whole percents: no repaint for less.)
@@ -228,12 +228,12 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
                 set(Status::Downloading { version: version.clone(), done, total });
             }
         }
-        out.flush().map_err(|e| format!("Couldn't save the download ({e})"))?;
+        out.flush().map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if got == expected {
             Ok(())
         } else {
-            Err(format!("RustCord {version}'s download was damaged (its checksum doesn't match)"))
+            Err(crate::i18n::trf("RustCord {version}'s download was damaged (its checksum doesn't match)", &[("version", &version)]))
         }
     }
     .await;
@@ -257,8 +257,8 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     let _ = std::fs::remove_file(&file);
     match result {
         Ok(s) if s.success() => Ok(Some(version)),
-        Ok(s) => Err(format!("RustCord {version}'s installer failed (exit code {})", s.code().unwrap_or(-1))),
-        Err(e) => Err(format!("Couldn't start RustCord {version}'s installer ({e})")),
+        Ok(s) => Err(crate::i18n::trf("RustCord {version}'s installer failed (exit code {code})", &[("version", &version), ("code", &s.code().unwrap_or(-1))])),
+        Err(e) => Err(crate::i18n::trf("Couldn't start RustCord {version}'s installer ({e})", &[("version", &version), ("e", &e)])),
     }
 }
 

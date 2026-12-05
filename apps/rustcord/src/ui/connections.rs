@@ -177,11 +177,11 @@ impl RustCord {
         // (The settings sidebar jumps here as this page's first section.)
         super::settings::section(ui, t, 0, "Connections");
         ui.add_space(4.0 - 16.0);
-        ui.add(egui::Label::new(egui::RichText::new("These are accounts from other platforms. Connecting them here can unlock new features on Discord, like the ability to share what you're currently listening to, get paid safely and securely, and more.").size(14.0).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("These are accounts from other platforms. Connecting them here can unlock new features on Discord, like the ability to share what you're currently listening to, get paid safely and securely, and more.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(29.0);
 
         // "Add a new connection": 44 px tiles, 8 apart, wrapping.
-        ui.label(egui::RichText::new("Add a new connection").font(crate::style::medium(16.0)).color(t.header_primary));
+        ui.label(egui::RichText::new(crate::i18n::tr("Add a new connection")).font(crate::style::medium(16.0)).color(t.header_primary));
         ui.add_space(16.0);
         let width = ui.available_width();
         let per_row = (((width + 8.0) / 52.0).floor() as usize).max(1);
@@ -196,7 +196,7 @@ impl RustCord {
             if let Some(src) = add_icon(kind) {
                 egui::Image::new(src).paint_at(ui, Rect::from_center_size(tile.center(), vec2(28.0, 28.0)));
             }
-            if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(*name).clicked() {
+            if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(name)).clicked() {
                 clicked = Some((*kind, *flow));
             }
         }
@@ -220,7 +220,7 @@ impl RustCord {
             Some(Ok(Value::Array(a))) => a.clone(),
             Some(Err(e)) => {
                 ui.add_space(32.0);
-                ui.label(egui::RichText::new(format!("Couldn't load your connections: {e}")).color(t.danger));
+                ui.label(egui::RichText::new(crate::i18n::trf("Couldn't load your connections: {e}", &[("e", &e)])).color(t.danger));
                 Vec::new()
             }
             _ => {
@@ -232,10 +232,10 @@ impl RustCord {
         let hide = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
         if !list.is_empty() {
             ui.add_space(32.0);
-            ui.label(egui::RichText::new(format!("{} connection{}", list.len(), if list.len() == 1 { "" } else { "s" })).font(egui::FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+            ui.label(egui::RichText::new(if list.len() == 1 { crate::i18n::trf("{n} connection", &[("n", &list.len())]) } else { crate::i18n::trf("{n} connections", &[("n", &list.len())]) }).font(egui::FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
             ui.add_space(24.0);
             if hide {
-                ui.label(egui::RichText::new("Hidden while Streamer Mode is on.").size(14.0).color(t.text_muted));
+                ui.label(egui::RichText::new(crate::i18n::tr("Hidden while Streamer Mode is on.")).size(14.0).color(t.text_muted));
             }
         }
         let mut patch: Option<(String, String, Value)> = None;
@@ -265,14 +265,14 @@ impl RustCord {
     /// Answers to this page's requests.
     fn connection_answers(&mut self, ui: &Ui, dialogs: &mut Dialogs) {
         if let Some(Err(e)) = self.api_take("us:conn-patch") {
-            self.toast(format!("Couldn't change that connection: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't change that connection: {e}", &[("e", &e)]), true);
         }
         for (kind, name, _) in PLATFORMS {
             let Some(result) = self.api_take(&format!("conn:auth:{kind}")) else { continue };
             match result {
                 Ok(v) => {
                     let Some(url) = v["url"].as_str().filter(|u| u.starts_with("https://")) else {
-                        self.toast(format!("Discord didn't say where to sign in to {name}."), true);
+                        self.toast(crate::i18n::trf("Discord didn't say where to sign in to {name}.", &[("name", &name)]), true);
                         continue;
                     };
                     if let (Some(state), Ok(mut p)) = (query_param(url, "state"), pending().lock()) {
@@ -286,22 +286,22 @@ impl RustCord {
                 Err(e) if *kind == "bluesky" => {
                     log::info!("connections: bluesky authorize failed: {e}");
                     if let Some(h) = dialogs.handle.as_mut() {
-                        h.1 = Some("An unknown error occurred. Maybe check your handle?".into());
+                        h.1 = Some(crate::i18n::tr("An unknown error occurred. Maybe check your handle?").into());
                         h.2 = false;
                     }
                 }
-                Err(e) => self.toast(format!("Couldn't connect {name}: {e}"), true),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't connect {name}: {e}", &[("name", &name), ("e", &e)]), true),
             }
         }
         if let Some(Err(e)) = self.api_take("conn:callback") {
-            self.toast(format!("Couldn't finish linking that account: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't finish linking that account: {e}", &[("e", &e)]), true);
         }
         if let Some(Err(e)) = self.api_take("conn:delete") {
-            self.toast(format!("Couldn't unlink that account: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't unlink that account: {e}", &[("e", &e)]), true);
             self.api_results.remove("us:connections");
         }
         if let Some(Err(e)) = self.api_take("conn:refresh") {
-            self.toast(format!("Couldn't refresh that connection: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't refresh that connection: {e}", &[("e", &e)]), true);
         }
         if let Some(result) = self.api_take("conn:domain") {
             if let Some(d) = dialogs.domain.as_mut() {
@@ -392,7 +392,7 @@ impl RustCord {
             let x = Rect::from_min_size(pos2(head.right() - 24.0, head.top() + 9.0), vec2(16.0, 16.0));
             let xr = ui.interact(x.expand(4.0), egui::Id::new(("conn_unlink", &kind, &id)), Sense::click());
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if xr.hovered() { t.header_primary } else { t.text_muted });
-            if xr.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Disconnect").clicked() {
+            if xr.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Disconnect")).clicked() {
                 dialogs.unlink = Some((kind.clone(), id.clone()));
             }
             ui.add_space(20.0);
@@ -407,7 +407,7 @@ impl RustCord {
                         let stats = meta_lines.iter().rev().cloned().collect::<Vec<_>>().join("    ");
                         ui.label(egui::RichText::new(stats).size(12.0).color(t.text_muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = ui.add(egui::Button::new(egui::RichText::new("Refresh").font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 32.0)));
+                            let b = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Refresh")).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 32.0)));
                             if b.clicked() {
                                 self.api("conn:refresh", Method::POST, format!("/users/@me/connections/{kind}/{}/refresh", urlencoding(&id)), None);
                             }
@@ -420,14 +420,14 @@ impl RustCord {
             // Switches: 24 tall rows, 20 apart.
             let mut rows: Vec<(&str, String, bool, Value)> = Vec::new();
             let visible = c["visibility"].as_u64().unwrap_or(0) == 1;
-            rows.push(("visibility", "Display on profile".into(), visible, json!(if visible { 0 } else { 1 })));
+            rows.push(("visibility", crate::i18n::tr("Display on profile").into(), visible, json!(if visible { 0 } else { 1 })));
             if kind == "spotify" {
                 let on = c["show_activity"].as_bool().unwrap_or(false);
-                rows.push(("show_activity", "Display Spotify as your status".into(), on, json!(!on)));
+                rows.push(("show_activity", crate::i18n::tr("Display Spotify as your status").into(), on, json!(!on)));
             }
             if !meta_lines.is_empty() || c.get("metadata_visibility").is_some_and(|v| !v.is_null()) && !c["metadata"].is_null() {
                 let on = c["metadata_visibility"].as_u64().unwrap_or(0) == 1;
-                rows.push(("metadata_visibility", "Display details on profile".into(), on, json!(if on { 0 } else { 1 })));
+                rows.push(("metadata_visibility", crate::i18n::tr("Display details on profile").into(), on, json!(if on { 0 } else { 1 })));
             }
             let n = rows.len();
             for (i, (key, label, on, flipped)) in rows.into_iter().enumerate() {
@@ -458,9 +458,9 @@ impl RustCord {
             let (mut cancel, mut unlink) = (false, false);
             let dim = modal_frame(&ctx, t, "conn_unlink_modal", 440.0, |ui| {
                 egui::Frame::none().inner_margin(egui::Margin::same(24.0)).show(ui, |ui| {
-                    ui.label(egui::RichText::new(format!("Unlink {platform}")).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                    ui.label(egui::RichText::new(crate::i18n::trf("Unlink {platform}", &[("platform", &platform)])).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(egui::RichText::new(format!("You will no longer be able to access features of the \"{platform}\" connection on your Discord account. You will also be removed from servers that require it.")).size(16.0).color(t.text_muted)).wrap());
+                    ui.add(egui::Label::new(egui::RichText::new(crate::i18n::trf("You will no longer be able to access features of the \"{platform}\" connection on your Discord account. You will also be removed from servers that require it.", &[("platform", &platform)])).size(16.0).color(t.text_muted)).wrap());
                     ui.add_space(24.0);
                     let (c, u) = dialog_buttons(ui, t, "Cancel", "Unlink", true, false);
                     cancel = c;
@@ -527,15 +527,15 @@ impl RustCord {
                             ui.add_space(20.0);
                             let domain = d.domain.trim().to_string();
                             if d.https {
-                                ui.label(egui::RichText::new("Create a new file on your website:").size(16.0).color(t.text_normal));
+                                ui.label(egui::RichText::new(crate::i18n::tr("Create a new file on your website:")).size(16.0).color(t.text_normal));
                                 ui.add_space(12.0);
                                 copy_field(ui, t, "Name", &format!("https://{domain}/.well-known/discord"));
                                 ui.add_space(12.0);
                                 copy_field(ui, t, "Content", &proof);
                             } else {
-                                ui.label(egui::RichText::new("1.  Sign in to your domain name provider").size(16.0).color(t.text_normal));
+                                ui.label(egui::RichText::new(crate::i18n::tr("1.  Sign in to your domain name provider")).size(16.0).color(t.text_normal));
                                 ui.add_space(8.0);
-                                ui.label(egui::RichText::new("2.  Create a new DNS record:").size(16.0).color(t.text_normal));
+                                ui.label(egui::RichText::new(crate::i18n::tr("2.  Create a new DNS record:")).size(16.0).color(t.text_normal));
                                 ui.add_space(12.0);
                                 copy_field(ui, t, "Name", &format!("_discord.{domain}"));
                                 ui.add_space(12.0);
@@ -548,7 +548,7 @@ impl RustCord {
                             ui.add_space(24.0);
                             ui.horizontal(|ui| {
                                 let other = if d.https { "Verify using DNS" } else { "Verify using HTTPS" };
-                                if ui.add(egui::Button::new(egui::RichText::new(other).font(crate::style::medium(14.0)).color(t.text_link)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                if ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr(other)).font(crate::style::medium(14.0)).color(t.text_link)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     switch_way = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -568,7 +568,7 @@ impl RustCord {
             if next {
                 let domain = d.domain.trim().trim_end_matches('/').to_lowercase();
                 if domain.is_empty() {
-                    d.error = Some("This field is required.".into());
+                    d.error = Some(crate::i18n::tr("This field is required.").into());
                 } else {
                     d.busy = true;
                     d.error = None;
@@ -594,16 +594,16 @@ fn urlencoding(s: &str) -> String {
 }
 
 fn dialog_title(ui: &mut Ui, t: &Theme, title: &str, subtitle: Option<&str>) {
-    ui.label(egui::RichText::new(title).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+    ui.label(egui::RichText::new(crate::i18n::tr(title)).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
     if let Some(s) = subtitle {
         ui.add_space(8.0);
-        ui.add(egui::Label::new(egui::RichText::new(s).size(16.0).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(s)).size(16.0).color(t.text_muted)).wrap());
     }
 }
 
 /// A labelled text box. True when Enter was pressed in it.
 fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, error: Option<&str>, enabled: bool) -> bool {
-    ui.label(egui::RichText::new(label).font(crate::style::medium(16.0)).color(t.header_primary));
+    ui.label(egui::RichText::new(crate::i18n::tr(label)).font(crate::style::medium(16.0)).color(t.header_primary));
     ui.add_space(8.0);
     let stroke = if error.is_some() { t.danger } else { t.border_subtle };
     let mut enter = false;
@@ -619,14 +619,14 @@ fn field(ui: &mut Ui, t: &Theme, label: &str, value: &mut String, hint: &str, er
     });
     if let Some(e) = error {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(e).size(14.0).color(t.danger));
+        ui.label(egui::RichText::new(crate::i18n::tr(e)).size(14.0).color(t.danger));
     }
     enter
 }
 
 /// A value to copy (the domain proof): its label, the text, "Copy".
 fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
-    ui.label(egui::RichText::new(label).font(crate::style::medium(14.0)).color(t.header_primary));
+    ui.label(egui::RichText::new(crate::i18n::tr(label)).font(crate::style::medium(14.0)).color(t.header_primary));
     ui.add_space(8.0);
     egui::Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 4.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -636,7 +636,7 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let copied = ui.data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| ui.input(|i| i.time) - at < 2.0);
                 let fill = if copied { Color32::from_rgb(0x24, 0x80, 0x46) } else { crate::style::rgba(0x58, 0x65, 0xf2, 255) };
-                let b = ui.add(egui::Button::new(egui::RichText::new(if copied { "Copied" } else { "Copy" }).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(64.0, 32.0)));
+                let b = ui.add(egui::Button::new(egui::RichText::new(if copied { crate::i18n::tr("Copied") } else { crate::i18n::tr("Copy") }).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(64.0, 32.0)));
                 if b.clicked() {
                     ui.ctx().copy_text(value.to_string());
                     let now = ui.input(|i| i.time);
@@ -655,13 +655,13 @@ fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
     let (fill, line) = if critical { (crate::style::rgba(218, 62, 68, 26), t.danger) } else { (crate::style::rgba(88, 101, 242, 26), crate::style::rgba(0x58, 0x65, 0xf2, 255)) };
     egui::Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, line)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.add(egui::Label::new(egui::RichText::new(text).size(14.0).color(t.text_normal)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(text)).size(14.0).color(t.text_normal)).wrap());
     });
 }
 
 fn primary(ui: &mut Ui, label: &str, enabled: bool, busy: bool) -> egui::Response {
     let brand = crate::style::rgba(0x58, 0x65, 0xf2, 255);
-    let text = if busy { "…" } else { label };
+    let text = if busy { "…" } else { crate::i18n::tr(label) };
     ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(brand).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -671,7 +671,7 @@ fn dialog_buttons(ui: &mut Ui, t: &Theme, cancel: &str, action: &str, enabled: b
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         a = primary(ui, action, enabled, busy).clicked();
         ui.add_space(8.0);
-        c = ui.add(egui::Button::new(egui::RichText::new(cancel).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        c = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr(cancel)).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     });
     (c, a)
 }

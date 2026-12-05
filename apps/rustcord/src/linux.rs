@@ -69,7 +69,7 @@ pub fn web_pages_available() -> Result<(), String> {
     if GTK_READY.load(Ordering::Relaxed) {
         Ok(())
     } else {
-        Err("Web pages need GTK and WebKitGTK (webkit2gtk 4.1), which couldn't be started.".into())
+        Err(crate::i18n::tr("Web pages need GTK and WebKitGTK (webkit2gtk 4.1), which couldn't be started.").into())
     }
 }
 
