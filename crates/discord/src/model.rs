@@ -246,6 +246,7 @@ pub struct ClientStatus {
     pub desktop: Option<String>,
     pub mobile: Option<String>,
     pub web: Option<String>,
+    pub embedded: Option<String>,
 }
 
 impl Presence {

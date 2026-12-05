@@ -2577,6 +2577,11 @@ impl RustCord {
                 open_profile(&name, actions);
                 self.role_dot(ui, m);
                 super::bot_badge(ui, t, &m.author);
+                if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("messages")) {
+                    if let Some(p) = self.store.presences.get(&m.author.id) {
+                        super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
+                    }
+                }
             }
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 24.0).max(100.0));
@@ -2763,6 +2768,11 @@ impl RustCord {
                             ui.add(egui::Image::new(url).fit_to_exact_size(vec2(20.0, 20.0)));
                         }
                         super::bot_badge(ui, t, &m.author);
+                        if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("messages")) {
+                            if let Some(p) = self.store.presences.get(&m.author.id) {
+                                super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
+                            }
+                        }
                         ui.add_space(2.0);
                         ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                     });
