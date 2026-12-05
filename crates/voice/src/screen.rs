@@ -22,10 +22,13 @@ use std::sync::{
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
+#[cfg(target_os = "linux")]
+#[path = "screen/capture_linux.rs"]
+mod capture;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_windows.rs"]
 pub(crate) mod camera;
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(any(test, target_os = "windows", target_os = "linux"))]
 #[path = "screen/convert.rs"]
 mod convert;
 #[cfg(target_os = "windows")]
@@ -76,7 +79,7 @@ impl SourceId {
 }
 
 /// One shareable monitor or window as the platform reports it.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) struct NativeSource {
     pub id: SourceId,
     pub name: String,
@@ -89,6 +92,8 @@ pub(crate) struct Settings {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The portal on Linux draws the cursor whenever the desktop can.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub cursor: bool,
     /// Share system audio with the screen; call microphone settings are independent.
     pub audio: bool,
@@ -222,14 +227,33 @@ pub(crate) struct Video {
     pub failure: Arc<std::sync::OnceLock<&'static str>>,
     /// The share's statistics, also written by the capture/encode worker.
     pub stats: Arc<Counters>,
+    /// RustCord: new settings for a running share, for the transport to announce.
+    pub retuned: Arc<std::sync::Mutex<Option<Settings>>>,
 }
 
 /// Monitors first, then windows.
 pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     return capture::sources();
-    #[cfg(not(target_os = "windows"))]
-    Err("Screen sharing is available on Windows only")
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    Err("Screen sharing is available on Windows and Linux only")
+}
+
+/// RustCord: the other applications playing sound, by name (Linux; elsewhere empty).
+pub(crate) fn audio_apps() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return capture::audio_apps();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// RustCord: limit shared system audio to these applications (`None`: everything). Linux
+/// only; it applies to a running share at once.
+pub(crate) fn set_audio_apps(apps: Option<Vec<String>>) {
+    #[cfg(target_os = "linux")]
+    capture::set_audio_apps(apps);
+    #[cfg(not(target_os = "linux"))]
+    let _ = apps;
 }
 
 /// One still of a source, at most `max_width` wide, as RGBA.
@@ -257,12 +281,12 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
 
 /// The source's current native size.
 pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     return capture::source_size(id);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = id;
-        Err("Screen sharing is available on Windows only")
+        Err("Screen sharing is available on Windows and Linux only")
     }
 }
 
@@ -270,6 +294,12 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
 pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    /// RustCord: new settings for the encoder, and for the transport's announcement.
+    retune: Arc<std::sync::Mutex<Option<Settings>>>,
+    retuned: Arc<std::sync::Mutex<Option<Settings>>>,
+    /// The capture's frame rate, followed live.
+    fps: Arc<AtomicU32>,
+    settings: std::sync::Mutex<Settings>,
 }
 
 impl Worker {
@@ -280,7 +310,7 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        if !settings.valid() || !cfg!(target_os = "windows") {
+        if !settings.valid() || !cfg!(any(target_os = "windows", target_os = "linux")) {
             return Err("Screen sharing is unavailable for these settings or this platform");
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -289,6 +319,9 @@ impl Worker {
         let keyframe = Arc::new(AtomicBool::new(true));
         let bitrate = Arc::new(AtomicU32::new(settings.bit_rate()));
         let failure = Arc::new(std::sync::OnceLock::new());
+        let retune = Arc::new(std::sync::Mutex::new(None));
+        let retuned = Arc::new(std::sync::Mutex::new(None));
+        let fps = Arc::new(AtomicU32::new(settings.fps));
         let stats = preview.stats.clone();
         stats.set_size(settings.width as usize, settings.height as usize);
         // A few frames of slack absorbs send jitter without forcing keyframes on every hiccup.
@@ -308,6 +341,8 @@ impl Worker {
             audio_epoch: audio_epoch.clone(),
             preview,
             preview_wanted,
+            retune: retune.clone(),
+            fps: fps.clone(),
         };
         let worker_failure = failure.clone();
         std::thread::Builder::new()
@@ -328,6 +363,10 @@ impl Worker {
             Self {
                 stop,
                 ready: ready.clone(),
+                retune,
+                retuned: retuned.clone(),
+                fps,
+                settings: std::sync::Mutex::new(settings),
             },
             Video {
                 settings,
@@ -339,8 +378,31 @@ impl Worker {
                 audio_epoch,
                 failure,
                 stats,
+                retuned,
             },
         ))
+    }
+
+    /// RustCord: the running share's settings.
+    pub fn settings(&self) -> Settings {
+        *self.settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// RustCord: change a running share's size and frame rate (same source). The encoder
+    /// restarts with a keyframe and the transport announces the new quality.
+    pub fn retune(&self, settings: Settings) -> Result<(), &'static str> {
+        let current = self.settings();
+        if !settings.valid() || settings.source != current.source {
+            return Err("Screen sharing is unavailable for these settings");
+        }
+        let lock = |slot: &std::sync::Mutex<Option<Settings>>| {
+            *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(settings);
+        };
+        *self.settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = settings;
+        self.fps.store(settings.fps, Ordering::Release);
+        lock(&self.retune);
+        lock(&self.retuned);
+        Ok(())
     }
 
     pub fn stop(&self) {
@@ -356,7 +418,7 @@ impl Drop for Worker {
 }
 
 /// The worker thread's view of the share.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 struct Shared {
     settings: Settings,
     stop: Arc<AtomicBool>,
@@ -366,18 +428,20 @@ struct Shared {
     audio_epoch: Arc<AtomicU64>,
     preview: VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    retune: Arc<std::sync::Mutex<Option<Settings>>>,
+    fps: Arc<AtomicU32>,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn encode_loop(
     _shared: &Shared,
     _send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
 ) -> Result<(), &'static str> {
-    Err("Screen sharing is available on Windows only")
+    Err("Screen sharing is available on Windows and Linux only")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn encode_loop(
     shared: &Shared,
     send: &tokio::sync::mpsc::Sender<EncodedFrame>,
@@ -394,8 +458,10 @@ fn encode_loop(
         audio_epoch,
         preview,
         preview_wanted,
+        retune,
+        fps,
     } = shared;
-    let settings = *settings;
+    let mut settings = *settings;
     if stop.load(Ordering::Acquire) || send.is_closed() {
         return Ok(());
     }
@@ -405,6 +471,7 @@ fn encode_loop(
     let capture_stop = Arc::new(AtomicBool::new(false));
     let raw_pending = Arc::new(AtomicBool::new(false));
     // (Kept alive for the loop: dropping either stops its capture.)
+    #[cfg(target_os = "windows")]
     let (_camera, _native) = match settings.source {
         SourceId::Camera(id) => (
             Some(camera::Camera::start(
@@ -433,9 +500,26 @@ fn encode_loop(
                     audio_epoch: audio_epoch.clone(),
                     pending: raw_pending.clone(),
                     cancel: stop.clone(),
+                    fps: fps.clone(),
                 },
             )?),
         ),
+    };
+    #[cfg(target_os = "linux")]
+    let _native = {
+        capture::Capture::start(
+            settings,
+            capture::Outputs {
+                frames: raw_send,
+                recycle,
+                audio,
+                ready: ready.clone(),
+                audio_epoch: audio_epoch.clone(),
+                stop: capture_stop.clone(),
+                pending: raw_pending.clone(),
+                fps: fps.clone(),
+            },
+        )?
     };
     let mut encoding: Option<ScreenEncoder> = None;
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
@@ -445,6 +529,19 @@ fn encode_loop(
     let mut last_preview: Option<Instant> = None;
 
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
+        // RustCord: a retuned share restarts its encoder at the new size, from a keyframe.
+        if let Some(new) = retune
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            settings = new;
+            encoding = None;
+            next_frame = Instant::now();
+            bitrate.store(settings.bit_rate(), Ordering::Release);
+            preview.stats.set_size(settings.width as usize, settings.height as usize);
+            keyframe.store(true, Ordering::Release);
+        }
         if capture_stop.load(Ordering::Acquire) {
             return Err(if matches!(settings.source, SourceId::Camera(_)) {
                 "The camera stopped; it may have been unplugged"
@@ -716,6 +813,70 @@ impl ScreenEncoder {
                 (width, width / 2, width / 2),
             ),
             software_force,
+        )
+    }
+}
+
+/// RustCord: the Linux screen encoder, OpenH264 only.
+#[cfg(target_os = "linux")]
+struct ScreenEncoder {
+    software: openh264::encoder::Encoder,
+    /// Reused I420 picture.
+    i420: Vec<u8>,
+    settings: Settings,
+    bitrate: u32,
+}
+
+#[cfg(target_os = "linux")]
+impl ScreenEncoder {
+    fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
+        Ok(Self {
+            software: encoder(settings, bitrate)?,
+            i420: Vec::new(),
+            settings,
+            bitrate,
+        })
+    }
+
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<bool, &'static str> {
+        // OpenH264 exposes no safe runtime bitrate setter, and a restart costs an IDR:
+        // follow only large moves so gradual recovery cannot cause a keyframe per second.
+        if self.bitrate == bitrate || !software_rate_change(self.bitrate, bitrate) {
+            return Ok(false);
+        }
+        self.software = encoder(self.settings, bitrate)?;
+        self.bitrate = bitrate;
+        Ok(true)
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::OpenH264
+    }
+
+    fn encode(
+        &mut self,
+        frame: &RawFrame,
+        force_keyframe: bool,
+    ) -> Result<(Vec<u8>, bool), &'static str> {
+        let (width, height) = (self.settings.width as usize, self.settings.height as usize);
+        self.i420.resize(width * height * 3 / 2, 0);
+        convert::bgra_to_yuv420(
+            frame,
+            width,
+            height,
+            convert::Chroma::Planar,
+            &mut self.i420,
+        )?;
+        let (y, chroma) = self.i420.split_at(width * height);
+        let (u, v) = chroma.split_at(width * height / 4);
+        encode_yuv(
+            &mut self.software,
+            &openh264::formats::YUVSlices::new(
+                (y, u, v),
+                (width, height),
+                (width, width / 2, width / 2),
+            ),
+            force_keyframe,
         )
     }
 }

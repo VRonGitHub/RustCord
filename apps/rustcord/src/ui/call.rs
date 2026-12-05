@@ -498,7 +498,10 @@ impl RustCord {
         let cy = bar.center().y;
         let (btn, gap, pad) = (40.0, 8.0, 4.0);
         let group1_w = btn + 1.0 + 20.0 + pad * 2.0;
-        let group2_w = btn * 4.0 + gap * 3.0 + pad * 2.0;
+        // RustCord: while you stream, the share button gains a chevron for its settings.
+        let live = self.go_live.is_some();
+        let share_nub = if live { 21.0 } else { 0.0 };
+        let group2_w = btn * 4.0 + gap * 3.0 + pad * 2.0 + share_nub;
         let hang_w = 66.0;
         let total = group1_w + 12.0 + group2_w + 12.0 + hang_w;
         let mut x = bar.center().x - total / 2.0;
@@ -540,7 +543,7 @@ impl RustCord {
         // Share screen, soundboard, more.
         let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
         group(ui, g2);
-        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
+        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap) + if i > 1 { share_nub } else { 0.0 }, cy - 20.0), vec2(btn, btn));
         // Camera.
         let cam_on = self.camera.on.is_some();
         let connected = self.voice.as_ref().is_some_and(|v| v.connected);
@@ -555,18 +558,34 @@ impl RustCord {
         if cr.clicked() && connected {
             self.toggle_camera();
         }
-        let live = self.go_live.is_some();
         let can_share = live || self.can_go_live();
-        let (fill, hover, tip) = if live {
-            (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
-        } else {
-            (Color32::TRANSPARENT, overlay(0.16), if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" })
-        };
-        let sr = square_button(ui, slot(1), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
-        if sr.clicked() {
-            if live {
+        if live {
+            // Discord's split button: stop on the left, the stream's menu on the chevron.
+            let stop = slot(1);
+            let nub = Rect::from_min_size(pos2(stop.right() + 1.0, stop.top()), vec2(20.0, btn));
+            let open = self.share_picker.is_some();
+            let sr = ui.interact(stop, egui::Id::new("call_share"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let nr = ui.interact(nub, egui::Id::new("call_share_more"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let fill = |hovered: bool| if hovered { VOICE_GREEN.lerp_to_gamma(Color32::BLACK, 0.15) } else { VOICE_GREEN };
+            ui.painter().rect_filled(stop, left_half(8.0), fill(sr.hovered()));
+            ui.painter().rect_filled(nub, right_half(8.0), fill(nr.hovered() || open));
+            ui.painter().text(stop.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(20.0), Color32::WHITE);
+            // The cross sits on the screen's face, as in Discord.
+            let face = stop.center() - vec2(0.0, 2.0);
+            ui.painter().rect_filled(Rect::from_center_size(face, vec2(10.0, 8.0)), 1.0, fill(sr.hovered()));
+            ui.painter().text(face, Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(8.0), Color32::WHITE);
+            ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), Color32::WHITE);
+            if sr.on_hover_text("Stop Streaming").clicked() {
                 self.stop_go_live();
-            } else {
+            }
+            let nr = if open { nr } else { nr.on_hover_text("Stream Settings") };
+            if nr.clicked() && !open {
+                self.open_stream_settings();
+            }
+        } else {
+            let tip = if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
+            let sr = square_button(ui, slot(1), egui::Id::new("call_share"), Color32::TRANSPARENT, overlay(0.16), crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
+            if sr.clicked() {
                 self.open_share_picker();
             }
         }
