@@ -25,6 +25,22 @@ const POPOUT_W: f32 = 300.0;
 const BANNER_H: f32 = 105.0;
 const FULL_BANNER_H: f32 = 140.0;
 
+/// Discord's custom status "Clear after" choices, in minutes from now (or
+/// until midnight, or never).
+const CLEAR_TODAY: i64 = -1;
+const CLEAR_NEVER: i64 = 0;
+const CLEAR_AFTER: [(i64, &str); 5] = [(CLEAR_TODAY, "Today"), (240, "4 hours"), (60, "1 hour"), (30, "30 minutes"), (CLEAR_NEVER, "Don't clear")];
+
+/// When a custom status set to clear after `choice` goes (ms since 1970).
+fn clear_at(choice: i64, now: chrono::DateTime<chrono::Local>) -> Option<u64> {
+    let end = match choice {
+        CLEAR_NEVER => return None,
+        CLEAR_TODAY => now.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?.and_local_timezone(chrono::Local).earliest()?,
+        minutes => now + chrono::Duration::minutes(minutes),
+    };
+    u64::try_from(end.timestamp_millis()).ok()
+}
+
 /// Full profile tabs (`FullProfile::tab`).
 pub const TAB_ACTIVITY: u8 = 0;
 pub const TAB_FRIENDS: u8 = 1;
@@ -2935,6 +2951,8 @@ impl RustCord {
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         });
         let (mut save, mut cancel, mut clear) = (false, ctx.input(|i| i.key_pressed(Key::Escape)), false);
+        let clear_id = egui::Id::new("custom_status_clear_after");
+        let mut clear_after = ctx.data(|d| d.get_temp::<usize>(clear_id)).unwrap_or(0);
         // (Before the field below can change it.)
         let unchanged = text == self.store.my_custom.as_ref().map(|c| c.text.as_str()).unwrap_or_default();
         let area = egui::Area::new(egui::Id::new("custom_status_dialog"))
@@ -2979,6 +2997,17 @@ impl RustCord {
                                 clear |= b.on_hover_text("Clear status").clicked();
                             });
                         });
+                        // Discord's "Clear after" (Today unless picked otherwise).
+                        ui.add_space(14.0);
+                        ui.label(bold("Clear after").size(13.0).color(t.header_secondary));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, (_, label)) in CLEAR_AFTER.iter().enumerate() {
+                                if ui.selectable_label(clear_after == i, *label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    clear_after = i;
+                                }
+                            }
+                        });
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2999,13 +3028,26 @@ impl RustCord {
                 text,
                 emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
                 emoji_id: now.as_ref().and_then(|c| c.emoji_id),
-                expires_at_ms: None,
+                expires_at_ms: clear_at(CLEAR_AFTER[clear_after].0, chrono::Local::now()),
             });
             self.set_status(&st, cs);
         } else if clear {
             self.set_status(&st, None);
         } else if !cancel {
             self.custom_status_dialog = Some(text);
+            ctx.data_mut(|d| d.insert_temp(clear_id, clear_after));
+            return;
+        }
+        // Closed: the next one starts at Today again, as in Discord.
+        ctx.data_mut(|d| d.remove::<usize>(clear_id));
+    }
+
+    /// A custom status set to clear (Discord's "Clear after") goes once its
+    /// time is up, from your account too, as Discord's apps do.
+    pub fn expire_custom_status(&mut self) {
+        if self.store.my_custom.as_ref().and_then(|c| c.expires_at_ms).is_some_and(|e| e <= crate::app::now_ms()) {
+            let st = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
+            self.set_status(&st, None);
         }
     }
 
@@ -4203,6 +4245,18 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_status_clears_after_the_picked_time() {
+        use chrono::{Datelike, TimeZone, Timelike};
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 5, 15, 30, 0).unwrap();
+        let ms = now.timestamp_millis() as u64;
+        assert_eq!(clear_at(CLEAR_NEVER, now), None);
+        assert_eq!(clear_at(30, now), Some(ms + 30 * 60_000));
+        assert_eq!(clear_at(240, now), Some(ms + 4 * 3_600_000));
+        let midnight = chrono::Local.timestamp_millis_opt(clear_at(CLEAR_TODAY, now).unwrap() as i64).unwrap();
+        assert_eq!((midnight.day(), midnight.hour(), midnight.minute()), (6, 0, 0));
+    }
 
     #[test]
     fn status_replies_quote_like_discord() {

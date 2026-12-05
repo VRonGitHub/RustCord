@@ -4023,6 +4023,7 @@ impl eframe::App for RustCord {
         self.update_badge();
         self.follow_device_theme();
         self.auto_ack(ctx);
+        self.expire_custom_status();
         if self.screen == Screen::Main {
             self.track_navigation();
         }
