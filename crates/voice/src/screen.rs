@@ -315,6 +315,8 @@ impl Worker {
             .spawn(move || {
                 // The MFT event poll and capture pacing sleep 1 ms at a time.
                 let _resolution = crate::timer::Resolution::acquire();
+                // Ahead of a game that keeps every core busy (#43).
+                let _priority = crate::timer::Realtime::capture("screen encoding");
                 let result = encode_loop(&shared, &send, audio_send);
                 shared.ready.store(false, Ordering::Release);
                 if let Err(reason) = result {

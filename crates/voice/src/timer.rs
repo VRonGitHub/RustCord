@@ -106,35 +106,52 @@ impl Realtime {
     /// priority and wait behind a game that keeps every core busy, which is heard as
     /// pauses in what you hear and in your microphone.
     pub(crate) fn acquire(what: &'static str) -> Self {
+        Self::register(what, false)
+    }
+
+    /// Screen sharing's capture and encoding thread: MMCSS "Capture" at normal
+    /// priority, so a game that keeps every core busy doesn't starve it (a stream
+    /// that stutters for viewers, #43). A step below audio's "Pro Audio": encoding
+    /// is heavy, and the call's sound comes first.
+    pub(crate) fn capture(what: &'static str) -> Self {
+        Self::register(what, true)
+    }
+
+    fn register(what: &'static str, capture: bool) -> Self {
         #[cfg(target_os = "windows")]
         #[allow(unsafe_code)]
         {
             use windows::Win32::System::Threading::{
-                AVRT_PRIORITY_HIGH, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
-                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+                AVRT_PRIORITY_HIGH, AVRT_PRIORITY_NORMAL, AvSetMmThreadCharacteristicsW, AvSetMmThreadPriority,
+                GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_TIME_CRITICAL,
+            };
+            let (prefix, name, task_name, priority, fallback) = if capture {
+                ("go live", "Capture", windows::core::w!("Capture"), AVRT_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL)
+            } else {
+                ("voice audio", "Pro Audio", windows::core::w!("Pro Audio"), AVRT_PRIORITY_HIGH, THREAD_PRIORITY_TIME_CRITICAL)
             };
             let mut index = 0u32;
             // SAFETY: A static, NUL-terminated task name and a live out-pointer; the
             // returned handle is released by AvRevertMmThreadCharacteristics in Drop.
-            let task = unsafe { AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut index) };
+            let task = unsafe { AvSetMmThreadCharacteristicsW(task_name, &mut index) };
             match task {
                 Ok(task) => {
                     // SAFETY: `task` is the handle MMCSS just returned for this thread.
-                    let _ = unsafe { AvSetMmThreadPriority(task, AVRT_PRIORITY_HIGH) };
-                    log::info!("voice audio: {what} thread runs at real-time priority (MMCSS Pro Audio)");
+                    let _ = unsafe { AvSetMmThreadPriority(task, priority) };
+                    log::info!("{prefix}: {what} thread runs at real-time priority (MMCSS {name})");
                     Self { task: Some(task) }
                 }
                 Err(error) => {
                     // SAFETY: The pseudo-handle of the calling thread needs no closing.
-                    let raised = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }.is_ok();
-                    log::warn!("voice audio: MMCSS refused the {what} thread ({error}); time-critical priority: {raised}");
+                    let raised = unsafe { SetThreadPriority(GetCurrentThread(), fallback) }.is_ok();
+                    log::warn!("{prefix}: MMCSS refused the {what} thread ({error}); raised priority: {raised}");
                     Self { task: None }
                 }
             }
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = what;
+            let _ = (what, capture);
             Self {}
         }
     }
