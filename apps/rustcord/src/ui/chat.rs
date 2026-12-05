@@ -1051,14 +1051,27 @@ impl RustCord {
                 .show_inside(ui, |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
-                    ui.painter().text(
-                        pos2(rect.left() + 16.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        "You do not have permission to send messages in this channel.",
-                        egui::FontId::proportional(15.0),
-                        t.text_muted,
-                    );
+                    // An announcement channel: Discord's "Follow" instead.
+                    if channel.kind == discord::model::channel_kind::GUILD_ANNOUNCEMENT {
+                        ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::LEFT_CENTER, "Follow to get this channel's updates in your own server.", FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                        let b = Rect::from_min_size(pos2(rect.right() - 12.0 - 76.0, rect.center().y - 16.0), vec2(76.0, 32.0));
+                        let r = ui.interact(b, egui::Id::new("follow_channel"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect_filled(b, 8.0, if r.hovered() { crate::style::overlay(0.24) } else { crate::style::overlay(0.14) });
+                        ui.painter().text(b.center(), Align2::CENTER_CENTER, "Follow", FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                        if r.clicked() {
+                            ui.data_mut(|d| d.insert_temp(egui::Id::new("follow_dialog"), (ch, None::<Id>, None::<Id>)));
+                        }
+                    } else {
+                        ui.painter().text(
+                            pos2(rect.left() + 16.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "You do not have permission to send messages in this channel.",
+                            egui::FontId::proportional(15.0),
+                            t.text_muted,
+                        );
+                    }
                 });
+            self.follow_dialog(ui.ctx());
         } else {
             TopBottomPanel::bottom("composer")
                 .show_separator_line(false)
@@ -2457,6 +2470,116 @@ impl RustCord {
         let who = self.author_name(m);
         let line = system_text(m, &who)?;
         Some((if m.kind == 3 { call_text(m, &who, self.store.me_id()).0 } else { line }, who))
+    }
+
+    /// Discord's "Follow" for an announcement channel: pick a server and one of
+    /// its text channels where you may manage webhooks; the announcements are
+    /// then posted there (`POST /channels/{id}/followers`).
+    fn follow_dialog(&mut self, ctx: &egui::Context) {
+        if let Some(r) = self.api_take("follow-channel") {
+            match r {
+                Ok(_) => self.toast("Following! Its updates will be posted in that channel.", false),
+                Err(e) => self.toast(format!("Couldn't follow the channel: {e}"), true),
+            }
+        }
+        let key = egui::Id::new("follow_dialog");
+        let Some((source, mut guild, mut target)) = ctx.data(|d| d.get_temp::<(Id, Option<Id>, Option<Id>)>(key)) else { return };
+        const MANAGE_WEBHOOKS: u64 = 1 << 29;
+        let t = self.theme.clone();
+        let name = self.store.channels.get(&source).and_then(|c| c.name.clone()).unwrap_or_default();
+        let guilds: Vec<(Id, String)> =
+            self.store.guild_order.iter().filter(|g| self.store.has_perm(**g, MANAGE_WEBHOOKS)).filter_map(|g| self.store.guilds.get(g).map(|s| (*g, s.guild.name.clone()))).collect();
+        let channels: Vec<(Id, String)> = guild
+            .map(|g| {
+                let mut list: Vec<&discord::model::Channel> = self
+                    .store
+                    .channels
+                    .values()
+                    .filter(|c| c.guild_id == Some(g) && c.kind == discord::model::channel_kind::GUILD_TEXT)
+                    .filter(|c| self.store.channel_perms(c).map_or_else(|| self.store.has_perm(g, MANAGE_WEBHOOKS), |p| p & MANAGE_WEBHOOKS != 0))
+                    .collect();
+                list.sort_by_key(|c| (c.position, c.id));
+                list.into_iter().map(|c| (c.id, format!("# {}", c.name.clone().unwrap_or_default()))).collect()
+            })
+            .unwrap_or_default();
+        let (mut close, mut follow) = (ctx.input(|i| i.key_pressed(egui::Key::Escape)), false);
+        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let source_guild = self.store.channels.get(&source).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g));
+        let (icon, guild_name) = (source_guild.and_then(|g| g.guild.icon_url(96)), source_guild.map(|g| g.guild.name.clone()).unwrap_or_default());
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("follow_dialog_dim")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, 0.0, egui::Color32::from_black_alpha(178));
+            close |= resp.clicked();
+        });
+        egui::Area::new(egui::Id::new("follow_dialog_area")).order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            ui.ctx().move_to_top(ui.layer_id());
+            Frame::none().fill(t.bg_secondary).rounding(12.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).show(ui, |ui| {
+                let w = 440.0;
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // Discord's header: the server's icon and the channel, on a band.
+                let (band, _) = ui.allocate_exact_size(vec2(w, 92.0), Sense::hover());
+                ui.painter().rect_filled(band, egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 }, t.bg_tertiary);
+                let font = FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                let chan_w = super::elide_text_emoji(ui, &name, &font, 240.0);
+                let text_w = ui.fonts(|f| f.layout_no_wrap(chan_w.to_string(), font.clone(), t.header_primary).size().x).min(240.0);
+                let pill = vec2(text_w + 44.0, 36.0);
+                let total = 48.0 + 14.0 + pill.x;
+                let x0 = band.center().x - total / 2.0;
+                let av = Rect::from_min_size(pos2(x0, band.center().y - 24.0), vec2(48.0, 48.0));
+                super::paint_avatar(ui, av, icon, &guild_name);
+                let pr = Rect::from_min_size(pos2(av.right() + 14.0, band.center().y - pill.y / 2.0), pill);
+                ui.painter().rect_filled(pr, 8.0, crate::style::overlay(0.08));
+                ui.painter().text(pos2(pr.left() + 18.0, pr.center().y), Align2::CENTER_CENTER, super::channel_icon(discord::model::channel_kind::GUILD_ANNOUNCEMENT), icon_font(16.0), t.interactive_normal);
+                let p = ui.painter_at(pr);
+                super::paint_text_emoji(ui, &p, pos2(pr.left() + 34.0, pr.center().y), &chan_w, font, t.header_primary);
+                Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
+                    ui.set_width(w - 48.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Add this channel's updates to your server!").font(bold(20.0)).color(t.header_primary));
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Select where you want these updates to go. You can remove this at any time in Server Settings > Integrations > Channels Followed.").size(14.0).color(t.text_normal));
+                    });
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("Send to").font(bold(16.0)).color(t.header_primary));
+                    ui.add_space(8.0);
+                    let before = guild;
+                    select_box(ui, &t, egui::Id::new("follow_guild"), &guilds, &mut guild, if guilds.is_empty() { "No server where you can manage webhooks" } else { "Select..." }, true);
+                    if guild != before {
+                        target = None;
+                    }
+                    ui.add_space(18.0);
+                    let on = guild.is_some();
+                    ui.label(RichText::new("Select channel").font(bold(16.0)).color(if on { t.header_primary } else { t.text_muted }));
+                    ui.add_space(8.0);
+                    select_box(ui, &t, egui::Id::new("follow_channel_pick"), &channels, &mut target, if on && channels.is_empty() { "No channel you can manage webhooks in" } else { "Select..." }, on);
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Only servers and channels you have webhook permissions in are shown.").size(14.0).color(t.text_muted));
+                    ui.add_space(24.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let ready = target.is_some();
+                            let (fr, fresp) = ui.allocate_exact_size(vec2(100.0, 40.0), if ready { Sense::click() } else { Sense::hover() });
+                            let blurple = egui::Color32::from_rgb(0x58, 0x65, 0xf2);
+                            ui.painter().rect_filled(fr, 8.0, if !ready { blurple.gamma_multiply(0.5) } else if fresp.hovered() { egui::Color32::from_rgb(0x47, 0x52, 0xc4) } else { blurple });
+                            ui.painter().text(fr.center(), Align2::CENTER_CENTER, "Follow", bold(14.0), egui::Color32::WHITE.gamma_multiply(if ready { 1.0 } else { 0.6 }));
+                            follow |= ready && fresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            let (cr, cresp) = ui.allocate_exact_size(vec2(100.0, 40.0), Sense::click());
+                            ui.painter().rect_filled(cr, 8.0, crate::style::overlay(if cresp.hovered() { 0.16 } else { 0.1 }));
+                            ui.painter().text(cr.center(), Align2::CENTER_CENTER, "Cancel", bold(14.0), t.header_primary);
+                            close |= cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        });
+                    });
+                });
+            });
+        });
+        if let (true, Some(to)) = (follow, target) {
+            self.api("follow-channel", reqwest::Method::POST, format!("/channels/{source}/followers"), Some(serde_json::json!({ "webhook_channel_id": to.to_string() })));
+            close = true;
+        }
+        ctx.data_mut(|d| if close { d.remove::<(Id, Option<Id>, Option<Id>)>(key) } else { d.insert_temp(key, (source, guild, target)) });
     }
 
     /// Server nickname in a server, friend nickname in a DM, else display name.
@@ -4752,4 +4875,41 @@ mod tests {
         }
         assert!((60.0..300.0).contains(&offset), "offset after jumping: {offset}");
     }
+}
+
+/// Discord's select box: the choice (or `placeholder`), and its options under
+/// it while open. Greyed and closed when not `enabled`.
+fn select_box(ui: &mut Ui, t: &crate::style::Theme, id: egui::Id, list: &[(Id, String)], value: &mut Option<Id>, placeholder: &str, enabled: bool) {
+    let mut open = enabled && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false));
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), if enabled { Sense::click() } else { Sense::hover() });
+    let edge = if open { egui::Color32::from_rgb(0x58, 0x65, 0xf2) } else { t.border_subtle };
+    ui.painter().rect(r, 8.0, egui::Color32::from_black_alpha(if enabled { 60 } else { 30 }), Stroke::new(1.0_f32, edge));
+    let shown = value.and_then(|v| list.iter().find(|(i, _)| *i == v)).map(|(_, n)| n.as_str());
+    let color = if !enabled { t.text_muted.gamma_multiply(0.6) } else if shown.is_some() { t.header_primary } else { t.text_muted };
+    let p = ui.painter_at(r.shrink2(vec2(12.0, 0.0)).with_max_x(r.right() - 36.0));
+    super::paint_text_emoji(ui, &p, pos2(r.left() + 12.0, r.center().y), shown.unwrap_or(placeholder), FontId::proportional(15.0), color);
+    ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, if open { "\u{E70E}" } else { icon::CHEVRON_DOWN }, icon_font(12.0), color);
+    if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        open = !open;
+    }
+    if open {
+        ui.add_space(4.0);
+        Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(4.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt(id.with("list")).max_height(200.0).show(ui, |ui| {
+                for (i, n) in list {
+                    let (row, rr) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                    if rr.hovered() || *value == Some(*i) {
+                        ui.painter().rect_filled(row, 6.0, t.bg_hover);
+                    }
+                    let p = ui.painter_at(row.shrink2(vec2(10.0, 0.0)));
+                    super::paint_text_emoji(ui, &p, pos2(row.left() + 10.0, row.center().y), n, FontId::proportional(15.0), t.header_primary);
+                    if rr.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        *value = Some(*i);
+                        open = false;
+                    }
+                }
+            });
+        });
+    }
+    ui.data_mut(|d| d.insert_temp(id, open));
 }
