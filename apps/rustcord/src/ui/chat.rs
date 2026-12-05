@@ -1654,7 +1654,12 @@ impl RustCord {
         // Messages you missed: the first gets the red NEW line (as does a
         // "Mark Unread" spot), and the blue bar counts them.
         let new_since = self.new_since.filter(|n| n.channel == ch);
-        let first_new = new_since.and_then(|n| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me).map(|m| m.id));
+        // Rencord's NoBlockedMessages: messages from people you've blocked
+        // (and, if set, ignored) aren't shown, and don't count as missed.
+        let hide = self.rencord.enabled("NoBlockedMessages").map(|e| e.settings.bool("alsoHideIgnored"));
+        let relationships = &self.store.relationships;
+        let hidden = |m: &Message| hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
+        let first_new = new_since.and_then(|n| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).map(|m| m.id));
         let anchor_id = egui::Id::new(("message_anchor", ch.0));
         // A jump (reply, new-messages bar) or putting the chat back where you
         // were: egui's stick-to-bottom would undo the scroll, so it's off for
@@ -1791,12 +1796,9 @@ impl RustCord {
                 // bottom, egui derives the scroll position from that height every frame;
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
-                let hide_blocked = self.rencord.enabled("NoBlockedMessages").map(|e| e.settings.bool("alsoHideIgnored"));
                 for m in &cm.list {
-                    if let Some(hide_ignored) = hide_blocked {
-                        if self.store.relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (hide_ignored && r.user_ignored)) {
-                            continue;
-                        }
+                    if hidden(m) {
+                        continue;
                     }
                     let day = local_day(&m.timestamp);
                     let new_day = prev.map(|p| local_day(&p.timestamp)) != Some(day);
@@ -1951,7 +1953,7 @@ impl RustCord {
         }
 
         if let Some(n) = new_since.filter(|n| n.bar) {
-            let count = cm.list.iter().filter(|m| m.id > n.last_read && Some(m.author.id) != me).count();
+            let count = cm.list.iter().filter(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).count();
             // More missed than is loaded: "50+ new messages".
             let more = cm.has_more && cm.list.first().is_some_and(|m| m.id > n.last_read);
             let since = first_new.filter(|_| !more).unwrap_or(n.last_read);
