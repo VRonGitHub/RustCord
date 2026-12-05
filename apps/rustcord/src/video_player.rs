@@ -315,11 +315,11 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
                     clear_temp();
-                    source = download_to_file(url, &ctl.stop).map_err(|e| format!("Couldn't load the video: {e}"))?;
+                    source = download_to_file(url, &ctl.stop).map_err(|e| crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]))?;
                     audio_running = false;
                     continue;
                 }
-                return Err(format!("Couldn't play the video: {e}"));
+                return Err(crate::i18n::trf("Couldn't play the video: {e}", &[("e", &e)]));
             }
         }
         if ctl.stop.load(Ordering::Relaxed) {
@@ -480,7 +480,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
 
 #[cfg(not(windows))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
-    Err("Videos play on Windows only for now.".into())
+    Err(crate::i18n::tr("Videos play on Windows only for now.").into())
 }
 
 /// Is this attachment a video Discord would play inline?

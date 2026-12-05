@@ -341,6 +341,7 @@ impl Store {
         self.me = User::deserialize(&d["user"]).ok();
         if let Some(locale) = d["user"]["locale"].as_str() {
             discord::http::set_account_locale(locale);
+            crate::i18n::set_locale(locale);
         }
         self.session_id = d["session_id"].as_str().map(str::to_string);
         let me = self.me_id();
@@ -938,7 +939,7 @@ impl Store {
         }
         let names: Vec<&str> = c.recipients.iter().map(name).collect();
         if names.is_empty() {
-            "Unnamed".into()
+            crate::i18n::tr("Unnamed").into()
         } else {
             names.join(", ")
         }
@@ -1771,7 +1772,7 @@ impl Store {
             .or_else(|| v["member"]["user"]["username"].as_str())
             .map(String::from)
             .or_else(|| self.users.get(&user).map(|u| u.display_name().to_string()))
-            .unwrap_or_else(|| "Someone".into());
+            .unwrap_or_else(|| crate::i18n::tr("Someone").into());
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
         list.push(Typist { user, name, since: Instant::now() });

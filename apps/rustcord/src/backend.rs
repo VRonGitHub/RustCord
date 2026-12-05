@@ -534,8 +534,8 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
                     em.emit(Event::FriendStranger { user });
                 }
                 RelOp::Solved { .. } => {
-                    let error = if captcha.is_some() { "Discord didn't accept the captcha. Try again.".to_string() } else { error };
-                    em.emit(Event::Error(format!("Couldn't add friend: {error}")));
+                    let error = if captcha.is_some() { crate::i18n::tr("Discord didn't accept the captcha. Try again.").to_string() } else { error };
+                    em.emit(Event::Error(crate::i18n::trf("Couldn't add friend: {error}", &[("error", &error)])));
                     stop = Some("Discord wanted a captcha");
                 }
                 _ => match captcha.filter(|_| add) {
@@ -544,8 +544,8 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
                         stop = Some("Discord wanted a captcha");
                     }
                     None => {
-                        let what = if matches!(op, RelOp::AcceptStranger) { "Couldn't accept the friend request" } else { "Couldn't update friend" };
-                        em.emit(Event::Error(format!("{what}: {error}")));
+                        let what = if matches!(op, RelOp::AcceptStranger) { "Couldn't accept the friend request: {error}" } else { "Couldn't update friend: {error}" };
+                        em.emit(Event::Error(crate::i18n::trf(what, &[("error", &error)])));
                         // Signed out, locked or asked to verify: don't keep going.
                         if matches!(status, Some(401 | 403)) || code == Some(40002) {
                             stop = Some("Discord refused the change");
@@ -563,8 +563,8 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
             }
             if dropped > 0 {
                 log::warn!("friends: {why}; dropped {dropped} queued friend-list changes");
-                let s = if dropped == 1 { "" } else { "s" };
-                em.emit(Event::Error(format!("{why}, so the other {dropped} friend request change{s} weren't sent. Try them again later.")));
+                let template = if dropped == 1 { "{why}, so the other 1 friend request change weren't sent. Try them again later." } else { "{why}, so the other {dropped} friend request changes weren't sent. Try them again later." };
+                em.emit(Event::Error(crate::i18n::trf(template, &[("why", &crate::i18n::tr(why)), ("dropped", &dropped)])));
             }
         }
     }
@@ -631,7 +631,7 @@ async fn send_message(http: &Http, msg: OutgoingMessage, em: &Emitter) {
     // Once per message, and not for uploads, whose files would have to be sent again.
     match crate::captcha_view::Challenge::from_error(&error) {
         Some(challenge) if msg.captcha.is_none() && msg.uploads.is_empty() => em.emit(Event::SendCaptcha { msg: Box::new(msg), challenge }),
-        Some(_) => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error: "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.".into() }),
+        Some(_) => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error: crate::i18n::tr("Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.").into() }),
         None => em.emit(Event::SendFailed { channel: msg.channel_id, nonce: msg.nonce, error }),
     }
 }
@@ -888,7 +888,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.save_status(&status, custom.as_ref()).await {
-                        em.emit(Event::Error(format!("Couldn't save your status: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't save your status: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -925,7 +925,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             let result = http.user_profile(user, Some(guild)).await.map_err(|e| format!("{e:#}"));
                             em.emit(Event::Profile { user, guild: Some(guild), result });
                         }
-                        Err(e) => em.emit(Event::Error(format!("Couldn't change the role: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't change the role: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -934,7 +934,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.edit_channel(channel, patch).await {
                         Ok(()) => em.emit(Event::Info("Channel saved.".into())),
-                        Err(e) => em.emit(Event::Error(format!("Couldn't save the channel: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't save the channel: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -943,7 +943,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.delete_channel(channel).await {
                         Ok(()) => em.emit(Event::Info("Channel deleted.".into())),
-                        Err(e) => em.emit(Event::Error(format!("Couldn't delete the channel: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't delete the channel: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -952,7 +952,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.create_channel(guild, body).await {
                         Ok(_) => em.emit(Event::Info("Created.".into())),
-                        Err(e) => em.emit(Event::Error(format!("Couldn't create it: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't create it: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -986,7 +986,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.guild_settings(guilds).await {
-                        em.emit(Event::Error(format!("Couldn't save the server setting: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't save the server setting: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -994,7 +994,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.answer_message_request(channel, accept).await {
-                        em.emit(Event::Error(format!("Couldn't answer the message request: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't answer the message request: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1065,7 +1065,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             let (quests, orbs) = tokio::join!(http.quests(), http.orb_balance());
                             em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| format!("{e:#}"))));
                         }
-                        Err(e) => em.emit(Event::Error(format!("Couldn't accept the quest: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the quest: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -1385,7 +1385,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.spotify_play(&track, position_ms).await {
-                        em.emit(Event::Error(format!("Listen Along: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Listen Along: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1492,7 +1492,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.leave_guild(guild).await {
-                        em.emit(Event::Error(format!("Couldn't leave the server: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't leave the server: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1501,7 +1501,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.leave_group(channel, silent).await {
                         Ok(()) => em.emit(Event::GroupLeft(channel)),
-                        Err(e) => em.emit(Event::Error(format!("Couldn't leave the group: {e:#}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't leave the group: {e}", &[("e", &format!("{e:#}"))]))),
                     }
                 });
             }
@@ -1641,7 +1641,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.edit_message(channel, id, &content).await {
-                        em.emit(Event::Error(format!("Couldn't edit message: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't edit message: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1649,7 +1649,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.delete_message(channel, id).await {
-                        em.emit(Event::Error(format!("Couldn't delete message: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't delete message: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1663,7 +1663,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.react(channel, msg, &emoji, add).await {
-                        em.emit(Event::Error(format!("Couldn't update reaction: {e:#}")));
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1687,7 +1687,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.open_dm(user).await {
                         Ok(v) => em.emit(Event::DmOpened(v)),
-                        Err(e) => em.emit(Event::Error(format!("Couldn't open DM: {e}"))),
+                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't open DM: {e}", &[("e", &e)]))),
                     }
                 });
             }

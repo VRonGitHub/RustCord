@@ -222,7 +222,7 @@ impl RustCord {
         let (application, flags) = (m.application_id.unwrap_or(m.author.id), m.flags);
         let nonce = new_nonce();
         let Some(mut body) = self.interaction_base(channel, application, &nonce) else {
-            self.toast("Not connected yet, try again in a moment.", true);
+            self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
             return;
         };
         let mut data = json!({ "component_type": component_type, "custom_id": custom_id });
@@ -255,7 +255,7 @@ impl RustCord {
                 self.bot_modal = None;
             } else if let Some(m) = &mut self.bot_modal {
                 m.submitting = None;
-                m.error = Some("Something went wrong. Try again.".into());
+                m.error = Some(crate::i18n::tr("Something went wrong. Try again.").into());
             }
             ours = true;
         }
@@ -295,7 +295,7 @@ impl RustCord {
                             id: id_of(&v["component"]),
                             label,
                             description,
-                            placeholder: child.placeholder.clone().unwrap_or_else(|| "Make a selection".into()),
+                            placeholder: child.placeholder.clone().unwrap_or_else(|| crate::i18n::tr("Make a selection").into()),
                             options: child.options.clone(),
                             min: child.min_values.unwrap_or(1) as usize,
                             max: child.max_values.unwrap_or(1).max(1) as usize,
@@ -315,9 +315,9 @@ impl RustCord {
         self.bot_modal = Some(BotModal {
             id: d["id"].as_str().unwrap_or_default().to_string(),
             custom_id: d["custom_id"].as_str().unwrap_or_default().to_string(),
-            title: d["title"].as_str().unwrap_or("Form").to_string(),
+            title: d["title"].as_str().unwrap_or(crate::i18n::tr("Form")).to_string(),
             application,
-            app_name: app["name"].as_str().unwrap_or("this app").to_string(),
+            app_name: app["name"].as_str().unwrap_or(crate::i18n::tr("this app")).to_string(),
             app_icon,
             channel,
             fields,
@@ -406,7 +406,7 @@ impl RustCord {
                         let bw = (w - 8.0) / 2.0;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), Sense::click());
                         ui.painter().rect(r, 8.0, crate::style::rgba(151, 151, 159, if b.hovered() { 51 } else { 31 }), Stroke::new(1.0_f32, crate::style::overlay(0.04)));
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), Color32::from_rgb(251, 251, 251));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), Color32::from_rgb(251, 251, 251));
                         close |= b.on_hover_cursor(CursorIcon::PointingHand).clicked();
                         let on = ready && !busy;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), if on { Sense::click() } else { Sense::hover() });
@@ -415,7 +415,7 @@ impl RustCord {
                         if busy {
                             loading_dots(ui, r.center(), Color32::WHITE);
                         } else {
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Submit", medium(16.0), Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.6 }));
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Submit"), medium(16.0), Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.6 }));
                         }
                         submit |= b.on_hover_cursor(if on { CursorIcon::PointingHand } else { CursorIcon::NotAllowed }).clicked();
                         submit &= on;
@@ -434,7 +434,7 @@ impl RustCord {
     fn submit_bot_modal(&mut self, modal: &mut BotModal) {
         let nonce = new_nonce();
         let Some(mut body) = self.interaction_base(modal.channel, modal.application, &nonce) else {
-            modal.error = Some("Not connected yet, try again in a moment.".into());
+            modal.error = Some(crate::i18n::tr("Not connected yet, try again in a moment.").into());
             return;
         };
         let with_id = |mut v: Value, id: &Option<u64>| {
@@ -601,9 +601,9 @@ fn warning(ui: &mut Ui, t: &Theme, app: &str) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let text = |s: &str| RichText::new(s).size(14.0).line_height(Some(18.0)).color(t.header_primary);
-                    ui.label(text("This form will be submitted to "));
+                    ui.label(text(crate::i18n::tr("This form will be submitted to ")));
                     ui.label(text(app).family(egui::FontFamily::Name(crate::style::BOLD.into())));
-                    ui.label(text(". Do not share passwords or other sensitive information."));
+                    ui.label(text(crate::i18n::tr(". Do not share passwords or other sensitive information.")));
                 });
             });
         });

@@ -4,6 +4,7 @@
 
 use super::{Act, Btn, Theme};
 use crate::app::RustCord;
+use crate::i18n::{tr, trf};
 use crate::style::{bold, icon, icon_font, overlay};
 use discord::model::{GuildEmoji, Id, User};
 use eframe::egui::{
@@ -132,7 +133,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, heading: &str, confirm: &str, kind: Btn
                 ui.spacing_mut().item_spacing.y = 0.0;
                 Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(Label::new(bold(heading).size(20.0).color(t.header_primary)).truncate());
+                    ui.add(Label::new(bold(tr(heading)).size(20.0).color(t.header_primary)).truncate());
                     ui.add_space(14.0);
                     ui.spacing_mut().item_spacing.y = gap;
                     body(ui);
@@ -192,10 +193,10 @@ impl Upload {
     /// Read a file Discord takes (`kind` sniffs its MIME type and extension
     /// from the first bytes), up to `max` bytes.
     fn read(path: &Path, max: usize, kind: fn(&[u8]) -> Option<(&'static str, &'static str)>, wrong: &str) -> Result<Upload, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read the file: {e}"))?;
-        let (mime, ext) = kind(&bytes).ok_or_else(|| wrong.to_string())?;
+        let bytes = std::fs::read(path).map_err(|e| trf("Couldn't read the file: {e}", &[("e", &e)]))?;
+        let (mime, ext) = kind(&bytes).ok_or_else(|| tr(wrong).to_string())?;
         if bytes.len() > max {
-            return Err(format!("That file is too big (the limit is {} KB).", max / 1024));
+            return Err(trf("That file is too big (the limit is {kb} KB).", &[("kb", &(max / 1024))]));
         }
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| format!("upload.{ext}"));
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -308,7 +309,7 @@ fn file_row(ui: &mut Ui, t: &Theme, label: &str, file: Option<&Upload>, hint: &s
         ui.add_space(4.0);
         let (text, color) = match file {
             Some(f) => (f.name.as_str(), t.text_normal),
-            None => ("No file chosen", t.text_muted),
+            None => (tr("No file chosen"), t.text_muted),
         };
         ui.add(Label::new(RichText::new(text).size(14.0).color(color)).truncate());
     });
@@ -339,7 +340,7 @@ fn delete_button(ui: &mut Ui, t: &Theme, r: Rect, id: egui::Id, show: bool, dele
         ui.painter().circle_filled(r.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
     }
-    xr.on_hover_text("Delete").clicked()
+    xr.on_hover_text(tr("Delete")).clicked()
 }
 
 /// "Uploaded by …" from a sticker's or sound's `user`.
@@ -357,11 +358,11 @@ fn can_change(perms: u64, me: Option<Id>, v: &Value) -> bool {
 /// "Free Slots" (or "Level N") and how many slots are left.
 fn slots_header(ui: &mut Ui, t: &Theme, level: u8, used: usize, slots: usize) {
     ui.horizontal(|ui| {
-        let heading = if level == 0 { "Free Slots".to_string() } else { format!("Level {level}") };
+        let heading = if level == 0 { tr("Free Slots").to_string() } else { trf("Level {n}", &[("n", &level)]) };
         ui.label(bold(heading).size(16.0).color(t.header_primary));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let free = slots.saturating_sub(used);
-            ui.label(RichText::new(format!("{free} of {slots} slots available")).size(14.0).color(t.text_muted));
+            ui.label(RichText::new(trf("{free} of {slots} slots available", &[("free", &free), ("slots", &slots)])).size(14.0).color(t.text_muted));
         });
     });
     ui.add_space(12.0);
@@ -375,9 +376,9 @@ fn boost_card(ui: &mut Ui, t: &Theme, text: &str) {
             ui.label(RichText::new(icon::BOOST).font(icon_font(22.0)).color(Color32::from_rgb(0xff, 0x73, 0xfa)));
             ui.add_space(8.0);
             ui.vertical(|ui| {
-                ui.label(bold("Get Boosted").size(16.0).color(t.header_primary));
+                ui.label(bold(tr("Get Boosted")).size(16.0).color(t.header_primary));
                 ui.add_space(4.0);
-                ui.label(RichText::new(text).size(14.0).color(t.text_muted));
+                ui.label(RichText::new(tr(text)).size(14.0).color(t.text_muted));
             });
         });
     });
@@ -388,19 +389,19 @@ fn boost_card(ui: &mut Ui, t: &Theme, text: &str) {
 const LOCK: &str = "\u{E72E}";
 
 /// What the next boost levels add: (level, boosts it takes, slots it adds).
-fn level_perks(ui: &mut Ui, t: &Theme, level: u8, perks: &[(u8, u32, usize)], slots: &[usize; 4], what: &str) {
+fn level_perks(ui: &mut Ui, t: &Theme, level: u8, perks: &[(u8, u32, usize)], slots: &[usize; 4], more_slots: &str) {
     for &(lvl, boosts, more) in perks.iter().filter(|(l, ..)| *l > level) {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
         let p = ui.painter();
         p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, LOCK, icon_font(14.0), t.interactive_muted);
-        p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, format!("Level {lvl}"), super::bold_font(15.0), t.header_primary);
-        let lw = p.layout_no_wrap(format!("Level {lvl}"), super::bold_font(15.0), t.header_primary).size().x;
-        p.text(pos2(r.left() + 34.0 + lw, r.center().y), Align2::LEFT_CENTER, format!("{boosts} Boosts"), FontId::proportional(14.0), t.text_muted);
+        p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, trf("Level {n}", &[("n", &lvl)]), super::bold_font(15.0), t.header_primary);
+        let lw = p.layout_no_wrap(trf("Level {n}", &[("n", &lvl)]), super::bold_font(15.0), t.header_primary).size().x;
+        p.text(pos2(r.left() + 34.0 + lw, r.center().y), Align2::LEFT_CENTER, trf("{n} Boosts", &[("n", &boosts)]), FontId::proportional(14.0), t.text_muted);
         p.text(
             pos2(r.right(), r.center().y),
             Align2::RIGHT_CENTER,
-            format!("+{more} {what} Slots ({} total)", slots[lvl as usize]),
+            trf(more_slots, &[("more", &more), ("total", &slots[lvl as usize])]),
             FontId::proportional(14.0),
             t.text_normal,
         );
@@ -495,7 +496,7 @@ impl RustCord {
             self.sticker_grid(ui, t, &mut s, g, list, level);
         }
         ui.add_space(24.0);
-        level_perks(ui, t, level, &STICKER_PERKS, &STICKER_SLOTS, "Sticker");
+        level_perks(ui, t, level, &STICKER_PERKS, &STICKER_SLOTS, "+{more} Sticker Slots ({total} total)");
         self.sticker_dialog(ui, t, acts, g, &mut s);
         ui.data_mut(|d| d.insert_temp(id, s));
     }
@@ -580,7 +581,7 @@ impl RustCord {
                     sticker_preview(ui, |ui, r| match &file {
                         Some(f) => egui::Image::from_bytes(f.uri.clone(), f.bytes.clone()).maintain_aspect_ratio(true).paint_at(ui, r),
                         None => {
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Preview", FontId::proportional(14.0), t.text_muted);
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Preview"), FontId::proportional(14.0), t.text_muted);
                         }
                     });
                     if file_row(ui, t, "File*", file.as_ref(), "PNG, APNG or GIF, 320x320 px, up to 512 KB.") {
@@ -610,7 +611,7 @@ impl RustCord {
                 let out = dialog(ui, t, "Edit Sticker", if busy { "Saving…" } else { "Save" }, Btn::Primary, form.valid() && !busy, |ui| {
                     sticker_preview(ui, |ui, r| super::super::expression::paint_sticker(ui, r, id, *format, true, None));
                     if let Some(by) = by {
-                        super::help(ui, t, &format!("Uploaded by {by}"));
+                        super::help(ui, t, &trf("Uploaded by {by}", &[("by", by)]));
                         ui.add_space(16.0);
                     }
                     sticker_fields(ui, t, form);
@@ -638,7 +639,7 @@ impl RustCord {
             StickerDialog::Delete { id, name } => {
                 let id = *id;
                 let out = dialog(ui, t, "Delete Sticker", "Delete", Btn::Danger, true, |ui| {
-                    ui.label(RichText::new(format!("Are you sure you want to delete {name}? This can't be undone.")).size(15.0).color(t.text_normal));
+                    ui.label(RichText::new(trf("Are you sure you want to delete {name}? This can't be undone.", &[("name", &name)])).size(15.0).color(t.text_normal));
                 });
                 if out == Some(true) {
                     let path = format!("/guilds/{g}/stickers/{id}");
@@ -695,7 +696,7 @@ fn sticker_fields(ui: &mut Ui, t: &Theme, form: &mut StickerForm) {
 
 /// "Browse": pick the sticker file (after the frame: the file dialog blocks).
 fn pick_sticker(app: &mut RustCord, g: Id) {
-    let Some(path) = rfd::FileDialog::new().set_title("Upload Sticker").add_filter("Stickers", &["png", "apng", "gif"]).pick_file() else {
+    let Some(path) = rfd::FileDialog::new().set_title(tr("Upload Sticker")).add_filter(tr("Stickers"), &["png", "apng", "gif"]).pick_file() else {
         return;
     };
     match Upload::read(&path, STICKER_MAX_BYTES, sticker_kind, "Stickers must be PNG, APNG or GIF files.") {
@@ -723,7 +724,7 @@ fn sticker_done(app: &mut RustCord, call: StickerCall, r: Result<Value, String>)
                 StickerCall::Edit(..) => "Couldn't save the sticker",
                 StickerCall::Delete(..) => "Couldn't delete the sticker",
             };
-            app.toast(format!("{what}: {e}"), true);
+            app.toast(format!("{}: {e}", tr(what)), true);
             return;
         }
     };
@@ -866,7 +867,7 @@ impl RustCord {
             self.sound_list(ui, t, acts, &mut s, g, list, level);
         }
         ui.add_space(24.0);
-        level_perks(ui, t, level, &SOUND_PERKS, &SOUND_SLOTS, "Sound");
+        level_perks(ui, t, level, &SOUND_PERKS, &SOUND_SLOTS, "+{more} Sound Slots ({total} total)");
         self.sound_dialog(ui, t, acts, g, &mut s, &gs.guild.emojis);
         ui.data_mut(|d| d.insert_temp(id, s));
     }
@@ -895,7 +896,7 @@ impl RustCord {
         let user_x = hr.left() + w * 0.48;
         let vol_x = hr.left() + w * 0.76;
         for (x, h) in [(hr.left(), "SOUND"), (user_x, "UPLOADED BY"), (vol_x, "VOLUME")] {
-            ui.painter().text(pos2(x, hr.center().y), Align2::LEFT_CENTER, h, super::bold_font(12.0), t.header_secondary);
+            ui.painter().text(pos2(x, hr.center().y), Align2::LEFT_CENTER, tr(h), super::bold_font(12.0), t.header_secondary);
         }
         ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         for v in list {
@@ -910,7 +911,7 @@ impl RustCord {
             }
             let volume = v.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             if round_button(ui, t, pos2(row.left() + 18.0, row.center().y), egui::Id::new(("ss_sound_play", id.0)), icon::PLAY, 16.0)
-                .on_hover_text("Preview")
+                .on_hover_text(tr("Preview"))
                 .clicked()
             {
                 acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.play_sound(id, volume))));
@@ -937,7 +938,7 @@ impl RustCord {
 
             if can_change(perms, me, v) {
                 let edit = round_button(ui, t, pos2(row.right() - 54.0, row.center().y), egui::Id::new(("ss_sound_edit", id.0)), icon::EDIT, 14.0);
-                if edit.on_hover_text("Edit").clicked() {
+                if edit.on_hover_text(tr("Edit")).clicked() {
                     let form = SoundForm::from_value(v, server);
                     s.dialog = Some(SoundDialog::Edit { id, orig: form.clone(), form });
                 }
@@ -1011,7 +1012,7 @@ impl RustCord {
             SoundDialog::Delete { id, name } => {
                 let id = *id;
                 let out = dialog(ui, t, "Delete Sound", "Delete", Btn::Danger, true, |ui| {
-                    ui.label(RichText::new(format!("Are you sure you want to delete {name}? This can't be undone.")).size(15.0).color(t.text_normal));
+                    ui.label(RichText::new(trf("Are you sure you want to delete {name}? This can't be undone.", &[("name", &name)])).size(15.0).color(t.text_normal));
                 });
                 if out == Some(true) {
                     let path = format!("/guilds/{g}/soundboard-sounds/{id}");
@@ -1040,7 +1041,7 @@ fn sound_fields(ui: &mut Ui, t: &Theme, form: &mut SoundForm, server: &[GuildEmo
 
 /// "Browse": pick the sound file (after the frame: the file dialog blocks).
 fn pick_sound(app: &mut RustCord, g: Id) {
-    let Some(path) = rfd::FileDialog::new().set_title("Upload Sound").add_filter("Sounds", &["mp3", "ogg"]).pick_file() else {
+    let Some(path) = rfd::FileDialog::new().set_title(tr("Upload Sound")).add_filter(tr("Sounds"), &["mp3", "ogg"]).pick_file() else {
         return;
     };
     let f = match Upload::read(&path, SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.") {
@@ -1050,7 +1051,7 @@ fn pick_sound(app: &mut RustCord, g: Id) {
     // Only when the file's headers tell; otherwise Discord's answer will.
     let hint = if f.mime == "audio/ogg" { "ogg" } else { "mp3" };
     if sound_length(&f.bytes, hint).is_some_and(|d| d.as_secs_f32() > SOUND_MAX_SECS) {
-        return app.toast("Sounds can be up to 5.2 seconds long.", true);
+        return app.toast(tr("Sounds can be up to 5.2 seconds long."), true);
     }
     let name = f.suggested_name(32);
     with_state::<SoundsUi>(app, sounds_id(g), |s| {
@@ -1072,7 +1073,7 @@ fn sound_done(app: &mut RustCord, call: SoundCall, r: Result<Value, String>) {
                 SoundCall::Edit(..) => "Couldn't save the sound",
                 SoundCall::Delete(..) => "Couldn't delete the sound",
             };
-            app.toast(format!("{what}: {e}"), true);
+            app.toast(format!("{}: {e}", tr(what)), true);
             return;
         }
     };
