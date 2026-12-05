@@ -3558,15 +3558,23 @@ impl RustCord {
             }
             return;
         };
-        let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
-        if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
+        let installs = updater.installs();
+        let desc = if installs {
+            "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours."
+        } else {
+            "This copy wasn't installed with RustCordSetup, so it doesn't update itself: RustCord looks on GitHub a minute after it starts and every 6 hours, and shows the green button at the top when a new version is out."
+        };
+        if let Some(on) = toggle_row(ui, t, if installs { "Update automatically" } else { "Check for new versions" }, desc, updater.enabled()) {
             updater.set_enabled(on);
         }
         let status = updater.status();
         let ready = matches!(status, crate::updater::Status::Ready(_));
+        let out = matches!(status, crate::updater::Status::Available(_));
         let (title, desc) = update_status(&status, updater.enabled());
-        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
-            if ready {
+        if button_row(ui, t, &title, &desc, if ready { "Restart" } else if out { "Open Releases" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
+            if out {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
+            } else if ready {
                 self.install_update(ui.ctx());
             } else {
                 updater.check_now();
@@ -3590,6 +3598,7 @@ fn update_status(status: &crate::updater::Status, automatic: bool) -> (String, S
         Status::Downloading { version, done, total } => (format!("Downloading RustCord {version}\u{2026}"), format!("{:.1} of {:.1} MB", mb(*done), mb(*total))),
         Status::Installing(version) => (format!("Installing RustCord {version}\u{2026}"), String::new()),
         Status::Ready(version) => (format!("RustCord {version} is ready"), "It's installed and starts the next time RustCord does. Restart to use it now.".into()),
+        Status::Available(version) => (format!("RustCord {version} is out"), format!("This copy is {}. Get the new version from the releases page.", env!("CARGO_PKG_VERSION"))),
         Status::Failed(e) => ("Couldn't update".into(), format!("{e}.")),
     }
 }
