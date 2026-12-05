@@ -2759,6 +2759,22 @@ impl RustCord {
             } else {
                 note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
             }
+            // Discord's System Startup Behavior (Windows Settings).
+            if cfg!(windows) {
+                let opens = crate::tray::opens_at_login();
+                if let Some(v) = toggle_row(ui, t, "Open RustCord", "Save yourself a few clicks and let RustCord greet you on computer startup.", opens) {
+                    if !crate::tray::set_open_at_login(v, self.prefs.start_minimized) {
+                        self.toast("Couldn't change what Windows starts when you sign in.", true);
+                    }
+                }
+                if let Some(v) = toggle_row(ui, t, "Start Minimized", "RustCord starts in the background and remains out of your way.", self.prefs.start_minimized) {
+                    self.prefs.start_minimized = v;
+                    self.save_prefs();
+                    if opens {
+                        crate::tray::set_open_at_login(true, v);
+                    }
+                }
+            }
         }
         section(ui, t, general, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");

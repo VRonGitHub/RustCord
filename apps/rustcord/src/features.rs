@@ -399,6 +399,9 @@ pub struct LocalPrefs {
     /// had it off as `close_to_tray`; a new name, so the default reaches
     /// everyone that file already says "off" for.)
     pub minimize_to_tray: bool,
+    /// Discord's "Start Minimized": started at sign-in, RustCord goes straight
+    /// to the tray (Windows; see `tray::set_open_at_login`).
+    pub start_minimized: bool,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -524,6 +527,7 @@ impl Default for LocalPrefs {
             share_rustcord: false,
             skin_tone: 0,
             minimize_to_tray: true,
+            start_minimized: false,
             desktop_notifications: true,
             unread_badge: true,
             sound_message: true,
