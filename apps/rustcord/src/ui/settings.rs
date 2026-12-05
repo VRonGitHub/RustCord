@@ -1830,6 +1830,17 @@ impl RustCord {
         note(ui, t, "These five are for Discord's notifications on your phone and in Discord's official apps.");
 
         section(ui, t, 1, "Sounds");
+        field_label(ui, t, "Notification Volume");
+        let w = ui.available_width().min(420.0);
+        let vol = volume_slider(ui, &mut self.prefs.notification_volume, 100.0, w);
+        if vol.drag_stopped() || (vol.changed() && !vol.dragged()) {
+            self.save_prefs();
+            if self.prefs.sounds_allowed() && self.prefs.notification_volume > 0.0 {
+                self.audio.cue(crate::audio::Cue::Message, self.prefs.notification_gain());
+            }
+        }
+        note(ui, t, "Controls the volume of message notifications, incoming rings, and voice chimes without changing voice chat volume.");
+        ui.add_space(6.0);
         let mut changed = false;
         let p = &mut self.prefs;
         for (title, desc, value) in [
@@ -1846,7 +1857,7 @@ impl RustCord {
         if changed {
             self.save_prefs();
             if self.prefs.sound_message && self.prefs.sounds_allowed() {
-                self.audio.cue(crate::audio::Cue::Message, self.voice_ui.prefs.output_volume / 100.0);
+                self.audio.cue(crate::audio::Cue::Message, self.prefs.notification_gain());
             }
         }
         if related(ui, t, "voice", "Voice & Video", "Enable/disable sounds that play when you're in a call, like Mute, Unmute, Deafen and more.") {
@@ -3383,7 +3394,7 @@ impl RustCord {
                         }
                         let play = ui.add(egui::Label::new(RichText::new("Preview").size(13.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if play.clicked() && self.prefs.sounds_allowed() && !matches!(cue, crate::audio::Cue::Calling | crate::audio::Cue::Ringing) {
-                            self.audio.cue(cue, self.voice_ui.prefs.output_volume / 100.0);
+                            self.audio.cue(cue, self.prefs.notification_gain());
                         }
                     });
                 });
@@ -3397,7 +3408,7 @@ impl RustCord {
             }
             ui.add_space(8.0);
         }
-        if related(ui, t, "notifications", "Notifications", "Enable/disable sounds for new messages and incoming calls.") {
+        if related(ui, t, "notifications", "Notifications", "Adjust notification volume and enable/disable sounds for new messages and incoming calls.") {
             self.go_settings(SettingsTab::Notifications);
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
