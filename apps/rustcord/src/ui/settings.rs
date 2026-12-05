@@ -3268,7 +3268,9 @@ impl RustCord {
                 Some(l) => (*meter - 40.0 * dt).max(l),
                 None => -100.0,
             };
-            mic_meter(ui, if testing { *meter } else { -100.0 }, self.voice_ui.prefs.input_sensitivity, ui.available_width());
+            // Automatic: no level to mark, the whole meter is what's heard.
+            let mark = if self.voice_ui.prefs.automatic_sensitivity { -100.0 } else { self.voice_ui.prefs.input_sensitivity };
+            mic_meter(ui, if testing { *meter } else { -100.0 }, mark, ui.available_width());
             if testing {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
             }
@@ -3276,32 +3278,41 @@ impl RustCord {
         ui.add_space(6.0);
         match self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
             Some(e) => ui.label(RichText::new(e).size(13.0).color(t.danger)),
+            // (With automatic sensitivity, speech decides, not the meter's level.)
+            None if self.voice_ui.prefs.automatic_sensitivity => ui.label(RichText::new("Say something: RustCord plays your voice back the way others hear it.").size(13.0).color(t.text_muted)),
             None => ui.label(RichText::new("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.").size(13.0).color(t.text_muted)),
         };
 
         ui.add_space(18.0);
         field_label(ui, t, "Input Sensitivity");
-        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
-        let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
-        let (changed, done) =
-            super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
-        if changed || done {
-            self.voice_ui.prefs.input_sensitivity = v - 70.0;
-            if done {
-                self.voice_ui.changed();
-            } else {
-                self.voice_ui.apply();
-            }
+        if let Some(v) = toggle_row(ui, t, "Automatically determine input sensitivity", "RustCord sends you while it hears speech, and not fans, keys or room noise.", self.voice_ui.prefs.automatic_sensitivity) {
+            self.voice_ui.prefs.automatic_sensitivity = v;
+            self.voice_ui.changed();
         }
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(format!(
-                "Sound quieter than {:.0} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.",
-                self.voice_ui.prefs.input_sensitivity
-            ))
-            .size(13.0)
-            .color(t.text_muted),
-        );
+        // The slider is only for setting it yourself, as in Discord.
+        if !self.voice_ui.prefs.automatic_sensitivity {
+            let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+            let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
+            let (changed, done) =
+                super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_in_sens"), track, &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+            if changed || done {
+                self.voice_ui.prefs.input_sensitivity = v - 70.0;
+                if done {
+                    self.voice_ui.changed();
+                } else {
+                    self.voice_ui.apply();
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!(
+                    "Sound quieter than {:.0} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.",
+                    self.voice_ui.prefs.input_sensitivity
+                ))
+                .size(13.0)
+                .color(t.text_muted),
+            );
+        }
 
         ui.add_space(16.0);
         subheading(ui, t, "Input Profile");
@@ -3336,8 +3347,9 @@ impl RustCord {
         }
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
+        let activity = if self.voice_ui.prefs.automatic_sensitivity { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
         for (on, title, desc) in [
-            (false, "Voice Activity", "RustCord sends while you speak, above the Input Sensitivity level."),
+            (false, "Voice Activity", activity),
             (true, "Push to Talk", "Your microphone is sent only while you hold the shortcut, in any app."),
         ] {
             if radio_row(ui, t, title, desc, ptt == on) && ptt != on {

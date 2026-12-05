@@ -713,6 +713,8 @@ impl RustCord {
                     }
                 }
                 Act::Sensitivity(db, done) => {
+                    // Setting it by hand turns the automatic one off, as in Discord.
+                    self.voice_ui.prefs.automatic_sensitivity = false;
                     self.voice_ui.prefs.input_sensitivity = db;
                     if done {
                         self.voice_ui.changed();

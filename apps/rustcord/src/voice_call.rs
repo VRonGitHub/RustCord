@@ -184,6 +184,9 @@ pub struct VoicePrefs {
     pub listen_to_mic: bool,
     /// Input sensitivity: the level (dBFS, -70 to 0) above which your microphone is sent.
     pub input_sensitivity: f32,
+    /// Discord's "Automatically determine input sensitivity" (on out of the box,
+    /// as in Discord): speech detection, not `input_sensitivity`, decides.
+    pub automatic_sensitivity: bool,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
     /// "User Volume" per person (0–200 %), like Discord's right-click slider.
@@ -228,6 +231,7 @@ impl Default for VoicePrefs {
             echo_cancellation: true,
             listen_to_mic: false,
             input_sensitivity: voice::SPEAKING_THRESHOLD_DB,
+            automatic_sensitivity: true,
             sounds: true,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
@@ -258,6 +262,7 @@ impl VoicePrefs {
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
+            automatic_sensitivity: self.automatic_sensitivity,
         }
     }
 }
