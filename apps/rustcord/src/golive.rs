@@ -98,6 +98,12 @@ pub struct Watching {
     seq: u64,
     pub size: (u32, u32),
     pub volume: f32,
+    /// Muted for you (the stream's "Mute"); its volume stays for unmuting.
+    pub muted: bool,
+    /// The volume last given to the player (after mute and attenuation).
+    applied: f32,
+    /// "Pop Out Stream": playing in a window of its own.
+    pub popped: bool,
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
@@ -129,6 +135,9 @@ struct StreamCell {
     double_clicked: bool,
     close: bool,
     menu_at: Option<egui::Pos2>,
+    toggle_mute: bool,
+    /// Clicked while it plays in its own window: back into the call.
+    pop_in: bool,
 }
 
 /// The "Screen Share" picker: monitors and windows with thumbnails, quality, audio.
@@ -137,7 +146,10 @@ pub struct SharePicker {
     rx: std::sync::mpsc::Receiver<PickerMsg>,
     thumbs: HashMap<String, egui::TextureHandle>,
     windows_tab: bool,
-    selected: Option<String>,
+    /// Discord's Stream Mode: 0 Gaming, 1 Screenshare, 2 Custom (`quality`).
+    mode: u8,
+    /// The gear's Stream Mode menu is open.
+    menu_open: bool,
     quality: voice::StreamQuality,
     audio: bool,
     opened: u64,
@@ -172,6 +184,27 @@ fn fit(outer: Rect, w: f32, h: f32) -> Rect {
 }
 
 /// Discord's red "LIVE" pill; returns its width.
+/// How loud a stream plays (0–1 of its volume) with Stream Attenuation:
+/// lowered by `strength` percent while people talk.
+fn attenuation(talking: bool, strength: f32) -> f32 {
+    if talking {
+        1.0 - strength.clamp(0.0, 100.0) / 100.0
+    } else {
+        1.0
+    }
+}
+
+/// Discord's quality tag on a stream, "720P 60FPS": the picture's height and
+/// frame rate as measured here, read as the standard ones (see `quality_tier`).
+fn quality_tag(height: u32, fps: f32) -> String {
+    let (p, fps) = (quality_tier(0, height), quality_fps(fps));
+    if fps > 0 {
+        format!("{p}P {fps}FPS")
+    } else {
+        format!("{p}P")
+    }
+}
+
 pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 {
     let font = FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
     let g = p.layout_no_wrap("LIVE".into(), font, Color32::WHITE);
@@ -214,8 +247,10 @@ impl RustCord {
             sources: None,
             rx,
             thumbs: HashMap::new(),
-            windows_tab: false,
-            selected: None,
+            // Discord opens on Applications.
+            windows_tab: true,
+            mode: self.voice_ui.prefs.stream_mode.min(2),
+            menu_open: false,
             // Discord's defaults: 1080p60 with Nitro, 720p30 without.
             quality: if self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0) {
                 voice::StreamQuality { max_height: 1080, fps: 60 }
@@ -278,6 +313,16 @@ impl RustCord {
     /// otherwise it takes their place, on the stage. Already watching it:
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, false);
+    }
+
+    /// Discord's "Start watching multiple streams": beside the streams
+    /// already open, whoever else is live.
+    pub fn watch_stream_also(&mut self, streamer: Id) {
+        self.watch_stream_as(streamer, true);
+    }
+
+    fn watch_stream_as(&mut self, streamer: Id, also: bool) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast("Join the voice channel to watch.", true);
             return;
@@ -290,7 +335,7 @@ impl RustCord {
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags.get(*u).is_some_and(|f| f.streaming)).count()
         });
-        let multiple = live >= 2;
+        let multiple = also || live >= 2;
         // Streams of a call you've left go first; one stream replaces another.
         let stop: Vec<Id> = self.watching.iter().filter(|w| !multiple || w.channel != channel).map(|w| w.streamer).collect();
         for s in stop {
@@ -316,6 +361,9 @@ impl RustCord {
             seq: 0,
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
+            muted: false,
+            applied: -1.0,
+            popped: false,
             fullscreen: false,
             viewers: Vec::new(),
         });
@@ -500,6 +548,7 @@ impl RustCord {
             (_, Some(h)) => match self.watching.iter_mut().find(|w| w.gen == gen) {
                 Some(w) => {
                     h.set_volume(w.volume);
+                    w.applied = w.volume;
                     w.handle = Some(h);
                 }
                 None => h.stop(),
@@ -595,6 +644,7 @@ impl RustCord {
 
     /// Fresh pixels for the textures that are on screen.
     fn refresh_frames(&mut self, ctx: &egui::Context) {
+        self.apply_stream_volumes();
         for w in self.watching.iter_mut() {
             if let Some(f) = w.handle.as_ref().and_then(|h| h.latest_frame()).filter(|f| f.seq != w.seq) {
                 w.seq = f.seq;
@@ -666,17 +716,33 @@ impl RustCord {
         if let Some(at) = cell.menu_at {
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::Stream(focused), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
+        if cell.toggle_mute {
+            self.toggle_watch_mute(focused);
+        }
+        if cell.pop_in {
+            self.toggle_popout(focused);
+        }
         Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
     }
 
     /// One watched stream in `rect`: its picture (or how far it got), Stream Info
     /// on hover when there's room, and with several streams its name and a
     /// close button.
-    fn paint_stream(&mut self, ui: &mut Ui, t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
+    fn paint_stream(&mut self, ui: &mut Ui, _t: &Theme, rect: Rect, streamer: Id, several: bool) -> StreamCell {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
-        let (connected, size, tex, channel) = (w.connected, w.size, w.frame.clone(), w.channel);
+        if w.popped {
+            // It plays in its own window: say so here; a click brings it back.
+            let resp = ui.interact(rect, egui::Id::new(("watch_popped", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let p = ui.painter_at(rect);
+            p.rect_filled(rect, 12.0, Color32::BLACK);
+            p.text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "This stream is popped out", FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+            p.text(rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Click to bring it back", FontId::proportional(13.0), Color32::from_gray(170));
+            out.pop_in = resp.clicked();
+            return out;
+        }
+        let (size, tex, channel, muted) = (w.size, w.frame.clone(), w.channel, w.muted);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let hovered = ui.rect_contains_pointer(rect);
@@ -690,10 +756,9 @@ impl RustCord {
                 egui::Image::new((tex.id(), video.size())).rounding(Rounding::same(8.0)).paint_at(ui, video);
             }
             None => {
-                let text = if connected { "Waiting for the first frame…" } else { "Connecting to the stream…" };
-                let (icon, font) = if small { (20.0, 12.0) } else { (30.0, 14.0) };
-                p.text(rect.center() - vec2(0.0, icon * 0.5), Align2::CENTER_CENTER, SCREEN, icon_font(icon), t.text_muted);
-                p.text(rect.center() + vec2(0.0, font * 1.6), Align2::CENTER_CENTER, text, FontId::proportional(font), t.text_muted);
+                // Discord's three pulsing dots until the first picture arrives
+                // (the rest of the tile, LIVE, name and buttons, is there already).
+                crate::ui::interactions::loading_dots(ui, rect.center(), Color32::from_gray(190));
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
@@ -724,14 +789,17 @@ impl RustCord {
             // Keep the numbers fresh while it's shown.
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        if several {
-            // Whose stream it is, bottom-left.
+        {
+            // Whose stream it is, bottom-left, with Discord's screen mark.
             let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
             let name = self.store.nick_in(gid, Some(channel), streamer).or_else(|| self.store.users.get(&streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
             let g = p.layout_no_wrap(name, bold(12.5), Color32::WHITE);
-            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 22.0), vec2(g.size().x + 16.0, 22.0));
+            let label = Rect::from_min_size(pos2(rect.left() + 8.0, rect.bottom() - 8.0 - 24.0), vec2(g.size().x + 34.0, 24.0));
             p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
-            p.galley(pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            p.text(pos2(label.left() + 14.0, label.center().y), Align2::CENTER_CENTER, SCREEN, icon_font(12.0), Color32::WHITE);
+            p.galley(pos2(label.left() + 26.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
+        }
+        if several {
             // Stop watching this one, top-right, while the pointer is on it.
             if hovered {
                 let b = Rect::from_min_size(pos2(rect.right() - 8.0 - 28.0, rect.top() + 8.0), vec2(28.0, 28.0));
@@ -739,6 +807,42 @@ impl RustCord {
                 p.rect_filled(b, 8.0, if r.hovered() { LIVE_RED } else { Color32::from_black_alpha(170) });
                 p.text(b.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), Color32::WHITE);
                 out.close = r.on_hover_text("Stop Watching").clicked();
+            }
+        }
+        if !small {
+            // Discord's quality tag (once pictures arrive) and LIVE, top-right
+            // (where the close button goes while the pointer is on one of several).
+            if !(several && hovered) {
+                let live_w = p.layout_no_wrap("LIVE".into(), bold(11.0), Color32::WHITE).size().x + 10.0;
+                let (y, live_x) = (rect.top() + 20.0, rect.right() - 12.0 - live_w);
+                paint_live(&p, pos2(live_x, y), 11.0);
+                if tex.is_some() {
+                    let h = if stats.height > 0 { stats.height } else { size.1 };
+                    let g = p.layout_no_wrap(quality_tag(h, stats.fps), bold(11.0), Color32::WHITE);
+                    let tag = Rect::from_min_size(pos2(live_x - 4.0 - g.size().x - 12.0, y - g.size().y / 2.0 - 2.0), g.size() + vec2(12.0, 4.0));
+                    p.rect_filled(tag, 4.0, Color32::from_black_alpha(170));
+                    p.galley(tag.min + vec2(6.0, 2.0), g, Color32::WHITE);
+                }
+            }
+            // "Options" and Mute / Unmute, bottom-right, while the pointer is on it.
+            if hovered {
+                let mute = Rect::from_min_size(rect.right_bottom() - vec2(12.0 + 32.0, 12.0 + 32.0), vec2(32.0, 32.0));
+                let more = mute.translate(vec2(-40.0, 0.0));
+                for (b, glyph, tip, id) in [
+                    (more, crate::style::icon::MORE, "Options", "watch_options"),
+                    (mute, if muted { "\u{E74F}" } else { crate::style::icon::SPEAK }, if muted { "Unmute" } else { "Mute" }, "watch_mute"),
+                ] {
+                    let r = ui.interact(b, egui::Id::new((id, streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+                    p.rect_filled(b, 8.0, Color32::from_black_alpha(if r.hovered() { 220 } else { 170 }));
+                    p.text(b.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), Color32::WHITE);
+                    if r.clicked() {
+                        if id == "watch_mute" {
+                            out.toggle_mute = true;
+                        } else {
+                            out.menu_at = Some(b.left_top());
+                        }
+                    }
+                }
             }
         }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
@@ -767,9 +871,7 @@ impl RustCord {
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
         w.volume = v.clamp(0.0, 2.0);
-        if let Some(h) = &w.handle {
-            h.set_volume(w.volume);
-        }
+        // (Given to the player by `apply_stream_volumes`, with mute and attenuation.)
         let percent = w.volume * 100.0;
         let volumes = &mut self.voice_ui.prefs.stream_volumes;
         if (percent - 100.0).abs() < 0.5 {
@@ -780,6 +882,96 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+    }
+
+    /// Each stream as you hear it: its volume, nothing while muted, and lower
+    /// while people in the call talk ("Stream Attenuation", like Discord).
+    fn apply_stream_volumes(&mut self) {
+        let prefs = &self.voice_ui.prefs;
+        let talking = prefs.stream_attenuation && self.voice.as_ref().is_some_and(|v| !v.speaking.is_empty());
+        let factor = attenuation(talking, prefs.stream_attenuation_strength);
+        for w in self.watching.iter_mut() {
+            let v = if w.muted { 0.0 } else { w.volume * factor };
+            if (v - w.applied).abs() > 0.001 {
+                if let Some(h) = &w.handle {
+                    h.set_volume(v);
+                    w.applied = v;
+                }
+            }
+        }
+    }
+
+    /// A stream playing in its grid tile: Discord's quality tag (once
+    /// pictures arrive) and whether it's muted for you.
+    pub fn watch_badge(&self, streamer: Id) -> Option<(Option<String>, bool)> {
+        let w = self.watching.iter().find(|w| w.streamer == streamer)?;
+        let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
+        let tag = w.frame.is_some().then(|| quality_tag(if stats.height > 0 { stats.height } else { w.size.1 }, stats.fps));
+        Some((tag, w.muted))
+    }
+
+    /// Discord's "Pop Out Stream": `streamer`'s stream in a window of its own
+    /// (watching it first if you aren't), or back into the call.
+    pub fn toggle_popout(&mut self, streamer: Id) {
+        if !self.watching.iter().any(|w| w.streamer == streamer) {
+            self.watch_stream_also(streamer);
+        }
+        if self.watching.iter().any(|w| w.streamer == streamer && w.fullscreen) {
+            self.toggle_watch_fullscreen(streamer);
+        }
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.popped = !w.popped;
+        }
+    }
+
+    /// Popped-out streams, each in a window of its own (closing it brings the
+    /// stream back into the call). Runs every frame, whatever is on screen.
+    pub fn stream_popouts_ui(&mut self, ctx: &egui::Context) {
+        if !self.watching.iter().any(|w| w.popped) {
+            return;
+        }
+        self.refresh_frames(ctx);
+        let mut back = Vec::new();
+        for w in self.watching.iter().filter(|w| w.popped) {
+            let gid = self.store.channels.get(&w.channel).and_then(|c| c.guild_id);
+            let name = self.store.nick_in(gid, Some(w.channel), w.streamer).or_else(|| self.store.users.get(&w.streamer).map(|u| u.display_name().to_string())).unwrap_or_default();
+            let (tex, size, streamer) = (w.frame.clone(), w.size, w.streamer);
+            let builder = egui::ViewportBuilder::default().with_title(format!("{name} — Stream")).with_inner_size([960.0, 540.0]).with_min_inner_size([320.0, 180.0]);
+            ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("stream_popout", streamer.0)), builder, |ctx, _| {
+                egui::CentralPanel::default().frame(Frame::none().fill(Color32::BLACK)).show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    match &tex {
+                        Some(tex) => {
+                            let video = fit(rect, size.0 as f32, size.1 as f32);
+                            egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
+                        }
+                        None => crate::ui::interactions::loading_dots(ui, rect.center(), Color32::from_gray(190)),
+                    }
+                });
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    back.push(streamer);
+                }
+            });
+        }
+        for s in back {
+            if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == s) {
+                w.popped = false;
+            }
+        }
+        // New pictures arrive on their own clock.
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+
+    /// Mute (or unmute) `streamer`'s stream for you.
+    pub fn toggle_watch_mute(&mut self, streamer: Id) {
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.muted = !w.muted;
+        }
+    }
+
+    /// Whether `streamer`'s stream is muted for you.
+    pub fn watch_muted(&self, streamer: Id) -> bool {
+        self.watching.iter().any(|w| w.streamer == streamer && w.muted)
     }
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
@@ -987,16 +1179,12 @@ impl RustCord {
     /// each, then Resolution, Frame Rate, "Share audio" and Go Live.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
+        // Above 720p and 30 FPS is Nitro's, as in Discord.
+        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0);
         let Some(pk) = self.share_picker.as_mut() else { return };
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
-                PickerMsg::Sources(s) => {
-                    // Start on Screens; preselect the first one.
-                    if let Ok(list) = &s {
-                        pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone());
-                    }
-                    pk.sources = Some(s);
-                }
+                PickerMsg::Sources(s) => pk.sources = Some(s),
                 PickerMsg::Thumb(id, f) => {
                     let mut slot = None;
                     upload(ctx, &mut slot, &format!("share-thumb-{id}"), &f);
@@ -1014,6 +1202,15 @@ impl RustCord {
             ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(160));
             close |= resp.clicked() && ctx.cumulative_pass_nr() > pk.opened + 1;
         });
+        let mut chosen: Option<voice::ScreenSource> = None;
+        let mut gear = Rect::NOTHING;
+        let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let now = mode_quality(pk.mode, nitro, pk.quality);
+        let (mode_name, summary) = match pk.mode {
+            0 => ("Gaming", format!("Smoother video · {}", quality_text(now))),
+            1 => ("Screenshare", format!("Clearer text · {}", quality_text(now))),
+            _ => ("Custom", quality_text(now)),
+        };
         egui::Area::new(egui::Id::new("share_picker")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
             Frame::none()
@@ -1021,41 +1218,34 @@ impl RustCord {
                 .rounding(12.0)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
                 .shadow(egui::epaint::Shadow { offset: vec2(0.0, 10.0), blur: 30.0, spread: 0.0, color: Color32::from_black_alpha(150) })
-                .inner_margin(Margin::same(20.0))
+                .inner_margin(Margin::same(24.0))
                 .show(ui, |ui| {
-                    ui.set_width(620.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Screen Share").font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                            let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if r.hovered() {
-                                ui.painter().rect_filled(x, 6.0, overlay(0.16));
-                            }
-                            ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), t.interactive_normal);
-                            close |= r.clicked();
-                        });
-                    });
-                    ui.add_space(12.0);
-                    // Tabs.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (windows, label) in [(false, "Screens"), (true, "Applications")] {
-                            let on = pk.windows_tab == windows;
-                            let g = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                            let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 12.0), Sense::click());
-                            if on || resp.hovered() {
-                                ui.painter().rect_filled(r, 8.0, overlay(if on { 0.16 } else { 0.08 }));
-                            }
-                            ui.painter().galley(r.min + vec2(12.0, 6.0), g, if on { t.header_primary } else { t.interactive_normal });
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                pk.windows_tab = windows;
-                            }
+                    let w = 880.0_f32.min(screen.width() - 120.0).max(400.0);
+                    ui.set_width(w);
+                    // Discord's tabs: one bar, the chosen tab raised in it.
+                    let (bar, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 10.0, Color32::from_black_alpha(70));
+                    let tabs = [(true, "Applications", APP_WINDOW), (false, "Entire Screen", SCREEN)];
+                    let tw = (bar.width() - 8.0) / tabs.len() as f32;
+                    for (i, (windows, label, glyph)) in tabs.into_iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(bar.left() + 4.0 + i as f32 * tw, bar.top() + 4.0), vec2(tw, 34.0));
+                        let resp = ui.interact(r, egui::Id::new(("share_tab", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        let on = pk.windows_tab == windows;
+                        if on || resp.hovered() {
+                            ui.painter().rect_filled(r, 8.0, overlay(if on { 0.1 } else { 0.05 }));
                         }
-                    });
-                    ui.add_space(10.0);
-                    // Sources.
-                    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
+                        let color = if on { t.header_primary } else { t.interactive_normal };
+                        let g = ui.painter().layout_no_wrap(label.into(), bold(14.0), color);
+                        let x0 = r.center().x - (28.0 + g.size().x) / 2.0;
+                        ui.painter().text(pos2(x0 + 10.0, r.center().y), Align2::CENTER_CENTER, glyph, icon_font(15.0), color);
+                        ui.painter().galley(pos2(x0 + 28.0, r.center().y - g.size().y / 2.0), g, color);
+                        if resp.clicked() {
+                            pk.windows_tab = windows;
+                        }
+                    }
+                    ui.add_space(16.0);
+                    // The sources, two across: a click goes live with the Stream Mode below.
+                    egui::ScrollArea::vertical().max_height((screen.height() - 300.0).clamp(200.0, 560.0)).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
                         None => {
                             ui.add_space(40.0);
                             ui.vertical_centered(|ui| ui.spinner());
@@ -1072,94 +1262,150 @@ impl RustCord {
                                 ui.add_space(20.0);
                                 ui.label(RichText::new("Nothing to share here.").size(14.0).color(t.text_muted));
                             }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
-                                for s in shown {
-                                    let (cell, resp) = ui.allocate_exact_size(vec2(190.0, 136.0), Sense::click());
-                                    let selected = pk.selected.as_deref() == Some(s.id.as_str());
-                                    let thumb = Rect::from_min_size(cell.min, vec2(190.0, 107.0));
-                                    ui.painter().rect_filled(thumb, 8.0, Color32::BLACK);
-                                    match pk.thumbs.get(&s.id) {
-                                        Some(tex) => {
-                                            let sz = tex.size_vec2();
-                                            let r = fit(thumb.shrink(2.0), sz.x, sz.y);
-                                            egui::Image::new((tex.id(), r.size())).rounding(Rounding::same(6.0)).paint_at(ui, r);
+                            let cw = (w - 16.0) / 2.0;
+                            let th = cw * 9.0 / 16.0;
+                            for pair in shown.chunks(2) {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 16.0;
+                                    for s in pair {
+                                        let (cell, resp) = ui.allocate_exact_size(vec2(cw, th + 34.0), Sense::click());
+                                        let thumb = Rect::from_min_size(cell.min, vec2(cw, th));
+                                        ui.painter().rect_filled(thumb, 10.0, Color32::BLACK);
+                                        match pk.thumbs.get(&s.id) {
+                                            Some(tex) => {
+                                                let sz = tex.size_vec2();
+                                                let r = fit(thumb.shrink(2.0), sz.x, sz.y);
+                                                egui::Image::new((tex.id(), r.size())).rounding(Rounding::same(8.0)).paint_at(ui, r);
+                                            }
+                                            None => {
+                                                ui.painter().text(thumb.center(), Align2::CENTER_CENTER, SCREEN, icon_font(30.0), t.text_muted);
+                                            }
                                         }
-                                        None => {
-                                            ui.painter().text(thumb.center(), Align2::CENTER_CENTER, SCREEN, icon_font(26.0), t.text_muted);
+                                        let edge = if resp.hovered() { Stroke::new(2.0_f32, t.accent) } else { Stroke::new(1.0_f32, overlay(0.12)) };
+                                        ui.painter().rect_stroke(thumb, 10.0, edge);
+                                        let y = thumb.bottom() + 17.0;
+                                        ui.painter().text(pos2(cell.left() + 8.0, y), Align2::CENTER_CENTER, if s.is_window { APP_WINDOW } else { SCREEN }, icon_font(14.0), t.interactive_normal);
+                                        let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), bold(14.0), t.header_primary);
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width() - 24.0);
+                                        let g = ui.painter().layout_job(job);
+                                        ui.painter().galley(pos2(cell.left() + 24.0, y - g.size().y / 2.0), g, t.header_primary);
+                                        if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&s.name).clicked() {
+                                            chosen = Some((*s).clone());
                                         }
                                     }
-                                    let edge = if selected { Stroke::new(2.0_f32, t.accent) } else if resp.hovered() { Stroke::new(1.0_f32, overlay(0.4)) } else { Stroke::new(1.0_f32, overlay(0.12)) };
-                                    ui.painter().rect_stroke(thumb, 8.0, edge);
-                                    let mut job = egui::text::LayoutJob::simple_singleline(s.name.clone(), FontId::proportional(13.0), t.text_normal);
-                                    job.wrap = egui::text::TextWrapping::truncate_at_width(cell.width());
-                                    let g = ui.painter().layout_job(job);
-                                    ui.painter().galley(pos2(cell.left(), thumb.bottom() + 8.0), g, if selected { t.header_primary } else { t.text_normal });
-                                    if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&s.name).clicked() {
-                                        pk.selected = Some(s.id.clone());
-                                    }
-                                }
-                            });
-                        }
-                    });
-                    ui.add_space(14.0);
-                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-                    ui.add_space(14.0);
-                    // Quality and audio.
-                    let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
-                        let g = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                        let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), Sense::click());
-                        ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() { 0.16 } else { 0.08 }) }, Stroke::NONE);
-                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, if on { Color32::WHITE } else { t.text_normal });
-                        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
-                    };
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
-                        ui.add_space(6.0);
-                        for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, label, pk.quality.max_height == h) {
-                                pk.quality.max_height = h;
-                            }
-                        }
-                        ui.add_space(18.0);
-                        ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
-                        ui.add_space(6.0);
-                        for fps in [15u32, 30, 60] {
-                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
-                                pk.quality.fps = fps;
+                                });
+                                ui.add_space(14.0);
                             }
                         }
                     });
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+                    // The Stream Mode in words, and its menu behind the gear.
                     ui.horizontal(|ui| {
-                        crate::ui::toggle_switch(ui, &mut pk.audio, &t);
-                        ui.label(RichText::new("Share audio").size(14.0).color(t.text_normal));
-                    });
-                    ui.add_space(16.0);
-                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.label(RichText::new(mode_name).font(bold(16.0)).color(t.header_primary));
+                            ui.label(RichText::new(&summary).size(13.0).color(t.text_muted));
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let chosen = pk.selected.as_ref().and_then(|id| pk.sources.as_ref()?.as_ref().ok()?.iter().find(|s| &s.id == id).cloned());
-                            let enabled = chosen.is_some();
-                            let b = ui.add_enabled(
-                                enabled,
-                                egui::Button::new(RichText::new("Go Live").font(FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(Color32::WHITE))
-                                    .fill(t.accent)
-                                    .rounding(8.0)
-                                    .min_size(vec2(110.0, 38.0)),
-                            );
-                            if b.clicked() {
-                                if let Some(s) = chosen {
-                                    go = Some((s, pk.quality, pk.audio));
-                                }
+                            let (g, gr) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                            ui.painter().rect_filled(g, 8.0, overlay(if gr.hovered() || pk.menu_open { 0.16 } else { 0.08 }));
+                            ui.painter().text(g.center(), Align2::CENTER_CENTER, crate::style::icon::SETTINGS, icon_font(18.0), t.header_primary);
+                            if gr.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Stream Mode").clicked() {
+                                pk.menu_open = !pk.menu_open;
                             }
-                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                close = true;
-                            }
+                            gear = g;
                         });
                     });
                 });
         });
+        // The gear's menu: Stream Mode, Custom's choices, Mute stream audio.
+        if pk.menu_open {
+            // A Nitro-only choice without Nitro is greyed and can't be picked.
+            let chip = |ui: &mut Ui, label: &str, on: bool, locked: bool| -> bool {
+                let g = ui.painter().layout_no_wrap(label.into(), bold(12.0), Color32::PLACEHOLDER);
+                let (r, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 10.0), if locked { Sense::hover() } else { Sense::click() });
+                ui.painter().rect(r, 14.0, if on { t.accent } else { overlay(if resp.hovered() && !locked { 0.16 } else { 0.08 }) }, Stroke::NONE);
+                ui.painter().galley(r.min + vec2(8.0, 5.0), g, if on { Color32::WHITE } else if locked { t.text_muted } else { t.text_normal });
+                if locked {
+                    resp.on_hover_text("Requires Nitro");
+                    return false;
+                }
+                resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+            };
+            let menu = egui::Area::new(egui::Id::new("share_mode_menu")).order(Order::Tooltip).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(gear.right(), gear.top() - 8.0)).show(ctx, |ui| {
+                Frame::none().fill(t.bg_floating).rounding(10.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(12.0)).show(ui, |ui| {
+                    ui.set_width(240.0);
+                    ui.label(RichText::new("Stream Mode").size(13.0).color(t.text_muted));
+                    ui.add_space(6.0);
+                    let rows = [
+                        (0u8, "Gaming", format!("Smoother video ({})", quality_text(mode_quality(0, nitro, pk.quality)).replace(" · ", ", "))),
+                        (1, "Screenshare", format!("Clearer text ({})", quality_text(mode_quality(1, nitro, pk.quality)).replace(" · ", ", "))),
+                        (2, "Custom", String::new()),
+                    ];
+                    for (m, name, sub) in rows {
+                        let h = if sub.is_empty() { 34.0 } else { 44.0 };
+                        let (r, resp) = ui.allocate_exact_size(vec2(240.0, h), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(r, 6.0, t.bg_hover);
+                        }
+                        let top = if sub.is_empty() { r.center().y } else { r.top() + 14.0 };
+                        ui.painter().text(pos2(r.left() + 8.0, top), Align2::LEFT_CENTER, name, bold(14.0), t.header_primary);
+                        if !sub.is_empty() {
+                            ui.painter().text(pos2(r.left() + 8.0, r.top() + 31.0), Align2::LEFT_CENTER, &sub, FontId::proportional(12.0), t.text_muted);
+                        }
+                        let c = pos2(r.right() - 16.0, r.center().y);
+                        if pk.mode == m {
+                            ui.painter().circle_filled(c, 9.0, t.accent);
+                            ui.painter().circle_filled(c, 3.5, Color32::WHITE);
+                        } else {
+                            ui.painter().circle_stroke(c, 8.0, Stroke::new(1.5_f32, t.interactive_normal));
+                        }
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            pk.mode = m;
+                        }
+                    }
+                    if pk.mode == 2 {
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
+                                if chip(ui, label, pk.quality.max_height == h, !nitro && h != 720) {
+                                    pk.quality.max_height = h;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            for fps in [15u32, 30, 60] {
+                                if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps, !nitro && fps > 30) {
+                                    pk.quality.fps = fps;
+                                }
+                            }
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
+                    ui.add_space(8.0);
+                    let mut muted = !pk.audio;
+                    if ui.checkbox(&mut muted, RichText::new("Mute stream audio").size(14.0).color(t.header_primary)).changed() {
+                        pk.audio = !muted;
+                    }
+                });
+            });
+            let outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !menu.response.rect.contains(p) && !gear.contains(p)));
+            if outside {
+                pk.menu_open = false;
+            }
+        }
+        let mode = pk.mode;
+        if let Some(s) = chosen {
+            go = Some((s, mode_quality(mode, nitro, pk.quality), pk.audio));
+            if self.voice_ui.prefs.stream_mode != mode {
+                self.voice_ui.prefs.stream_mode = mode;
+                self.voice_ui.changed();
+            }
+        }
         if let Some((s, q, a)) = go {
             self.share_picker = None;
             self.start_go_live(s, q, a);
@@ -1168,6 +1414,28 @@ impl RustCord {
         }
     }
 }
+
+/// Discord's Stream Modes: Gaming (smoother video) and Screenshare (clearer
+/// text) at what your plan allows, or Custom (`custom`).
+fn mode_quality(mode: u8, nitro: bool, custom: voice::StreamQuality) -> voice::StreamQuality {
+    let q = |max_height, fps| voice::StreamQuality { max_height, fps };
+    match (mode, nitro) {
+        (0, true) => q(1440, 60),
+        (0, false) => q(720, 30),
+        (1, true) => q(0, 15),
+        (1, false) => q(720, 15),
+        _ => custom,
+    }
+}
+
+/// "1440p · 60fps", "Source · 15fps".
+fn quality_text(q: voice::StreamQuality) -> String {
+    let res = if q.max_height == 0 { "Source".to_string() } else { format!("{}p", q.max_height) };
+    format!("{res} · {}fps", q.fps)
+}
+
+/// A window: the Applications tab and its sources.
+const APP_WINDOW: &str = "\u{E7C4}";
 
 /// The "p" number Discord's badge shows for a picture: the standard tier (360, 480, 720,
 /// 1080, 1440, 2160) its height is within 5 % of, so a 1920x1072 cropped window or a
@@ -1206,5 +1474,41 @@ mod tests {
         let stats = voice::StreamStats { codec: "H264", width: 2560, height: 1440, fps: 58.7, ..Default::default() };
         assert_eq!(RustCord::quality_label(&stats).as_deref(), Some("1440p 60FPS"));
         assert!(RustCord::quality_label(&voice::StreamStats::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod stream_tag_tests {
+    use super::*;
+
+    #[test]
+    fn the_quality_tag_reads_like_discords() {
+        assert_eq!(quality_tag(720, 59.4), "720P 60FPS");
+        assert_eq!(quality_tag(1080, 29.0), "1080P 30FPS");
+        assert_eq!(quality_tag(480, 12.0), "480P 12FPS");
+        assert_eq!(quality_tag(1088, 58.6), "1080P 60FPS");
+        assert_eq!(quality_tag(1440, 0.0), "1440P");
+    }
+
+    #[test]
+    fn attenuation_lowers_a_stream_only_while_people_talk() {
+        assert_eq!(attenuation(false, 50.0), 1.0);
+        assert_eq!(attenuation(true, 50.0), 0.5);
+        assert_eq!(attenuation(true, 100.0), 0.0);
+        assert_eq!(attenuation(true, 250.0), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod stream_mode_tests {
+    use super::*;
+
+    #[test]
+    fn stream_modes_follow_discords_presets() {
+        let custom = voice::StreamQuality { max_height: 1080, fps: 30 };
+        assert_eq!(quality_text(mode_quality(0, true, custom)), "1440p · 60fps");
+        assert_eq!(quality_text(mode_quality(1, true, custom)), "Source · 15fps");
+        assert_eq!(quality_text(mode_quality(0, false, custom)), "720p · 30fps", "without Nitro");
+        assert_eq!(quality_text(mode_quality(2, true, custom)), "1080p · 30fps");
     }
 }

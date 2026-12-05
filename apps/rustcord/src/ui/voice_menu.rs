@@ -40,6 +40,8 @@ pub enum VoiceMenuKind {
     User(Id),
     /// Right-click on the stream you're watching (its streamer).
     Stream(Id),
+    /// "Options" on a stream you aren't watching (its streamer).
+    StreamOffer(Id),
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
 }
@@ -83,8 +85,15 @@ enum Act {
     Settings,
     Invite,
     ShowNonVideo,
+    ShowOwnCamera,
+    GridView,
+    MessagePreviews,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
+    StreamMute(Id),
+    PopOut(Id),
+    StreamAttenuation,
+    AttenuationStrength(f32, bool),
     StreamFullscreen(Id),
     WatchStream(Id),
     StopWatching(Id),
@@ -389,12 +398,17 @@ impl RustCord {
             _ => None,
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
+        let stream_muted = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_muted(s));
+        let popped = matches!(kind, VoiceMenuKind::Stream(s) if self.watching.iter().any(|w| w.streamer == s && w.popped));
+        let (show_own_camera, grid) = (self.voice_ui.prefs.show_own_camera, self.golive_ui.stream_grid);
+        let previews = self.voice_ui.prefs.show_message_previews;
+        let (attenuate, mut strength) = (self.voice_ui.prefs.stream_attenuation, self.voice_ui.prefs.stream_attenuation_strength);
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) | VoiceMenuKind::StreamOffer(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
         };
         let notify_state = match kind {
@@ -518,26 +532,63 @@ impl RustCord {
                                 }
                                 separator(ui, &t);
                             }
+                            if check_row(ui, &t, "Grid View", grid).clicked() {
+                                acts.push(Act::GridView);
+                            }
+                            if check_row(ui, &t, "Show My Own Camera", show_own_camera).clicked() {
+                                acts.push(Act::ShowOwnCamera);
+                            }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
+                            }
+                            if check_row(ui, &t, "Show New Message Previews", previews).clicked() {
+                                acts.push(Act::MessagePreviews);
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
                                 acts.push(Act::Settings);
                             }
                         }
+                        VoiceMenuKind::StreamOffer(streamer) => {
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Watch Stream", false).clicked() {
+                                acts.push(Act::WatchStream(streamer));
+                            }
+                            separator(ui, &t);
+                            if item_row(ui, &t, Some(icon::OPEN_EXTERNAL), "Pop Out Stream", false).clicked() {
+                                acts.push(Act::PopOut(streamer));
+                            }
+                        }
                         VoiceMenuKind::Stream(streamer) => {
+                            // Discord's order: Stop Watching; Mute and Stream Volume; the
+                            // picture; Stream Attenuation and its strength.
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Watching", false).clicked() {
+                                acts.push(Act::StopWatching(streamer));
+                            }
+                            separator(ui, &t);
+                            if check_row(ui, &t, "Mute", stream_muted).clicked() {
+                                acts.push(Act::StreamMute(streamer));
+                            }
                             let mut v = stream_volume.unwrap_or(100.0);
                             let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
                             if changed || done {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
                             separator(ui, &t);
+                            if item_row(ui, &t, Some(icon::OPEN_EXTERNAL), if popped { "Pop In Stream" } else { "Pop Out Stream" }, false).clicked() {
+                                acts.push(Act::PopOut(streamer));
+                            }
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
                             }
-                            if item_row(ui, &t, None, "Stop Watching", true).clicked() {
-                                acts.push(Act::StopWatching(streamer));
+                            separator(ui, &t);
+                            if check_row(ui, &t, "Stream Attenuation", attenuate).clicked() {
+                                acts.push(Act::StreamAttenuation);
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new("Automatically reduce stream volume when people are talking.").size(12.0).color(t.text_muted)).wrap());
+                            ui.add_space(6.0);
+                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_atten", streamer.0)), "Stream Attenuation Strength", &mut strength, 100.0);
+                            if changed || done {
+                                acts.push(Act::AttenuationStrength(strength, done));
                             }
                         }
                         VoiceMenuKind::Notify(_) => {
@@ -742,6 +793,33 @@ impl RustCord {
                 }
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
+                Act::StreamMute(uid) => self.toggle_watch_mute(uid),
+                Act::PopOut(uid) => self.toggle_popout(uid),
+                Act::StreamAttenuation => {
+                    self.voice_ui.prefs.stream_attenuation = !self.voice_ui.prefs.stream_attenuation;
+                    self.voice_ui.changed();
+                }
+                Act::AttenuationStrength(v, done) => {
+                    self.voice_ui.prefs.stream_attenuation_strength = v.clamp(0.0, 100.0);
+                    if done {
+                        self.voice_ui.changed();
+                    }
+                }
+                Act::MessagePreviews => {
+                    self.voice_ui.prefs.show_message_previews = !self.voice_ui.prefs.show_message_previews;
+                    self.voice_ui.changed();
+                }
+                Act::ShowOwnCamera => {
+                    self.voice_ui.prefs.show_own_camera = !self.voice_ui.prefs.show_own_camera;
+                    self.voice_ui.changed();
+                }
+                Act::GridView => {
+                    if self.golive_ui.stream_grid {
+                        self.golive_ui.stream_grid = false;
+                    } else {
+                        self.focus_stream(None);
+                    }
+                }
                 Act::StreamFullscreen(uid) => {
                     self.toggle_watch_fullscreen(uid);
                     close = true;
