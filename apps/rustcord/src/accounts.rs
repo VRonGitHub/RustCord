@@ -88,9 +88,15 @@ pub fn token(id: Id) -> Option<String> {
     entry(&entry_name(id))?.get_password().ok()
 }
 
-fn store_token(id: Id, token: &str) {
-    if let Err(e) = entry(&entry_name(id)).ok_or(keyring::Error::NoEntry).and_then(|e| e.set_password(token)) {
-        log::warn!("accounts: couldn't keep the login in the OS credential store: {e}");
+/// Keep this account's token for next time; false (and logged) when the OS
+/// credential store won't keep it.
+fn store_token(id: Id, token: &str) -> bool {
+    match entry(&entry_name(id)).ok_or(keyring::Error::NoEntry).and_then(|e| e.set_password(token)) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!("accounts: couldn't keep the login in the OS credential store: {e}");
+            false
+        }
     }
 }
 
@@ -165,14 +171,17 @@ impl Saved {
         self.list.len() >= MAX
     }
 
-    /// A login for `id` (new or renewed) becomes the active account.
-    pub fn add(&mut self, id: Id, token: &str) {
-        store_token(id, token);
+    /// A login for `id` (new or renewed) becomes the active account. False
+    /// when the OS credential store wouldn't keep its token: the login then
+    /// lasts only until RustCord closes.
+    pub fn add(&mut self, id: Id, token: &str) -> bool {
+        let kept = store_token(id, token);
         if self.get(id).is_none() {
             self.list.push(Account { id, ..Default::default() });
         }
         self.active = Some(id);
         self.save();
+        kept
     }
 
     pub fn set_active(&mut self, id: Id) {

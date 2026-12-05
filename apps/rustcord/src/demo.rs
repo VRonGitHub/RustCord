@@ -408,6 +408,17 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
         }]);
         return v;
     }
+    // "[[thread]]": the message a thread was started from (the thread has its id).
+    if let Some(rest) = content.strip_prefix("[[thread]]") {
+        let mut v = message(id, channel, author, rest.trim());
+        v["flags"] = json!(32);
+        v["thread"] = json!({
+            "id": id.to_string(), "type": 11, "name": "Plugin ideas", "guild_id": guild_of(channel).map(|g| g.to_string()),
+            "parent_id": channel.to_string(), "message_count": 3, "last_message_id": (id + 1).to_string(),
+            "thread_metadata": { "archived": true, "archive_timestamp": iso(Id(id).timestamp_ms()), "auto_archive_duration": 1440, "locked": false },
+        });
+        return v;
+    }
     if let Some(rest) = content.strip_prefix("[[fwd]]") {
         let mut v = message(id, channel, author, "");
         v["message_reference"] = json!({ "type": 1, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "message_id": "1" });
@@ -447,6 +458,9 @@ fn ready() -> Value {
     // @everyone is denied VIEW_CHANNEL here, so RustCord's permission
     // calculation hides it like the official client would.
     mod_only["permission_overwrites"] = json!([{ "id": G_VEN.to_string(), "type": 0, "allow": "0", "deny": "1024" }]);
+    // A user limit, for Discord's "people / limit" pill on the row.
+    let mut hangout = chan(C_HANGOUT, 2, "Hangout", Some(C_RUST_VOICE_CAT), 0);
+    hangout["user_limit"] = json!(5);
 
     json!({
         "v": 9,
@@ -465,7 +479,7 @@ fn ready() -> Value {
                     chan(C_GIFS, 0, "gifs", Some(C_RUST_TEXT), 3),
                     chan(C_STICKERS, 0, "stickers", Some(C_RUST_TEXT), 4),
                     chan(C_RUST_VOICE_CAT, 4, "Voice Channels", None, 1),
-                    chan(C_HANGOUT, 2, "Hangout", Some(C_RUST_VOICE_CAT), 0),
+                    hangout,
                 ],
             },
             {
@@ -587,6 +601,7 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CLIPPY, "Keep watching this channel: people here edit and delete messages a lot. **MessageLogger** keeps them visible 👀"),
             (FERRIS, "[[img]] new profile picture, thoughts?"),
             (CORRO, "Click anyone's name or avatar for their profile. Right-click a message for the full menu."),
+            (FERRIS, "[[thread]] Plugin ideas? The thread below has them."),
             (BOT, "Say `ping` and I'll answer."),
             (CLIPPY, "[[gifv]]"),
             (BOT, "[[token]]"),
@@ -713,6 +728,21 @@ fn history(channel: u64, before: Option<u64>) -> Vec<Value> {
             message(id, channel, author, text)
         })
         .collect()
+}
+
+/// "form": the bot answers with a form, as an app's modal arrives
+/// (`INTERACTION_MODAL_CREATE`): a required and an optional text field,
+/// and a file field for up to three pictures.
+fn demo_form(channel: Id) -> Value {
+    json!({
+        "id": "1", "custom_id": "confession", "title": "Confession", "channel_id": channel.to_string(),
+        "application": { "id": BOT.to_string(), "name": "Rencord Bot", "icon": null },
+        "components": [
+            { "type": 18, "id": 1, "label": "Your confession", "component": { "type": 4, "id": 2, "custom_id": "text", "style": 2, "required": true, "max_length": 2000 } },
+            { "type": 18, "id": 3, "label": "Link", "description": "Optional.", "component": { "type": 4, "id": 4, "custom_id": "url", "style": 1 } },
+            { "type": 18, "id": 5, "label": "Pictures", "component": { "type": 19, "id": 6, "custom_id": "pictures", "min_values": 0, "max_values": 3, "required": false, "file_types": ["image"] } },
+        ],
+    })
 }
 
 fn dispatch(em: &Emitter, name: &str, data: Value) {
@@ -917,6 +947,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                         reply["type"] = json!(19);
                         dispatch(&em, "MESSAGE_CREATE", reply);
                     }
+                    if out.content.trim().eq_ignore_ascii_case("form") {
+                        dispatch(&em, "INTERACTION_MODAL_CREATE", demo_form(out.channel_id));
+                    }
                 });
             }
             Command::Edit { channel, id, content } => dispatch(&em, "MESSAGE_UPDATE", json!({
@@ -984,7 +1017,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::EditChannel { .. }
             | Command::DeleteChannel(_)
             | Command::CreateChannel { .. }
-            | Command::GuildSettings { .. }
+            | Command::GuildSettings(_)
             | Command::LeaveGuild(_) => {
                 em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
             }
@@ -1084,7 +1117,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Api { tag, path, .. } if path.starts_with("/stickers/") || path == "/sticker-packs" => {
                 em.emit(Event::Api { tag, result: sticker_api(&path) });
             }
-            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiUpload { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),
                 result: Ok(json!([

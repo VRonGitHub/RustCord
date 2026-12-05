@@ -874,6 +874,10 @@ pub fn install_fonts(ctx: &egui::Context) {
             // in this order, for whatever the ones before them lack.
             ("yu-gothic", "YuGothR.ttc", false),
             ("malgun", "malgun.ttf", false),
+            // Chinese characters Japanese lacks: Traditional (Microsoft
+            // JhengHei), then Simplified (Microsoft YaHei).
+            ("microsoft-jhenghei", "msjh.ttc", false),
+            ("microsoft-yahei", "msyh.ttc", false),
             // Yi (꒰ ꒱ ꒷) and ﹏.
             ("microsoft-yi-baiti", "msyi.ttf", false),
             // Canadian syllabics (ᐢ ᐟ ᘏ) and Cherokee.
@@ -983,6 +987,16 @@ pub fn install_fonts(ctx: &egui::Context) {
             .or_default()
             .push(name.to_string());
     }
+    // Math letters ("𝐑𝐮𝐥𝐞𝐬", U+1D400–1D7FF): none of the fonts above has
+    // them on a Mac (Windows gets them from Segoe UI Symbol); STIX Two Math
+    // does, and is used for those alone.
+    #[cfg(target_os = "macos")]
+    if let Some(data) = font_file("/System/Library/Fonts/Supplemental/STIXTwoMath.otf") {
+        fonts.font_data.insert("stix-two-math".into(), data.only(math_letters));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("stix-two-math".into());
+        }
+    }
 
     // A real bold face for **bold**, names and headings. Always defined (it
     // falls back to the regular fonts) because egui panics on unknown families.
@@ -1091,6 +1105,12 @@ fn thai(c: char) -> bool {
 /// Hebrew and Arabic letters, marks, digits and presentation forms.
 fn hebrew_or_arabic(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
+}
+
+/// Mathematical Alphanumeric Symbols (bold, italic, script… letters).
+#[cfg(target_os = "macos")]
+fn math_letters(c: char) -> bool {
+    matches!(c as u32, 0x1D400..=0x1D7FF)
 }
 
 pub const BOLD: &str = "bold";

@@ -284,6 +284,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
+| SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.

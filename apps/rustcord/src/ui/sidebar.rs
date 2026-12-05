@@ -354,6 +354,18 @@ struct RowExtras {
     private: bool,
     can_invite: bool,
     can_edit: bool,
+    /// A voice channel with a user limit: (people in it, the limit).
+    users: Option<(usize, u32)>,
+}
+
+/// What sits at a channel row's right end, besides a mention badge.
+#[derive(Clone, Copy, Default)]
+struct RowRight {
+    /// How many hover buttons (invite, edit) the caller draws while the row
+    /// is hovered or selected; they replace the badge and the user count.
+    buttons: u8,
+    /// A voice channel's "people / limit" pill.
+    users: Option<(usize, u32)>,
 }
 
 struct RowOut {
@@ -365,7 +377,8 @@ struct RowOut {
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
     let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
-    let resp = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, ex.can_edit as u8 + ex.can_invite as u8);
+    let right = RowRight { buttons: ex.can_edit as u8 + ex.can_invite as u8, users: ex.users };
+    let resp = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit) = (false, false);
@@ -394,10 +407,9 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
     RowOut { resp, invite, edit }
 }
 
-/// `buttons`: how many hover buttons (invite, edit) the caller draws at the
-/// row's right while it is hovered or selected; they replace the mention
-/// badge, and the name is cut with "…" before either, like Discord's.
-fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, buttons: u8) -> Response {
+/// A channel link. `right`: what its right end shows; the name is cut with
+/// "…" before it, like Discord's.
+fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, right: RowRight) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
@@ -435,12 +447,16 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
     } else {
         crate::style::medium(16.0)
     };
-    let show_buttons = buttons > 0 && (selected || ui.rect_contains_pointer(rect));
+    let show_buttons = right.buttons > 0 && (selected || ui.rect_contains_pointer(rect));
     let mentions = if show_buttons { 0 } else { mentions };
+    // Discord shows the user count only where nothing else sits.
+    let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
     let reserve = if show_buttons {
-        buttons as f32 * 20.0 + 9.0
+        right.buttons as f32 * 20.0 + 9.0
     } else if mentions > 0 {
         30.0
+    } else if let Some(p) = &users {
+        p.width() + 12.0
     } else {
         4.0
     };
@@ -453,7 +469,53 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
             .rect_filled(Rect::from_center_size(pos2(rect.left(), rect.center().y), vec2(8.0, 8.0)), 4.0, t.header_primary);
     }
     mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
+    if let Some(p) = users {
+        p.paint(ui.painter(), t, pos2(inner.right() - 8.0, inner.center().y));
+    }
     resp
+}
+
+/// Discord's user-limit pill on a voice channel: the number of people in it,
+/// then the limit on a darker tab with a slanted left edge, both two digits
+/// at least ("02 / 05").
+struct UserLimitPill {
+    users: std::sync::Arc<egui::Galley>,
+    limit: std::sync::Arc<egui::Galley>,
+    users_w: f32,
+    limit_w: f32,
+}
+
+impl UserLimitPill {
+    fn new(ui: &Ui, t: &Theme, users: usize, limit: u32) -> Self {
+        let text = |n: String| ui.painter().layout_no_wrap(n, crate::style::medium(12.0), super::badges::subtle(t));
+        let (users, limit) = (text(format!("{users:02}")), text(format!("{limit:02}")));
+        // 28 and 20 px wide, growing for three digits (4 px padding each side
+        // on the count, 2 and 4 on the limit).
+        let users_w = (users.size().x + 8.0).max(28.0);
+        let limit_w = (limit.size().x + 6.0).max(20.0);
+        Self { users, limit, users_w, limit_w }
+    }
+
+    /// Its width, 1 px border included.
+    fn width(&self) -> f32 {
+        self.users_w + self.limit_w + 2.0
+    }
+
+    /// Paints it with its right edge's middle at `right`.
+    fn paint(self, p: &egui::Painter, t: &Theme, right: egui::Pos2) {
+        let outer = Rect::from_min_max(pos2(right.x - self.width(), right.y - 10.0), pos2(right.x, right.y + 10.0));
+        let inner = outer.shrink(1.0);
+        let split = inner.left() + self.users_w;
+        p.rect_filled(outer, 10.0, t.bg_secondary_alt);
+        p.rect_filled(inner.with_min_x(split), egui::Rounding { ne: 9.0, se: 9.0, ..egui::Rounding::ZERO }, t.controls.active);
+        let slant = vec![pos2(split, inner.top()), pos2(split, inner.bottom()), pos2(split - 6.0, inner.bottom())];
+        p.add(egui::Shape::convex_polygon(slant, t.controls.active, Stroke::NONE));
+        p.rect_stroke(outer.shrink(0.5), 10.0, Stroke::new(1.0_f32, t.controls.active));
+        let users_c = pos2(inner.left() + self.users_w / 2.0, inner.center().y);
+        let limit_c = pos2(split + 2.0 + (self.limit_w - 6.0) / 2.0, inner.center().y);
+        p.galley(users_c - self.users.size() / 2.0, self.users, Color32::PLACEHOLDER);
+        p.galley(limit_c - self.limit.size() / 2.0, self.limit, Color32::PLACEHOLDER);
+    }
 }
 
 /// A thread under its channel: Discord's "spine" down the left with an elbow
@@ -1144,10 +1206,7 @@ impl RustCord {
             }
         }
         if open_switcher {
-            // (Remember the frame: the click that opened it is not a click outside it.)
-            let pass = ui.ctx().cumulative_pass_nr();
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), pass));
-            self.switcher = Some(String::new());
+            self.open_switcher(ui.ctx());
         }
         if self.server_menu.is_some_and(|(g, _)| Some(g) != real_guild) {
             self.server_menu = None;
@@ -1170,7 +1229,7 @@ impl RustCord {
             let unread = this.store.is_unread(f.id);
             let muted = this.store.muted_channels.contains(&f.id);
             let guild = c.guild_id.and_then(|g| this.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
-            if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, 0).on_hover_text(guild).clicked() {
+            if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, RowRight::default()).on_hover_text(guild).clicked() {
                 *select = Some(f.id);
             }
         };
@@ -1286,7 +1345,7 @@ impl RustCord {
 
     /// Put `dragged` before / after `target` (or first inside a category),
     /// renumbering its siblings like Discord: PATCH /guilds/{id}/channels.
-    fn move_channel(&mut self, gid: Id, dragged: Id, target: Id, target_is_cat: bool, after: bool) {
+    pub(super) fn move_channel(&mut self, gid: Id, dragged: Id, target: Id, target_is_cat: bool, after: bool) {
         let ids = self.store.guilds.get(&gid).map(|g| g.channels.clone()).unwrap_or_default();
         let chans: Vec<discord::model::Channel> = ids.iter().filter_map(|c| self.store.channels.get(c)).cloned().collect();
         let Some(dc) = chans.iter().find(|c| c.id == dragged).cloned() else { return };
@@ -1415,7 +1474,17 @@ impl RustCord {
                             drag_start = Some(*id);
                         }
                     }
-                    let c = if resp.hovered() { t.interactive_hover } else { t.channel_default };
+                    // A muted category: name and chevron in text-muted at half
+                    // opacity (hovering still brightens them).
+                    let muted = self.store.muted_channels.contains(id);
+                    let c = if resp.hovered() {
+                        t.interactive_hover
+                    } else if muted {
+                        t.text_muted
+                    } else {
+                        t.channel_default
+                    };
+                    let c = if muted { c.gamma_multiply(0.5) } else { c };
                     // Discord's refresh: the category name as written (no capitals
                     // forced), the chevron after it.
                     let chevron = if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
@@ -1436,6 +1505,9 @@ impl RustCord {
                     }
                     if resp.clicked() && !plus_clicked {
                         toggle = Some(*id);
+                    }
+                    if resp.secondary_clicked() {
+                        channel_menu = resp.interact_pointer_pos().map(|p| (*id, p));
                     }
                 }
                 ChannelRow::Thread { id, name, category, last } => {
@@ -1460,10 +1532,18 @@ impl RustCord {
                     let glyph = super::channel_icon(*kind);
                     let muted = self.store.muted_channels.contains(id);
                     let ch = self.store.channels.get(id);
+                    // Discord's user-limit pill: voice channels with a limit
+                    // (10000 means none) that you may join.
+                    const CONNECT: u64 = 1 << 20;
+                    let users = ch
+                        .filter(|c| channel_kind::is_voice(c.kind) && (1..10_000).contains(&c.user_limit))
+                        .filter(|c| self.store.channel_perms(c).is_none_or(|p| p & CONNECT != 0))
+                        .map(|c| (self.store.voice.get(id).map_or(0, Vec::len), c.user_limit));
                     let ex = RowExtras {
                         private: ch.is_some_and(|c| self.store.is_private(c)),
                         can_invite,
                         can_edit: can_manage,
+                        users,
                     };
                     let mut out = channel_row_ex(ui, t, selected, unread, muted, mentions, glyph, name, ex);
                     if can_manage {
@@ -1514,10 +1594,14 @@ impl RustCord {
                             // Marks on the right, right-most first.
                             let mut right = row.right() - 6.0;
                             let mut marks: Vec<(&str, Color32)> = Vec::new();
+                            // Like Discord: the mic when muted, the headphones
+                            // when deafened (deafening mutes too, so both),
+                            // each red when a moderator did it.
                             if flags.deafened {
-                                marks.push((icon::DEAFENED, if flags.server_muted { t.danger } else { t.interactive_normal }));
-                            } else if flags.muted {
-                                marks.push((icon::MIC_OFF, if flags.server_muted { t.danger } else { t.interactive_normal }));
+                                marks.push((icon::DEAFENED, if flags.server_deaf { t.danger } else { t.interactive_normal }));
+                            }
+                            if flags.muted {
+                                marks.push((icon::MIC_OFF, if flags.server_mute { t.danger } else { t.interactive_normal }));
                             }
                             if flags.video {
                                 marks.push(("\u{E714}", t.interactive_normal));
@@ -1555,9 +1639,7 @@ impl RustCord {
             }
         }
         if let Some(id) = toggle {
-            if !self.collapsed.remove(&id) {
-                self.collapsed.insert(id);
-            }
+            self.set_category_collapsed(id, !self.collapsed.contains(&id));
         }
         if let Some((u, at)) = voice_profile {
             self.open_profile(u, Some(gid), at + vec2(16.0, -40.0));

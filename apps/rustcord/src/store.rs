@@ -311,7 +311,8 @@ fn parse_presence(v: &Value) -> Option<(Id, Presence)> {
 }
 
 /// Accepts `{entries: [...]}` or a bare array.
-fn entries(v: &Value) -> Vec<Value> {
+/// A versioned READY list's entries (`{version, partial, entries}`), or a plain list.
+pub(crate) fn entries(v: &Value) -> Vec<Value> {
     v.get("entries")
         .and_then(Value::as_array)
         .or_else(|| v.as_array())
@@ -1619,10 +1620,14 @@ impl Store {
 
     /// Insert a live message. Ignored (returns false) if the channel's history
     /// hasn't been loaded yet, so RustCord never shows a channel with a gap.
-    pub fn insert_message(&mut self, m: Message) -> bool {
+    pub fn insert_message(&mut self, mut m: Message) -> bool {
         // Messages from channels that aren't open are dropped (and their
         // authors not remembered): on a big account that's most traffic.
-        let Some(cm) = self.messages.get_mut(&m.channel_id).filter(|cm| cm.loaded) else { return false };
+        if !self.messages.get(&m.channel_id).is_some_and(|cm| cm.loaded) {
+            return false;
+        }
+        self.keep_thread(&mut m);
+        let Some(cm) = self.messages.get_mut(&m.channel_id) else { return false };
         self.users.insert(m.author.id, m.author.clone());
         // Replace RustCord's optimistic copy when the gateway echoes it back.
         if let Some(nonce) = m.nonce_string() {
@@ -1645,10 +1650,20 @@ impl Store {
         true
     }
 
+    /// A thread started from a message comes with it (archived ones too, which
+    /// nothing else sends): keep it with the channels, for the message's
+    /// thread card.
+    fn keep_thread(&mut self, m: &mut Message) {
+        if let Some(t) = m.thread.take() {
+            self.channels.insert(t.id, *t);
+        }
+    }
+
     /// Merge a REST page (newest-first) into the cache.
-    pub fn add_history(&mut self, channel: Id, before: Option<Id>, msgs: Vec<Message>) {
-        for m in &msgs {
+    pub fn add_history(&mut self, channel: Id, before: Option<Id>, mut msgs: Vec<Message>) {
+        for m in &mut msgs {
             self.users.insert(m.author.id, m.author.clone());
+            self.keep_thread(m);
         }
         let cm = self.messages.entry(channel).or_default();
         // The disk-cached page is replaced by the real one (it may have

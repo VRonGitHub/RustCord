@@ -257,7 +257,7 @@ fn centred_lines(ui: &Ui, text: &str, font: FontId, color: Color32, height: f32,
 }
 
 /// Discord's text-subtle (#b5bac1 on dark themes).
-fn subtle(t: &Theme) -> Color32 {
+pub(super) fn subtle(t: &Theme) -> Color32 {
     if t.light {
         t.text_muted
     } else {

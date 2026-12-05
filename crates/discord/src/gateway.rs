@@ -264,17 +264,25 @@ const ZLIB_SUFFIX: [u8; 4] = [0, 0, 0xff, 0xff];
 
 /// Inflate one complete zlib-stream message (the context carries over).
 fn inflate(z: &mut flate2::Decompress, input: &[u8]) -> Option<String> {
+    // Room is made a piece at a time: `decompress_vec` zero-fills all the
+    // room it is given, which put READY's whole estimate in RAM (15 MB of
+    // pages touched for 8 MB of text).
+    let piece = (input.len() * 2).clamp(16 << 10, 1 << 20);
     let mut out: Vec<u8> = Vec::with_capacity(input.len() * 8);
     let mut pos = 0;
     loop {
-        if out.len() == out.capacity() {
-            out.reserve(out.capacity().max(64 * 1024));
-        }
-        let before = z.total_in();
-        let status = z.decompress_vec(&input[pos..], &mut out, flate2::FlushDecompress::Sync).ok()?;
-        pos += (z.total_in() - before) as usize;
-        if status == flate2::Status::StreamEnd || (pos >= input.len() && out.len() < out.capacity()) {
+        let len = out.len();
+        out.resize(len + piece, 0);
+        let (before_in, before_out) = (z.total_in(), z.total_out());
+        let status = z.decompress(&input[pos..], &mut out[len..], flate2::FlushDecompress::Sync).ok()?;
+        pos += (z.total_in() - before_in) as usize;
+        let written = (z.total_out() - before_out) as usize;
+        out.truncate(len + written);
+        if status == flate2::Status::StreamEnd || (pos >= input.len() && written < piece) {
             break;
+        }
+        if written == 0 && z.total_in() == before_in {
+            return None; // (Stuck: input left that gives nothing.)
         }
     }
     String::from_utf8(out).ok()
@@ -286,12 +294,19 @@ fn message_text(msg: WsMessage, z: &mut flate2::Decompress, buf: &mut Vec<u8>) -
     match msg {
         WsMessage::Text(t) => Ok(Some(t)),
         WsMessage::Binary(b) => {
-            buf.extend_from_slice(&b);
-            if !buf.ends_with(&ZLIB_SUFFIX) {
-                return Ok(None);
-            }
-            let text = inflate(z, buf);
-            buf.clear();
+            let text = if buf.is_empty() && b.ends_with(&ZLIB_SUFFIX) {
+                // A whole message (nearly always): no copy of it.
+                inflate(z, &b)
+            } else {
+                buf.extend_from_slice(&b);
+                if !buf.ends_with(&ZLIB_SUFFIX) {
+                    return Ok(None);
+                }
+                let text = inflate(z, buf);
+                // (Not kept at the size of the biggest message, READY's MBs.)
+                *buf = Vec::new();
+                text
+            };
             text.map(Some).ok_or_else(|| "couldn't decompress a gateway message".to_string())
         }
         _ => Ok(None),
@@ -329,6 +344,14 @@ fn parse_payload(text: &str) -> Result<Payload, serde_json::Error> {
     Ok(Payload { op: env.op, seq: env.s, name: env.t, data })
 }
 
+/// READY's data, or the snapshot RustCord saved from it, with only the parts
+/// RustCord reads (see `ready_lite`). Snapshots saved before 0.4.44 hold the
+/// servers' channels as lists: read like this, they don't become a `Value`
+/// tree either.
+pub fn parse_ready(json: &str) -> Result<Value, serde_json::Error> {
+    ready_lite::parse(json)
+}
+
 /// READY carries a lot a client never needs (experiments, notification
 /// settings, tutorial state, analytics tokens…). Parsing it all into a
 /// `Value` costs several times the JSON's size in RAM and a good part of
@@ -336,20 +359,21 @@ fn parse_payload(text: &str) -> Result<Payload, serde_json::Error> {
 /// allowlist of keys, skipping the rest in the deserializer (no allocation).
 mod ready_lite {
     use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-    use serde_json::{Map, Value};
+    use serde_json::{value::RawValue, Map, Value};
     use std::fmt;
 
     /// Keys of an object to keep; `nested` keys hold arrays of objects that
-    /// are filtered with their own `Keep`.
+    /// are filtered with their own `Keep`; `as_text` keys are kept as their
+    /// JSON text (a string), not as a `Value` tree.
     pub struct Keep {
         keys: &'static [&'static str],
         nested: &'static [(&'static str, &'static Keep)],
+        as_text: &'static [&'static str],
     }
 
     static GUILD: Keep = Keep {
         keys: &[
-            "id", "name", "icon", "owner_id", "roles", "emojis", "stickers", "channels", "unavailable", "properties",
-            "members", "presences", "voice_states",
+            "id", "name", "icon", "owner_id", "unavailable", "properties", "members", "presences", "voice_states",
             // Boost level / count and banner: top-level on user READY guilds
             // (the channel list header and Server Boosts page need them).
             "premium_subscription_count", "premium_tier", "banner", "features", "premium_progress_bar_enabled",
@@ -359,6 +383,10 @@ mod ready_lite {
             "profile",
         ],
         nested: &[],
+        // Nine tenths of READY: thousands of small objects, each a map of
+        // keys as a `Value` (~4 KB a channel), only ever read into
+        // `model::Guild`, which takes the text as it is (`list_or_text`).
+        as_text: &["channels", "roles", "emojis", "stickers"],
     };
 
     pub static READY: Keep = Keep {
@@ -368,6 +396,7 @@ mod ready_lite {
             "resume_gateway_url", "auth_token",
         ],
         nested: &[("guilds", &GUILD)],
+        as_text: &[],
     };
 
     pub fn parse(json: &str) -> Result<Value, serde_json::Error> {
@@ -404,11 +433,56 @@ mod ready_lite {
                     out.insert(key, map.next_value_seed(ArrayOf(sub))?);
                 } else if self.0.keys.contains(&key.as_str()) {
                     out.insert(key, map.next_value::<Value>()?);
+                } else if self.0.as_text.contains(&key.as_str()) {
+                    out.insert(key, map.next_value_seed(ListText)?);
                 } else {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
             Ok(Value::Object(out))
+        }
+    }
+
+    /// A list kept as its JSON text: from Discord it comes as the list, from
+    /// a saved snapshot as the text already (one pass over it either way).
+    struct ListText;
+
+    impl<'de> DeserializeSeed<'de> for ListText {
+        type Value = Value;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+            d.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for ListText {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list, or its JSON text")
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+
+        fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Value, E> {
+            Ok(Value::String(text.to_owned()))
+        }
+
+        fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Value, E> {
+            Ok(Value::String(text))
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut text = String::from("[");
+            while let Some(item) = seq.next_element::<&'de RawValue>()? {
+                if text.len() > 1 {
+                    text.push(',');
+                }
+                text.push_str(item.get());
+            }
+            text.push(']');
+            Ok(Value::String(text))
         }
     }
 
@@ -766,9 +840,48 @@ mod tests {
         assert_eq!(p.data["read_state"]["entries"][0]["mention_count"], 2);
         let g = &p.data["guilds"][0];
         assert_eq!(g["name"], "g");
-        assert_eq!(g["roles"][0]["id"], "10");
+        // The roles as their text, read as they are into the server's records.
+        assert_eq!(g["roles"], r#"[{"id":"10"}]"#);
+        let guild = crate::model::Guild::deserialize(g).unwrap();
+        assert_eq!(guild.roles.len(), 1);
+        assert_eq!(guild.roles[0].id.0, 10);
         assert!(g.get("data_mode").is_none());
         assert!(g.get("guild_scheduled_events").is_none());
+    }
+
+    #[test]
+    fn server_lists_read_the_same_from_text_or_lists() {
+        use crate::model::Guild;
+        let lists = json!({
+            "id": "1", "name": "g",
+            "channels": [{"id": "2", "name": "general", "type": 0, "permission_overwrites": [{"id": "3", "type": 0, "allow": "1024", "deny": "0"}]}],
+            "roles": [{"id": "1", "name": "@everyone", "permissions": "104324673"}],
+            "emojis": [{"id": "4", "name": "wave", "animated": true}],
+            "stickers": null,
+        });
+        let mut text = lists.clone();
+        for key in ["channels", "roles", "emojis"] {
+            text[key] = Value::String(lists[key].to_string());
+        }
+        let (a, b) = (Guild::deserialize(&lists).unwrap(), Guild::deserialize(&text).unwrap());
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!((a.channels.len(), a.roles.len(), a.emojis.len(), a.stickers.len()), (1, 1, 1, 0));
+        // A saved copy goes through text and back the same way.
+        let again: Value = serde_json::from_str(&text.to_string()).unwrap();
+        assert_eq!(format!("{:?}", Guild::deserialize(&again).unwrap()), format!("{a:?}"));
+    }
+
+    #[test]
+    fn snapshots_of_either_shape_read_the_same() {
+        use crate::model::Guild;
+        // Saved before 0.4.44: the lists themselves; since: their text.
+        let old = r#"{"user":{"id":"1"},"guilds":[{"id":"10","name":"g","channels":[{"id":"2","name":"general","type":0}],"roles":[{"id":"10"}],"stickers":null}]}"#;
+        let a = parse_ready(old).unwrap();
+        let b = parse_ready(&a.to_string()).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(b["guilds"][0]["channels"], r#"[{"id":"2","name":"general","type":0}]"#);
+        let guild = Guild::deserialize(&b["guilds"][0]).unwrap();
+        assert_eq!((guild.channels.len(), guild.roles.len(), guild.stickers.len()), (1, 1, 0));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Discord REST client with 429 handling.
 
-use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, UploadData, User, UserProfile};
+use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Client, Method, StatusCode};
@@ -622,26 +622,32 @@ impl Http {
         )?)
     }
 
-    /// Ask for an upload address per file (`/attachments`), PUT each file
-    /// there, then send the message with the stored files' names. Discord
-    /// checks the sizes against this account's limit in this channel when
-    /// it hands out the addresses, before any file is sent.
+    /// Send a message whose files go to Discord's storage first.
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
-        let mut sizes = Vec::with_capacity(msg.uploads.len());
-        for u in &msg.uploads {
+        payload["attachments"] = Value::Array(self.store_files(msg.channel_id, &msg.uploads).await?);
+        Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)
+    }
+
+    /// Ask for an upload address per file (`/attachments`) and PUT each file
+    /// there: the `attachments` entries naming the stored files, in order
+    /// (ids "0", "1", …), for a message or a bot form. Discord checks the
+    /// sizes against this account's limit in this channel when it hands out
+    /// the addresses, before any file is sent.
+    pub async fn store_files(&self, channel: Id, uploads: &[Upload]) -> Result<Vec<Value>> {
+        let mut sizes = Vec::with_capacity(uploads.len());
+        for u in uploads {
             sizes.push(match &u.data {
                 UploadData::Memory(b) => b.len() as u64,
                 UploadData::Disk(p) => std::fs::metadata(p).map_err(|e| anyhow!("couldn't read {}: {e}", u.filename))?.len(),
             });
         }
-        let files: Vec<Value> = msg
-            .uploads
+        let files: Vec<Value> = uploads
             .iter()
             .zip(&sizes)
             .enumerate()
             .map(|(i, (u, size))| json!({ "filename": u.filename, "file_size": size, "id": i.to_string(), "is_clip": false }))
             .collect();
-        let slots = match self.request(Method::POST, &format!("/channels/{}/attachments", msg.channel_id), Some(json!({ "files": files }))).await {
+        let slots = match self.request(Method::POST, &format!("/channels/{channel}/attachments"), Some(json!({ "files": files }))).await {
             Ok(v) => v,
             Err(e) if ApiError::code_of(&e) == Some(FILE_TOO_LARGE) => {
                 let said = e.downcast_ref::<ApiError>().map(|a| a.message.clone()).unwrap_or_default();
@@ -650,11 +656,11 @@ impl Http {
             Err(e) => return Err(e),
         };
         let slots = slots["attachments"].as_array().cloned().unwrap_or_default();
-        if slots.len() != msg.uploads.len() {
+        if slots.len() != uploads.len() {
             return Err(anyhow!("Discord didn't accept the upload"));
         }
         let mut attachments = Vec::new();
-        for (i, ((u, slot), size)) in msg.uploads.iter().zip(&slots).zip(&sizes).enumerate() {
+        for (i, ((u, slot), size)) in uploads.iter().zip(&slots).zip(&sizes).enumerate() {
             let (Some(url), Some(stored)) = (slot["upload_url"].as_str(), slot["upload_filename"].as_str()) else {
                 return Err(anyhow!("Discord didn't say where to upload {}", u.filename));
             };
@@ -693,8 +699,7 @@ impl Http {
             }
             attachments.push(json!({ "id": i.to_string(), "filename": u.filename, "uploaded_filename": stored }));
         }
-        payload["attachments"] = Value::Array(attachments);
-        Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)
+        Ok(attachments)
     }
 
     pub async fn user_profile(&self, user: Id, guild: Option<Id>) -> Result<UserProfile> {
@@ -806,9 +811,11 @@ impl Http {
         Ok(())
     }
 
-    /// Per-server settings (mute, hide muted channels…).
-    pub async fn guild_settings(&self, guild: Id, patch: Value) -> Result<()> {
-        self.request(Method::PATCH, &format!("/users/@me/guilds/{guild}/settings"), Some(patch)).await?;
+    /// Your own settings for servers (mutes, notifications, folded
+    /// categories…): `guilds` maps server ids to changes. One request for
+    /// all of them, as Discord's web client sends even a single change.
+    pub async fn guild_settings(&self, guilds: Value) -> Result<()> {
+        self.request(Method::PATCH, "/users/@me/guilds/settings", Some(json!({ "guilds": guilds }))).await?;
         Ok(())
     }
 
