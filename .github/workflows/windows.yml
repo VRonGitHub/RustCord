@@ -1,0 +1,44 @@
+# Builds RustCord for Windows on GitHub's machines. Every push gets the
+# program under the run's "Artifacts"; a published release also gets it
+# attached next to the installer.
+name: Windows build
+
+on:
+  push:
+    branches: [main, windows]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        # The badge registry's address comes from a repository secret, like
+        # registry-url.local on a developer's PC; without it the build has no
+        # registry.
+        env:
+          RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
+        run: cargo build --locked --release -p rustcord
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rustcord-windows-x86_64
+          path: target/release/rustcord.exe
+          retention-days: 3
+
+      - name: Test
+        run: cargo test --locked -p discord -p rencord -p voice -p rustcord

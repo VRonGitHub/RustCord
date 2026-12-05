@@ -153,6 +153,9 @@ in `target\release\rustcord.exe`, which you can run directly from then on.
 **3. Optional: build the installer.** `build-installer.cmd` builds everything in release mode and
 writes `dist\RustCordSetup-<version>.exe` with its `.sha256`.
 
+`.github/workflows/windows.yml` builds the same program on GitHub's machines; every run keeps
+`rustcord.exe` under its "Artifacts".
+
 <details>
 <summary><b>Building on Linux</b></summary>
 
@@ -284,6 +287,10 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
+| NoBlockedMessages | NoBlockedMessages | Hides blocked users' messages from chat completely (and ignored users' too, if you like). |
+| NoPendingCount | NoPendingCount | Hides the pending counts on the Friends and Message Requests buttons. |
+| CopyEmojiMarkdown | CopyEmojiMarkdown | Right-click an emoji in the picker to copy its markdown (`<:name:id>`). |
+| GameActivityToggle | GameActivityToggle | A button beside Mute/Deafen that turns sharing your current game on or off. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.
