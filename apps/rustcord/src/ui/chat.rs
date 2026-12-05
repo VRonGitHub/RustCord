@@ -1705,6 +1705,8 @@ impl RustCord {
         // How far older messages added above moved what you were reading:
         // put straight back into the scroll position (see below).
         let mut keep_place = 0.0f32;
+        // How far the newest message is below what you're reading.
+        let mut behind = 0.0f32;
         let scroll = message_scroll_area(ch, !restore_ready && !jump_pending)
             .show_viewport(ui, |ui, viewport| {
                 ui.set_style(list_style.clone());
@@ -1862,6 +1864,11 @@ impl RustCord {
                 ui.add_space(23.0);
                 ui.data_mut(|d| d.insert_temp(heights_id, (width, std::sync::Arc::new(heights))));
                 let at_bottom = viewport.bottom() >= ui.cursor().top() - origin - 2.0;
+                behind = ui.cursor().top() - origin - viewport.bottom();
+                // Jump To Present: down to the newest messages, wherever you'd scrolled.
+                if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(("to_present", ch.0)))).unwrap_or(false) && !at_bottom {
+                    ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                }
                 if let Some((_, msg, off, pages)) = restoring {
                     if let Some(target) = restore_to {
                         log::info!("nav: {ch} back at {msg} (view top {:.0} -> {target:.0})", viewport.top());
@@ -1953,6 +1960,37 @@ impl RustCord {
                 self.new_messages_bar(ui, list_rect, ch, since.timestamp_ms(), count, more, actions);
             }
         }
+        // A screen or more up in the history: Discord's way back down.
+        if behind > list_rect.height() {
+            self.jump_to_present_bar(ui, list_rect, ch);
+        }
+    }
+
+    /// Discord's "You're Viewing Older Messages" pill over the message box,
+    /// whose blurple "Jump To Present" goes back down to the newest messages.
+    fn jump_to_present_bar(&self, ui: &Ui, area: Rect, ch: Id) {
+        let t = &self.theme;
+        let text = ui.painter().layout_no_wrap("You're Viewing Older Messages".into(), crate::style::medium(14.0), t.text_normal);
+        let label = ui.painter().layout_no_wrap("Jump To Present".into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        let button = vec2(label.size().x + 24.0, 32.0);
+        let size = vec2(16.0 + text.size().x + 16.0 + button.x + 5.0, 42.0);
+        // Centred, floating 12 px above the message box.
+        let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 12.0 - size.y / 2.0), size);
+        egui::Area::new(egui::Id::new(("jump_to_present", ch.0))).order(Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            let b = Rect::from_min_size(pos2(r.right() - 5.0 - button.x, r.center().y - button.y / 2.0), button);
+            let resp = ui.interact(b, ui.id().with("jump"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let p = ui.painter();
+            p.rect_filled(r.translate(vec2(0.0, 2.0)), 12.0, Color32::from_black_alpha(40));
+            p.rect(r, 12.0, t.surface_high, Stroke::new(1.0_f32, t.border_subtle));
+            p.galley(pos2(r.left() + 16.0, r.center().y - text.size().y / 2.0), text, t.text_normal);
+            p.rect_filled(b, 8.0, if resp.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { BRAND_500 });
+            p.galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
+            if resp.clicked() {
+                ui.data_mut(|d| d.insert_temp(egui::Id::new(("to_present", ch.0)), true));
+                ui.ctx().request_repaint();
+            }
+        });
     }
 
     /// Discord's day divider: a hairline 24 px under the last message with the
