@@ -725,7 +725,8 @@ pub fn time_fmt() -> &'static str {
     if hour24() {
         "%H:%M"
     } else {
-        "%I:%M %P"
+        // Discord's: "5:51 PM", not "05:51 pm".
+        "%-I:%M %p"
     }
 }
 
