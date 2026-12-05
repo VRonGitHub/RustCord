@@ -227,9 +227,9 @@ impl RustCord {
             }
 
             // Header: title, then "Recipients will land in <icon> channel".
-            line(&p, pos2(left, rect.top() + 25.0), Align2::LEFT_TOP, &format!("Invite friends to {place}"), strong(20.0), t.header_primary, 394.0);
+            line(&p, pos2(left, rect.top() + 25.0), Align2::LEFT_TOP, &crate::i18n::trf("Invite friends to {place}", &[("place", &place)]), strong(20.0), t.header_primary, 394.0);
             let sub_y = rect.top() + 67.0;
-            let lead = p.text(pos2(left, sub_y), Align2::LEFT_CENTER, "Recipients will land in", FontId::proportional(16.0), t.interactive_normal);
+            let lead = p.text(pos2(left, sub_y), Align2::LEFT_CENTER, crate::i18n::tr("Recipients will land in"), FontId::proportional(16.0), t.interactive_normal);
             if let Some(c) = &channel {
                 let glyph = super::channel_icon(c.kind);
                 p.text(pos2(lead.right() + 14.0, sub_y), Align2::CENTER_CENTER, glyph, icon_font(16.0), t.interactive_normal);
@@ -250,7 +250,7 @@ impl RustCord {
                     .frame(false)
                     .font(FontId::proportional(16.0))
                     .text_color(t.text_normal)
-                    .hint_text(egui::RichText::new("Search for friends").color(t.text_muted).size(16.0))
+                    .hint_text(egui::RichText::new(crate::i18n::tr("Search for friends")).color(t.text_muted).size(16.0))
                     .vertical_align(egui::Align::Center)
                     .desired_width(text_r.width()),
             );
@@ -269,7 +269,7 @@ impl RustCord {
                     let (hr, hresp) = ui.allocate_exact_size(vec2(list.width(), 36.0), Sense::click());
                     let label = if guild.is_some() { "Invite to Server" } else { "Invite" };
                     let hc = if hresp.hovered() { t.interactive_hover } else { t.text_muted };
-                    let tr = ui.painter().text(pos2(left, hr.top() + 24.0), Align2::LEFT_CENTER, label, medium(14.0), hc);
+                    let tr = ui.painter().text(pos2(left, hr.top() + 24.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(14.0), hc);
                     ui.painter().text(pos2(tr.right() + 10.0, hr.top() + 24.0), Align2::CENTER_CENTER, if m.list_open { icon::CHEVRON_DOWN } else { icon::CHEVRON }, icon_font(9.0), hc);
                     if hresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         m.list_open = !m.list_open;
@@ -278,7 +278,7 @@ impl RustCord {
                         if picks.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(list.width(), ROW_H), Sense::hover());
                             let msg = if m.search.trim().is_empty() { "No friends to invite yet." } else { "No results found." };
-                            ui.painter().text(pos2(left, r.center().y), Align2::LEFT_CENTER, msg, FontId::proportional(14.0), t.text_muted);
+                            ui.painter().text(pos2(left, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(msg), FontId::proportional(14.0), t.text_muted);
                         }
                         for pick in &picks {
                             let (r, resp) = ui.allocate_exact_size(vec2(list.width(), ROW_H), Sense::hover());
@@ -304,7 +304,7 @@ impl RustCord {
                             };
                             let hot = br.hovered() && state.is_none();
                             ui.painter().rect(btn, 8.0, if matches!(state, Some(Some(true))) { Color32::TRANSPARENT } else { grey(hot) }, Stroke::new(1.0_f32, rgba(153, 153, 153, 10)));
-                            ui.painter().text(btn.center(), Align2::CENTER_CENTER, label, medium(14.0), fg);
+                            ui.painter().text(btn.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), medium(14.0), fg);
                             if state.is_none() && br.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && matches!(m.link, Some(Ok(_))) {
                                 m.sent.insert(pick.user.id, None);
                                 send.push((pick.user.id, pick.dm));
@@ -320,15 +320,15 @@ impl RustCord {
             p.hline(rect.left() + 1.0..=rect.right() - 1.0, div_y + 0.5, Stroke::new(1.0_f32, t.border_subtle));
             let label_y = div_y + 9.0 + 16.0;
             let label = if guild.is_some() { "Or send a server invite link to a friend" } else { "Or send an invite link to a friend" };
-            p.text(pos2(left, label_y + 10.0), Align2::LEFT_CENTER, label, medium(16.0), t.header_primary);
+            p.text(pos2(left, label_y + 10.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(16.0), t.header_primary);
             let input = Rect::from_min_size(pos2(left, label_y + 28.0), vec2(inner_w, 40.0));
             field(&p, input, false, &t);
             let copied = m.copied.is_some_and(|c| c.elapsed().as_secs_f32() < 1.0);
             let copy = Rect::from_min_size(pos2(input.right() - 5.0 - 73.0, input.center().y - 15.0), vec2(73.0, 30.0));
             let (shown, fg) = match &m.link {
                 Some(Ok(link)) => (link.clone(), t.text_normal),
-                Some(Err(_)) => ("Couldn't create an invite".to_string(), t.danger),
-                None => ("Creating an invite…".to_string(), t.text_muted),
+                Some(Err(_)) => (crate::i18n::tr("Couldn't create an invite").to_string(), t.danger),
+                None => (crate::i18n::tr("Creating an invite…").to_string(), t.text_muted),
             };
             line(&p, pos2(input.left() + 11.0, input.center().y), Align2::LEFT_CENTER, &shown, FontId::proportional(16.0), fg, copy.left() - input.left() - 20.0);
             let cr = ui.interact(copy, egui::Id::new("invite_copy"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -343,7 +343,7 @@ impl RustCord {
                 t.accent
             };
             p.rect(copy, 4.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
-            p.text(copy.center(), Align2::CENTER_CENTER, if copied { "Copied" } else { "Copy" }, medium(14.0), Color32::WHITE);
+            p.text(copy.center(), Align2::CENTER_CENTER, crate::i18n::tr(if copied { "Copied" } else { "Copy" }), medium(14.0), Color32::WHITE);
             if cr.clicked() {
                 if let Some(Ok(link)) = &m.link {
                     ui.ctx().copy_text(link.clone());
@@ -355,15 +355,26 @@ impl RustCord {
             }
             // "Your invite link expires in 30 days. Edit invite link."
             let note_y = input.bottom() + 16.0 + 8.0;
-            let expiry = EXPIRY.iter().find(|(s, _)| *s == m.max_age).map(|(_, l)| *l).unwrap_or("30 days");
+            let expiry = match EXPIRY.iter().find(|(s, _)| *s == m.max_age).map_or(2592000, |(s, _)| *s) {
+                1800 => "in 30 minutes",
+                3600 => "in 1 hour",
+                21600 => "in 6 hours",
+                43200 => "in 12 hours",
+                86400 => "in 1 day",
+                604800 => "in 7 days",
+                _ => "in 30 days",
+            };
+            let expiry = crate::i18n::tr(expiry);
             let note = match (m.max_age, m.max_uses) {
-                (0, 0) => "Your invite link will never expire.".to_string(),
-                (0, n) => format!("Your invite link will never expire, and can be used {n} {}.", if n == 1 { "time" } else { "times" }),
-                (_, 0) => format!("Your invite link expires in {expiry}."),
-                (_, n) => format!("Your invite link expires in {expiry}, and can be used {n} {}.", if n == 1 { "time" } else { "times" }),
+                (0, 0) => crate::i18n::tr("Your invite link will never expire.").to_string(),
+                (0, n) if n == 1 => crate::i18n::trf("Your invite link will never expire, and can be used {n} time.", &[("n", &n)]),
+                (0, n) => crate::i18n::trf("Your invite link will never expire, and can be used {n} times.", &[("n", &n)]),
+                (_, 0) => crate::i18n::trf("Your invite link expires {expiry}.", &[("expiry", &expiry)]),
+                (_, n) if n == 1 => crate::i18n::trf("Your invite link expires {expiry}, and can be used {n} time.", &[("expiry", &expiry), ("n", &n)]),
+                (_, n) => crate::i18n::trf("Your invite link expires {expiry}, and can be used {n} times.", &[("expiry", &expiry), ("n", &n)]),
             };
             let nr = p.text(pos2(left, note_y), Align2::LEFT_CENTER, note, FontId::proportional(12.0), t.text_muted);
-            let edit = p.text(pos2(nr.right() + 4.0, note_y), Align2::LEFT_CENTER, "Edit invite link.", FontId::proportional(12.0), t.text_link);
+            let edit = p.text(pos2(nr.right() + 4.0, note_y), Align2::LEFT_CENTER, crate::i18n::tr("Edit invite link."), FontId::proportional(12.0), t.text_link);
             let er = ui.interact(edit, egui::Id::new("invite_edit"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if er.hovered() {
                 p.hline(edit.x_range(), edit.bottom() - 1.0, Stroke::new(1.0_f32, t.text_link));
@@ -399,11 +410,11 @@ impl RustCord {
 #[allow(clippy::too_many_arguments)]
 fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w: f32, draft: &mut (u32, u32, bool), dropdown: &mut Option<u8>, t: &Theme) -> Option<bool> {
     let mut result = None;
-    p.text(pos2(left, rect.top() + 37.0), Align2::LEFT_CENTER, "Server invite link settings", strong(20.0), t.header_primary);
+    p.text(pos2(left, rect.top() + 37.0), Align2::LEFT_CENTER, crate::i18n::tr("Server invite link settings"), strong(20.0), t.header_primary);
     let mut fields: Vec<(u8, Rect)> = Vec::new();
     for (k, (label, y)) in [("Expire After", 73.0), ("Max Number of Uses", 161.0)].into_iter().enumerate() {
         let k = k as u8;
-        p.text(pos2(left, rect.top() + y + 10.0), Align2::LEFT_CENTER, label, medium(16.0), t.header_primary);
+        p.text(pos2(left, rect.top() + y + 10.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(16.0), t.header_primary);
         let r = Rect::from_min_size(pos2(left, rect.top() + y + 28.0), vec2(inner_w, 40.0));
         let resp = ui.interact(r, egui::Id::new(("invite_select", k)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         field(p, r, *dropdown == Some(k), t);
@@ -412,7 +423,7 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
         } else {
             USES.iter().find(|(n, _)| *n == draft.1).map(|(_, l)| *l).unwrap_or("No limit")
         };
-        p.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, value, FontId::proportional(16.0), t.text_normal);
+        p.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(value), FontId::proportional(16.0), t.text_normal);
         p.text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(11.0), t.header_primary);
         if resp.clicked() {
             *dropdown = if *dropdown == Some(k) { None } else { Some(k) };
@@ -421,9 +432,9 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
     }
     // Invite a Guest.
     let gy = rect.top() + 249.0;
-    p.text(pos2(left, gy + 10.0), Align2::LEFT_CENTER, "Invite a Guest", medium(16.0), t.header_primary);
+    p.text(pos2(left, gy + 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Invite a Guest"), medium(16.0), t.header_primary);
     let desc = p.layout(
-        "Guests are automatically kicked when they leave the voice channel. They cannot see other channels in the server.".into(),
+        crate::i18n::tr("Guests are automatically kicked when they leave the voice channel. They cannot see other channels in the server.").into(),
         FontId::proportional(14.0),
         t.interactive_normal,
         358.0,
@@ -450,7 +461,7 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
             (false, h) => grey(h),
         };
         p.rect(r, 8.0, fill, Stroke::new(1.0_f32, if primary { crate::style::rgba(255, 255, 255, 20) } else { rgba(153, 153, 153, 10) }));
-        p.text(r.center(), Align2::CENTER_CENTER, label, medium(16.0), if primary { Color32::WHITE } else { t.header_primary });
+        p.text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), medium(16.0), if primary { Color32::WHITE } else { t.header_primary });
         if resp.clicked() && dropdown.is_none() {
             result = Some(primary);
         }
@@ -471,7 +482,7 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
                 if resp.hovered() || selected {
                     p.rect_filled(row, 4.0, if resp.hovered() { t.bg_hover } else { t.bg_selected });
                 }
-                p.text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, *label, medium(16.0), if selected { t.header_primary } else { t.text_normal });
+                p.text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(16.0), if selected { t.header_primary } else { t.text_normal });
                 if selected {
                     p.text(pos2(row.right() - 14.0, row.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(14.0), t.accent);
                 }

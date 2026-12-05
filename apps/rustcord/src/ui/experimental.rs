@@ -7,8 +7,8 @@ use eframe::egui::{self, RichText, Ui};
 
 impl RustCord {
     pub(super) fn experimental_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        super::settings::heading(ui, t, "Experimental");
-        ui.add(egui::Label::new(RichText::new("RustCord features that are still being tried out. They may change, misbehave or go away.").size(14.0).color(t.text_muted)).wrap());
+        super::settings::heading(ui, t, crate::i18n::tr("Experimental"));
+        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("RustCord features that are still being tried out. They may change, misbehave or go away.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(24.0);
 
         let ex = self.prefs.experiments.clone();
@@ -41,7 +41,7 @@ impl RustCord {
         }
         if self.prefs.experiments.request_log {
             let label = if self.request_log.open { "Close Request Log" } else { "Open Request Log" };
-            if super::settings::secondary_button(ui, t, label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if super::settings::secondary_button(ui, t, crate::i18n::tr(label)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.request_log.open = !self.request_log.open;
             }
         }

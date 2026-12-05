@@ -141,7 +141,7 @@ impl RustCord {
                                     ui.add_space(16.0);
                                     ui.horizontal(|ui| {
                                         ui.add_space(16.0);
-                                        ui.label(RichText::new(format!("Couldn't load who reacted: {e}")).size(14.0).color(t.text_muted));
+                                        ui.label(RichText::new(crate::i18n::trf("Couldn't load who reacted: {e}", &[("e", &e)])).size(14.0).color(t.text_muted));
                                     });
                                 }
                                 Some(Ok(list)) => {

@@ -9,6 +9,7 @@
 use super::safety_pages::{dialog, features_with, first_frame, has_feature, heading, option_card, patch_guild, release_escape, run};
 use super::{btn, chan_job, combo, divider, help, icon_button, input, link, notice, section, tag_guild, tag_roles, title, vbool, vid, vstr, vu64, Act, Btn, ChanOpt, Theme};
 use crate::app::RustCord;
+use crate::i18n::{tr, trf};
 use crate::style::{bold, icon, icon_font};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
@@ -25,7 +26,7 @@ const CREATE: Id = Id(1);
 /// Open this server on discord.com, for what RustCord doesn't show.
 fn open_on_web(app: &mut RustCord, g: Id) {
     app.ctx.open_url(egui::OpenUrl::new_tab(format!("https://discord.com/channels/{g}")));
-    app.toast("Opened this server on discord.com: RustCord doesn't have that screen yet.", false);
+    app.toast(tr("Opened this server on discord.com: RustCord doesn't have that screen yet."), false);
 }
 
 // ---- Access ----------------------------------------------------------------------------------------
@@ -229,7 +230,7 @@ fn access_plan(v: &Value, saved: &AccessDraft, d: &AccessDraft) -> Result<(Optio
 
 impl RustCord {
     pub(super) fn ss_access(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
-        title(ui, t, "Access");
+        title(ui, t, tr("Access"));
         let sid = access_id(g);
         let mut st: AccessUi = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
         if first_frame(ui, "access", g) {
@@ -246,7 +247,7 @@ impl RustCord {
                         None => access_reload(app, g),
                     }
                 }
-                Err(e) => app.toast(format!("Couldn't change how people join: {e}"), true),
+                Err(e) => app.toast(trf("Couldn't change how people join: {e}", &[("e", &e)]), true),
             }
             app.ctx.data_mut(|d| d.get_temp_mut_or_default::<AccessUi>(access_id(g)).queued = None);
         });
@@ -255,7 +256,7 @@ impl RustCord {
                 app.api_results.insert(tag_verification(g), Ok(form));
                 app.api(&tag_access_guild(g), Method::GET, format!("/guilds/{g}"), None);
             }
-            Err(e) => app.toast(format!("Couldn't save the join settings: {e}"), true),
+            Err(e) => app.toast(trf("Couldn't save the join settings: {e}", &[("e", &e)]), true),
         });
         self.on_answer(acts, tag_access_guild(g), move |app, r| {
             if let Ok(v) = r {
@@ -310,7 +311,7 @@ impl RustCord {
                     Ok((None, Some(form))) => acts.push(run(move |app| send_form(app, g, form))),
                     // Only blank lines changed: nothing to send.
                     Ok((None, None)) => *d = saved,
-                    Err(why) => acts.push(run(move |app| app.toast(why, true))),
+                    Err(why) => acts.push(run(move |app| app.toast(tr(why), true))),
                 }
             }
         }
@@ -320,7 +321,7 @@ impl RustCord {
 /// "How can people join your server?"
 fn join_mode(ui: &mut Ui, t: &Theme, d: &mut AccessDraft, community: bool) {
     heading(ui, t, "How can people join your server?");
-    help(ui, t, "Keep your server private or open it up for more people to join.");
+    help(ui, t, tr("Keep your server private or open it up for more people to join."));
     ui.add_space(12.0);
     if option_card(ui, t, "Invite Only", "People can join your server directly with an invite", d.mode == JoinMode::Invite, true).clicked() {
         d.mode = JoinMode::Invite;
@@ -334,7 +335,7 @@ fn join_mode(ui: &mut Ui, t: &Theme, d: &mut AccessDraft, community: bool) {
     }
     let resp = option_card(ui, t, "Discoverable", "Anyone can join your server directly through Server Discovery", d.mode == JoinMode::Discoverable, community);
     if !community {
-        resp.on_hover_text("Only Community servers can be discoverable. Enable Community first.");
+        resp.on_hover_text(tr("Only Community servers can be discoverable. Enable Community first."));
     } else if resp.clicked() {
         d.mode = JoinMode::Discoverable;
     }
@@ -346,42 +347,42 @@ fn questions(ui: &mut Ui, t: &Theme, g: Id, list: &mut Vec<Question>) {
     help(
         ui,
         t,
-        "Add questions to your application. People don't join your server until you approve their application. You'll have the option to DM applicants before approving or denying them.",
+        tr("Add questions to your application. People don't join your server until you approve their application. You'll have the option to DM applicants before approving or denying them."),
     );
     ui.add_space(16.0);
-    section(ui, t, &format!("QUESTIONS ({}/{MAX_QUESTIONS})", list.len()));
+    section(ui, t, &trf("QUESTIONS ({n}/{max})", &[("n", &list.len()), ("max", &MAX_QUESTIONS)]));
     let mut remove = None;
     for (i, q) in list.iter_mut().enumerate() {
         Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let kind = QUESTION_KINDS.iter().find(|(k, _)| *k == q.kind).map_or("Short Answer", |(_, name)| *name);
+                let kind = tr(QUESTION_KINDS.iter().find(|(k, _)| *k == q.kind).map_or("Short Answer", |(_, name)| *name));
                 combo(ui, &format!("ss_question_kind_{i}"), 180.0, WidgetText::from(kind), |ui| {
                     for (k, name) in QUESTION_KINDS {
-                        if ui.selectable_label(q.kind == k, name).clicked() {
+                        if ui.selectable_label(q.kind == k, tr(name)).clicked() {
                             q.kind = k.to_string();
                         }
                     }
                 });
                 ui.add_space(8.0);
                 super::super::toggle_switch(ui, &mut q.required, t);
-                ui.label(RichText::new("Required").size(14.0).color(t.text_normal));
+                ui.label(RichText::new(tr("Required")).size(14.0).color(t.text_normal));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if icon_button(ui, t, icon::CLOSE, true).on_hover_text("Remove question").clicked() {
+                    if icon_button(ui, t, icon::CLOSE, true).on_hover_text(tr("Remove question")).clicked() {
                         remove = Some(i);
                     }
                 });
             });
             ui.add_space(8.0);
             let w = ui.available_width();
-            input(ui, t, egui::Id::new(("ss_question", g.0, i)), &mut q.label, "Enter a question", 1, QUESTION_LEN, w);
+            input(ui, t, egui::Id::new(("ss_question", g.0, i)), &mut q.label, tr("Enter a question"), 1, QUESTION_LEN, w);
             if q.kind == "MULTIPLE_CHOICE" {
                 ui.add_space(8.0);
                 let mut drop = None;
                 for (j, choice) in q.choices.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        input(ui, t, egui::Id::new(("ss_question_choice", g.0, i, j)), choice, "Enter a choice", 1, 100, w - 40.0);
-                        if icon_button(ui, t, icon::CLOSE, true).on_hover_text("Remove choice").clicked() {
+                        input(ui, t, egui::Id::new(("ss_question_choice", g.0, i, j)), choice, tr("Enter a choice"), 1, 100, w - 40.0);
+                        if icon_button(ui, t, icon::CLOSE, true).on_hover_text(tr("Remove choice")).clicked() {
                             drop = Some(j);
                         }
                     });
@@ -390,7 +391,7 @@ fn questions(ui: &mut Ui, t: &Theme, g: Id, list: &mut Vec<Question>) {
                 if let Some(j) = drop {
                     q.choices.remove(j);
                 }
-                if q.choices.len() < MAX_CHOICES && link(ui, "Add a choice", t.text_link).clicked() {
+                if q.choices.len() < MAX_CHOICES && link(ui, tr("Add a choice"), t.text_link).clicked() {
                     q.choices.push(String::new());
                 }
             }
@@ -400,7 +401,7 @@ fn questions(ui: &mut Ui, t: &Theme, g: Id, list: &mut Vec<Question>) {
     if let Some(i) = remove {
         list.remove(i);
     }
-    if list.len() < MAX_QUESTIONS && btn(ui, t, Btn::Secondary, "Add a question", true).clicked() {
+    if list.len() < MAX_QUESTIONS && btn(ui, t, Btn::Secondary, tr("Add a question"), true).clicked() {
         list.push(Question::new(""));
     }
 }
@@ -408,13 +409,13 @@ fn questions(ui: &mut Ui, t: &Theme, g: Id, list: &mut Vec<Question>) {
 /// "Server Rules": the switch (not for Apply to Join, where the rules are
 /// part of the application) and the rules.
 fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &mut String) {
-    let desc = "Members must agree to rules before they can chat or interact in the server.";
+    let desc = tr("Members must agree to rules before they can chat or interact in the server.");
     if d.mode == JoinMode::Apply {
         heading(ui, t, "Server Rules");
         help(ui, t, desc);
         ui.add_space(12.0);
     } else {
-        super::switch_row(ui, t, "Server Rules", Some(desc), &mut d.gate);
+        super::switch_row(ui, t, tr("Server Rules"), Some(desc), &mut d.gate);
     }
     let rules = &mut d.rules;
     let w = ui.available_width();
@@ -423,8 +424,8 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(24.0, 36.0), Sense::hover());
             ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{}", i + 1), super::bold_font(15.0), t.header_primary);
-            input(ui, t, egui::Id::new(("ss_rule", g.0, i)), rule, "Enter a rule", 1, RULE_LEN, w - 70.0);
-            if icon_button(ui, t, icon::CLOSE, true).on_hover_text("Remove").clicked() {
+            input(ui, t, egui::Id::new(("ss_rule", g.0, i)), rule, tr("Enter a rule"), 1, RULE_LEN, w - 70.0);
+            if icon_button(ui, t, icon::CLOSE, true).on_hover_text(tr("Remove")).clicked() {
                 remove = Some(i);
             }
         });
@@ -436,10 +437,10 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
     if rules.len() < MAX_RULES {
         ui.horizontal(|ui| {
             ui.add_space(24.0 + ui.spacing().item_spacing.x);
-            let resp = input(ui, t, egui::Id::new(("ss_new_rule", g.0)), new_rule, "Enter a rule", 1, RULE_LEN, w - 160.0);
+            let resp = input(ui, t, egui::Id::new(("ss_new_rule", g.0)), new_rule, tr("Enter a rule"), 1, RULE_LEN, w - 160.0);
             let typed = !new_rule.trim().is_empty();
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (btn(ui, t, Btn::Secondary, "Add a rule", typed).clicked() || enter) && typed {
+            if (btn(ui, t, Btn::Secondary, tr("Add a rule"), typed).clicked() || enter) && typed {
                 rules.push(new_rule.trim().to_string());
                 new_rule.clear();
             }
@@ -447,11 +448,11 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
     }
     if rules.is_empty() {
         ui.add_space(16.0);
-        section(ui, t, "EXAMPLE RULES");
+        section(ui, t, tr("EXAMPLE RULES"));
         ui.horizontal_wrapped(|ui| {
             for example in EXAMPLE_RULES {
-                if btn(ui, t, Btn::Secondary, example, true).on_hover_text("Add this rule").clicked() {
-                    rules.push(example.to_string());
+                if btn(ui, t, Btn::Secondary, tr(example), true).on_hover_text(tr("Add this rule")).clicked() {
+                    rules.push(tr(example).to_string());
                 }
             }
         });
@@ -469,11 +470,11 @@ fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
     ui.painter().rect(bar, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.border_subtle));
     // Clicks on the bar don't reach the page under it.
     ui.interact(bar, egui::Id::new("ss_access_save_bar"), Sense::click());
-    ui.painter_at(bar.shrink(4.0)).text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, "Careful — you have unsaved changes!", super::bold_font(15.0), t.header_primary);
+    ui.painter_at(bar.shrink(4.0)).text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, tr("Careful — you have unsaved changes!"), super::bold_font(15.0), t.header_primary);
     let mut bui = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 8.0))).layout(Layout::right_to_left(Align::Center)));
-    let save = btn(&mut bui, t, Btn::Success, if saving { "Saving…" } else { "Save Changes" }, !saving).clicked();
+    let save = btn(&mut bui, t, Btn::Success, if saving { tr("Saving…") } else { tr("Save Changes") }, !saving).clicked();
     bui.add_space(4.0);
-    let reset = link(&mut bui, "Reset", t.text_normal).clicked() && !saving;
+    let reset = link(&mut bui, tr("Reset"), t.text_normal).clicked() && !saving;
     (save, reset)
 }
 
@@ -576,12 +577,12 @@ impl RustCord {
                 app.ss_list_upsert(&tag_roles(g), &role);
                 app.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": role }));
             }
-            Err(e) => app.toast(format!("Couldn't change @everyone's permissions: {e}"), true),
+            Err(e) => app.toast(trf("Couldn't change @everyone's permissions: {e}", &[("e", &e)]), true),
         });
         let (gtag, gpath) = (tag_guild(g), format!("/guilds/{g}"));
         self.ss_want(acts, gtag.clone(), gpath.clone());
         let community = self.api_result(&gtag).and_then(|r| r.as_ref().ok()).is_some_and(|v| has_feature(v, "COMMUNITY"));
-        title(ui, t, if community { "Community Overview" } else { "Enable Community" });
+        title(ui, t, if community { tr("Community Overview") } else { tr("Enable Community") });
         if let Some(v) = self.ss_loaded(ui, t, &gtag, &gpath, acts) {
             if community {
                 // Set up just now: the dialog has done its job.
@@ -603,13 +604,13 @@ impl RustCord {
     fn ss_community_intro(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, v: &Value, st: &mut CommunityUi) {
         ui.vertical_centered(|ui| {
             ui.add_space(12.0);
-            ui.label(bold("Are you building a Community?").size(24.0).color(t.header_primary));
+            ui.label(bold(tr("Are you building a Community?")).size(24.0).color(t.header_primary));
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Convert to a Community Server to access additional administrative tools that help you moderate and grow your server.").size(15.0).color(t.text_muted),
+                RichText::new(tr("Convert to a Community Server to access additional administrative tools that help you moderate and grow your server.")).size(15.0).color(t.text_muted),
             );
             ui.add_space(20.0);
-            if btn(ui, t, Btn::Primary, "Enable Community", st.setup.is_none()).clicked() {
+            if btn(ui, t, Btn::Primary, tr("Enable Community"), st.setup.is_none()).clicked() {
                 st.setup = Some(Setup {
                     step: 0,
                     email: vu64(v, "verification_level") >= 1,
@@ -623,7 +624,7 @@ impl RustCord {
             }
         });
         divider(ui, t);
-        help(ui, t, "Community Servers are larger spaces where people with shared interests can come together.");
+        help(ui, t, tr("Community Servers are larger spaces where people with shared interests can come together."));
         ui.add_space(16.0);
         for (glyph, name, desc) in [
             (icon::SEARCH, "Grow your community", "Apply to be in Server Discovery so more people can find your server directly on Discord."),
@@ -638,16 +639,16 @@ impl RustCord {
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), egui::Color32::WHITE);
                     ui.add_space(8.0);
                     ui.vertical(|ui| {
-                        ui.label(bold(name).size(16.0).color(t.header_primary));
+                        ui.label(bold(tr(name)).size(16.0).color(t.header_primary));
                         ui.add_space(4.0);
-                        ui.label(RichText::new(desc).size(14.0).color(t.text_muted));
+                        ui.label(RichText::new(tr(desc)).size(14.0).color(t.text_muted));
                     });
                 });
             });
             ui.add_space(8.0);
         }
         ui.add_space(8.0);
-        help(ui, t, "Enabling Community does not make your server visible on Server Discovery.");
+        help(ui, t, tr("Enabling Community does not make your server visible on Server Discovery."));
         if st.setup.is_some() {
             self.ss_community_setup(ui, t, acts, g, v, st);
         }
@@ -673,37 +674,37 @@ impl RustCord {
             "community_setup",
             480.0,
             |ui| {
-                ui.label(bold(format!("STEP {} OF 3", step + 1)).size(12.0).color(t.text_muted));
+                ui.label(bold(trf("STEP {n} OF 3", &[("n", &(step + 1))])).size(12.0).color(t.text_muted));
                 ui.add_space(6.0);
                 match step {
                     0 => {
-                        ui.label(bold("Safety checks").size(20.0).color(t.header_primary));
+                        ui.label(bold(tr("Safety checks")).size(20.0).color(t.header_primary));
                         ui.add_space(6.0);
-                        help(ui, t, "Community servers need these settings to help keep members safe.");
+                        help(ui, t, tr("Community servers need these settings to help keep members safe."));
                         ui.add_space(16.0);
                         check_row(ui, t, "Verified email required", "Members of the server must have a verified email on their Discord account before they can send messages or direct message anyone in this server.", &mut s.email, level < 1);
                         check_row(ui, t, "Scan media content from all members", "Discord will automatically scan and delete media sent in this server that contains explicit content.", &mut s.scan, filter < 2);
                     }
                     1 => {
-                        ui.label(bold("Set up basics").size(20.0).color(t.header_primary));
+                        ui.label(bold(tr("Set up basics")).size(20.0).color(t.header_primary));
                         ui.add_space(16.0);
-                        section(ui, t, "RULES OR GUIDELINES CHANNEL");
-                        help(ui, t, "Post the rules or guidelines of your server here.");
+                        section(ui, t, tr("RULES OR GUIDELINES CHANNEL"));
+                        help(ui, t, tr("Post the rules or guidelines of your server here."));
                         ui.add_space(8.0);
                         setup_channel(ui, t, "ss_setup_rules", &mut s.rules, &text);
                         ui.add_space(16.0);
-                        section(ui, t, "COMMUNITY UPDATES CHANNEL");
-                        help(ui, t, "Discord sends updates for moderators of Community servers here.");
+                        section(ui, t, tr("COMMUNITY UPDATES CHANNEL"));
+                        help(ui, t, tr("Discord sends updates for moderators of Community servers here."));
                         ui.add_space(8.0);
                         setup_channel(ui, t, "ss_setup_updates", &mut s.updates, &text);
                     }
                     _ => {
-                        ui.label(bold("Finishing touches").size(20.0).color(t.header_primary));
+                        ui.label(bold(tr("Finishing touches")).size(20.0).color(t.header_primary));
                         ui.add_space(16.0);
                         check_row(ui, t, "Default notifications to only @mentions", "Members who haven't set their own notification settings are only notified when they're @mentioned.", &mut s.mentions_only, true);
                         check_row(ui, t, "Remove moderation permissions from @everyone", "Permissions like Administrator, Manage Server, Kick and Ban Members are taken away from @everyone.", &mut s.strip_perms, true);
                         check_row(ui, t, "I agree and understand", "Community servers must follow Discord's Community Guidelines.", &mut s.agree, true);
-                        if link(ui, "Community Guidelines", t.text_link).clicked() {
+                        if link(ui, tr("Community Guidelines"), t.text_link).clicked() {
                             acts.push(Act::OpenUrl("https://discord.com/guidelines"));
                         }
                     }
@@ -711,16 +712,16 @@ impl RustCord {
             },
             |ui| {
                 let label = match (step, saving) {
-                    (2, true) => "Saving…",
-                    (2, false) => "Finish Setup",
-                    _ => "Next",
+                    (2, true) => tr("Saving…"),
+                    (2, false) => tr("Finish Setup"),
+                    _ => tr("Next"),
                 };
                 if btn(ui, t, Btn::Primary, label, ready && !saving).clicked() {
                     next = true;
                 }
                 if step > 0 {
                     ui.add_space(8.0);
-                    if link(ui, "Back", t.text_normal).clicked() && !saving {
+                    if link(ui, tr("Back"), t.text_normal).clicked() && !saving {
                         back = true;
                     }
                 }
@@ -762,7 +763,7 @@ impl RustCord {
 
     /// A Community server's channels, language, description, and the way out.
     fn ss_community_overview(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, v: &Value, st: &mut CommunityUi) {
-        help(ui, t, "Community servers get tools that help moderate the server and keep members informed.");
+        help(ui, t, tr("Community servers get tools that help moderate the server and keep members informed."));
         ui.add_space(20.0);
         let busy = self.guild_saving(g);
         let text = self.ss_guild_channels(g, |k| k == channel_kind::GUILD_TEXT);
@@ -770,8 +771,8 @@ impl RustCord {
             ("rules_channel_id", "RULES OR GUIDELINES CHANNEL", "Members see this channel's rules or guidelines.", "ss_community_rules"),
             ("public_updates_channel_id", "COMMUNITY UPDATES CHANNEL", "Discord sends updates for moderators of Community servers here.", "ss_community_updates"),
         ] {
-            section(ui, t, label);
-            help(ui, t, desc);
+            section(ui, t, tr(label));
+            help(ui, t, tr(desc));
             ui.add_space(8.0);
             let current = vid(v, key);
             let mut pick = current;
@@ -787,14 +788,14 @@ impl RustCord {
 
         divider(ui, t);
         heading(ui, t, "Primary Language");
-        help(ui, t, "Server Discovery and Discord's messages to this server use this language.");
+        help(ui, t, tr("Server Discovery and Discord's messages to this server use this language."));
         ui.add_space(8.0);
         let locale = vstr(v, "preferred_locale");
-        let shown = LOCALES.iter().find(|(l, _)| *l == locale).map_or(locale, |(_, n)| *n);
+        let shown = tr(LOCALES.iter().find(|(l, _)| *l == locale).map_or(locale, |(_, n)| *n));
         ui.add_enabled_ui(!busy, |ui| {
             combo(ui, "ss_community_locale", 320.0, WidgetText::from(shown), |ui| {
                 for &(l, name) in LOCALES {
-                    if ui.selectable_label(l == locale, name).clicked() && l != locale {
+                    if ui.selectable_label(l == locale, tr(name)).clicked() && l != locale {
                         patch_guild(acts, g, json!({ "preferred_locale": l }));
                     }
                 }
@@ -803,20 +804,20 @@ impl RustCord {
 
         divider(ui, t);
         heading(ui, t, "Server Description");
-        help(ui, t, "How did your server get started? Why should people join? Shown in Server Discovery and invites.");
+        help(ui, t, tr("How did your server get started? Why should people join? Shown in Server Discovery and invites."));
         ui.add_space(8.0);
         let saved = vstr(v, "description");
         let draft = st.description.get_or_insert_with(|| saved.to_string());
         let w = ui.available_width();
-        input(ui, t, egui::Id::new(("ss_community_description", g.0)), draft, "Tell people what your server is about", 3, 120, w);
+        input(ui, t, egui::Id::new(("ss_community_description", g.0)), draft, tr("Tell people what your server is about"), 3, 120, w);
         if draft.trim() != saved {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if btn(ui, t, Btn::Success, if busy { "Saving…" } else { "Save Changes" }, !busy).clicked() {
+                if btn(ui, t, Btn::Success, if busy { tr("Saving…") } else { tr("Save Changes") }, !busy).clicked() {
                     let d = draft.trim();
                     patch_guild(acts, g, json!({ "description": if d.is_empty() { Value::Null } else { json!(d) } }));
                 }
-                if link(ui, "Reset", t.text_normal).clicked() {
+                if link(ui, tr("Reset"), t.text_normal).clicked() {
                     *draft = saved.to_string();
                 }
             });
@@ -824,9 +825,9 @@ impl RustCord {
 
         divider(ui, t);
         heading(ui, t, "Disable Community");
-        help(ui, t, "Turns off Community features like Server Insights and Server Discovery. Your channels and settings stay.");
+        help(ui, t, tr("Turns off Community features like Server Insights and Server Discovery. Your channels and settings stay."));
         ui.add_space(12.0);
-        if btn(ui, t, Btn::Danger, "Disable Community", !busy).clicked() {
+        if btn(ui, t, Btn::Danger, tr("Disable Community"), !busy).clicked() {
             st.confirm_disable = true;
         }
         if st.confirm_disable {
@@ -837,20 +838,20 @@ impl RustCord {
                 "community_disable",
                 440.0,
                 |ui| {
-                    ui.label(bold("Disable Community?").size(20.0).color(t.header_primary));
+                    ui.label(bold(tr("Disable Community?")).size(20.0).color(t.header_primary));
                     ui.add_space(14.0);
                     ui.label(
-                        RichText::new("Server Insights, Server Discovery and the other Community features will be turned off. You can enable Community again at any time.")
+                        RichText::new(tr("Server Insights, Server Discovery and the other Community features will be turned off. You can enable Community again at any time."))
                             .size(15.0)
                             .color(t.text_normal),
                     );
                 },
                 |ui| {
-                    if btn(ui, t, Btn::Danger, "Disable Community", !busy).clicked() {
+                    if btn(ui, t, Btn::Danger, tr("Disable Community"), !busy).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);
-                    if link(ui, "Cancel", t.text_normal).clicked() {
+                    if link(ui, tr("Cancel"), t.text_normal).clicked() {
                         st.confirm_disable = false;
                     }
                 },
@@ -868,7 +869,7 @@ impl RustCord {
 /// A checkbox with a description under it (the Community setup's checks).
 fn check_row(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: &mut bool, enabled: bool) {
     let w = ui.available_width();
-    let desc = ui.painter().layout(desc.to_string(), FontId::proportional(13.0), t.text_muted, (w - 36.0).max(80.0));
+    let desc = ui.painter().layout(tr(desc).to_string(), FontId::proportional(13.0), t.text_muted, (w - 36.0).max(80.0));
     let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0 + desc.size().y), if enabled { Sense::click() } else { Sense::hover() });
     let bx = egui::Rect::from_min_size(r.min + vec2(0.0, 1.0), vec2(22.0, 22.0));
     if *on {
@@ -877,7 +878,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: &mut bool, ena
     } else {
         ui.painter().rect_stroke(bx, 4.0, Stroke::new(2.0_f32, if resp.hovered() { t.interactive_hover } else { t.interactive_normal }));
     }
-    ui.painter().text(pos2(r.left() + 34.0, r.top() + 12.0), Align2::LEFT_CENTER, label, super::bold_font(15.0), t.header_primary);
+    ui.painter().text(pos2(r.left() + 34.0, r.top() + 12.0), Align2::LEFT_CENTER, tr(label), super::bold_font(15.0), t.header_primary);
     ui.painter().galley(pos2(r.left() + 34.0, r.top() + 26.0), desc, t.text_muted);
     if enabled && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         *on = !*on;
@@ -889,16 +890,16 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: &mut bool, ena
 fn pick_channel(ui: &mut Ui, t: &Theme, id: &str, value: &mut Option<Id>, options: &[ChanOpt], create: Option<&str>) {
     let w = ui.available_width();
     let selected = match (*value, create) {
-        (Some(CREATE), Some(label)) => WidgetText::from(label),
+        (Some(CREATE), Some(label)) => WidgetText::from(tr(label)),
         (Some(v), _) => match options.iter().find(|o| o.id == v) {
             Some(o) => WidgetText::from(chan_job(t, o, false)),
-            None => WidgetText::from("Unknown channel"),
+            None => WidgetText::from(tr("Unknown channel")),
         },
-        (None, _) => WidgetText::from(RichText::new("Select a channel").color(t.text_muted)),
+        (None, _) => WidgetText::from(RichText::new(tr("Select a channel")).color(t.text_muted)),
     };
     combo(ui, id, w, selected, |ui| {
         if let Some(label) = create {
-            if ui.selectable_label(*value == Some(CREATE), label).clicked() {
+            if ui.selectable_label(*value == Some(CREATE), tr(label)).clicked() {
                 *value = Some(CREATE);
             }
         }
@@ -934,7 +935,7 @@ impl RustCord {
     /// public): member and online counts, Boosts, the server's age; the
     /// charts stay on discord.com.
     pub(super) fn ss_insights(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
-        title(ui, t, "Server Insights");
+        title(ui, t, tr("Server Insights"));
         let (tag, path) = (format!("ss:insights:{g}"), format!("/guilds/{g}?with_counts=true"));
         if first_frame(ui, "insights", g) {
             let (tag, path) = (tag.clone(), path.clone());
@@ -948,14 +949,14 @@ impl RustCord {
         let tiles = [
             ("MEMBERS", grouped(vu64(v, "approximate_member_count"))),
             ("ONLINE", grouped(vu64(v, "approximate_presence_count"))),
-            ("BOOSTS", format!("{} (Level {})", grouped(boosts), vu64(v, "premium_tier"))),
+            ("BOOSTS", trf("{boosts} (Level {level})", &[("boosts", &grouped(boosts)), ("level", &vu64(v, "premium_tier"))])),
             ("CREATED", created),
         ];
         ui.columns(tiles.len(), |cols| {
             for (ui, (label, value)) in cols.iter_mut().zip(tiles) {
                 Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(Margin::same(14.0)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(bold(label).size(12.0).color(t.header_secondary));
+                    ui.label(bold(tr(label)).size(12.0).color(t.header_secondary));
                     ui.add_space(6.0);
                     ui.label(bold(value).size(20.0).color(t.header_primary));
                 });
@@ -967,14 +968,14 @@ impl RustCord {
             ui,
             t,
             if partnered {
-                "Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet. Partner program stats are there too."
+                tr("Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet. Partner program stats are there too.")
             } else {
-                "Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet."
+                tr("Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet.")
             },
         );
         ui.add_space(16.0);
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-            if btn(ui, t, Btn::Primary, "Open full Insights on discord.com", true).clicked() {
+            if btn(ui, t, Btn::Primary, tr("Open full Insights on discord.com"), true).clicked() {
                 acts.push(run(move |app| open_on_web(app, g)));
             }
         });

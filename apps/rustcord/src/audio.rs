@@ -149,7 +149,7 @@ impl Cue {
 
     /// What Discord's sound list calls it.
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::tr(match self {
             Cue::Mute => "Mute",
             Cue::Unmute => "Unmute",
             Cue::Deafen => "Deafen",
@@ -165,7 +165,7 @@ impl Cue {
             Cue::Calling => "Outgoing Ring",
             Cue::Ringing => "Incoming Ring",
             Cue::Message => "Message",
-        }
+        })
     }
 
     /// The cue whose sound file `url` is.
@@ -212,12 +212,12 @@ impl AudioPlayer {
             old.sink.stop();
         }
         if self.output.is_none() {
-            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output device: {e}"))?;
+            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| crate::i18n::trf("No audio output device: {e}", &[("e", &e)]))?;
             out.log_on_drop(false);
             self.output = Some(out);
         }
         let output = self.output.as_ref().expect("output initialised");
-        let decoder = decode(bytes).map_err(|e| format!("Can't play this file: {e}"))?;
+        let decoder = decode(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
         let duration = decoder.total_duration();
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(if self.muted { 0.0 } else { 1.0 });
@@ -232,7 +232,7 @@ impl AudioPlayer {
         S: Source + Send + 'static,
     {
         if self.output.is_none() {
-            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| format!("No audio output device: {e}"))?;
+            let mut out = DeviceSinkBuilder::open_default_sink().map_err(|e| crate::i18n::trf("No audio output device: {e}", &[("e", &e)]))?;
             out.log_on_drop(false);
             self.output = Some(out);
         }

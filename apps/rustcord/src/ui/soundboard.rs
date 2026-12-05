@@ -164,11 +164,11 @@ impl RustCord {
     /// Play `sound` for everyone in the call.
     fn send_sound(&mut self, sound: &Sound) {
         let Some(v) = self.voice.as_ref().filter(|v| v.connected) else {
-            self.toast("Join a voice channel to use the soundboard.", true);
+            self.toast(crate::i18n::tr("Join a voice channel to use the soundboard."), true);
             return;
         };
         if self.self_deaf {
-            self.toast("You can't use the soundboard while deafened.", true);
+            self.toast(crate::i18n::tr("You can't use the soundboard while deafened."), true);
             return;
         }
         let mut body = serde_json::json!({ "sound_id": sound.id.to_string() });
@@ -187,7 +187,7 @@ impl RustCord {
     /// Discord's defaults, three to a row.
     pub fn soundboard_ui(&mut self, ctx: &egui::Context) {
         if let Some(Err(e)) = self.api_take("soundboard-send") {
-            self.toast(format!("Couldn't play the sound: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't play the sound: {e}", &[("e", &e)]), true);
         }
         let Some((anchor, opened)) = self.soundboard.open else { return };
         if self.voice.is_none() {
@@ -262,7 +262,7 @@ impl RustCord {
                         TextEdit::singleline(&mut search)
                             .id(id)
                             .frame(false)
-                            .hint_text(egui::RichText::new("Find the perfect sound").color(t.text_muted))
+                            .hint_text(egui::RichText::new(crate::i18n::tr("Find the perfect sound")).color(t.text_muted))
                             .font(FontId::proportional(15.0))
                             .text_color(t.text_normal)
                             .desired_width(edit.width()),
@@ -276,13 +276,13 @@ impl RustCord {
                         ui.painter().rect_filled(vb, 8.0, overlay(0.16));
                     }
                     ui.painter().text(vb.center(), Align2::CENTER_CENTER, icon::SPEAK, icon_font(18.0), if vr.hovered() || volume_open { t.header_primary } else { t.interactive_normal });
-                    if vr.on_hover_text("Soundboard Volume").clicked() {
+                    if vr.on_hover_text(crate::i18n::tr("Soundboard Volume")).clicked() {
                         volume_open = !volume_open;
                     }
                     if volume_open {
                         ui.add_space(6.0);
                         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-                        ui.painter().text(pos2(row.left() + 4.0, row.center().y), Align2::LEFT_CENTER, "Soundboard Volume", FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.text_normal);
+                        ui.painter().text(pos2(row.left() + 4.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Soundboard Volume"), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.text_normal);
                         let track = Rect::from_min_max(pos2(row.left() + 150.0, row.top() + 3.0), pos2(row.right() - 8.0, row.bottom() - 3.0));
                         let (_, done) = super::voice_menu::paint_slider(ui, &t, egui::Id::new("soundboard_volume_slider"), track, &mut volume, 100.0);
                         volume_done = done;
@@ -306,7 +306,7 @@ impl RustCord {
                                 x += 22.0;
                             }
                             let clip = ui.painter_at(h);
-                            super::paint_text_emoji(ui, &clip, pos2(x, h.center().y), title, FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.text_muted);
+                            super::paint_text_emoji(ui, &clip, pos2(x, h.center().y), crate::i18n::tr(title), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.text_muted);
                             let cols = 3;
                             let gap = 8.0;
                             let w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
@@ -341,12 +341,12 @@ impl RustCord {
                                         let pr = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(22.0, 22.0));
                                         let p = ui.interact(pr, egui::Id::new(("sound_preview", s.id.0, title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                         ui.painter().text(pr.center(), Align2::CENTER_CENTER, icon::AUDIO, icon_font(13.0), if p.hovered() { t.header_primary } else { t.interactive_normal });
-                                        if p.on_hover_text("Preview").clicked() {
+                                        if p.on_hover_text(crate::i18n::tr("Preview")).clicked() {
                                             preview = Some((*s).clone());
                                             previewed = true;
                                         }
                                     }
-                                    let resp = if ok { resp.on_hover_text(&s.name) } else { resp.on_hover_text("Get Nitro to use sounds from other servers") };
+                                    let resp = if ok { resp.on_hover_text(&s.name) } else { resp.on_hover_text(crate::i18n::tr("Get Nitro to use sounds from other servers")) };
                                     if resp.clicked() && ok && !previewed {
                                         send = Some((*s).clone());
                                     }
@@ -366,7 +366,7 @@ impl RustCord {
                         }
                         if loading {
                             ui.add_space(20.0);
-                            ui.vertical_centered(|ui| ui.label(egui::RichText::new("Loading sounds…").color(t.text_muted)));
+                            ui.vertical_centered(|ui| ui.label(egui::RichText::new(crate::i18n::tr("Loading sounds…")).color(t.text_muted)));
                         }
                     });
                 });
