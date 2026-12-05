@@ -51,19 +51,8 @@ impl Drop for QuestVideo {
 const MAX_W: usize = 960;
 const MAX_H: usize = 540;
 
-fn fit(w: usize, h: usize, rgba: Vec<u8>) -> ColorImage {
-    let scale = (MAX_W as f32 / w as f32).min(MAX_H as f32 / h as f32);
-    if scale >= 1.0 {
-        return ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    }
-    let (nw, nh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
-    match image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
-        Some(img) => {
-            let small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
-            ColorImage::from_rgba_unmultiplied([nw as usize, nh as usize], small.as_raw())
-        }
-        None => ColorImage::new([1, 1], egui::Color32::BLACK),
-    }
+fn fit(frame: &crate::video::FrameRows) -> ColorImage {
+    crate::video::fit_within(frame, MAX_W, MAX_H)
 }
 
 impl QuestVideo {

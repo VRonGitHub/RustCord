@@ -1,16 +1,24 @@
 fn main() {
-    // Give the Windows .exe RustCord's icon.
+    // Give the Windows .exe RustCord's icon and manifest.
     println!("cargo:rerun-if-changed=rustcord.rc");
     println!("cargo:rerun-if-changed=assets/rustcord.ico");
+    println!("cargo:rerun-if-changed=rustcord.manifest");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // The version in the exe's file properties is the workspace's: the
         // .rc is a template, filled in here and compiled from OUT_DIR.
         let env = |k: &str| std::env::var(k).unwrap_or_default();
         let part = |k: &str| env(k).parse::<u16>().unwrap_or(0);
         let commas = format!("{},{},{},0", part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"));
-        let icon = std::path::Path::new(&env("CARGO_MANIFEST_DIR")).join("assets").join("rustcord.ico").display().to_string().replace('\\', "/");
+        let dir = std::path::PathBuf::from(env("CARGO_MANIFEST_DIR"));
+        let path_of = |p: std::path::PathBuf| p.display().to_string().replace('\\', "/");
+        let icon = path_of(dir.join("assets").join("rustcord.ico"));
+        let manifest = path_of(dir.join("rustcord.manifest"));
         if let Ok(template) = std::fs::read_to_string("rustcord.rc") {
-            let rc = template.replace("@ICON@", &icon).replace("@VERSION_COMMAS@", &commas).replace("@VERSION@", &env("CARGO_PKG_VERSION"));
+            let rc = template
+                .replace("@ICON@", &icon)
+                .replace("@MANIFEST@", &manifest)
+                .replace("@VERSION_COMMAS@", &commas)
+                .replace("@VERSION@", &env("CARGO_PKG_VERSION"));
             let path = std::path::Path::new(&env("OUT_DIR")).join("rustcord.rc");
             if std::fs::write(&path, rc).is_ok() {
                 let _ = embed_resource::compile(&path, embed_resource::NONE);

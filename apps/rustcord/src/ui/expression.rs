@@ -608,8 +608,8 @@ fn install_posters(ctx: &egui::Context) {
 
 fn shrink(img: image::DynamicImage) -> ColorImage {
     let img = if img.width() > MAX_POSTER || img.height() > MAX_POSTER { img.thumbnail(MAX_POSTER, MAX_POSTER) } else { img };
-    let rgba = img.to_rgba8();
-    ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
+    let rgba = img.into_rgba8();
+    crate::net_images::rgba_into_image([rgba.width() as usize, rgba.height() as usize], rgba.into_raw())
 }
 
 fn first_frame(bytes: &[u8]) -> Result<ColorImage, String> {
@@ -620,16 +620,9 @@ fn first_frame(bytes: &[u8]) -> Result<ColorImage, String> {
     #[cfg(windows)]
     {
         // An MP4 clip: decode one frame and stop.
-        let mut first = None;
-        let scale = |w: usize, h: usize, px: Vec<u8>| match image::RgbaImage::from_raw(w as u32, h as u32, px) {
-            Some(img) => shrink(image::DynamicImage::ImageRgba8(img)),
-            None => ColorImage::new([1, 1], Color32::TRANSPARENT),
-        };
-        crate::video::mp4_frames(bytes, &scale, &mut |_, img| {
-            first = Some(img);
-            false
-        })?;
-        first.ok_or_else(|| "no video frames".to_string())
+        // (As `shrink` does a picture's, from the decoder's memory.)
+        let scale = |f: &crate::video::FrameRows| f.thumbnail(MAX_POSTER).unwrap_or_else(|| crate::net_images::rgba_into_image(f.size, f.rgba()));
+        crate::video::mp4_first_frame(bytes, &scale)?.ok_or_else(|| "no video frames".to_string())
     }
     #[cfg(not(windows))]
     Err("video stills need Windows".into())
@@ -657,7 +650,7 @@ impl ImageLoader for Posters {
                 if let Ok(mut c) = self.cache.lock() {
                     c.insert(uri.to_string(), Still::Pending);
                 }
-                let sent = self.jobs.lock().map(|tx| tx.send((uri.to_string(), Arc::from(&bytes[..]))).is_ok()).unwrap_or(false);
+                let sent = self.jobs.lock().map(|tx| tx.send((uri.to_string(), crate::net_images::shared_bytes(bytes))).is_ok()).unwrap_or(false);
                 if sent {
                     Ok(ImagePoll::Pending { size: None })
                 } else {

@@ -291,6 +291,8 @@ fn tag_widget(g: Id) -> String {
 fn tag_ch_invites(c: Id) -> String {
     format!("ss:channel-invites:{c}")
 }
+/// Discord's voice regions, for a voice channel's Region Override.
+const TAG_REGIONS: &str = "ss:voice-regions";
 
 /// Discord's names for its Server Settings sections (as in its server
 /// context menu's "Server Settings ›" ids), to RustCord's pages.
@@ -456,6 +458,8 @@ struct ChanDraft {
     /// Voice only, from a fresh GET (the gateway copy doesn't keep them).
     bitrate: Option<u32>,
     user_limit: Option<u32>,
+    /// The voice region everyone in it is sent to (None: Discord picks).
+    rtc_region: Option<String>,
 }
 
 impl ChanDraft {
@@ -467,6 +471,7 @@ impl ChanDraft {
             nsfw: c.nsfw,
             bitrate: None,
             user_limit: None,
+            rtc_region: None,
         }
     }
 
@@ -478,6 +483,7 @@ impl ChanDraft {
             nsfw: vbool(v, "nsfw"),
             bitrate: v.get("bitrate").and_then(Value::as_u64).map(|b| b as u32),
             user_limit: v.get("user_limit").and_then(Value::as_u64).map(|b| b as u32),
+            rtc_region: v.get("rtc_region").and_then(Value::as_str).map(str::to_string),
         }
     }
 }
@@ -1238,6 +1244,9 @@ impl RustCord {
                         if let Some(g) = guild {
                             self.api_get_once(&tag_guild(g), format!("/guilds/{g}"));
                         }
+                        if self.store.channels.get(&c).is_some_and(|ch| channel_kind::is_voice(ch.kind)) {
+                            self.api_get_once(TAG_REGIONS, "/voice/regions");
+                        }
                         if st.chan.is_none() {
                             if let Some(ch) = self.store.channels.get(&c) {
                                 st.chan = Some(Edit::new(ChanDraft::from_channel(ch)));
@@ -1251,6 +1260,8 @@ impl RustCord {
                                 e.cur.bitrate = fresh.bitrate;
                                 e.orig.user_limit = fresh.user_limit;
                                 e.cur.user_limit = fresh.user_limit;
+                                e.orig.rtc_region = fresh.rtc_region.clone();
+                                e.cur.rtc_region = fresh.rtc_region;
                             }
                         }
                     }
@@ -1539,6 +1550,9 @@ impl RustCord {
                 if let (Some(n), true) = (c.user_limit, c.user_limit != o.user_limit) {
                     b.insert("user_limit".into(), json!(n));
                 }
+                if c.rtc_region != o.rtc_region {
+                    b.insert("rtc_region".into(), json!(c.rtc_region));
+                }
                 if b.is_empty() {
                     st.reset();
                     return;
@@ -1694,14 +1708,10 @@ impl RustCord {
                 let Some(ch) = self.store.channels.get(&c) else { return };
                 let category = ch.parent_id.and_then(|p| self.store.channels.get(&p)).map(Store::channel_label).unwrap_or_default();
                 let mut job = LayoutJob::default();
-                let (glyph, icon_glyph) = channel_glyph(ch.kind);
-                if !glyph.is_empty() {
-                    let font = if icon_glyph { icon_font(11.0) } else { bold_font(13.0) };
-                    job.append(glyph, 0.0, TextFormat { font_id: font, color: t.text_muted, valign: Align::Center, ..Default::default() });
-                }
+                job.append(channel_glyph(ch.kind), 0.0, TextFormat { font_id: icon_font(11.0), color: t.text_muted, valign: Align::Center, ..Default::default() });
                 job.append(
                     &Store::channel_label(ch).to_uppercase(),
-                    if glyph.is_empty() { 0.0 } else { 4.0 },
+                    4.0,
                     TextFormat { font_id: bold_font(12.0), color: t.text_muted, valign: Align::Center, ..Default::default() },
                 );
                 if !category.is_empty() {
@@ -2686,20 +2696,55 @@ impl RustCord {
                     }
                 }
             }
+            if d.bitrate.is_some() {
+                divider(ui, t);
+                section(ui, t, "REGION OVERRIDE");
+                // Discord's regions (`/voice/regions`): id and name.
+                let regions: Vec<(&str, &str)> = match self.api_result(TAG_REGIONS) {
+                    Some(Ok(Value::Array(list))) => list.iter().filter(|r| !vbool(r, "deprecated")).map(|r| (vstr(r, "id"), vstr(r, "name"))).collect(),
+                    _ => Vec::new(),
+                };
+                let shown = match &d.rtc_region {
+                    None => "Automatic".to_string(),
+                    Some(id) => regions.iter().find(|r| r.0 == id).map_or_else(|| id.clone(), |r| r.1.to_string()),
+                };
+                combo(ui, "ss_rtc_region", ui.available_width(), RichText::new(shown).color(t.text_normal).into(), |ui| {
+                    if ui.selectable_label(d.rtc_region.is_none(), "Automatic").clicked() {
+                        d.rtc_region = None;
+                    }
+                    for (id, name) in &regions {
+                        if ui.selectable_label(d.rtc_region.as_deref() == Some(id), *name).clicked() {
+                            d.rtc_region = Some(id.to_string());
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                help(
+                    ui,
+                    t,
+                    "Anyone in this channel will attempt to connect to the region you set, regardless of where they live. Regions affect voice and video quality. Leave it on Automatic and Discord will figure out what works best.",
+                );
+            }
         }
     }
 
     // ---- Channel → Permissions ---------------------------------------------------------------------
 
     fn ss_channel_perms(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, c: Id, now: f64) {
-        title(ui, t, "Channel Permissions");
-        help(ui, t, "Use permissions to customise who can do what in this channel.");
-        ui.add_space(20.0);
         let Some(ch) = self.store.channels.get(&c) else { return };
         let Some(g) = ch.guild_id else { return };
         let Some(gs) = self.store.guilds.get(&g) else { return };
         let category = ch.kind == channel_kind::GUILD_CATEGORY;
         let grant = self.store.guild_perms(g);
+        // (Discord titles a category's page "Category Settings".)
+        if category {
+            title(ui, t, "Category Settings");
+            help(ui, t, "Use permissions to customize who can do what in this category.");
+        } else {
+            title(ui, t, "Channel Permissions");
+            help(ui, t, "Use permissions to customize who can do what in this channel.");
+        }
+        ui.add_space(20.0);
 
         // Category sync.
         if let Some(parent) = ch.parent_id.and_then(|p| self.store.channels.get(&p)) {
@@ -2729,12 +2774,15 @@ impl RustCord {
         let private = everyone_ow.is_some_and(|o| o.deny_bits() & VIEW_CHANNEL != 0);
         let mut on = private;
         let busy_private = st.busy(|p| matches!(p, Pending::SetPrivate(_)));
-        let label = if category { "Private Category" } else { "Private Channel" };
-        let changed = ui
-            .add_enabled_ui(!busy_private && grant & VIEW_CHANNEL != 0, |ui| {
-                switch_row(ui, t, label, Some("By making a channel private, only select members and roles will be able to view this channel."), &mut on)
-            })
-            .inner;
+        let (label, about) = if category {
+            (
+                "Private Category",
+                "By making a category private, only select members and roles will be able to view this category. Linked channels in this category will automatically match to this setting.",
+            )
+        } else {
+            ("Private Channel", "By making a channel private, only select members and roles will be able to view this channel.")
+        };
+        let changed = ui.add_enabled_ui(!busy_private && grant & VIEW_CHANNEL != 0, |ui| switch_row(ui, t, label, Some(about), &mut on)).inner;
         if changed {
             acts.push(Act::SetPrivate(on));
         }
@@ -2874,17 +2922,26 @@ impl RustCord {
                     if shown.is_empty() {
                         continue;
                     }
+                    // Discord names the first group after what is being edited.
+                    let group = match *group {
+                        "General Server Permissions" if category => "General Category Permissions",
+                        "General Server Permissions" => "General Channel Permissions",
+                        g => g,
+                    };
                     ui.add_space(20.0);
                     ui.label(bold(group.to_uppercase()).size(12.0).color(t.header_secondary));
                     ui.add_space(10.0);
                     for p in shown {
                         let state = tri_get(d.allow, d.deny, p.bit);
                         let enabled = grant & p.bit != 0;
+                        // A category's page keeps the server's plural names
+                        // ("View Channels"), except Manage Permissions.
+                        let name = if category && p.bit != MANAGE_ROLES { p.name } else { p.channel_name };
                         ui.horizontal_top(|ui| {
                             let w = ui.available_width() - 110.0;
                             ui.vertical(|ui| {
                                 ui.set_width(w);
-                                ui.label(RichText::new(p.channel_name).size(15.0).color(t.header_primary));
+                                ui.label(RichText::new(name).size(15.0).color(t.header_primary));
                                 ui.label(RichText::new(p.desc).size(13.0).color(t.text_muted));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
@@ -3493,10 +3550,12 @@ fn chan_job(t: &Theme, o: &ChanOpt, voice: bool) -> LayoutJob {
     job
 }
 
-fn channel_glyph(kind: u8) -> (&'static str, bool) {
+/// The icon before a channel's name in Channel Settings (Discord's folder
+/// for a category).
+fn channel_glyph(kind: u8) -> &'static str {
     match kind {
-        channel_kind::GUILD_CATEGORY => ("", false),
-        k => (super::channel_icon(k), true),
+        channel_kind::GUILD_CATEGORY => icon::FOLDER,
+        k => super::channel_icon(k),
     }
 }
 

@@ -63,7 +63,7 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
 /// The picture (an animation's first frame) onto the clipboard, as pixels:
 /// what Discord's "Copy Image" leaves there.
 fn copy(bytes: &[u8]) -> Result<(), String> {
-    let img = crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())?.to_rgba8();
+    let img = crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())?.into_rgba8();
     let (width, height) = (img.width() as usize, img.height() as usize);
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     cb.set_image(arboard::ImageData { width, height, bytes: img.into_raw().into() }).map_err(|e| e.to_string())

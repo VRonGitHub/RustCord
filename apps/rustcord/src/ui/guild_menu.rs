@@ -242,7 +242,7 @@ impl RustCord {
 
     /// Do what a server menu row asked.
     pub fn guild_act(&mut self, g: Id, act: GuildAct) {
-        let settings = |app: &mut RustCord, patch: Value| app.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        let settings = |app: &mut RustCord, patch: Value| app.save_guild_settings(g, patch);
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
             GuildAct::MarkRead => self.mark_guild_read(g),
@@ -430,7 +430,7 @@ impl RustCord {
             patch["channel_overrides"] = Value::Object(overrides);
         }
         self.store.guild_notify.entry(g).or_default().flags = flags;
-        self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        self.save_guild_settings(g, patch);
     }
 
     /// "Edit Per-server Profile": your nickname in this server (Discord opens
@@ -644,7 +644,7 @@ impl RustCord {
             None => {}
         }
         let patch = json!({ "channel_overrides": { ch.to_string(): v } });
-        self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        self.save_guild_settings(g, patch);
     }
 
     // ---- Privacy Settings ----------------------------------------------------------
@@ -954,7 +954,9 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
     let mut open_sub: Option<(usize, Rect)> = None;
     let mut hovered_row: Option<usize> = None;
     let width = menu_width(ctx, rows);
-    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+    // Like Discord's popouts, a menu stays 8 px inside the window.
+    let bounds = ctx.screen_rect().shrink(8.0);
+    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
@@ -974,8 +976,8 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
                         }
                     }
                     Row::Check { glyph, label, on, act } => {
-                        let resp = super::ctx_row(ui, t, *glyph, label, None, false, true);
-                        paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(18.0, 18.0)), *on);
+                        let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
+                        paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
                         if resp.hovered() {
                             hovered_row = Some(i);
                         }
@@ -986,7 +988,7 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
                     Row::Radio { label, sub, on, act } => {
                         let resp = match sub {
                             Some(s) => sub_row(ui, t, None, label, s, None, true),
-                            None => super::ctx_row(ui, t, None, label, None, false, true),
+                            None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
                         };
                         paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
                         if resp.hovered() {
@@ -1037,28 +1039,32 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
     }
 }
 
-/// Like Discord's menus: as wide as the longest row (188-320 px), counting
-/// its icon and the checkbox, radio or arrow on the right.
+/// The rows' width, like Discord's menus: the longest row's text plus 28 px
+/// for each 20 px icon, checkbox, radio or arrow (8 px gap), plus the row's
+/// 8 px padding on each side. The menu around them is 144-320 px wide.
 fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
     let text = |label: &str| ctx.fonts(|f| f.layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x);
+    let icon = |glyph: &Option<&str>| if glyph.is_some() { 28.0 } else { 0.0 };
     let widest = rows
         .iter()
         .map(|r| match r {
-            Row::Item { glyph, label, .. } => text(label) + if glyph.is_some() { 28.0 } else { 0.0 },
-            Row::Check { glyph, label, .. } => text(label) + 36.0 + if glyph.is_some() { 28.0 } else { 0.0 },
-            Row::Radio { label, .. } => text(label) + 36.0,
-            Row::Sub { glyph, label, .. } => text(label) + 32.0 + if glyph.is_some() { 28.0 } else { 0.0 },
+            Row::Item { glyph, label, .. } => text(label) + icon(glyph),
+            Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
+            Row::Radio { label, .. } => text(label) + 28.0,
             Row::Sep => 0.0,
         })
         .fold(0.0, f32::max);
-    (widest + 24.0).clamp(188.0, 320.0)
+    // The menu adds 8 px padding on each side and a 1 px border.
+    (widest + 16.0).clamp(144.0 - 18.0, 320.0 - 18.0)
 }
 
-/// A two-line menu row: label with a muted line under it ("All Messages").
+/// A two-line menu row (Discord's 52 px): label with a muted 12 px line
+/// under it ("All Messages").
 fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, right: Option<&str>, enabled: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if enabled && resp.hovered() {
+    let hovered = enabled && resp.hovered();
+    if hovered {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
     }
     let mut x = r.left() + 8.0;
@@ -1066,31 +1072,41 @@ fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, 
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(x + 10.0, r.center().y), vec2(20.0, 20.0)), g, t.interactive_normal);
         x += 28.0;
     }
-    ui.painter().text(pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
-    ui.painter().text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
-    if let Some(g) = right {
-        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(12.0, 12.0)), g, t.interactive_normal);
+    // Discord: an 18 px label line 8 px down, the 16 px second line 2 px
+    // under it. While hovered the second line brightens and the arrow
+    // turns white.
+    let (second, arrow) = if hovered { (t.interactive_normal, Color32::WHITE) } else { (t.text_muted, t.text_muted) };
+    ui.painter().text(pos2(x, r.top() + 17.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
+    ui.painter().text(pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), second);
+    if right.is_some() {
+        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0)), icon::CHEVRON_SMALL_RIGHT, arrow);
     }
     resp
 }
 
-/// Discord's menu checkbox: 18 px, 4 px corners; brand fill and a white
-/// check when on, a 1.5 px outline when off.
+/// Discord's menu checkbox: 20 px, 4 px corners. Off: a faint dark fill
+/// and a 1 px grey edge; on: brand fill, a fainter edge and a white check.
 fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
+    let p = ui.painter();
+    // (The 1 px edge sits inside the box, like CSS's border-box.)
+    let edge = b.shrink(0.5);
     if on {
-        ui.painter().rect_filled(b, 4.0, t.accent);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, crate::style::icon_font(b.width() * 0.6), Color32::WHITE);
+        p.rect(edge, 3.5, t.accent, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 51)));
+        p.text(b.center(), Align2::CENTER_CENTER, icon::CHECK, crate::style::icon_font(b.width() * 0.6), Color32::WHITE);
     } else {
-        ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
+        p.rect(edge, 3.5, crate::style::rgba(0, 0, 0, 20), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 163)));
     }
 }
 
+/// Discord's menu radio: 20 px. Off: the checkbox's faint fill and grey
+/// edge; on: brand fill with an 8 px white dot.
 fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
+    let p = ui.painter();
     if on {
-        ui.painter().circle_filled(c, 9.0, t.accent);
-        ui.painter().circle_filled(c, 3.5, Color32::WHITE);
+        p.circle_filled(c, 10.0, t.accent);
+        p.circle_filled(c, 4.0, Color32::WHITE);
     } else {
-        ui.painter().circle_stroke(c, 8.0, Stroke::new(1.5_f32, t.interactive_normal));
+        p.circle(c, 9.5, crate::style::rgba(0, 0, 0, 20), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 163)));
     }
 }
 

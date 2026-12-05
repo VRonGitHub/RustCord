@@ -33,8 +33,11 @@ rand = "0.8"
 base64 = "0.22"
 # Discord's blurred picture previews (ThumbHash), shown while pictures load.
 thumbhash = "0.1"
-# Video frames go into egui textures as a plain copy (Color32 is Pod).
-bytemuck = "1"
+# Video frames go into egui textures as a plain copy (Color32 is Pod), and
+# decoded pictures become egui's pixels where they are (`try_cast_vec`).
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+# Animation frames kept compressed (each one as its change from the last).
+lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 rfd = "0.15"
 url = "2"
 wry = "=0.57.0"
@@ -68,21 +71,26 @@ gtk = "0.18"
 # versions eframe 0.29 uses.
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 raw-window-handle = "0.6"
-# glibc's malloc_trim (src/diagnostics.rs), at the version already in the build.
+# glibc's malloc_trim (src/diagnostics.rs), at the version already in the
+# build, and clips' frames in memory of their own (src/video.rs).
 libc = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The Process Viewer's memory and processor figures (src/diagnostics.rs).
+# The Process Viewer's memory and processor figures (src/diagnostics.rs), and
+# clips' frames in memory of their own (src/video.rs).
 libc = "0.2"
-# The Dock icon's unread badge (src/tray.rs), at the versions wry already uses.
+# The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
+# versions wry already uses.
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSMenu", "NSMenuItem", "NSResponder"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
     # Sealing the on-disk caches (DPAPI, see src/cache.rs).
-    "Win32_Security", "Win32_Security_Cryptography"] }
+    "Win32_Security", "Win32_Security_Cryptography",
+    # Clips' frames in memory of their own (src/video.rs).
+    "Win32_System_Memory"] }
 # Video decoding (Media Foundation), the spell checker and COM helpers.
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
@@ -98,3 +106,6 @@ windows = { version = "0.58", features = [
     # The taskbar button's unread badge (ITaskbarList3::SetOverlayIcon).
     "Win32_UI_WindowsAndMessaging",
 ] }
+# COM objects of RustCord's own (`#[implement]`: a video's bytes lent to
+# Media Foundation, src/video.rs), at the version `windows` uses.
+windows-core = "0.58"

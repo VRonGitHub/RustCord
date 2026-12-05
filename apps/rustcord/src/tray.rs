@@ -75,6 +75,45 @@ pub fn set_badge(_: isize, badge: Badge) {
     };
     NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
 }
+
+/// macOS: an Edit menu (Undo, Redo, Cut, Copy, Paste, Select All) in the
+/// menu bar. Web views (the login page, captchas) only get Cmd+C / Cmd+V
+/// through one (#21). RustCord's own text fields read those keys
+/// themselves: the items are off while nothing in the window answers them,
+/// so the keys reach the window as before.
+#[cfg(target_os = "macos")]
+pub fn add_edit_menu() {
+    use objc2::{sel, MainThreadOnly};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    // winit's menu bar (the app menu) is there once the app has launched.
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
+    let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+    let items = [
+        Some(("Undo", sel!(undo:), "z")),
+        // An upper-case key means Shift too.
+        Some(("Redo", sel!(redo:), "Z")),
+        None,
+        Some(("Cut", sel!(cut:), "x")),
+        Some(("Copy", sel!(copy:), "c")),
+        Some(("Paste", sel!(paste:), "v")),
+        Some(("Select All", sel!(selectAll:), "a")),
+    ];
+    for item in items {
+        let item = match item {
+            // SAFETY: standard responder actions, sent to whatever is focused.
+            Some((title, action, key)) => unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key))
+            },
+            None => NSMenuItem::separatorItem(mtm),
+        };
+        edit.addItem(&item);
+    }
+    let holder = NSMenuItem::new(mtm);
+    holder.setSubmenu(Some(&edit));
+    bar.addItem(&holder);
+}
 #[cfg(not(windows))]
 pub fn system_animations() -> bool {
     true

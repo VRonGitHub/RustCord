@@ -128,6 +128,10 @@ pub enum RailDrag {
     Folder(u64),
 }
 
+/// When start-up's one-off memory is to be handed back (ms since start). See
+/// `RustCord::trim_once_settled`.
+static SETTLE_AT_MS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+
 pub struct RustCord {
     pub ctx: egui::Context,
     pub backend: Backend,
@@ -155,7 +159,14 @@ pub struct RustCord {
     pub channel_scroll_restored: HashSet<Option<Id>>,
     /// A list still being put back: (list, offset, since when).
     pub channel_scroll_pending: Option<(Option<Id>, f32, Instant)>,
+    /// Folded categories, kept in nav.json and, like Discord, on the account
+    /// (`ui::user_guild_settings`); also Favourites folders opened or folded
+    /// here (`Id(!id)` = opened).
     pub collapsed: HashSet<Id>,
+    /// `collapsed` as the account last had it: the next save sends the difference.
+    pub collapsed_synced: HashSet<Id>,
+    /// When folds made here go to Discord (15 s after the last one).
+    pub fold_save_at: Option<Instant>,
     /// Chats you'd scrolled up in this session: channel → (message at the
     /// view's top, px from its top to the view's). Kept by the message list;
     /// switching back to a server puts its chat back there.
@@ -555,6 +566,7 @@ pub fn now_ms() -> u64 {
 
 impl RustCord {
     pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch) -> Self {
+        crate::diagnostics::trim_after_graphics_setup();
         backend.attach(cc.egui_ctx.clone());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::net_images::NetImages::install(&cc.egui_ctx);
@@ -606,6 +618,8 @@ impl RustCord {
             channel_scroll_restored: HashSet::new(),
             channel_scroll_pending: None,
             collapsed: nav.as_ref().map(|n| n.collapsed.iter().copied().collect()).unwrap_or_default(),
+            collapsed_synced: HashSet::new(),
+            fold_save_at: None,
             scroll_marks: Default::default(),
             scroll_restore: Default::default(),
             restore_nav: nav.as_ref().map(|n| (n.guild, n.channel)),
@@ -844,7 +858,7 @@ impl RustCord {
             match account {
                 Some(id) => {
                     log::info!("login: saving session to Windows Credential Manager");
-                    self.accounts.add(id, &token);
+                    self.keep_login(id, &token);
                 }
                 // Kept once READY says whose it is.
                 None => log::info!("login: the token doesn't say whose it is; saved once Discord does"),
@@ -855,6 +869,19 @@ impl RustCord {
         }
         log::info!("login: connecting");
         self.start_session(account, token);
+    }
+
+    /// Save a login as the active account, and say so when the system won't
+    /// keep it: otherwise the next start just asks for a login again (#62).
+    fn keep_login(&mut self, id: Id, token: &str) {
+        const NOT_KEPT: &str = if cfg!(target_os = "linux") {
+            "RustCord couldn't save your login, so you'll have to log in again next time. Turn on your desktop's keyring (KDE Wallet or GNOME Keyring) to keep it."
+        } else {
+            "RustCord couldn't save your login in the system's credential store, so you'll have to log in again next time."
+        };
+        if !self.accounts.add(id, token) && !self.toasts.iter().any(|t| t.text == NOT_KEPT) {
+            self.toast(NOT_KEPT, true);
+        }
     }
 
     /// Start a session (replacing any running one). The account shows at
@@ -945,6 +972,9 @@ impl RustCord {
         self.channel_scroll = nav.as_ref().map(|n| n.channel_scroll.iter().copied().collect()).unwrap_or_default();
         self.channel_scroll_restored.clear();
         self.collapsed = nav.as_ref().map(|n| n.collapsed.iter().copied().collect()).unwrap_or_default();
+        // The next account's READY says what it has folded.
+        self.collapsed_synced = self.collapsed.clone();
+        self.fold_save_at = None;
         self.restore_nav = nav.as_ref().map(|n| (n.guild, n.channel));
     }
 
@@ -1644,6 +1674,9 @@ impl RustCord {
                     self.apply_account_settings(s, false);
                 }
                 self.store.load_ready(&v);
+                // (Back to the thread that read it, to be freed there.)
+                drop(v);
+                self.trim_once_settled(500);
                 self.rencord.set_me(self.store.me_id());
                 self.remember_account();
                 log::info!(
@@ -1676,6 +1709,7 @@ impl RustCord {
                 self.calls.clear();
                 log::info!("gateway: READY received ({} ms after start), loading account data", crate::diagnostics::ms_since_start());
                 self.store.load_ready(&d);
+                self.take_account_folds(&crate::store::entries(&d["user_guild_settings"]), true);
                 log::info!(
                     "gateway: loaded {} servers, {} channels, {} relationships",
                     self.store.guilds.len(),
@@ -1726,6 +1760,8 @@ impl RustCord {
                 if let (false, Some(account)) = (self.demo, self.account) {
                     crate::cache::save_ready(account, d);
                 }
+                self.trim_once_settled(300);
+                self.trim_once_settled(1500);
             }
             "GUILD_UPDATE" => self.store.guild_update(&d),
             "GUILD_EMOJIS_UPDATE" => self.store.guild_emojis_update(&d),
@@ -1910,7 +1946,10 @@ impl RustCord {
             }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.store.relationship_add(&d),
             "RELATIONSHIP_REMOVE" => self.store.relationship_remove(&d),
-            "USER_GUILD_SETTINGS_UPDATE" => self.store.apply_guild_settings(&d),
+            "USER_GUILD_SETTINGS_UPDATE" => {
+                self.store.apply_guild_settings(&d);
+                self.take_account_folds(std::slice::from_ref(&d), false);
+            }
             // An account was linked or unlinked: the list (Settings →
             // Connections, the /spotify, /roblox… commands) is read again.
             "USER_CONNECTIONS_UPDATE" => {
@@ -2020,8 +2059,8 @@ impl RustCord {
     fn remember_account(&mut self) {
         let Some(me) = self.store.me.clone() else { return };
         if self.account != Some(me.id) {
-            if let Some(token) = &self.token {
-                self.accounts.add(me.id, token);
+            if let Some(token) = self.token.clone() {
+                self.keep_login(me.id, &token);
             }
             self.account = Some(me.id);
         }
@@ -2708,8 +2747,26 @@ impl RustCord {
         self.backend.send(Command::RegistryLookup(wanted));
     }
 
-    /// Fetch a profile once (again only if the last try failed and it's been asked for anew).
     // ---- generic REST calls (settings screens) ---------------------------------
+
+    /// Have start-up's one-off memory handed back `after_ms` from now: once
+    /// the saved account's first frames are drawn, and twice after READY: as
+    /// soon as it is loaded (its own leftovers, before the pictures and clips
+    /// of the channel on screen come in on top of them: a media channel
+    /// peaked at 105-115 MB), and once those have come in. Most of what
+    /// start-up touches is never touched again (the account read in as JSON
+    /// and then turned into RustCord's own records; the graphics set-up's
+    /// goes sooner, see `diagnostics::trim_after_graphics_setup`), yet stays
+    /// counted against RustCord until Windows takes it back; waiting for the
+    /// first regular trim left it at 100-170 MB for the first quarter of a
+    /// minute.
+    fn trim_once_settled(&self, after_ms: u64) {
+        if let Ok(mut at) = SETTLE_AT_MS.lock() {
+            at.push(crate::diagnostics::ms_since_start() as u64 + after_ms);
+        }
+        // A window with nothing to redraw draws no frames to do it in.
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(after_ms + 20));
+    }
 
     /// Give RAM that isn't being used back to Windows: once when start-up
     /// has settled, and again whenever RustCord has grown well past what it
@@ -2735,6 +2792,25 @@ impl RustCord {
         let (now, busy) = ctx.input(|i| (i.time as u64, !i.events.is_empty()));
         if busy {
             INPUT.store(now, Ordering::Relaxed);
+        }
+        // Start-up's one-off memory (setting up the window and its graphics,
+        // reading the account in), once the account is on screen: see
+        // `trim_once_settled`.
+        let settled = self.voice.is_none()
+            && SETTLE_AT_MS.lock().is_ok_and(|mut at| {
+                let now = crate::diagnostics::ms_since_start() as u64;
+                let before = at.len();
+                at.retain(|&t| t > now);
+                at.len() < before
+            });
+        if settled {
+            let size = crate::diagnostics::working_set_mb();
+            crate::diagnostics::release_unused_memory();
+            crate::diagnostics::trim_working_set();
+            LAST.store(now.max(1), Ordering::Relaxed);
+            SETTLING.store(0, Ordering::Relaxed);
+            log::info!("memory: account loaded with {size} MB in RAM, start-up's unused pages handed back to the system");
+            return;
         }
         if now < 14 || now < CHECKED.load(Ordering::Relaxed) + 10 {
             return;
@@ -4017,6 +4093,7 @@ impl eframe::App for RustCord {
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.save_nav();
         }
+        self.save_folds_when_due(ctx);
         // Watched every frame (edges only count once), used by the message box.
         self.compose.paste_key = crate::clipboard::paste_pressed() && ctx.input(|i| i.focused);
         self.track_missed(ctx);

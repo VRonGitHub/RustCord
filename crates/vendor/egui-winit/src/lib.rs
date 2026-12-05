@@ -764,11 +764,13 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
-                    if let Some(contents) = self.clipboard.get() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
+                    let contents = self.clipboard.get().map(|c| c.replace("\r\n", "\n")).unwrap_or_default();
+                    // RustCord: off Windows, a paste with no text on the clipboard
+                    // (a picture, files) is still reported, as an empty paste, so
+                    // the app can read the clipboard itself; text boxes ignore an
+                    // empty paste. Windows watches the keys instead.
+                    if !contents.is_empty() || !cfg!(windows) {
+                        self.egui_input.events.push(egui::Event::Paste(contents));
                     }
                     return;
                 }

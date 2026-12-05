@@ -1451,10 +1451,11 @@ impl RustCord {
         }
     }
 
-    /// Files dropped onto the window go to the current channel.
+    /// Files dropped onto the window go to the current channel (a bot's
+    /// form, while open, takes them instead).
     pub fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if dropped.is_empty() {
+        if dropped.is_empty() || self.bot_modal.is_some() {
             return;
         }
         let Some(channel) = self.current_channel else { return };

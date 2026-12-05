@@ -45,6 +45,7 @@ pub mod switch_accounts;
 pub mod moderation;
 pub mod guild_menu;
 pub mod channel_menu;
+pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
 pub mod add_server;
@@ -554,7 +555,7 @@ impl RustCord {
 
     /// While files are dragged over the window: "Upload to #channel".
     fn drop_overlay(&self, ctx: &egui::Context) {
-        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() {
             return;
         }
         let Some(ch) = self.current_channel else { return };
@@ -2191,10 +2192,16 @@ pub fn ctx_menu_border(t: &Theme) -> Color32 {
 /// Discord's red menu label (Block, Leave, Delete…).
 pub const MENU_DANGER: Color32 = Color32::from_rgb(251, 155, 152);
 
+/// A [`ctx_row`] right slot left empty for a checkbox or radio the caller
+/// paints there (the row is then 36 px tall, like Discord's).
+pub const CTX_CONTROL: &str = "";
+
 /// One context-menu row as Discord draws it: label in 14/18 medium,
 /// text-strong (red for danger); an optional 20 px icon 8 px in on the left
-/// (text-subtle, white while hovered) and an optional glyph on the right;
-/// 34 px tall, 36 with an icon; hover fill mod 12 % with 4 px corners.
+/// (text-subtle, white while hovered) and an optional glyph on the right
+/// (`icon::CHEVRON`, a submenu arrow, is Discord's small caret in
+/// text-muted, white while hovered); 34 px tall, 36 with an icon; hover fill
+/// mod 12 % with 4 px corners.
 pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: Option<&str>, danger: bool, enabled: bool) -> Response {
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
@@ -2219,9 +2226,20 @@ pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: O
     }
     let clip = ui.painter().with_clip_rect(r.with_max_x(r.right() - if right.is_some() { 32.0 } else { 8.0 }).intersect(ui.clip_rect()));
     clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), fg);
-    if let Some(g) = right {
-        let size = if g == icon::CHEVRON { 12.0 } else { 20.0 };
-        paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(size, size)), g, icon_c);
+    if let Some(g) = right.filter(|g| *g != CTX_CONTROL) {
+        let slot = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0));
+        if g == icon::CHEVRON {
+            let c = if !enabled {
+                icon_c
+            } else if hovered {
+                Color32::WHITE
+            } else {
+                t.text_muted
+            };
+            paint_icon(ui.painter(), slot, icon::CHEVRON_SMALL_RIGHT, c);
+        } else {
+            paint_icon(ui.painter(), slot, g, icon_c);
+        }
     }
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)

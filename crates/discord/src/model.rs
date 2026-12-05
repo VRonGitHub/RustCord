@@ -178,6 +178,31 @@ fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) 
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A list given as itself, or as its JSON text. READY's servers keep their
+/// channels, roles, emoji and stickers as the text they arrived in (see
+/// `gateway::ready_lite`) and are read from it straight into these records:
+/// as a `Value` tree first, they took ten times the memory (53 MB for 130
+/// servers, twice per start: the saved copy and the live one). Null is empty.
+fn list_or_text<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    struct ListOrText<T>(std::marker::PhantomData<T>);
+    impl<'de, T: de::DeserializeOwned> de::Visitor<'de> for ListOrText<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list, or its JSON text")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Vec<T>, A::Error> {
+            Vec::<T>::deserialize(de::value::SeqAccessDeserializer::new(seq))
+        }
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<T>, E> {
+            serde_json::from_str(text).map_err(E::custom)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+    }
+    d.deserialize_any(ListOrText(std::marker::PhantomData))
+}
+
 fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)),
@@ -914,9 +939,13 @@ pub struct Guild {
     pub name: String,
     pub icon: Option<String>,
     pub owner_id: Option<Id>,
+    #[serde(deserialize_with = "list_or_text")]
     pub roles: Vec<Role>,
+    #[serde(deserialize_with = "list_or_text")]
     pub emojis: Vec<GuildEmoji>,
+    #[serde(deserialize_with = "list_or_text")]
     pub stickers: Vec<Sticker>,
+    #[serde(deserialize_with = "list_or_text")]
     pub channels: Vec<Channel>,
     pub unavailable: bool,
     /// Banner hash (shown at the top of the channel list).
@@ -1045,6 +1074,9 @@ pub struct Channel {
     pub topic: Option<String>,
     /// Voice channels: the bitrate (bit/s) members' voices are encoded at.
     pub bitrate: Option<u32>,
+    /// Voice channels: how many people may be in it at once (0 = no limit).
+    #[serde(deserialize_with = "null_default")]
+    pub user_limit: u32,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,
@@ -1447,6 +1479,9 @@ pub struct Message {
     /// "used /command" header on slash-command replies.
     pub interaction_metadata: Option<InteractionMetadata>,
     pub poll: Option<Poll>,
+    /// The thread started from this message (flag 32): the store keeps it
+    /// with the other channels (same id as the message).
+    pub thread: Option<Box<Channel>>,
     #[serde(skip)]
     pub meta: LocalMeta,
 }

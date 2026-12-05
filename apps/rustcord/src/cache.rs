@@ -263,12 +263,16 @@ pub fn save_ready(account: Id, mut d: Value) {
     }
     let _ = std::thread::Builder::new().name("rustcord-cache".into()).spawn(move || {
         let Some(path) = ready_path(account) else { return };
-        let Ok(json) = serde_json::to_vec(&d) else { return };
-        drop(d);
-        let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(json.len() / 4), flate2::Compression::fast());
-        if enc.write_all(&json).is_err() {
+        // Written straight into the compressor: the account as JSON text
+        // (~8 MB on a big account) is never held in memory whole.
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::with_capacity(2 * 1024 * 1024), flate2::Compression::fast());
+        let mut out = std::io::BufWriter::with_capacity(64 * 1024, &mut enc);
+        if serde_json::to_writer(&mut out, &d).is_err() || out.flush().is_err() {
             return;
         }
+        drop((out, d));
+        // (Built by the network thread, which only now can let it go.)
+        crate::diagnostics::release_everywhere();
         if let Some(bytes) = enc.finish().ok().and_then(|z| seal::seal(&z)) {
             write_atomically(&path, &bytes);
             log::info!("cache: account snapshot saved ({} KB)", bytes.len() / 1024);
@@ -276,12 +280,55 @@ pub fn save_ready(account: Id, mut d: Value) {
     });
 }
 
+/// The account as of the last READY, read from disk (see [`show_ready`]).
+/// Dropped, it goes back to the thread that read it, to be freed there.
+pub struct Snapshot {
+    value: Option<Value>,
+    home: std::sync::mpsc::Sender<Value>,
+}
+
+impl std::ops::Deref for Snapshot {
+    type Target = Value;
+    fn deref(&self) -> &Value {
+        self.value.as_ref().expect("a snapshot holds its value until dropped")
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if let Some(v) = self.value.take() {
+            let _ = self.home.send(v);
+        }
+    }
+}
+
+/// Read `account`'s snapshot, if it has one, on a thread of its own and hand
+/// it to `show`. That thread waits for the snapshot to be done with and frees
+/// it itself: memory a thread frees goes straight back to the allocator,
+/// while memory freed by another thread waits for its owner to allocate
+/// again (for a pool thread, maybe not for a long while), keeping start-up's
+/// one-off ~25 MB of account JSON in RAM.
+pub fn show_ready(account: Id, show: impl FnOnce(Snapshot) + Send + 'static) {
+    let _ = std::thread::Builder::new().name("rustcord-snapshot".into()).spawn(move || {
+        let start = std::time::Instant::now();
+        let Some(value) = load_ready(account) else { return };
+        log::info!("cache: account snapshot read in {} ms", start.elapsed().as_millis());
+        let (home, back) = std::sync::mpsc::channel();
+        show(Snapshot { value: Some(value), home });
+        drop(back.recv());
+        crate::diagnostics::release_this_threads_memory();
+    });
+}
+
 /// The account as of the last READY, if a snapshot exists.
-pub fn load_ready(account: Id) -> Option<Value> {
+fn load_ready(account: Id) -> Option<Value> {
     let bytes = seal::open(&std::fs::read(ready_path(account)?).ok()?)?;
-    let mut json = Vec::with_capacity(bytes.len() * 6);
-    flate2::read::ZlibDecoder::new(&bytes[..]).read_to_end(&mut json).ok()?;
-    let v: Value = serde_json::from_slice(&json).ok()?;
+    // (Room for the text at once: it is ~6 times the compressed size, and a
+    // guess too small doubles the buffer, copying it. Room left over is never
+    // touched, so it takes no RAM.)
+    let mut json = String::with_capacity(bytes.len() * 8);
+    flate2::read::ZlibDecoder::new(&bytes[..]).read_to_string(&mut json).ok()?;
+    let v = discord::gateway::parse_ready(&json).ok()?;
     (v["user"]["id"].as_str() == Some(account.to_string().as_str())).then_some(v)
 }
 

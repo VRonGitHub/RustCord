@@ -100,6 +100,26 @@ pub fn drop_stale_decoded() {
     }
 }
 
+/// Straight-alpha RGBA bytes as egui's pixels, converted where they are: a
+/// picture is never in memory twice over (a big attachment: 8 MB more for
+/// the copy, on each decoder thread).
+pub fn rgba_into_image(size: [usize; 2], mut rgba: Vec<u8>) -> egui::ColorImage {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        *px = egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]).to_array();
+    }
+    let pixels = bytemuck::allocation::try_cast_vec(rgba).unwrap_or_else(|(_, rgba)| bytemuck::cast_slice(&rgba).to_vec());
+    egui::ColorImage { size, pixels }
+}
+
+/// A loaded file's bytes for a decoder thread: the cache's own copy, shared,
+/// not a fresh one (a GIF in the picker runs to several MB).
+pub fn shared_bytes(bytes: egui::load::Bytes) -> Arc<[u8]> {
+    match bytes {
+        egui::load::Bytes::Shared(b) => b,
+        egui::load::Bytes::Static(b) => Arc::from(b),
+    }
+}
+
 /// Decode a downloaded picture, refusing anything absurdly large: a small
 /// file can claim a huge size ("decompression bomb") and take gigabytes.
 pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
@@ -125,7 +145,7 @@ impl FastImages {
                 let Some((uri, bytes)) = job else { return };
                 let decoded = match decode_limited(&bytes) {
                     Ok(img) => {
-                        let rgba = img.to_rgba8();
+                        let rgba = img.into_rgba8();
                         let size = [rgba.width() as usize, rgba.height() as usize];
                         // An avatar: its dominant colour, for profiles without a banner.
                         if crate::palette::wants(&uri) {
@@ -133,7 +153,7 @@ impl FastImages {
                                 crate::palette::remember(&uri, c);
                             }
                         }
-                        Decoded::Ready(Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())), Instant::now())
+                        Decoded::Ready(Arc::new(rgba_into_image(size, rgba.into_raw())), Instant::now())
                     }
                     Err(e) => Decoded::Failed(e.to_string()),
                 };
@@ -143,6 +163,7 @@ impl FastImages {
                     }
                 }
                 drop(bytes);
+                crate::diagnostics::tidy_this_thread();
                 crate::diagnostics::release_this_threads_memory();
                 ctx.request_repaint();
             });
@@ -177,7 +198,7 @@ impl ImageLoader for FastImages {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
-                let _ = self.jobs.lock().expect("jobs").send((uri.to_string(), Arc::from(&bytes[..])));
+                let _ = self.jobs.lock().expect("jobs").send((uri.to_string(), shared_bytes(bytes)));
                 Ok(ImagePoll::Pending { size: None })
             }
         }
@@ -409,6 +430,60 @@ enum Fetch {
     TooBig,
 }
 
+/// Shared bytes, `n` of them, all zero, to be filled in place.
+fn zeroed_shared(n: usize) -> Arc<[u8]> {
+    // SAFETY: zero is a valid `u8`.
+    unsafe { Arc::<[u8]>::new_zeroed_slice(n).assume_init() }
+}
+
+/// A download's bytes, as the shared buffer the cache keeps. When the server
+/// says how many there are they're read straight into it, so the file isn't in
+/// memory twice for a moment (gathered, then copied to be shared) as GIFs
+/// scroll into view. Read in pieces, so a file bigger than it said stops at
+/// the cap.
+async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
+    let mut body = Vec::new();
+    if let Some(n) = resp.content_length().map(|n| n as usize) {
+        let mut buf = zeroed_shared(n);
+        let mut filled = 0;
+        loop {
+            let slots = Arc::get_mut(&mut buf).expect("not shared yet");
+            let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? else {
+                return Ok(if filled == n { buf } else { Arc::from(&slots[..filled]) });
+            };
+            match slots.get_mut(filled..filled + chunk.len()) {
+                Some(dst) => {
+                    dst.copy_from_slice(&chunk);
+                    filled += chunk.len();
+                }
+                // More than it said: the rest gathered as for an unknown length.
+                None => {
+                    body.extend_from_slice(&slots[..filled]);
+                    body.extend_from_slice(&chunk);
+                    break;
+                }
+            }
+        }
+    }
+    while let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_DOWNLOAD {
+            return Err(Fetch::TooBig);
+        }
+    }
+    Ok(Arc::from(body))
+}
+
+/// A file from the disk cache, read straight into the shared buffer the cache
+/// keeps (not read, then copied).
+fn read_file(path: &std::path::Path) -> Option<Arc<[u8]>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = zeroed_shared(usize::try_from(file.metadata().ok()?.len()).ok()?);
+    file.read_exact(Arc::get_mut(&mut buf)?).ok()?;
+    Some(buf)
+}
+
 /// The disk cache's folder (under RustCord's cache folder).
 const DISK_DIR: &str = "img-v2";
 
@@ -584,11 +659,11 @@ impl BytesLoader for NetImages {
             // On disk from an earlier run? Then no download at all.
             let file = disk.as_ref().filter(|_| keep_on_disk(&url)).map(|d| d.join(disk_name(&url)));
             if let Some(f) = file.clone() {
-                let read = tokio::task::spawn_blocking(move || std::fs::read(f).ok()).await.ok().flatten();
+                let read = tokio::task::spawn_blocking(move || read_file(&f)).await.ok().flatten();
                 if let Some(bytes) = read.filter(|b| !b.is_empty()) {
                     if let Ok(mut c) = cache.lock() {
                         if matches!(c.get(&url), Some(Entry::Pending)) {
-                            c.insert(url, Entry::Ready(Arc::from(bytes), None, Instant::now()));
+                            c.insert(url, Entry::Ready(bytes, None, Instant::now()));
                         }
                     }
                     ctx.request_repaint();
@@ -607,15 +682,7 @@ impl BytesLoader for NetImages {
                 if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
                     return Err(Fetch::TooBig);
                 }
-                // Read in pieces, so a file that is bigger than it said stops at the cap.
-                let mut body = Vec::new();
-                while let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? {
-                    body.extend_from_slice(&chunk);
-                    if body.len() > MAX_DOWNLOAD {
-                        return Err(Fetch::TooBig);
-                    }
-                }
-                Ok((body, mime))
+                Ok((read_body(&mut resp).await?, mime))
             }
             .await;
             match &result {
@@ -632,7 +699,6 @@ impl BytesLoader for NetImages {
                     if bytes.len() >= 4 * 1024 * 1024 {
                         log::info!("images: a {:.1} MB file ({})", bytes.len() as f64 / 1048576.0, log_url(&url));
                     }
-                    let bytes: Arc<[u8]> = Arc::from(bytes);
                     if let (Some(f), true) = (file, bytes.len() <= DISK_MAX_FILE) {
                         let b = bytes.clone();
                         tokio::task::spawn_blocking(move || {

@@ -2705,6 +2705,7 @@ impl RustCord {
         if compact {
             self.compact_row(ui, m, color, forced, editing, actions);
         } else {
+        let (mut avatar, mut thread_card) = (None, None);
         ui.horizontal_top(|ui| {
             ui.add_space(16.0);
             let open_profile = |resp: &Response, actions: &mut Vec<UiAction>| {
@@ -2732,6 +2733,7 @@ impl RustCord {
                 system_icon(ui, t, kind, rect);
             } else {
                 let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                avatar = Some(rect);
                 // Like Discord: an animated avatar and decoration play while the
                 // message is hovered (last frame's hover: the row's size isn't
                 // known until it's laid out).
@@ -2775,9 +2777,20 @@ impl RustCord {
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);
                 }
-                self.message_body(ui, m, color, forced, editing, actions);
+                thread_card = self.message_body(ui, m, color, forced, editing, actions);
             });
         });
+        // Discord's spine from the avatar down into the thread's card.
+        if let (Some(av), Some(card)) = (avatar, thread_card) {
+            let (x0, y_mid, rad) = (av.center().x, card.center().y, 6.0);
+            let mut pts = vec![pos2(x0, av.bottom() + 4.0), pos2(x0, y_mid - rad)];
+            for k in 1..=6 {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
+                pts.push(pos2(x0 + rad - rad * a.cos(), y_mid - rad + rad * a.sin()));
+            }
+            pts.push(pos2(card.left() - 4.0, y_mid));
+            ui.painter().add(Shape::line(pts, Stroke::new(2.0_f32, self.theme.interactive_muted)));
+        }
         }
 
         // Hover background, deleted overlay, hover time and toolbar.
@@ -2962,6 +2975,8 @@ impl RustCord {
         }
     }
 
+    /// A message's content and accessories; the card of a thread started
+    /// from it comes back, for the spine joining it to the avatar.
     fn message_body(
         &self,
         ui: &mut Ui,
@@ -2970,7 +2985,7 @@ impl RustCord {
         forced: bool,
         editing: &mut Option<EditState>,
         actions: &mut Vec<UiAction>,
-    ) {
+    ) -> Option<Rect> {
         let t = &self.theme;
 
         if let Some(es) = editing.as_mut().filter(|e| e.msg == m.id) {
@@ -3017,7 +3032,7 @@ impl RustCord {
                 }
             }
             if m.kind == 24 && self.automod_ui(ui, m, actions) {
-                return;
+                return None;
             }
             if matches!(m.kind, 18 | 46 | FRIEND_REQUEST_ACCEPTED) {
                 self.rich_system_message(ui, m, actions);
@@ -3207,6 +3222,47 @@ impl RustCord {
                 ui.ctx().data_mut(|d| d.insert_temp(row_id, Rect::from_min_max(row.min, pos2(row.right() + 30.0, row.bottom()))));
             });
         }
+
+        // The thread started from this message (it has the message's id).
+        const HAS_THREAD: u64 = 1 << 5;
+        let thread = (m.flags & HAS_THREAD != 0).then(|| self.store.channels.get(&m.id)).flatten().filter(|c| channel_kind::is_thread(c.kind))?;
+        ui.add_space(4.0);
+        Some(self.thread_card(ui, Some(thread.id), &Store::channel_label(thread), actions))
+    }
+
+    /// A thread's card (Discord: mod-subtle fill, 4 px corners, 8 px padding;
+    /// name + "N Messages ›", then its latest news); opens the thread.
+    fn thread_card(&self, ui: &mut Ui, thread: Option<Id>, name: &str, actions: &mut Vec<UiAction>) -> Rect {
+        let t = &self.theme;
+        let known = thread.and_then(|id| self.store.channels.get(&id));
+        let cta = match known.and_then(|c| c.message_count) {
+            Some(1) => "1 Message \u{203a}".to_string(),
+            Some(n) if n > 0 => format!("{n} Messages \u{203a}"),
+            _ => "See Thread \u{203a}".to_string(),
+        };
+        let last = known.and_then(|c| c.last_message_id).or(thread).map(|id| id.timestamp_ms());
+        let semibold = egui::FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let g_name = ui.painter().layout_no_wrap(name.to_string(), semibold.clone(), t.header_primary);
+        let g_cta = ui.painter().layout_no_wrap(cta, semibold, t.text_link);
+        let g_body = ui.painter().layout_no_wrap("There are no recent messages in this thread.".into(), egui::FontId::proportional(14.0), t.text_normal);
+        let g_ago = ui.painter().layout_no_wrap(last.map(short_ago).unwrap_or_default(), egui::FontId::proportional(14.0), t.text_muted);
+        let inner_w = (g_name.size().x + 8.0 + g_cta.size().x).max(g_body.size().x + 8.0 + g_ago.size().x);
+        let (card, resp) = ui.allocate_exact_size(vec2((inner_w + 18.0).min(ui.available_width()), 56.0), Sense::click());
+        ui.painter().rect_filled(card, 4.0, crate::style::rgba(151, 151, 159, if resp.hovered() { 41 } else { 31 }));
+        let p = ui.painter_at(card);
+        let (x, y1, y2) = (card.left() + 9.0, card.top() + 9.0, card.top() + 29.0);
+        let name_w = g_name.size().x;
+        p.galley(pos2(x, y1 + (18.0 - g_name.size().y) / 2.0), g_name, t.header_primary);
+        p.galley(pos2(x + name_w + 8.0, y1 + (18.0 - g_cta.size().y) / 2.0), g_cta, t.text_link);
+        let body_w = g_body.size().x;
+        p.galley(pos2(x, y2 + (18.0 - g_body.size().y) / 2.0), g_body, t.text_normal);
+        p.galley(pos2(x + body_w + 8.0, y2 + (18.0 - g_ago.size().y) / 2.0), g_ago, t.text_muted);
+        if let Some(id) = thread {
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                actions.push(UiAction::OpenThread(id));
+            }
+        }
+        card
     }
 
     // ---- markdown -------------------------------------------------------
@@ -4636,37 +4692,8 @@ impl RustCord {
                     ui.add_space(4.0);
                     ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
-                // The thread's card (Discord: mod-subtle fill, 4 px corners,
-                // 8 px padding; name + "N Messages ›", then its latest news).
-                let known = thread.and_then(|id| self.store.channels.get(&id));
-                let cta = match known.and_then(|c| c.message_count) {
-                    Some(1) => "1 Message \u{203a}".to_string(),
-                    Some(n) if n > 0 => format!("{n} Messages \u{203a}"),
-                    _ => "See Thread \u{203a}".to_string(),
-                };
-                let last = known.and_then(|c| c.last_message_id).or(thread).map(|id| id.timestamp_ms());
-                let semibold = egui::FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-                let g_name = ui.painter().layout_no_wrap(name.clone(), semibold.clone(), t.header_primary);
-                let g_cta = ui.painter().layout_no_wrap(cta, semibold, t.text_link);
-                let g_body = ui.painter().layout_no_wrap("There are no recent messages in this thread.".into(), egui::FontId::proportional(14.0), t.text_normal);
-                let g_ago = ui.painter().layout_no_wrap(last.map(short_ago).unwrap_or_default(), egui::FontId::proportional(14.0), t.text_muted);
-                let inner_w = (g_name.size().x + 8.0 + g_cta.size().x).max(g_body.size().x + 8.0 + g_ago.size().x);
                 ui.add_space(-1.0);
-                let (card, resp) = ui.allocate_exact_size(vec2((inner_w + 18.0).min(ui.available_width()), 56.0), Sense::click());
-                ui.painter().rect_filled(card, 4.0, crate::style::rgba(151, 151, 159, if resp.hovered() { 41 } else { 31 }));
-                let p = ui.painter_at(card);
-                let (x, y1, y2) = (card.left() + 9.0, card.top() + 9.0, card.top() + 29.0);
-                let name_w = g_name.size().x;
-                p.galley(pos2(x, y1 + (18.0 - g_name.size().y) / 2.0), g_name, t.header_primary);
-                p.galley(pos2(x + name_w + 8.0, y1 + (18.0 - g_cta.size().y) / 2.0), g_cta, t.text_link);
-                let body_w = g_body.size().x;
-                p.galley(pos2(x, y2 + (18.0 - g_body.size().y) / 2.0), g_body, t.text_normal);
-                p.galley(pos2(x + body_w + 8.0, y2 + (18.0 - g_ago.size().y) / 2.0), g_ago, t.text_muted);
-                if let Some(id) = thread {
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        actions.push(UiAction::OpenThread(id));
-                    }
-                }
+                self.thread_card(ui, thread, &name, actions);
             }
             46 => {
                 let e = m.embeds.iter().find(|e| e.kind.as_deref() == Some("poll_result"));

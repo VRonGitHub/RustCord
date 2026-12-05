@@ -3871,6 +3871,16 @@ impl RustCord {
         }
     }
 
+    /// Open the quick switcher, remembering the frame: the click or key that
+    /// opened it is not a click outside it.
+    pub fn open_switcher(&mut self, ctx: &egui::Context) {
+        // (Read before `data_mut`: asking the context for anything inside its
+        // closure waits on the lock that closure holds, and froze RustCord.)
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), pass));
+        self.switcher = Some(String::new());
+    }
+
     pub fn switcher_ui(&mut self, ctx: &egui::Context) {
         let Some(mut query) = self.switcher.take() else { return };
         let t = self.theme.clone();
@@ -3908,9 +3918,12 @@ impl RustCord {
         egui::Window::new("switcher")
             .title_bar(false)
             .collapsible(false)
-            .resizable(false)
+            // As tall as its results (a fixed height of 0 squeezed the list
+            // to two rows).
+            .auto_sized()
+            .min_width(560.0)
+            .max_width(560.0)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
-            .fixed_size([560.0, 0.0])
             .frame(Frame::window(&ctx.style()).fill(t.bg_secondary).inner_margin(16.0).rounding(8.0))
             .show(ctx, |ui| {
                 ui.label(bold("Search for servers, channels or DMs").size(13.0).color(t.header_secondary));

@@ -275,6 +275,19 @@ pub fn working_set_mb() -> u64 {
     0
 }
 
+/// Hand back the free memory in Windows' own heap, the one system libraries
+/// allocate from (Media Foundation's video decoder: 5-10 MB a clip, which the
+/// heap otherwise keeps in RAM after the decoder is gone). A fraction of a
+/// millisecond; called after a video decode.
+pub fn compact_system_heap() {
+    #[cfg(windows)]
+    // SAFETY: the process heap is valid for the life of the process, and
+    // HeapCompact only coalesces and decommits free blocks.
+    unsafe {
+        win_mem::HeapCompact(win_mem::GetProcessHeap(), 0);
+    }
+}
+
 /// Let Windows take back the RAM pages RustCord isn't using. What is in
 /// use comes straight back as it is touched (the pages stay cached), so
 /// only what nothing touches stays out: font files, spell-check
@@ -288,6 +301,18 @@ pub fn trim_working_set() {
     unsafe {
         win_mem::SetProcessWorkingSetSize(win_mem::GetCurrentProcess(), usize::MAX, usize::MAX);
     }
+}
+
+/// Start-up's first trim, as soon as the window and its graphics are set
+/// up (before the app is built). Loading the graphics driver touches memory
+/// that nothing touches again, and so does the driver compiling RustCord's
+/// shader on the first run from a folder (~55 MB). Handed back before the
+/// account is read in, it no longer adds to start-up's peak: 92 -> 72 MB,
+/// and 145 -> 95 MB on a first run. The trim takes ~15 ms, so it runs on a
+/// thread of its own and the first frame doesn't wait for it.
+pub fn trim_after_graphics_setup() {
+    #[cfg(windows)]
+    let _ = std::thread::Builder::new().name("rustcord-trim".into()).spawn(trim_working_set);
 }
 
 /// Hand RAM back to Windows whenever RustCord sits idle, from a thread of its
@@ -376,6 +401,74 @@ pub mod idle {
         }
     }
 
+    /// Pages another program read into RustCord's memory. A virus scanner
+    /// reading the process (seen a few seconds after start, and now and then
+    /// later) makes every page RustCord has reserved resident at once: the
+    /// graphics driver's untouched buffers (~80 MB), DLLs and fonts, 150-250 MB
+    /// that RustCord itself never looks at, and that would otherwise stay
+    /// counted against it until the next idle release. It shows as the working
+    /// set climbing without the commit (memory RustCord asked for) climbing
+    /// with it; once the climb stops, those pages are handed straight back.
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct PageIns {
+        /// Working set and commit (MB) at the last look.
+        last: (u64, u64),
+        /// The same just before the climb under way began.
+        from: Option<(u64, u64)>,
+        /// When the last of these was handed back (seconds since start).
+        released: u64,
+    }
+
+    #[cfg(windows)]
+    impl PageIns {
+        /// A climb: at least this much more in RAM since the last look (1 s).
+        const STEP_MB: u64 = 4;
+        /// Handed back when at least this much of a climb wasn't asked for.
+        const MIN_MB: u64 = 40;
+        /// And not more often than this.
+        const GAP_SECS: u64 = 30;
+
+        /// Look at the working set and commit (MB); the MB read in from
+        /// outside when they are to be handed back now.
+        fn look(&mut self, now: u64, ws: u64, commit: u64) -> Option<u64> {
+            let (last_ws, last_commit) = std::mem::replace(&mut self.last, (ws, commit));
+            if ws >= last_ws + Self::STEP_MB {
+                self.from.get_or_insert((last_ws, last_commit));
+                return None;
+            }
+            let (from_ws, from_commit) = self.from.take()?;
+            let read_in = ws.saturating_sub(from_ws).saturating_sub(commit.saturating_sub(from_commit));
+            if read_in < Self::MIN_MB || (self.released > 0 && now < self.released + Self::GAP_SECS) {
+                return None;
+            }
+            self.released = now;
+            Some(read_in)
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn page_ins_are_handed_back_once_the_climb_stops() {
+        let mut p = PageIns::default();
+        // Start-up: RustCord's own memory (commit) grows with the working set.
+        assert_eq!(p.look(1, 120, 200), None);
+        assert_eq!(p.look(2, 220, 310), None);
+        assert_eq!(p.look(3, 160, 250), None, "its own growth is not handed back");
+        // An outside read: the working set climbs over two looks, commit doesn't.
+        assert_eq!(p.look(4, 230, 250), None, "not while it is still climbing");
+        assert_eq!(p.look(5, 300, 251), None);
+        assert_eq!(p.look(6, 302, 251), Some(141));
+        // Again soon after: left for the next time.
+        assert_eq!(p.look(10, 100, 251), None);
+        assert_eq!(p.look(11, 200, 251), None);
+        assert_eq!(p.look(12, 200, 251), None, "not within half a minute of the last");
+        // Small climbs (a font read in, a settings page's code) are left alone.
+        assert_eq!(p.look(60, 210, 251), None);
+        assert_eq!(p.look(61, 230, 251), None);
+        assert_eq!(p.look(62, 231, 251), None);
+    }
+
     #[cfg(test)]
     #[test]
     fn call_releases_settle_then_wait_for_regrowth() {
@@ -396,8 +489,35 @@ pub mod idle {
             // (Seconds since start of the last release, and its size soon after.)
             let (mut released_at, mut settled) = (0u64, 0u64);
             let mut call: Option<CallReleases> = None;
+            #[cfg(windows)]
+            let mut page_ins = PageIns::default();
+            let mut tick = 0u64;
             loop {
-                std::thread::sleep(Duration::from_secs(10));
+                // A quick look every second for outside page-ins (Windows
+                // only: elsewhere there's nothing to hand back on its own),
+                // the rest every ten.
+                const LOOK_SECS: u64 = if cfg!(windows) { 1 } else { 10 };
+                std::thread::sleep(Duration::from_secs(LOOK_SECS));
+                tick += LOOK_SECS;
+                // Memory any thread freed and handed back to the allocator
+                // leaves RAM once its short delay is up, but only when some
+                // thread next calls into the allocator; a window with nothing
+                // to do may not for a long time. This is that call, and costs
+                // next to nothing when there is nothing to hand back.
+                unsafe { libmimalloc_sys::mi_collect(false) };
+                #[cfg(windows)]
+                if !IN_CALL.load(Relaxed) {
+                    if let Some((ws, commit)) = super::win_mem::own_usage() {
+                        let mb = |b: u64| b / (1024 * 1024);
+                        if let Some(read_in) = page_ins.look(now(), mb(ws), mb(commit)) {
+                            super::trim_working_set();
+                            log::info!("memory: {read_in} MB read into RustCord's memory from outside (a virus scan?), handed back to the system");
+                        }
+                    }
+                }
+                if !tick.is_multiple_of(10) {
+                    continue;
+                }
                 let now = now();
                 if !IN_CALL.load(Relaxed) {
                     call = None;
@@ -660,6 +780,15 @@ mod win_mem {
         }
     }
 
+    /// RustCord's own working set and commit, in bytes.
+    pub fn own_usage() -> Option<(u64, u64)> {
+        let mut c = CountersEx::default();
+        c.base.cb = std::mem::size_of::<CountersEx>() as u32;
+        // SAFETY: `c` is a correctly sized PROCESS_MEMORY_COUNTERS_EX for this call.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c as *mut CountersEx as *mut Counters, c.base.cb) } != 0;
+        ok.then_some((c.base.working_set as u64, c.private_usage as u64))
+    }
+
     pub fn process_tree() -> Vec<ProcessInfo> {
         let mut all: Vec<ProcessInfo> = Vec::new();
         // SAFETY: a process snapshot (TH32CS_SNAPPROCESS) walked with a
@@ -730,27 +859,61 @@ mod win_mem {
         pub fn GetCurrentProcess() -> isize;
         pub fn SetProcessWorkingSetSize(process: isize, min: usize, max: usize) -> i32;
         pub fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, cb: u32) -> i32;
+        pub fn GetProcessHeap() -> isize;
+        pub fn HeapCompact(heap: isize, flags: u32) -> usize;
     }
 }
 
-/// The same, for the thread that calls it, at most every 15 seconds. The
-/// allocator keeps a heap per thread and only that thread can tidy it: the
-/// network and decoder threads build big short-lived things (the account as
-/// JSON, pictures, clips) that the UI thread frees, and their emptied pages
-/// then sat committed for good. Called by those threads when they go idle.
+/// The same, for the thread that calls it, at most every 15 seconds (sooner
+/// after [`release_everywhere`]), and in between at most once a second the
+/// lighter [`tidy_this_thread`]. The allocator keeps a heap per thread and
+/// only that thread can tidy it: the network and decoder threads build big
+/// short-lived things (the account as JSON, pictures, clips) that other
+/// threads free, and their emptied pages then sat committed for good.
+/// Called by those threads when they go idle (the network threads every
+/// time they wait for something to do).
 pub fn release_this_threads_memory() {
     use std::cell::Cell;
     use std::time::{Duration, Instant};
     thread_local! {
-        static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// (The last full release, the last tidy, and the round of
+        /// [`release_everywhere`] the last full release was in.)
+        static LAST: Cell<(Option<Instant>, Option<Instant>, u64)> = const { Cell::new((None, None, 0)) };
     }
     let _ = LAST.try_with(|last| {
-        if last.get().is_some_and(|t| t.elapsed() < Duration::from_secs(15)) {
-            return;
+        let now = Instant::now();
+        let since = |t: Option<Instant>, d: u64| t.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(d));
+        let (full, tidy, seen) = last.get();
+        let round = RELEASE_ROUND.load(std::sync::atomic::Ordering::Relaxed);
+        if since(full, 15) || round != seen {
+            last.set((Some(now), Some(now), round));
+            unsafe { libmimalloc_sys::mi_collect(true) };
+        } else if since(tidy, 1) {
+            last.set((full, Some(now), seen));
+            tidy_this_thread();
         }
-        last.set(Some(Instant::now()));
-        unsafe { libmimalloc_sys::mi_collect(true) };
     });
+}
+
+/// Bumped by [`release_everywhere`].
+static RELEASE_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Have each thread do its full [`release_this_threads_memory`] the next
+/// time it calls it, not up to 15 seconds later: for when something big that
+/// one thread built has just been freed by another. The light tidy doesn't
+/// reach it: pages that were full when they were freed into wait for the
+/// full one (READY's ~20 MB, built by the network thread and freed once the
+/// account is saved, stayed in RAM until start-up's last trim).
+pub fn release_everywhere() {
+    RELEASE_ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Lighter than [`release_this_threads_memory`], for a thread that has just
+/// finished a big job (decoding a picture or a clip): the pages the job
+/// emptied go back to the allocator now, and leave RAM a moment later,
+/// rather than at the next full release up to 15 seconds away.
+pub fn tidy_this_thread() {
+    unsafe { libmimalloc_sys::mi_collect(false) };
 }
 
 /// Allocator settings for a small idle footprint, set before anything much
@@ -759,13 +922,18 @@ pub fn release_this_threads_memory() {
 ///
 /// * commit page memory when it is first touched, not a whole page run up
 ///   front (most of the saving: start-up touches many size classes once);
-/// * return freed memory after 100 ms instead of a second.
+/// * return freed memory to the system at once, not a second later. The
+///   decoders free a buffer of up to a megabyte for every frame, and each
+///   one waited out the delay elsewhere in the allocator's memory: 20-30 MB
+///   of them at a time while the GIF picker filled, and ~10 MB at start-up.
+///   (A delay of 100 ms kept most of that; none costs no measurable
+///   processor time.)
 pub fn tune_allocator() {
     // mimalloc v3 option numbers (mimalloc.h `mi_option_e`).
     const PURGE_DELAY: i32 = 15;
     const PAGE_COMMIT_ON_DEMAND: i32 = 40;
     unsafe {
         libmimalloc_sys::mi_option_set(PAGE_COMMIT_ON_DEMAND as _, 1);
-        libmimalloc_sys::mi_option_set(PURGE_DELAY as _, 100);
+        libmimalloc_sys::mi_option_set(PURGE_DELAY as _, 0);
     }
 }
