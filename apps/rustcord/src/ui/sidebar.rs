@@ -14,7 +14,7 @@ use eframe::egui::{
 /// icon, shown straight away on hover (egui's own tooltips wait and follow
 /// the pointer).
 fn rail_tip(resp: Response, t: &Theme, text: &str) -> Response {
-    rail_tip_rows(resp, t, text, &[])
+    rail_tip_rows(resp, t, text, &[], None)
 }
 
 /// A row under a server's name in its rail tooltip: an icon, then who is
@@ -81,8 +81,18 @@ fn tip_row(ui: &mut Ui, t: &Theme, bg: Color32, row: &TipRow) {
     }
 }
 
+/// Rencord's MemberCount in a server's tooltip: (online, everyone). The
+/// online count comes with the server's member list, so until that has been
+/// opened it is 0 and only the total shows.
+fn guild_counts_for_tip(store: &Store, gid: Id) -> Option<(u64, u64)> {
+    match store.member_lists.iter().find(|((g, _), l)| *g == gid && l.member_count > 0) {
+        Some((_, l)) => Some((l.online_count as u64, l.member_count as u64)),
+        None => store.guilds.get(&gid)?.guild.member_count.filter(|n| *n > 0).map(|n| (0, n)),
+    }
+}
+
 /// [`rail_tip`] with rows under the name (see [`TipRow`]).
-fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow]) -> Response {
+fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts: Option<(u64, u64)>) -> Response {
     if !resp.hovered() || text.is_empty() {
         return resp;
     }
@@ -104,6 +114,20 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow]) -> Resp
                 .show(ui, |ui| {
                     ui.set_max_width(220.0);
                     ui.add(Label::new(bold(text).size(16.0).color(t.header_primary)).wrap());
+                    if let Some((online, total)) = counts {
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if online > 0 {
+                                let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.5, super::status_color("online"));
+                                ui.label(egui::RichText::new(format!("{} Online", super::popups::group_digits(online))).size(12.0).color(t.text_muted));
+                            }
+                            let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 3.5, t.text_muted);
+                            ui.label(egui::RichText::new(format!("{} Members", super::popups::group_digits(total))).size(12.0).color(t.text_muted));
+                        });
+                    }
                     for row in rows {
                         ui.add_space(8.0);
                         tip_row(ui, t, BG, row);
@@ -642,6 +666,10 @@ impl RustCord {
                 // Where the next row goes. A row out of view isn't drawn (see
                 // `rail_row_shown`), so its picture, name, unread dot and voice
                 // mark aren't looked up; its mentions are, for the "NEW" pill.
+                let tip_counts = self
+                    .rencord
+                    .enabled("MemberCount")
+                    .is_some_and(|e| e.settings.bool("toolTip"));
                 let next_row = |ui: &Ui| rail_row_shown(ui, Rect::from_min_size(ui.cursor().min, vec2(72.0, 48.0)));
                 for (folder_id, name, color, ids) in &rows {
                     // Like Discord: any saved folder (even with one server) is a folder;
@@ -673,7 +701,8 @@ impl RustCord {
                                 drag_start = Some(RailDrag::Server(*g));
                             }
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
-                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows) };
+                            let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
+                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
                             }
@@ -730,7 +759,8 @@ impl RustCord {
                                 drag_start = Some(RailDrag::Server(*g));
                             }
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
-                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows) };
+                            let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
+                            let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
                             }
@@ -1791,7 +1821,16 @@ impl RustCord {
                 None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
             };
             if let Some(u) = recipient {
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(name_rect.right()));
+                let mut right_edge = name_rect.right();
+                if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
+                    if let Some(p) = self.store.presences.get(&u.id) {
+                        let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
+                        if w > 0.0 {
+                            right_edge += 5.0 + w;
+                        }
+                    }
+                }
+                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             // Discord: hovering a DM (or having it open) swaps the pin / badge

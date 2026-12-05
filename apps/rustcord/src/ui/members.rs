@@ -42,6 +42,12 @@ impl RustCord {
         };
 
         let list = self.store.member_lists.get(&(gid, list_id));
+        let show_member_count = self.rencord.enabled("MemberCount").is_some_and(|e| e.settings.bool("memberList"));
+        let platform_cfg = self
+            .rencord
+            .enabled("PlatformIndicators")
+            .filter(|e| e.settings.bool("list"))
+            .map(|e| e.settings.bool("colorMobileIndicator"));
         let crowned = self.store.crowned_owner(gid);
         let mut open: Option<(User, egui::Pos2)> = None;
         // Right-click: the member menu (moderation.rs).
@@ -58,6 +64,32 @@ impl RustCord {
                 });
                 return;
             };
+            if show_member_count {
+                let online = list.online_count as u64;
+                let total = Some(list.member_count as u64)
+                    .filter(|n| *n > 0)
+                    .or_else(|| self.store.guilds.get(&gid).and_then(|g| g.guild.member_count))
+                    .unwrap_or(0);
+                if total > 0 {
+                    ui.add_space(10.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+                    let p = ui.painter_at(r.with_max_x(r.right() - 8.0));
+                    let mut cx = r.left() + 16.0;
+                    let cy = r.center().y;
+                    if online > 0 {
+                        p.circle_filled(pos2(cx + 3.5, cy), 3.5, super::status_color("online"));
+                        cx += 10.0;
+                        let g = p.layout_no_wrap(format!("{} Online", super::popups::group_digits(online)), crate::style::medium(12.0), t.text_muted);
+                        let w = g.size().x;
+                        p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
+                        cx += w + 10.0;
+                    }
+                    p.circle_filled(pos2(cx + 3.5, cy), 3.5, t.text_muted);
+                    cx += 10.0;
+                    let g = p.layout_no_wrap(format!("{} Members", super::popups::group_digits(total)), crate::style::medium(12.0), t.text_muted);
+                    p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
+                }
+            }
             let mut offline = false;
             for item in list.items.iter() {
                 match item {
@@ -141,6 +173,10 @@ impl RustCord {
                                 let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
                                 resp.clone().on_hover_text(format!("Server boosting since {date}"));
                             }
+                            x = gem.right();
+                        }
+                        if let Some(color_by_status) = platform_cfg {
+                            super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
                         }
                         if let Some(sub) = &sub {
                             sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);

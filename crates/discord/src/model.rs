@@ -271,6 +271,7 @@ pub struct ClientStatus {
     pub desktop: Option<String>,
     pub mobile: Option<String>,
     pub web: Option<String>,
+    pub embedded: Option<String>,
 }
 
 impl Presence {
@@ -961,6 +962,9 @@ pub struct Guild {
     pub boost_features: Option<Vec<String>>,
     /// The server's tag (`profile` on the guild object): None without one.
     pub profile: Option<GuildTag>,
+    /// Everyone in the server (`member_count` on READY and GUILD_CREATE
+    /// guilds); None until Discord says.
+    pub member_count: Option<u64>,
 }
 
 /// A server's own tag: the letters and the badge image hash.

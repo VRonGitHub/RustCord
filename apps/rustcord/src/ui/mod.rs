@@ -2034,6 +2034,115 @@ pub fn paint_status_dot(ui: &Ui, center: egui::Pos2, r: f32, status: &str, ring:
     }
 }
 
+fn active_platforms(client: &discord::model::ClientStatus) -> Vec<(u8, &'static str, &str)> {
+    let mut out = Vec::new();
+    for (kind, label, status) in [
+        (0u8, "Desktop", client.desktop.as_deref()),
+        (1u8, "Mobile", client.mobile.as_deref()),
+        (2u8, "Web", client.web.as_deref()),
+        (3u8, "Console", client.embedded.as_deref()),
+    ] {
+        if let Some(st) = status.filter(|s| *s != "offline" && !s.is_empty()) {
+            out.push((kind, label, st));
+        }
+    }
+    out
+}
+
+fn paint_platform_icon(p: &egui::Painter, rect: Rect, kind: u8, color: Color32) {
+    let c = rect.center();
+    let s = Stroke::new(1.3_f32, color);
+    match kind {
+        // Desktop monitor.
+        0 => {
+            let screen = Rect::from_center_size(pos2(c.x, c.y - 1.2), vec2(10.0, 7.0));
+            p.rect_stroke(screen, 1.5, s);
+            p.line_segment([pos2(c.x, screen.bottom()), pos2(c.x, screen.bottom() + 2.0)], s);
+            p.line_segment([pos2(c.x - 2.8, screen.bottom() + 2.0), pos2(c.x + 2.8, screen.bottom() + 2.0)], s);
+        }
+        // Mobile phone.
+        1 => {
+            let body = Rect::from_center_size(c, vec2(6.5, 10.5));
+            p.rect_stroke(body, 1.5, s);
+            p.circle_filled(pos2(c.x, body.bottom() - 1.8), 0.75, color);
+        }
+        // Web globe.
+        2 => {
+            let r = 4.8;
+            p.circle_stroke(c, r, s);
+            p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], s);
+            p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], s);
+        }
+        // Console controller.
+        _ => {
+            let body = Rect::from_center_size(c, vec2(10.5, 6.5));
+            p.rect_stroke(body, 2.5, s);
+            p.circle_filled(pos2(c.x - 2.3, c.y), 0.85, color);
+            p.circle_filled(pos2(c.x + 2.3, c.y - 0.7), 0.7, color);
+            p.circle_filled(pos2(c.x + 2.3, c.y + 0.9), 0.7, color);
+        }
+    }
+}
+
+/// Paints active platform icons at `(x, y)` inside an existing painter and returns width used.
+pub(crate) fn paint_platform_indicators(
+    ui: &Ui,
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    client: &discord::model::ClientStatus,
+    color_by_status: bool,
+    muted: Color32,
+    resp: &Response,
+) -> f32 {
+    let active = active_platforms(client);
+    if active.is_empty() {
+        return 0.0;
+    }
+    const SIZE: f32 = 12.0;
+    const GAP: f32 = 3.0;
+    let total_w = active.len() as f32 * SIZE + (active.len().saturating_sub(1)) as f32 * GAP;
+    let strip = Rect::from_min_size(pos2(x, y - SIZE / 2.0), vec2(total_w, SIZE));
+    let mut cx = x;
+    for &(kind, _, st) in &active {
+        let r = Rect::from_min_size(pos2(cx, y - SIZE / 2.0), vec2(SIZE, SIZE));
+        let col = if color_by_status { status_color(st) } else { muted };
+        paint_platform_icon(painter, r, kind, col);
+        cx += SIZE + GAP;
+    }
+    if ui.rect_contains_pointer(strip) {
+        let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
+        resp.clone().on_hover_text(tip);
+    }
+    total_w
+}
+
+/// Inline platform icons for `ui.horizontal` message headers.
+pub(crate) fn platform_indicators_ui(
+    ui: &mut Ui,
+    client: &discord::model::ClientStatus,
+    color_by_status: bool,
+    muted: Color32,
+) {
+    let active = active_platforms(client);
+    if active.is_empty() {
+        return;
+    }
+    const SIZE: f32 = 12.0;
+    const GAP: f32 = 3.0;
+    let total_w = active.len() as f32 * SIZE + (active.len().saturating_sub(1)) as f32 * GAP;
+    let (strip, resp) = ui.allocate_exact_size(vec2(total_w, SIZE), Sense::hover());
+    let mut cx = strip.left();
+    for &(kind, _, st) in &active {
+        let r = Rect::from_min_size(pos2(cx, strip.center().y - SIZE / 2.0), vec2(SIZE, SIZE));
+        let col = if color_by_status { status_color(st) } else { muted };
+        paint_platform_icon(ui.painter(), r, kind, col);
+        cx += SIZE + GAP;
+    }
+    let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
+    resp.on_hover_text(tip);
+}
+
 /// Server-icon text for guilds without an icon: "Rust Lounge" → "RL".
 pub fn acronym(name: &str) -> String {
     let a: String = name
