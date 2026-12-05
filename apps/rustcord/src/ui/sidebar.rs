@@ -1825,6 +1825,10 @@ impl RustCord {
         let can_invite = is_group && chan.recipients.len() + 1 < super::group_dm::MAX_MEMBERS;
         let unread = self.store.is_unread(id);
         let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
+        // The person's relationship rows, as on their profile.
+        let rel = person.as_ref().and_then(|u| self.store.relationships.get(&u.id));
+        let (friend, blocked, ignored) = (rel.is_some_and(|r| r.kind == 1), rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
+        let bot = person.as_ref().is_some_and(|u| u.bot);
         let mut pick: Option<u8> = None;
         let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
@@ -1851,6 +1855,9 @@ impl RustCord {
                     row(ui, None, "Profile", false, true, 2);
                 }
                 row(ui, None, "Call", false, true, 3);
+                if person.is_some() {
+                    row(ui, None, "Add Note", false, true, 9);
+                }
                 if let Some(label) = nickname_row {
                     row(ui, None, label, false, true, 7);
                 }
@@ -1862,6 +1869,15 @@ impl RustCord {
                     row(ui, None, "Leave Group", true, true, 4);
                 } else {
                     row(ui, None, "Close DM", false, true, 4);
+                    // Discord's Remove Friend, Ignore and Block.
+                    super::ctx_separator(ui, &t);
+                    if friend {
+                        row(ui, None, "Remove Friend", false, true, 10);
+                    }
+                    if !bot && !blocked {
+                        row(ui, None, if ignored { "Unignore" } else { "Ignore" }, false, true, 11);
+                    }
+                    row(ui, None, if blocked { "Unblock" } else { "Block" }, true, true, 12);
                 }
                 super::ctx_separator(ui, &t);
                 row(ui, Some(icon::ID), "Copy Channel ID", false, true, 5);
@@ -1897,6 +1913,28 @@ impl RustCord {
                 }
             }
             Some(3) => self.start_dm_call(id),
+            // The full profile holds the note, as the member menu's Add Note.
+            Some(9) => {
+                if let Some(user) = person {
+                    self.open_full_profile(user, None);
+                }
+            }
+            // Asked first, as from the profile.
+            Some(10) => {
+                if let Some(user) = person {
+                    self.remove_friend = Some((user.id, user.username.clone()));
+                }
+            }
+            Some(11) => {
+                if let Some(user) = &person {
+                    self.backend.send(crate::backend::Command::Ignore { user: user.id, on: !ignored });
+                }
+            }
+            Some(12) => {
+                if let Some(user) = &person {
+                    self.set_blocked(user.id, !blocked);
+                }
+            }
             Some(7) => {
                 if let Some(user) = &person {
                     self.open_friend_nickname(user.id);
