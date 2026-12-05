@@ -1100,7 +1100,8 @@ impl RustCord {
                         clicked = account_button(ui, t, button).clicked();
                         ui.add_space(12.0);
                     }
-                    if reveal_toggle && !streaming {
+                    // (Nothing to reveal when there's no email or phone.)
+                    if reveal_toggle && !streaming && value != "None" {
                         if ui.add(egui::Label::new(RichText::new(if reveal { "Hide" } else { "Reveal" }).size(16.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
                         }
@@ -1108,7 +1109,8 @@ impl RustCord {
                     ui.label(RichText::new(value).size(16.0).color(t.header_primary));
                 });
             });
-            ui.add_space(32.0);
+            // (With the 4 px item spacing: 72 px row to row.)
+            ui.add_space(28.0);
             clicked
         };
         // A row that leads somewhere: its value and a chevron, all of it clickable.
@@ -1121,7 +1123,7 @@ impl RustCord {
             let tint = if resp.hovered() { t.header_primary } else { t.interactive_normal };
             p.text(chevron.center(), Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON }, crate::style::icon_font(14.0), tint);
             p.text(pos2(chevron.left() - 8.0, r.center().y), Align2::RIGHT_CENTER, value, FontId::proportional(16.0), t.header_primary);
-            ui.add_space(32.0);
+            ui.add_space(28.0);
             resp.clicked()
         };
         let s = |k: &str| me.get(k).and_then(Value::as_str).unwrap_or("").to_string();
