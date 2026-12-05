@@ -8,6 +8,7 @@ use crate::style::{icon, icon_font, medium, Theme};
 use discord::model::{Component, Id, SelectOption};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
@@ -27,6 +28,8 @@ pub struct PendingInteraction {
 pub enum Field {
     Text { custom_id: String, id: Option<u64>, label: String, description: Option<String>, paragraph: bool, placeholder: String, min: usize, max: usize, required: bool, value: String, in_label: bool },
     Select { custom_id: String, id: Option<u64>, label: String, description: Option<String>, placeholder: String, options: Vec<SelectOption>, min: usize, max: usize, required: bool, picked: Vec<String>, open: bool },
+    /// A file upload (type 19): the files picked or dropped for it.
+    Files { custom_id: String, id: Option<u64>, label: String, description: Option<String>, min: usize, max: usize, required: bool, files: Vec<PathBuf> },
     /// Plain text between the inputs.
     Display(String),
 }
@@ -181,9 +184,19 @@ impl RustCord {
                             options: child.options.clone(),
                             min: child.min_values.unwrap_or(1) as usize,
                             max: child.max_values.unwrap_or(1).max(1) as usize,
-                            required: child.required.unwrap_or(true),
+                            required: child.required.unwrap_or(false),
                             picked: child.options.iter().filter(|o| o.default).map(|o| o.value.clone()).collect(),
                             open: false,
+                        }),
+                        Some(child) if child.kind == 19 => fields.push(Field::Files {
+                            custom_id: child.custom_id.clone().unwrap_or_default(),
+                            id: id_of(&v["component"]),
+                            label,
+                            description,
+                            min: child.min_values.unwrap_or(0) as usize,
+                            max: child.max_values.unwrap_or(10).clamp(1, 10) as usize,
+                            required: child.required.unwrap_or(false),
+                            files: Vec::new(),
                         }),
                         _ => {}
                     }
@@ -314,10 +327,24 @@ impl RustCord {
             }
             v
         };
+        // A file upload's value names its files by their place in
+        // `data.attachments` ("0", "1"…), as Discord's client sends it.
+        let mut uploads = Vec::new();
         let components: Vec<Value> = modal
             .fields
             .iter()
             .filter_map(|f| match f {
+                Field::Files { custom_id, id, files, .. } => {
+                    let values: Vec<String> = files
+                        .iter()
+                        .map(|p| {
+                            let filename = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                            uploads.push(discord::model::Upload { filename, data: discord::model::UploadData::Disk(p.clone()) });
+                            (uploads.len() - 1).to_string()
+                        })
+                        .collect();
+                    Some(json!({ "type": 18, "component": with_id(json!({ "type": 19, "custom_id": custom_id, "values": values }), id) }))
+                }
                 Field::Text { custom_id, id, value, in_label, .. } => {
                     let input = with_id(json!({ "type": 4, "custom_id": custom_id, "value": value }), id);
                     Some(if *in_label { json!({ "type": 18, "component": input }) } else { json!({ "type": 1, "components": [input] }) })
@@ -330,7 +357,33 @@ impl RustCord {
         body["data"] = json!({ "id": modal.id, "custom_id": modal.custom_id, "components": components });
         modal.error = None;
         modal.submitting = Some(nonce.clone());
-        self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        let tag = format!("interact:{nonce}");
+        if uploads.is_empty() {
+            self.api(&tag, reqwest::Method::POST, "/interactions", Some(body));
+        } else {
+            self.interact_with_files(&tag, modal.channel, body, uploads);
+        }
+    }
+
+    /// A form that couldn't be sent. When Discord wouldn't take its files
+    /// (too big for this account…) it says so, since trying again won't help.
+    pub fn bot_modal_failed(&mut self, nonce: &str, error: &str) {
+        let with_files = self.bot_modal.as_ref().is_some_and(|m| m.submitting.as_deref() == Some(nonce) && m.fields.iter().any(|f| matches!(f, Field::Files { files, .. } if !files.is_empty())));
+        self.interaction_done(nonce, false);
+        if with_files && !error.starts_with("Discord returned") {
+            if let Some(m) = &mut self.bot_modal {
+                m.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Files dropped on the window while an app's form with a file upload
+    /// is open go to it, not to the chat behind. True when it took them.
+    pub fn drop_into_bot_modal(&mut self, paths: &[PathBuf]) -> bool {
+        let Some(m) = self.bot_modal.as_mut().filter(|m| m.submitting.is_none()) else { return false };
+        let Some(Field::Files { max, files, .. }) = m.fields.iter_mut().find(|f| matches!(f, Field::Files { .. })) else { return false };
+        add_files(files, *max, paths.to_vec());
+        true
     }
 }
 
@@ -344,7 +397,9 @@ fn text_field(c: &Component, id: Option<u64>, label: String, description: Option
         placeholder: c.placeholder.clone().unwrap_or_default(),
         min: c.min_length.unwrap_or(0) as usize,
         max: c.max_length.unwrap_or(4000).clamp(1, 4000) as usize,
-        required: c.required.unwrap_or(true),
+        // Discord's client reads a missing `required` as optional (the app's
+        // required inputs come with `true`).
+        required: c.required.unwrap_or(false),
         value: c.value.clone().unwrap_or_default(),
         in_label,
     }
@@ -368,7 +423,23 @@ fn field_ready(f: &Field) -> bool {
                 picked.len() >= *min
             }
         }
+        Field::Files { min, required, files, .. } => {
+            if files.is_empty() {
+                !*required
+            } else {
+                files.len() >= *min
+            }
+        }
         Field::Display(_) => true,
+    }
+}
+
+/// Add picked or dropped files to a file upload, up to its limit, each once.
+fn add_files(files: &mut Vec<PathBuf>, max: usize, paths: Vec<PathBuf>) {
+    for p in paths {
+        if files.len() < max && !files.contains(&p) {
+            files.push(p);
+        }
     }
 }
 
@@ -419,6 +490,47 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
     match f {
         Field::Display(text) => {
             ui.label(RichText::new(text.as_str()).size(16.0).color(t.text_normal));
+            false
+        }
+        Field::Files { label, description, max, required, files, .. } => {
+            label_row(ui, label, description, *required);
+            // Discord's drop zone: click to browse (files dropped on the window come here too).
+            let open = !busy && files.len() < *max;
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 88.0), if open { Sense::click() } else { Sense::hover() });
+            let hot = open && resp.hovered();
+            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if hot { BRAND } else { crate::style::overlay(0.2) }));
+            ui.painter().text(pos2(rect.center().x, rect.top() + 24.0), Align2::CENTER_CENTER, "\u{E898}", icon_font(20.0), t.interactive_normal);
+            let mut job = egui::text::LayoutJob::default();
+            job.append("Drop files here or ", 0.0, egui::TextFormat::simple(FontId::proportional(14.0), t.text_normal));
+            job.append("browse", 0.0, egui::TextFormat::simple(FontId::proportional(14.0), t.text_link));
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.top() + 42.0), g, t.text_normal);
+            let limit = if *max == 1 { "One file".to_string() } else { format!("Up to {max} files") };
+            ui.painter().text(pos2(rect.center().x, rect.top() + 72.0), Align2::CENTER_CENTER, limit, FontId::proportional(12.0), t.text_muted);
+            if open && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if let Some(paths) = rfd::FileDialog::new().set_title("Upload a file").pick_files() {
+                    add_files(files, *max, paths);
+                }
+            }
+            let mut remove = None;
+            for (i, p) in files.iter().enumerate() {
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                ui.painter().rect_filled(r, 8.0, Color32::from_black_alpha(31));
+                ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, icon::FILE, icon_font(16.0), t.interactive_normal);
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let clip = ui.painter_at(Rect::from_min_max(pos2(r.left() + 36.0, r.top()), pos2(r.right() - 40.0, r.bottom())));
+                clip.text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), t.text_normal);
+                let xr = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
+                let xb = ui.interact(xr, egui::Id::new(("bot_modal_file_remove", index, i)), if busy { Sense::hover() } else { Sense::click() });
+                ui.painter().text(xr.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if xb.hovered() { t.header_primary } else { t.interactive_normal });
+                if !busy && xb.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Remove").clicked() {
+                    remove = Some(i);
+                }
+            }
+            if let Some(i) = remove {
+                files.remove(i);
+            }
             false
         }
         Field::Text { label, description, paragraph, placeholder, max, required, value, .. } => {
@@ -491,5 +603,27 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             }
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_input_without_required_is_optional_like_in_discord() {
+        let url: Component = serde_json::from_value(json!({ "type": 4, "custom_id": "url", "style": 1 })).unwrap();
+        assert!(field_ready(&text_field(&url, None, "URL".into(), None, true)), "left empty, it's still sent");
+        let text: Component = serde_json::from_value(json!({ "type": 4, "custom_id": "text", "style": 2, "required": true })).unwrap();
+        assert!(!field_ready(&text_field(&text, None, "Text".into(), None, true)));
+    }
+
+    #[test]
+    fn a_file_upload_takes_files_up_to_its_limit_once_each() {
+        let mut files = Vec::new();
+        add_files(&mut files, 2, vec!["a.png".into(), "a.png".into(), "b.png".into(), "c.png".into()]);
+        assert_eq!(files, vec![PathBuf::from("a.png"), PathBuf::from("b.png")]);
+        let empty = Field::Files { custom_id: "img".into(), id: None, label: String::new(), description: None, min: 0, max: 2, required: false, files: Vec::new() };
+        assert!(field_ready(&empty));
     }
 }
