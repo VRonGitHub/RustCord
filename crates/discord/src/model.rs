@@ -1045,6 +1045,8 @@ pub struct Channel {
     pub topic: Option<String>,
     /// Voice channels: the bitrate (bit/s) members' voices are encoded at.
     pub bitrate: Option<u32>,
+    /// Voice channels: the status someone set ("Set a channel status").
+    pub status: Option<String>,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,
