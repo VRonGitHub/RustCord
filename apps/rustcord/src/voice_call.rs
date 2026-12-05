@@ -1143,6 +1143,7 @@ impl RustCord {
         }
         let hang = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(32.0, 32.0));
         let resp = ui.interact(hang, egui::Id::new("voice_hangup"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&resp, egui::WidgetType::Button, "Disconnect");
         if resp.hovered() {
             ui.painter().rect_filled(hang, 6.0, t.bg_hover);
         }
@@ -1163,6 +1164,7 @@ impl RustCord {
         let w = (row.width() - 16.0) / 3.0;
         let cam = Rect::from_min_size(row.min, vec2(w, 32.0));
         let cr = ui.interact(cam, egui::Id::new("voice_panel_camera"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&cr, egui::WidgetType::Button, "Camera");
         let cam_on = self.camera.on.is_some();
         let cam_ready = self.voice.as_ref().is_some_and(|v| v.connected);
         let fill = if cam_on { VOICE_GREEN } else { crate::ui::soundboard::button_fill(self.camera.pending, cr.hovered(), t) };
@@ -1176,6 +1178,7 @@ impl RustCord {
         let can_share = live || self.can_go_live();
         let share = Rect::from_min_size(pos2(cam.right() + 8.0, row.top()), vec2(w, 32.0));
         let sr = ui.interact(share, egui::Id::new("voice_panel_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&sr, egui::WidgetType::Button, "Share Your Screen");
         let fill = if live { crate::golive::LIVE_RED } else { crate::ui::soundboard::button_fill(false, sr.hovered(), t) };
         ui.painter().rect_filled(share, 8.0, fill);
         ui.painter().rect_stroke(share, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
@@ -1185,6 +1188,7 @@ impl RustCord {
         let share_clicked = sr.on_hover_text(tip).clicked();
         let sb = Rect::from_min_size(pos2(share.right() + 8.0, row.top()), vec2(w, 32.0));
         let br = ui.interact(sb, egui::Id::new("voice_panel_soundboard"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ui::a11y(&br, egui::WidgetType::Button, "Open Soundboard");
         let sb_open = self.soundboard_open();
         ui.painter().rect_filled(sb, 8.0, crate::ui::soundboard::button_fill(sb_open, br.hovered(), t));
         ui.painter().rect_stroke(sb, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));

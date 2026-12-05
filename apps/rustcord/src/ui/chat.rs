@@ -637,6 +637,7 @@ fn header_icon(ui: &mut Ui, t: &crate::style::Theme, glyph: &str, active: bool, 
     // Discord: 32 px buttons, 20 px icons in --text-muted (white when on / hovered).
     let (r, b) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&b, egui::WidgetType::Button, tip);
     let c = if active || b.hovered() { t.header_primary } else { t.text_muted };
     super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), glyph, c);
     b.on_hover_text(tip)

@@ -2305,6 +2305,14 @@ pub const MENU_DANGER: Color32 = Color32::from_rgb(251, 155, 152);
 /// paints there (the row is then 36 px tall, like Discord's).
 pub const CTX_CONTROL: &str = "";
 
+/// Name a control RustCord draws itself for screen readers (egui's AccessKit
+/// tree). Unnamed, Narrator and NVDA read each one as just "custom", where
+/// Discord's controls are labelled.
+pub fn a11y(resp: &Response, kind: egui::WidgetType, label: &str) {
+    let enabled = resp.enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(kind, enabled, label));
+}
+
 /// One context-menu row as Discord draws it: label in 14/18 medium,
 /// text-strong (red for danger); an optional 20 px icon 8 px in on the left
 /// (text-subtle, white while hovered) and an optional glyph on the right
@@ -2315,6 +2323,7 @@ pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: O
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    a11y(&resp, egui::WidgetType::Button, label);
     let hovered = enabled && resp.hovered();
     if hovered {
         ui.painter().rect_filled(r, 4.0, if danger { t.danger } else { t.bg_hover });

@@ -127,6 +127,7 @@ fn guild_counts_for_tip(store: &Store, gid: Id) -> Option<(u64, u64)> {
 
 /// [`rail_tip`] with rows under the name (see [`TipRow`]).
 fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts: Option<(u64, u64)>) -> Response {
+    super::a11y(&resp, egui::WidgetType::Button, text);
     if !resp.hovered() || text.is_empty() {
         return resp;
     }
@@ -436,6 +437,7 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
 fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, right: RowRight) -> (Response, Rect) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, name);
     let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let hovered = resp.hovered();
     let bg = if selected {
@@ -548,6 +550,7 @@ impl UserLimitPill {
 fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, name: &str, last: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(34.0)), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, name);
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
     let hovered = resp.hovered();
     if selected || hovered {
@@ -1850,6 +1853,7 @@ impl RustCord {
 
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            super::a11y(&resp, egui::WidgetType::Button, &name);
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
             let bg = if selected {
                 t.bg_selected
@@ -2156,6 +2160,7 @@ impl RustCord {
         let buttons_left = row.right() - 13.0 - if show_game_toggle { 186.0 } else { 146.0 };
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        super::a11y(&resp, egui::WidgetType::Button, &format!("{name}, {sub}"));
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
         let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
         if let Some(me) = &me {
@@ -2235,6 +2240,8 @@ impl RustCord {
             let open = self.voice_menu_open(kind);
             let mr = ui.interact(main, ui.id().with(("panel_toggle", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let nr = ui.interact(nub, ui.id().with(("panel_more", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            super::a11y(&mr, egui::WidgetType::Button, tip);
+            super::a11y(&nr, egui::WidgetType::Button, more);
             ui.painter().rect_filled(main, left_half(8.0), fill(on, mr.hovered()));
             ui.painter().rect_filled(nub, right_half(8.0), fill(on, nr.hovered() || open));
             let c = if on { MUTED_RED } else { icon_c(mr.hovered()) };
@@ -2278,6 +2285,7 @@ impl RustCord {
         }
         let g = Rect::from_min_size(pos2(row.right() - 13.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         let b = ui.interact(g, ui.id().with("panel_settings"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        super::a11y(&b, egui::WidgetType::Button, "User Settings");
         ui.painter().rect_filled(g, 8.0, fill(false, b.hovered()));
         super::paint_icon(ui.painter(), Rect::from_center_size(g.center(), vec2(20.0, 20.0)), icon::SETTINGS, icon_c(b.hovered()));
         let open_settings = b.on_hover_text("User Settings").clicked();
