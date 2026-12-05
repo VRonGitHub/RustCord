@@ -110,7 +110,7 @@ fn footer_time(ts: &str) -> String {
     } else if Some(local.date_naive()) == today.pred_opt() {
         crate::i18n::trf("Yesterday at {time}", &[("time", &time)])
     } else {
-        format!("{} {time}", local.format("%d/%m/%Y"))
+        format!("{} {time}", crate::i18n::date_numeric(local))
     }
 }
 

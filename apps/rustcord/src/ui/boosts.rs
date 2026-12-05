@@ -633,7 +633,7 @@ fn activity_date(ms: i64, today: chrono::NaiveDate) -> String {
     match (today - d.date_naive()).num_days() {
         0 => crate::i18n::tr("Today").into(),
         1 => crate::i18n::tr("Yesterday").into(),
-        _ => d.format("%d/%m/%Y").to_string(),
+        _ => crate::i18n::date_numeric(d),
     }
 }
 

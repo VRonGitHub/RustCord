@@ -2096,7 +2096,7 @@ pub fn format_timestamp(ts: &str) -> String {
     } else if Some(day) == today.pred_opt() {
         crate::i18n::trf("Yesterday at {time}", &[("time", &local.format(time_fmt()))])
     } else {
-        format!("{}, {}", local.format("%d/%m/%Y"), local.format(time_fmt()))
+        format!("{}, {}", crate::i18n::date_numeric(local), local.format(time_fmt()))
     }
 }
 
@@ -2113,11 +2113,11 @@ pub fn format_unix(unix: i64, style: char) -> String {
     match style {
         't' => local.format(time_fmt()).to_string(),
         'T' => local.format(if hour24() { "%H:%M:%S" } else { "%-I:%M:%S %p" }).to_string(),
-        'd' => local.format("%m/%d/%Y").to_string(),
-        'D' => local.format("%B %-d, %Y").to_string(),
-        'F' => format!("{} {}", local.format("%A, %B %-d, %Y"), local.format(time_fmt())),
+        'd' => crate::i18n::date_numeric(local),
+        'D' => crate::i18n::date_long(local),
+        'F' => format!("{} {}", crate::i18n::date_full(local), local.format(time_fmt())),
         'R' => relative_time(unix - chrono::Utc::now().timestamp()),
-        _ => format!("{} {}", local.format("%B %-d, %Y"), local.format(time_fmt())),
+        _ => format!("{} {}", crate::i18n::date_long(local), local.format(time_fmt())),
     }
 }
 

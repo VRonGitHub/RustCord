@@ -558,4 +558,5 @@ pub const ROWS: &[(&str, [&str; 5])] = &[
     ("Flags", ["Drapeaux", "Banderas", "Bandeiras", "Flaggen", "Bandiere"]),
     ("from {name}", ["de {name}", "de {name}", "de {name}", "von {name}", "da {name}"]),
     ("File options aren't supported yet", ["Les options de fichier ne sont pas encore prises en charge", "Las opciones de archivo aún no son compatibles", "As opções de arquivo ainda não são suportadas", "Dateioptionen werden noch nicht unterstützt", "Le opzioni file non sono ancora supportate"]),
+    (" on {date}", [" le {date}", " el {date}", " em {date}", " am {date}", " il {date}"]),
 ];

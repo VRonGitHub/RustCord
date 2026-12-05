@@ -3638,7 +3638,7 @@ fn scope_text(scope: &str) -> String {
 
 /// "19 December 2026" from an ISO-8601 time (empty if it isn't one).
 fn long_date(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%-d %B %Y").to_string()).unwrap_or_default()
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| crate::i18n::date_long(d.with_timezone(&chrono::Local))).unwrap_or_default()
 }
 
 /// An amount in a currency's smallest unit, as Discord's receipts show it.

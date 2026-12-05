@@ -1005,8 +1005,8 @@ fn when_label(ms: u64) -> String {
     match days {
         0 => trf("Today at {time}", &[("time", &time)]),
         1 => trf("Yesterday at {time}", &[("time", &time)]),
-        2..=6 => trf("Last {day} at {time}", &[("day", &local.format("%A")), ("time", &time)]),
-        _ => local.format("%d/%m/%Y").to_string(),
+        2..=6 => trf("Last {day} at {time}", &[("day", &crate::i18n::weekday(&local)), ("time", &time)]),
+        _ => crate::i18n::date_numeric(local),
     }
 }
 

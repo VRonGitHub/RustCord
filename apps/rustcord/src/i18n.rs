@@ -20,7 +20,7 @@ mod voice;
 /// Every table: the shared one first, so its wording wins where a label
 /// appears in more than one.
 const TABLES: [&[(&str, [&str; 5])]; 9] = [ROWS, settings::ROWS, server_settings::ROWS, community_safety::ROWS, guild::ROWS, chat::ROWS, voice::ROWS, misc1::ROWS, misc2::ROWS];
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 /// Columns of [`ROWS`], in order.
@@ -30,9 +30,13 @@ const ENGLISH: usize = usize::MAX;
 
 static CURRENT: AtomicUsize = AtomicUsize::new(ENGLISH);
 
+/// British English ("5 December 2026"); other English writes dates the US way.
+static BRITISH: AtomicBool = AtomicBool::new(false);
+
 /// Follow Discord's locale ("fr", "es-ES", "es-419", "pt-BR", "de", "it"…).
 pub fn set_locale(locale: &str) {
     let i = lang_index(locale);
+    BRITISH.store(locale == "en-GB", Ordering::Relaxed);
     if CURRENT.swap(i, Ordering::Relaxed) != i {
         log::info!("language: RustCord in {}", if i == ENGLISH { "English" } else { LANGS[i] });
     }
@@ -77,6 +81,71 @@ pub fn trf(template: &str, args: &[(&str, &dyn Display)]) -> String {
         out = out.replace(&format!("{{{key}}}"), &value.to_string());
     }
     out
+}
+
+// Dates as Discord writes them in each language.
+const MONTHS: [[&str; 12]; 6] = [
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+    ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+    ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+    ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+    ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+];
+const WEEKDAYS: [[&str; 7]; 6] = [
+    ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+    ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"],
+    ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+    ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"],
+    ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
+    ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"],
+];
+
+/// How dates are written: 0 US English, 1 British English, 2.. French, Spanish…
+fn date_style() -> usize {
+    match CURRENT.load(Ordering::Relaxed) {
+        ENGLISH => usize::from(BRITISH.load(Ordering::Relaxed)),
+        i => i + 2,
+    }
+}
+
+/// "December 5, 2026", "5 December 2026", "5 décembre 2026", "5. Dezember 2026"…
+pub fn date_long(d: impl chrono::Datelike) -> String {
+    date_long_in(date_style(), d)
+}
+
+fn date_long_in(style: usize, d: impl chrono::Datelike) -> String {
+    let (day, year) = (d.day(), d.year());
+    let month = MONTHS[style.saturating_sub(1)][d.month0() as usize];
+    match style {
+        0 => format!("{month} {day}, {year}"),
+        3 | 4 => format!("{day} de {month} de {year}"),
+        5 => format!("{day}. {month} {year}"),
+        _ => format!("{day} {month} {year}"),
+    }
+}
+
+/// [`date_long`] with the weekday: "Friday, December 5, 2026", "vendredi 5 décembre 2026".
+pub fn date_full(d: impl chrono::Datelike) -> String {
+    let style = date_style();
+    // (French and Italian put no comma after the weekday.)
+    let sep = if matches!(style, 2 | 6) { " " } else { ", " };
+    format!("{}{sep}{}", weekday(&d), date_long_in(style, d))
+}
+
+/// The day of the week: "Friday", "vendredi"…
+pub fn weekday(d: &impl chrono::Datelike) -> &'static str {
+    WEEKDAYS[date_style().saturating_sub(1)][d.weekday().num_days_from_monday() as usize]
+}
+
+/// "12/05/2026" (US), "05.12.2026" (German), "05/12/2026" (the rest).
+pub fn date_numeric(d: impl chrono::Datelike) -> String {
+    let (day, month, year) = (d.day(), d.month(), d.year());
+    match date_style() {
+        0 => format!("{month:02}/{day:02}/{year}"),
+        5 => format!("{day:02}.{month:02}.{year}"),
+        _ => format!("{day:02}/{month:02}/{year}"),
+    }
 }
 
 /// English, then French, Spanish, Brazilian Portuguese, German, Italian.
@@ -254,6 +323,15 @@ const ROWS: &[(&str, [&str; 5])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_are_written_the_way_each_language_writes_them() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        let styles = ["December 5, 2026", "5 December 2026", "5 décembre 2026", "5 de diciembre de 2026", "5 de dezembro de 2026", "5. Dezember 2026", "5 dicembre 2026"];
+        for (style, want) in styles.iter().enumerate() {
+            assert_eq!(date_long_in(style, d), *want);
+        }
+    }
 
     #[test]
     fn labels_follow_the_language_and_fall_back_to_english() {
