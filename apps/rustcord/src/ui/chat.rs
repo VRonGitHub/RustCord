@@ -3006,13 +3006,17 @@ impl RustCord {
         } else {
             if m.meta.edits_inline {
                 for past in &m.meta.edit_history {
+                    self.edited_suffix.set(true);
                     self.render_markdown(ui, m, &past.content, t.text_muted, true, actions);
-                    ui.label(RichText::new("(edited)").size(10.5).color(t.text_muted));
+                    if self.edited_suffix.take() {
+                        ui.label(RichText::new("(edited)").size(10.5).color(t.text_muted));
+                    }
                 }
             }
             if m.kind == 24 && self.automod_ui(ui, m, actions) {
                 return;
             }
+            let mut edited_shown = false;
             if matches!(m.kind, 18 | 46 | FRIEND_REQUEST_ACCEPTED) {
                 self.rich_system_message(ui, m, actions);
             } else if m.kind == 6 {
@@ -3049,7 +3053,10 @@ impl RustCord {
                     ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
             } else if !m.content.is_empty() && !link_only_media(m) {
+                // "(edited)" goes at the end of the text, when it ends in a line of text.
+                self.edited_suffix.set(m.edited_timestamp.is_some());
                 self.render_markdown(ui, m, &m.content, color, forced, actions);
+                edited_shown = m.edited_timestamp.is_some() && !self.edited_suffix.take();
             }
 
             // Forwarded message: "Forwarded" header, then the snapshot in a quote box.
@@ -3092,19 +3099,11 @@ impl RustCord {
             }
 
             // (Without text, "(edited)" goes under the embeds and buttons.)
-            let edited = (m.edited_timestamp.is_some() && !m.content.is_empty()) || !m.meta.edit_history.is_empty();
+            let edited = !edited_shown && ((m.edited_timestamp.is_some() && !m.content.is_empty()) || !m.meta.edit_history.is_empty());
             if edited || m.meta.deleted || m.meta.failed {
                 ui.horizontal(|ui| {
                     if edited {
-                        let r = ui.label(RichText::new("(edited)").size(10.5).color(t.text_muted));
-                        if !m.meta.edits_inline && !m.meta.edit_history.is_empty() {
-                            r.on_hover_ui(|ui| {
-                                ui.label(RichText::new("Previous versions (MessageLogger)").strong());
-                                for past in &m.meta.edit_history {
-                                    ui.label(&past.content);
-                                }
-                            });
-                        }
+                        self.edited_label(ui, m);
                     }
                     if m.meta.deleted {
                         ui.label(RichText::new("(deleted)").size(10.5).color(t.danger));
@@ -3258,6 +3257,14 @@ impl RustCord {
         let quote_edges: Vec<(bool, bool)> = (0..blocks.len())
             .map(|i| (!is_quote(i.checked_sub(1).and_then(|j| blocks.get(j))), !is_quote(blocks.get(i + 1))))
             .collect();
+        // "(edited)" asked for: passed on to the last line when that's text;
+        // otherwise left set, for the caller to put it on its own line.
+        let edited = self.edited_suffix.take();
+        let last = blocks.len().saturating_sub(1);
+        let edited_inline = edited && matches!(blocks.last(), Some(Block::Line { inlines, .. }) if !inlines.is_empty());
+        if edited && !edited_inline {
+            self.edited_suffix.set(true);
+        }
         for (block_index, block) in blocks.into_iter().enumerate() {
             let first_block = block_index == 0;
             let (quote_first, quote_last) = quote_edges[block_index];
@@ -3335,6 +3342,9 @@ impl RustCord {
                         LineKind::Subtext => (14.0, if forced { color } else { t.text_muted }),
                         _ => (base, color),
                     };
+                    if edited_inline && block_index == last {
+                        self.edited_suffix.set(true);
+                    }
                     match kind {
                         LineKind::Quote => {
                             // Discord's quote: one 4 px bar (rgb 108,108,118, round ends)
@@ -3446,6 +3456,19 @@ impl RustCord {
             .or_else(|| self.store.users.get(&id))
             .map(|u| self.store.name_in(self.guild_of(m), Some(m.channel_id), u))
             .unwrap_or_else(|| "unknown-user".into())
+    }
+
+    /// Discord's "(edited)" mark; with MessageLogger's earlier versions on hover.
+    fn edited_label(&self, ui: &mut Ui, m: &Message) {
+        let r = ui.label(RichText::new("(edited)").size(10.5).color(self.theme.text_muted));
+        if !m.meta.edits_inline && !m.meta.edit_history.is_empty() {
+            r.on_hover_ui(|ui| {
+                ui.label(RichText::new("Previous versions (MessageLogger)").strong());
+                for past in &m.meta.edit_history {
+                    ui.label(&past.content);
+                }
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3642,6 +3665,11 @@ impl RustCord {
                         }
                     }
                 }
+            }
+            // Discord's "(edited)": after the message's last line of text.
+            if self.edited_suffix.take() {
+                ui.add_space(4.0);
+                self.edited_label(ui, m);
             }
         });
         // More than one row: the text wrapped (an embed then takes its full width).

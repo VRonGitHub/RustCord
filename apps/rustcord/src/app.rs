@@ -308,6 +308,9 @@ pub struct RustCord {
     /// Markdown `**bold**` is drawn semibold (600) instead of bold (700)
     /// while this is set: Discord's weight for embed titles and field names.
     pub markup_semibold: std::cell::Cell<bool>,
+    /// Set while a message's text is drawn to end its last line with
+    /// "(edited)"; still set afterwards if the text didn't end in a line.
+    pub edited_suffix: std::cell::Cell<bool>,
     /// Set when a line of markdown wrapped onto a second row (an embed
     /// whose text wraps is as wide as it can be).
     pub markup_wrapped: std::cell::Cell<bool>,
@@ -684,6 +687,7 @@ impl RustCord {
             threads_popout: None,
             forum: Default::default(),
             markup_semibold: Default::default(),
+            edited_suffix: Default::default(),
             markup_wrapped: Default::default(),
             interaction: None,
             interaction_failed: None,
