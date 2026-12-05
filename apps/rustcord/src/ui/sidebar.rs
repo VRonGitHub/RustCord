@@ -304,6 +304,7 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
 struct RowExtras {
     /// Hidden from @everyone: a lock on the #.
     private: bool,
+    nsfw: bool,
     can_invite: bool,
     can_edit: bool,
 }
@@ -342,6 +343,11 @@ fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: b
                 }
             }
         }
+    }
+    if ex.nsfw && mentions == 0 && !(hovered || selected) {
+        let tag = Rect::from_min_size(pos2(inner.right() - 40.0, inner.center().y - 8.0), vec2(34.0, 16.0));
+        ui.painter().rect_filled(tag, 4.0, t.danger.gamma_multiply(0.2));
+        ui.painter().text(tag.center(), Align2::CENTER_CENTER, "NSFW", FontId::new(9.5, egui::FontFamily::Name(crate::style::BOLD.into())), t.danger);
     }
     RowOut { resp, invite, edit }
 }
@@ -1406,8 +1412,10 @@ impl RustCord {
                     let glyph = super::channel_icon(*kind);
                     let muted = self.store.muted_channels.contains(id);
                     let ch = self.store.channels.get(id);
+                    let show_nsfw = self.rencord.enabled("BetterNsfwTag").is_some();
                     let ex = RowExtras {
                         private: ch.is_some_and(|c| self.store.is_private(c)),
+                        nsfw: show_nsfw && ch.is_some_and(|c| c.nsfw),
                         can_invite,
                         can_edit: can_manage,
                     };
@@ -1941,10 +1949,12 @@ impl RustCord {
         let (mut toggle_mute, mut toggle_deaf) = (false, false);
         let mut menu_toggle: Option<(super::voice_menu::VoiceMenuKind, Rect)> = None;
         let status_emoji = self.my_status_emoji().filter(|_| self.conn == ConnState::Online);
+        let show_game_toggle = self.rencord.enabled("GameActivityToggle").is_some();
+        let mut toggle_game = false;
         let cy = row.center().y;
         // Discord's geometry: 12 px in from the border on both sides; the
         // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide.
-        let buttons_left = row.right() - 13.0 - 146.0;
+        let buttons_left = row.right() - 13.0 - if show_game_toggle { 182.0 } else { 146.0 };
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
@@ -2052,6 +2062,21 @@ impl RustCord {
                 menu_toggle = Some((kind, r));
             }
         }
+        if show_game_toggle {
+            let game_on = self.discord_setting("show_current_game", true);
+            let gr = Rect::from_min_size(pos2(row.right() - 13.0 - 68.0, cy - 16.0), vec2(32.0, 32.0));
+            let gb = ui.interact(gr, ui.id().with("panel_game_activity"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(gr, 8.0, fill(!game_on, gb.hovered()));
+            let gc = if !game_on { MUTED_RED } else { icon_c(gb.hovered()) };
+            super::paint_icon(ui.painter(), Rect::from_center_size(gr.center(), vec2(20.0, 20.0)), icon::GAME_CONTROLLER, gc);
+            if !game_on {
+                ui.painter().line_segment([gr.center() + vec2(-8.0, -8.0), gr.center() + vec2(8.0, 8.0)], Stroke::new(2.0_f32, gc));
+            }
+            let tip = if game_on { "Game Activity: On (click to hide)" } else { "Game Activity: Off (click to share)" };
+            if gb.on_hover_text(tip).clicked() {
+                toggle_game = true;
+            }
+        }
         let g = Rect::from_min_size(pos2(row.right() - 13.0 - 32.0, cy - 16.0), vec2(32.0, 32.0));
         let b = ui.interact(g, ui.id().with("panel_settings"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(g, 8.0, fill(false, b.hovered()));
@@ -2065,6 +2090,10 @@ impl RustCord {
         }
         if toggle_deaf {
             self.toggle_self_deaf();
+        }
+        if toggle_game {
+            let cur = self.discord_setting("show_current_game", true);
+            self.set_discord_setting("show_current_game", serde_json::Value::Bool(!cur));
         }
         if open_settings {
             self.settings_open = true;

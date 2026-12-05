@@ -1075,7 +1075,7 @@ impl RustCord {
     /// voice isolation and disconnect. Returns true if it drew something.
     pub fn voice_panel(&mut self, ui: &mut Ui, t: &Theme) -> bool {
         let Some(v) = self.voice.as_ref() else { return false };
-        let (connected, ping, stats_open) = (v.connected, v.ping, v.stats_open);
+        let (connected, connected_at, ping, stats_open) = (v.connected, v.connected_at, v.ping, v.stats_open);
         let rejoining = v.rejoin.is_some() || v.attempt > 0 && !connected;
         let channel = self.store.channels.get(&v.channel).map(crate::store::Store::channel_label).unwrap_or_default();
         // Discord: "channel / server", and for a DM call just "@name".
@@ -1094,15 +1094,29 @@ impl RustCord {
         } else {
             ("RTC Connecting…", VOICE_YELLOW)
         };
+        let show_timer = self.rencord.enabled("CallTimeCounter").is_some();
+        let timer_text = if show_timer {
+            connected_at.map(|at| {
+                let secs = at.elapsed().as_secs();
+                let (h, m, s) = (secs / 3600, (secs % 3600) / 60, secs % 60);
+                if h > 0 { format!(" · {h}:{m:02}:{s:02}") } else { format!(" · {m:02}:{s:02}") }
+            })
+        } else {
+            None
+        };
+        let full_label = match &timer_text {
+            Some(t) => format!("{label}{t}"),
+            None => label.to_string(),
+        };
         let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-        let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
+        let label_w = ui.painter().layout_no_wrap(full_label.clone(), bold.clone(), color).size().x;
         let status = Rect::from_min_size(pos2(rect.left(), rect.top() + 1.0), vec2(label_w + 30.0, 22.0));
         let sresp = ui.interact(status, egui::Id::new("voice_status"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if sresp.hovered() || stats_open {
             ui.painter().rect_filled(status, 4.0, t.bg_hover);
         }
         ui.painter().text(pos2(status.left() + 12.0, status.center().y), Align2::CENTER_CENTER, SIGNAL, icon_font(13.0), color);
-        ui.painter().text(pos2(status.left() + 24.0, status.center().y), Align2::LEFT_CENTER, label, bold, color);
+        ui.painter().text(pos2(status.left() + 24.0, status.center().y), Align2::LEFT_CENTER, full_label, bold, color);
         let tip = match ping {
             Some(ms) => format!("{ms} ms"),
             None => "Measuring ping…".into(),

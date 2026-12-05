@@ -1791,7 +1791,13 @@ impl RustCord {
                 // bottom, egui derives the scroll position from that height every frame;
                 // a height that moved with it made the rows (names, times) jitter.
                 pad_to_whole(ui, origin);
+                let hide_blocked = self.rencord.enabled("NoBlockedMessages").map(|e| e.settings.bool("alsoHideIgnored"));
                 for m in &cm.list {
+                    if let Some(hide_ignored) = hide_blocked {
+                        if self.store.relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (hide_ignored && r.user_ignored)) {
+                            continue;
+                        }
+                    }
                     let day = local_day(&m.timestamp);
                     let new_day = prev.map(|p| local_day(&p.timestamp)) != Some(day);
                     let unread_here = marker == Some(m.id);
