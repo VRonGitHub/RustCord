@@ -3326,7 +3326,7 @@ impl RustCord {
         let badge = if !self.prefs.unread_badge || self.screen != Screen::Main {
             Badge::None
         } else {
-            let mentions: u32 = self.store.read_states.iter().filter(|(c, _)| !self.store.muted_channels.contains(c)).map(|(_, r)| r.mentions).sum();
+            let mentions = self.store.badge_mentions();
             if mentions > 0 {
                 Badge::Count(mentions)
             } else if self.store.guilds.keys().any(|g| self.store.guild_unread(*g)) {

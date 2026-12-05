@@ -1140,8 +1140,52 @@ impl Store {
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
     }
 
+    /// The server's red number, counted as Discord counts it ([`Self::countable_mentions`]).
     pub fn guild_mentions(&self, gid: Id) -> u32 {
-        self.guild_channel_ids(gid).map(|c| self.mentions(c)).sum()
+        let base = self.base_perms(gid);
+        self.guild_channel_ids(gid).filter_map(|c| self.channels.get(&c)).map(|c| self.countable_mentions(c, base)).sum()
+    }
+
+    /// Your mentions in every server and DM: the taskbar badge's number, as
+    /// Discord's (its total of countable mentions, nothing else added).
+    pub fn badge_mentions(&self) -> u32 {
+        let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
+        self.read_states
+            .iter()
+            .filter(|(_, r)| r.mentions > 0)
+            .filter_map(|(id, _)| self.channels.get(id))
+            .map(|c| {
+                let base = c.guild_id.and_then(|g| *bases.entry(g).or_insert_with(|| self.base_perms(g)));
+                self.countable_mentions(c, base)
+            })
+            .sum()
+    }
+
+    /// A channel's mentions as Discord's badges count them: none from a
+    /// channel you can't see, one "Show All Channels" leaves out, or a
+    /// server's resource channel. Muting doesn't hide mentions, as in
+    /// Discord. (`base`: the server-wide permissions, from `base_perms`.)
+    fn countable_mentions(&self, c: &Channel, base: Option<u64>) -> u32 {
+        const GUILD_RESOURCE_CHANNEL: u32 = 1 << 7;
+        let n = self.mentions(c.id);
+        if n == 0 || c.flags & GUILD_RESOURCE_CHANNEL != 0 {
+            return 0;
+        }
+        let Some(gid) = c.guild_id else { return n };
+        let opt_in = self.guild_notify.get(&gid).is_some_and(|g| g.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
+        let picked = |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+        // (A thread goes with its channel, and a channel with its category.)
+        let parent = c.parent_id;
+        let grand = parent.and_then(|p| self.channels.get(&p)).and_then(|p| p.parent_id);
+        if opt_in && ![Some(c.id), parent, grand].into_iter().flatten().any(picked) {
+            return 0;
+        }
+        let visible = base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
+        if visible {
+            n
+        } else {
+            0
+        }
     }
 
     /// Mark a channel read locally. Returns the message to ack, if it changed.
@@ -2010,6 +2054,32 @@ mod tests {
         assert_eq!(store.read_states[&Id(10)].mentions, 2);
         assert!(!store.read_states.contains_key(&Id(500)));
         assert!(store.muted_guilds.contains(&Id(600)));
+    }
+
+    /// The red numbers count mentions the way Discord's do: not from a channel
+    /// you can't see, nor one RustCord doesn't know; DMs too.
+    #[test]
+    fn badges_count_mentions_like_discord() {
+        let mut store = Store::default();
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "users": [{ "id": "2", "username": "friend" }],
+            "guilds": [{ "id": "500", "properties": { "name": "S", "owner_id": "2" }, "roles": [{ "id": "500", "name": "@everyone", "permissions": "1024", "position": 0 }], "channels": [
+                { "id": "10", "type": 0, "name": "general" },
+                { "id": "11", "type": 0, "name": "staff", "permission_overwrites": [{ "id": "500", "type": 0, "allow": "0", "deny": "1024" }] },
+            ] }],
+            "merged_members": [[{ "user_id": "1", "roles": [] }]],
+            "private_channels": [{ "id": "20", "type": 1, "recipient_ids": ["2"] }],
+            "read_state": { "version": 3, "partial": false, "entries": [
+                { "id": "10", "read_state_type": 0, "last_message_id": "9", "mention_count": 1 },
+                { "id": "11", "read_state_type": 0, "last_message_id": "9", "mention_count": 3 },
+                { "id": "20", "read_state_type": 0, "last_message_id": "9", "mention_count": 2 },
+                { "id": "30", "read_state_type": 0, "last_message_id": "9", "mention_count": 5 },
+            ] },
+            "user_guild_settings": { "version": 1, "partial": false, "entries": [{ "guild_id": "500", "muted": true }] },
+        }));
+        assert_eq!(store.guild_mentions(Id(500)), 1, "not the channel you can't see; muting doesn't hide mentions");
+        assert_eq!(store.badge_mentions(), 3, "the server's 1 and the DM's 2, not a channel RustCord doesn't know");
     }
 
     /// PASSIVE_UPDATE_V2 carries a closed server's news in one event.
