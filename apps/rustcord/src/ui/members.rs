@@ -66,7 +66,10 @@ impl RustCord {
             };
             if show_member_count {
                 let online = list.online_count as u64;
-                let total = (list.member_count as u64).max(list.items.len() as u64);
+                let total = Some(list.member_count as u64)
+                    .filter(|n| *n > 0)
+                    .or_else(|| self.store.guilds.get(&gid).and_then(|g| g.guild.member_count))
+                    .unwrap_or(0);
                 if total > 0 {
                     ui.add_space(10.0);
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -76,14 +79,14 @@ impl RustCord {
                     if online > 0 {
                         p.circle_filled(pos2(cx + 3.5, cy), 3.5, super::status_color("online"));
                         cx += 10.0;
-                        let g = p.layout_no_wrap(format!("{online} Online"), crate::style::medium(12.0), t.text_muted);
+                        let g = p.layout_no_wrap(format!("{} Online", super::popups::group_digits(online)), crate::style::medium(12.0), t.text_muted);
                         let w = g.size().x;
                         p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
                         cx += w + 10.0;
                     }
                     p.circle_filled(pos2(cx + 3.5, cy), 3.5, t.text_muted);
                     cx += 10.0;
-                    let g = p.layout_no_wrap(format!("{total} Members"), crate::style::medium(12.0), t.text_muted);
+                    let g = p.layout_no_wrap(format!("{} Members", super::popups::group_digits(total)), crate::style::medium(12.0), t.text_muted);
                     p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
                 }
             }

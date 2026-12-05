@@ -381,6 +381,8 @@ mod ready_lite {
             "premium_features",
             // The server's tag (server dropdown → Server Tag).
             "profile",
+            // How many people are in it (Rencord's MemberCount).
+            "member_count",
         ],
         nested: &[],
         // Nine tenths of READY: thousands of small objects, each a map of

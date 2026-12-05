@@ -81,38 +81,14 @@ fn tip_row(ui: &mut Ui, t: &Theme, bg: Color32, row: &TipRow) {
     }
 }
 
-fn format_count(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::with_capacity(s.len() + s.len() / 3);
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
+/// Rencord's MemberCount in a server's tooltip: (online, everyone). The
+/// online count comes with the server's member list, so until that has been
+/// opened it is 0 and only the total shows.
 fn guild_counts_for_tip(store: &Store, gid: Id) -> Option<(u64, u64)> {
-    let from_list = store
-        .member_lists
-        .iter()
-        .filter(|((g, _), _)| *g == gid)
-        .map(|(_, l)| (l.online_count as u64, l.member_count as u64))
-        .find(|&(on, tot)| on > 0 || tot > 0);
-    if let Some((online, total)) = from_list {
-        return (total > 0).then_some((online, total));
+    match store.member_lists.iter().find(|((g, _), l)| *g == gid && l.member_count > 0) {
+        Some((_, l)) => Some((l.online_count as u64, l.member_count as u64)),
+        None => store.guilds.get(&gid)?.guild.member_count.filter(|n| *n > 0).map(|n| (0, n)),
     }
-    let total = store.members.keys().filter(|(g, _)| *g == gid).count() as u64;
-    if total == 0 {
-        return None;
-    }
-    let online = store
-        .members
-        .keys()
-        .filter(|(g, u)| *g == gid && store.presences.get(u).is_some_and(|p| p.status != "offline"))
-        .count() as u64;
-    Some((online, total))
 }
 
 /// [`rail_tip`] with rows under the name (see [`TipRow`]).
@@ -145,11 +121,11 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
                             if online > 0 {
                                 let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                                 ui.painter().circle_filled(dot.center(), 3.5, super::status_color("online"));
-                                ui.label(egui::RichText::new(format!("{} Online", format_count(online))).size(12.0).color(t.text_muted));
+                                ui.label(egui::RichText::new(format!("{} Online", super::popups::group_digits(online))).size(12.0).color(t.text_muted));
                             }
                             let (dot, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                             ui.painter().circle_filled(dot.center(), 3.5, t.text_muted);
-                            ui.label(egui::RichText::new(format!("{} Members", format_count(total))).size(12.0).color(t.text_muted));
+                            ui.label(egui::RichText::new(format!("{} Members", super::popups::group_digits(total))).size(12.0).color(t.text_muted));
                         });
                     }
                     for row in rows {
