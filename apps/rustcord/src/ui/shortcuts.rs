@@ -177,6 +177,15 @@ pub(crate) enum Action {
     Mute,
     Deafen,
     CloseWindow,
+    /// Discord's Alt + ↑ / ↓: the channel above / below.
+    PrevChannel,
+    NextChannel,
+    /// Alt + Shift + ↑ / ↓: the unread channel above / below.
+    PrevUnread,
+    NextUnread,
+    /// Ctrl + Alt + ↑ / ↓: the server above / below.
+    PrevServer,
+    NextServer,
 }
 
 impl Action {
@@ -199,8 +208,22 @@ pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
         return match key {
             Key::ArrowLeft => Some(Action::Back),
             Key::ArrowRight => Some(Action::Forward),
+            Key::ArrowUp => Some(Action::PrevChannel),
+            Key::ArrowDown => Some(Action::NextChannel),
             _ => None,
         };
+    }
+    // Discord's Alt + Shift + ↑ / ↓ (unread channels) and Ctrl + Alt + ↑ / ↓
+    // (servers). (AltGr types nothing with the arrows, so those stay safe.)
+    if !mac && m.alt && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+        let down = key == Key::ArrowDown;
+        if m.shift && !m.ctrl {
+            return Some(if down { Action::NextUnread } else { Action::PrevUnread });
+        }
+        if m.ctrl && !m.shift {
+            return Some(if down { Action::NextServer } else { Action::PrevServer });
+        }
+        return None;
     }
     if !m.command || m.alt {
         return None;
@@ -255,6 +278,62 @@ fn other_dialog_up(ctx: &egui::Context) -> bool {
 const ARROW_KEYS: [Key; 4] = [Key::ArrowLeft, Key::ArrowDown, Key::ArrowUp, Key::ArrowRight];
 
 impl RustCord {
+    /// What Alt + ↑ / ↓ steps through: the open server's text channels and
+    /// threads as the list shows them, or your DMs.
+    fn nav_channels(&self) -> Vec<discord::model::Id> {
+        use crate::store::ChannelRow;
+        match self.current_guild.filter(|g| *g != crate::app::FAVORITES) {
+            Some(g) => self
+                .store
+                .channel_rows(g)
+                .into_iter()
+                .filter_map(|r| match r {
+                    ChannelRow::Channel { id, kind, .. } if discord::model::channel_kind::is_text(kind) && self.store.can_open_unasked(id) => Some(id),
+                    ChannelRow::Thread { id, .. } => Some(id),
+                    _ => None,
+                })
+                .collect(),
+            None => self.store.dm_list(),
+        }
+    }
+
+    /// Discord's Alt + ↑ / ↓ (and with Shift, the unread ones only): the
+    /// channel above or below the open one, in the open server or your DMs.
+    fn step_channel(&mut self, down: bool, unread_only: bool) {
+        let list = self.nav_channels();
+        let at = self.current_channel.and_then(|c| list.iter().position(|x| *x == c));
+        let order: Vec<usize> = match (at, down) {
+            (Some(i), true) => (i + 1..list.len()).collect(),
+            (Some(i), false) => (0..i).rev().collect(),
+            (None, true) => (0..list.len()).collect(),
+            (None, false) => (0..list.len()).rev().collect(),
+        };
+        let next = order.into_iter().map(|i| list[i]).find(|&c| !unread_only || self.store.is_unread(c) || self.store.mentions(c) > 0);
+        if let Some(c) = next {
+            self.guild_pages.open = None;
+            self.select_channel(Some(c));
+        }
+    }
+
+    /// Discord's Ctrl + Alt + ↑ / ↓: the server above or below in the rail
+    /// (servers in no folder first, then each folder's, as the rail shows them).
+    fn step_server(&mut self, down: bool) {
+        let in_folders: Vec<discord::model::Id> =
+            self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();
+        let mut order: Vec<discord::model::Id> = self.store.guild_order.iter().copied().filter(|g| !in_folders.contains(g)).collect();
+        order.extend(in_folders);
+        let at = self.current_guild.and_then(|g| order.iter().position(|x| *x == g));
+        let next = match (at, down) {
+            (Some(i), true) => order.get(i + 1),
+            (Some(i), false) => i.checked_sub(1).and_then(|j| order.get(j)),
+            (None, true) => order.first(),
+            (None, false) => None,
+        };
+        if let Some(&g) = next {
+            self.select_guild(Some(g));
+        }
+    }
+
     fn focus_search(&self, ctx: &egui::Context) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
@@ -362,6 +441,17 @@ impl RustCord {
                 Action::Back | Action::Forward => {
                     if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
                         self.navigate_history(act == Action::Forward);
+                    }
+                }
+                Action::PrevChannel | Action::NextChannel | Action::PrevUnread | Action::NextUnread => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                        let down = matches!(act, Action::NextChannel | Action::NextUnread);
+                        self.step_channel(down, matches!(act, Action::PrevUnread | Action::NextUnread));
+                    }
+                }
+                Action::PrevServer | Action::NextServer => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                        self.step_server(act == Action::NextServer);
                     }
                 }
                 Action::ZoomIn => self.zoom_to(ctx, zoom_step(self.prefs.zoom, 0.1)),
@@ -756,6 +846,12 @@ mod tests {
         assert_eq!(action(Key::K, ctrl_mac, true), None);
         assert_eq!(action(Key::K, altgr, false), None);
         assert_eq!(action(Key::ArrowLeft, altgr, false), None);
+        // Discord's channel and server keys (off macOS, where Alt + arrows edit text).
+        assert_eq!(action(Key::ArrowUp, alt, false), Some(Action::PrevChannel));
+        assert_eq!(action(Key::ArrowDown, alt, false), Some(Action::NextChannel));
+        assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..alt }, false), Some(Action::NextUnread));
+        assert_eq!(action(Key::ArrowUp, altgr, false), Some(Action::PrevServer));
+        assert_eq!(action(Key::ArrowDown, alt, true), None);
     }
 
     #[test]
