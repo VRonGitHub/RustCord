@@ -1570,7 +1570,7 @@ impl RustCord {
                 self.api_pending.remove(&tag);
                 if let Err(e) = result {
                     log::warn!("interaction: {e}");
-                    self.interaction_done(&tag["interact:".len()..], false);
+                    self.bot_modal_failed(&tag["interact:".len()..], &e);
                 }
             }
             Event::Api { tag, result } => {
@@ -2775,6 +2775,13 @@ impl RustCord {
         self.api_results.remove(tag);
         self.api_pending.insert(tag.to_string());
         self.backend.send(Command::Api { tag: tag.to_string(), method, path: path.into(), body });
+    }
+
+    /// An interaction with files (a form's file upload), answered like [`Self::api`].
+    pub fn interact_with_files(&mut self, tag: &str, channel: Id, body: Value, uploads: Vec<discord::model::Upload>) {
+        self.api_results.remove(tag);
+        self.api_pending.insert(tag.to_string());
+        self.backend.send(Command::Interact { tag: tag.to_string(), channel, body, uploads });
     }
 
     /// [`Self::api`], answered whatever the status: `{"status", "body"}`.

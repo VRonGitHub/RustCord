@@ -1457,6 +1457,10 @@ impl RustCord {
         if dropped.is_empty() {
             return;
         }
+        let paths: Vec<PathBuf> = dropped.iter().filter_map(|f| f.path.clone()).collect();
+        if !paths.is_empty() && self.drop_into_bot_modal(&paths) {
+            return;
+        }
         let Some(channel) = self.current_channel else { return };
         for f in dropped {
             match (f.path, f.bytes) {
