@@ -115,7 +115,7 @@ impl RustCord {
                 log::warn!("camera: {e}");
                 self.camera.on = None;
                 self.camera.texture = None;
-                self.toast(format!("Couldn't turn on your camera: {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't turn on your camera: {e}", &[("e", &e)]), true);
             }
         }
     }
@@ -169,7 +169,7 @@ impl RustCord {
             let wake = ctx.clone();
             let opened = device
                 .or_else(|| voice::cameras().into_iter().next().map(|c| c.id))
-                .ok_or_else(|| "No camera is connected".to_string())
+                .ok_or_else(|| crate::i18n::tr("No camera is connected").to_string())
                 .and_then(|id| voice::Camera::open(&id, move || wake.request_repaint()));
             let _ = tx.send(opened);
             ctx.request_repaint();
@@ -232,9 +232,9 @@ impl RustCord {
             ui.ctx().move_to_top(ui.layer_id());
             Frame::none().fill(t.bg_primary).rounding(12.0).stroke(egui::Stroke::new(1.0_f32, t.border_subtle)).inner_margin(24.0).show(ui, |ui| {
                 ui.set_width(440.0);
-                ui.label(RichText::new("Camera Preview").font(crate::style::medium(20.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr("Camera Preview")).font(crate::style::medium(20.0)).color(t.header_primary));
                 ui.add_space(4.0);
-                ui.label(RichText::new("This is what others in the call will see.").size(14.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("This is what others in the call will see.")).size(14.0).color(t.text_muted));
                 ui.add_space(16.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(440.0, 247.5), Sense::hover());
                 ui.painter().rect_filled(rect, 8.0, Color32::BLACK);
@@ -248,16 +248,16 @@ impl RustCord {
                         ui.painter().text(rect.center(), Align2::CENTER_CENTER, e, egui::FontId::proportional(14.0), t.text_muted);
                     }
                     (None, None) => {
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Starting your camera…", egui::FontId::proportional(14.0), t.text_muted);
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr("Starting your camera…"), egui::FontId::proportional(14.0), t.text_muted);
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                     }
                 }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new("Turn On Camera").font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(Color32::from_rgb(88, 101, 242)).rounding(8.0).min_size(vec2(0.0, 38.0)));
+                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(Color32::from_rgb(88, 101, 242)).rounding(8.0).min_size(vec2(0.0, 38.0)));
                     turn_on = go.clicked();
                     ui.add_space(8.0);
-                    if ui.add(Button::new(RichText::new("Cancel").font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         close = true;
                     }
                 });

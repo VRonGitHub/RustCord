@@ -80,7 +80,7 @@ impl RustCord {
         let mut save = enter && ctx.memory(|m| m.has_focus(save_id));
         close |= super::guild_pages::modal_frame(ctx, &t, "friend_nickname", W, |ui| {
             let mut job = egui::text::LayoutJob::single_section(
-                SUBTITLE.into(),
+                crate::i18n::tr(SUBTITLE).into(),
                 egui::TextFormat { font_id: FontId::proportional(16.0), color: t.header_secondary, line_height: Some(20.0), ..Default::default() },
             );
             job.wrap.max_width = W - 48.0;
@@ -89,7 +89,7 @@ impl RustCord {
             let h = 56.0 + sub_h + 8.0 + 16.0 + 20.0 + 8.0 + 40.0 + 8.0 + 18.0 + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
             let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
             let left = r.left() + 24.0;
-            let title = if dialog.had { TITLE_CHANGE } else { TITLE_ADD };
+            let title = crate::i18n::tr(if dialog.had { TITLE_CHANGE } else { TITLE_ADD });
             ui.painter().text(pos2(left, r.top() + 36.0), Align2::LEFT_CENTER, title, super::guild_pages::strong(20.0), t.header_primary);
 
             let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
@@ -103,7 +103,7 @@ impl RustCord {
 
             // The field, under its label.
             let label_top = r.top() + 56.0 + sub_h + 8.0 + 16.0;
-            ui.painter().text(pos2(left, label_top + 10.0), Align2::LEFT_CENTER, "Friend Nickname", medium(16.0), t.header_primary);
+            ui.painter().text(pos2(left, label_top + 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Friend Nickname"), medium(16.0), t.header_primary);
             let field = Rect::from_min_size(pos2(left, label_top + 28.0), vec2(W - 48.0, 40.0));
             let focused = ui.memory(|m| m.has_focus(field_id));
             ui.painter().rect(field, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if focused { t.text_link } else { rgba(151, 151, 159, 61) }));
@@ -121,7 +121,7 @@ impl RustCord {
 
             // "Reset Friend Nickname": empties the field and gives it the focus back.
             let link_color = if t.light { TEXT_BRAND_LIGHT } else { TEXT_BRAND };
-            let galley = ui.painter().layout_no_wrap("Reset Friend Nickname".into(), medium(14.0), link_color);
+            let galley = ui.painter().layout_no_wrap(crate::i18n::tr("Reset Friend Nickname").into(), medium(14.0), link_color);
             let link = Rect::from_min_size(pos2(left, field.bottom() + 8.0), vec2(galley.size().x, 18.0));
             let lr = ui.interact(link, egui::Id::new("friend_nickname_reset"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let text_pos = pos2(link.left(), link.center().y - galley.size().y / 2.0);
@@ -141,12 +141,12 @@ impl RustCord {
             let yes = no.translate(vec2(bw + 8.0, 0.0));
             let nr = ui.interact(no, egui::Id::new("friend_nickname_cancel"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, rgba(151, 151, 159, 41)));
-            ui.painter().text(no.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), t.header_primary);
+            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), t.header_primary);
             close |= nr.clicked();
             let yr = ui.interact(yes, save_id, if saving { Sense::hover() } else { Sense::click() });
             let fill = if yr.hovered() && !saving { BRAND_HOVER } else { BRAND };
             ui.painter().rect(yes, 8.0, if saving { fill.gamma_multiply(0.5) } else { fill }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-            ui.painter().text(yes.center(), Align2::CENTER_CENTER, "Save", medium(16.0), if saving { Color32::from_white_alpha(128) } else { Color32::WHITE });
+            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Save"), medium(16.0), if saving { Color32::from_white_alpha(128) } else { Color32::WHITE });
             save |= yr.on_hover_cursor(CursorIcon::PointingHand).clicked();
         });
 
@@ -173,7 +173,7 @@ impl RustCord {
                 let nickname = self.friend_nickname.take().map(|d| d.value.trim().to_string()).unwrap_or_default();
                 self.set_friend_nickname_locally(uid, &nickname);
             }
-            Some(Err(e)) => self.toast(format!("Couldn't save the friend nickname: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't save the friend nickname: {e}", &[("e", &e)]), true),
             None => {}
         }
     }

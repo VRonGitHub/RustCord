@@ -162,7 +162,7 @@ fn mod_subtle(alpha: f32) -> Color32 {
 
 /// Centred, wrapped text with its top at `top`; returns its height.
 fn centered(ui: &Ui, top: f32, cx: f32, width: f32, text: &str, font: FontId, color: Color32) -> f32 {
-    let mut job = LayoutJob::simple(text.to_string(), font, color, width);
+    let mut job = LayoutJob::simple(crate::i18n::tr(text).to_string(), font, color, width);
     job.halign = Align::Center;
     let galley = ui.painter().layout_job(job);
     let h = galley.size().y;
@@ -173,7 +173,7 @@ fn centered(ui: &Ui, top: f32, cx: f32, width: f32, text: &str, font: FontId, co
 /// A line of text runs, some of them links, laid out from `left` (or
 /// centred on `cx` when `left` is `None`) at `top`. Returns the link clicked.
 fn rich_line(ui: &Ui, id: &str, top: f32, left: Option<f32>, cx: f32, runs: &[(&str, FontId, Color32, bool)]) -> Option<usize> {
-    let galleys: Vec<_> = runs.iter().map(|(s, f, c, _)| ui.painter().layout_no_wrap(s.to_string(), f.clone(), *c)).collect();
+    let galleys: Vec<_> = runs.iter().map(|(s, f, c, _)| ui.painter().layout_no_wrap(crate::i18n::tr(s).to_string(), f.clone(), *c)).collect();
     let total: f32 = galleys.iter().map(|g| g.size().x).sum();
     let mut x = left.unwrap_or(cx - total / 2.0);
     let mut clicked = None;
@@ -201,7 +201,7 @@ fn choice(ui: &mut Ui, t: &Theme, r: Rect, id: &str, icon: ImageSource<'static>,
     let fill = if resp.hovered() { mod_subtle(0.16) } else { mod_subtle(0.08) };
     ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, mod_subtle(0.2)));
     egui::Image::new(icon).paint_at(ui, Rect::from_min_size(pos2(r.left() + 17.0, r.top() + 17.0), vec2(20.0, 20.0)));
-    ui.painter().text(pos2(r.left() + 53.0, r.center().y), Align2::LEFT_CENTER, label, regular(16.0), t.text_normal);
+    ui.painter().text(pos2(r.left() + 53.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), regular(16.0), t.text_normal);
     egui::Image::new(svg("arrow", ARROW)).paint_at(ui, Rect::from_min_size(pos2(r.right() - 37.0, r.top() + 17.0), vec2(20.0, 20.0)));
     resp.clicked()
 }
@@ -217,13 +217,13 @@ fn button(ui: &mut Ui, r: Rect, id: &str, label: &str, brand: bool, enabled: boo
         (if resp.hovered() { mod_subtle(0.2) } else { mod_subtle(0.12) }, mod_subtle(0.16), Color32::from_rgb(220, 220, 223))
     };
     ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, stroke));
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, medium(16.0), text);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), medium(16.0), text);
     enabled && resp.clicked()
 }
 
 /// A text-only button ("Back").
 fn text_button(ui: &mut Ui, at: Pos2, id: &str, label: &str, font: FontId, color: Color32) -> bool {
-    let g = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), font, color);
     let r = Rect::from_min_size(at, g.size());
     let resp = ui.interact(r, egui::Id::new(("add_server_text", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() {
@@ -235,7 +235,7 @@ fn text_button(ui: &mut Ui, at: Pos2, id: &str, label: &str, font: FontId, color
 
 /// "Label *" above a field.
 fn required_label(ui: &Ui, t: &Theme, at: Pos2, label: &str) {
-    let g = ui.painter().layout_no_wrap(label.to_string(), medium(16.0), t.header_primary);
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), medium(16.0), t.header_primary);
     let w = g.size().x;
     ui.painter().galley(at, g, t.header_primary);
     ui.painter().text(pos2(at.x + w + 4.0, at.y), Align2::LEFT_TOP, "*", regular(16.0), t.danger);
@@ -399,7 +399,7 @@ impl RustCord {
                 st.step = Step::Intent;
             }
             Some(Act::PickIcon) => {
-                if let Some(path) = rfd::FileDialog::new().set_title("Upload a Server Icon").add_filter("Images", &super::server_settings::IMAGE_EXTS).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a Server Icon")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1024, 8 << 20) {
                         Ok(img) => {
                             let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());
@@ -459,7 +459,7 @@ fn landing(ui: &mut Ui, t: &Theme, m: Rect) -> Option<Act> {
         for (i, tpl) in TEMPLATES.iter().enumerate() {
             if i == 1 {
                 let r = row(ui, 16.0 + 19.0 + 7.0);
-                ui.painter().text(pos2(r.left() + 24.0, r.top() + 16.0), Align2::LEFT_TOP, "Start from a template", medium(14.0), t.text_normal);
+                ui.painter().text(pos2(r.left() + 24.0, r.top() + 16.0), Align2::LEFT_TOP, crate::i18n::tr("Start from a template"), medium(14.0), t.text_normal);
             }
             let r = row(ui, 62.0);
             let b = Rect::from_min_size(pos2(r.left() + 24.0, r.top()), vec2(402.0, 54.0));
@@ -522,7 +522,7 @@ fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act>
         }
         None => {
             egui::Image::new(tinted_svg("upload", UPLOAD, t.header_secondary)).paint_at(ui, up);
-            ui.painter().text(pos2(cx, up.top() + 44.0), Align2::CENTER_TOP, "Upload", semibold(12.0), t.header_secondary);
+            ui.painter().text(pos2(cx, up.top() + 44.0), Align2::CENTER_TOP, crate::i18n::tr("Upload"), semibold(12.0), t.header_secondary);
         }
     }
     if resp.clicked() && !st.busy {
@@ -535,7 +535,7 @@ fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act>
     let enter = input(ui, field, "name", &mut st.name, "", 100, grab, t);
     let mut y = field.bottom() + 16.0;
     if let Some(e) = &st.error {
-        ui.painter().text(pos2(left, field.bottom() + 8.0), Align2::LEFT_TOP, e, regular(14.0), t.danger);
+        ui.painter().text(pos2(left, field.bottom() + 8.0), Align2::LEFT_TOP, crate::i18n::tr(e), regular(14.0), t.danger);
         y += 24.0;
     }
     let runs = [
@@ -572,11 +572,11 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
     let enter = input(ui, field, "invite", &mut st.invite, "https://discord.gg/hTKzmak", 200, grab, t);
     let mut y = field.bottom() + 16.0;
     if let Some(e) = &st.error {
-        ui.painter().text(pos2(left, field.bottom() + 8.0), Align2::LEFT_TOP, e, regular(14.0), t.danger);
+        ui.painter().text(pos2(left, field.bottom() + 8.0), Align2::LEFT_TOP, crate::i18n::tr(e), regular(14.0), t.danger);
         y += 24.0;
     }
 
-    ui.painter().text(pos2(left, y), Align2::LEFT_TOP, "Invites should look like", medium(14.0), t.header_secondary);
+    ui.painter().text(pos2(left, y), Align2::LEFT_TOP, crate::i18n::tr("Invites should look like"), medium(14.0), t.header_secondary);
     // The example chips, wrapped like Discord's (two on the first row).
     let mut chip_y = y + 30.0;
     for row in [&["hTKzmak", "https://discord.gg/hTKzmak"][..], &["https://discord.gg/wumpus-friends"][..]] {
@@ -596,8 +596,8 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
     let resp = ui.interact(row, egui::Id::new("add_server_discovery"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(row, 8.0, if resp.hovered() { t.bg_secondary } else { t.bg_tertiary });
     egui::Image::new(svg("discovery", DISCOVERY)).paint_at(ui, Rect::from_min_size(pos2(row.left() + 12.0, row.top() + 18.0), vec2(40.0, 40.0)));
-    ui.painter().text(pos2(row.left() + 64.0, row.top() + 12.0), Align2::LEFT_TOP, "Don't have an invite?", semibold(16.0), t.header_primary);
-    let desc = ui.painter().layout("Check out Discoverable communities in Server Discovery.".into(), regular(12.0), t.text_normal, 282.0);
+    ui.painter().text(pos2(row.left() + 64.0, row.top() + 12.0), Align2::LEFT_TOP, crate::i18n::tr("Don't have an invite?"), semibold(16.0), t.header_primary);
+    let desc = ui.painter().layout(crate::i18n::tr("Check out Discoverable communities in Server Discovery.").into(), regular(12.0), t.text_normal, 282.0);
     ui.painter().galley(pos2(row.left() + 64.0, row.top() + 32.0), desc, t.text_normal);
     egui::Image::new(svg("arrow", ARROW)).paint_at(ui, Rect::from_min_size(pos2(row.right() - 48.0, row.top() + 28.0), vec2(20.0, 20.0)));
     if resp.clicked() {

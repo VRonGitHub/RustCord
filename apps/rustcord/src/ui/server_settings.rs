@@ -5,6 +5,7 @@
 //! `RustCord::api` (tags "ss:*").
 
 use super::toggle_switch;
+use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{bold, icon, icon_font, overlay, Theme};
@@ -1063,12 +1064,12 @@ impl RustCord {
             match self.api_take(&tag) {
                 None => st.pending.push((tag, p)),
                 Some(Err(e)) => {
-                    let mut text = format!("{}: {e}", p.failure());
+                    let mut text = format!("{}: {e}", tr(p.failure()));
                     if matches!(p, Pending::SaveTag) && (e.contains("429") || e.to_lowercase().contains("rate limit")) {
-                        text = "Too many server tag updates. Please try again later.".into();
+                        text = tr("Too many server tag updates. Please try again later.").into();
                     }
                     if matches!(p, Pending::DeleteGuild) && (e.to_lowercase().contains("two factor") || e.contains("60003")) {
-                        text.push_str(" (Discord wants your two-factor code: delete it on discord.com)");
+                        text.push_str(tr(" (Discord wants your two-factor code: delete it on discord.com)"));
                     }
                     self.toast(text, true);
                 }
@@ -1144,7 +1145,7 @@ impl RustCord {
                 self.ss_list_remove(&tag_bans(g), |b| vid(&b["user"], "id") == Some(user));
             }
             Pending::DeleteGuild => {
-                self.toast("Server deleted.", false);
+                self.toast(tr("Server deleted."), false);
                 st.close = true;
             }
             Pending::SaveChannel => {
@@ -1196,7 +1197,7 @@ impl RustCord {
                 }
             }
             Pending::DeleteChannel => {
-                self.toast("Channel deleted.", false);
+                self.toast(tr("Channel deleted."), false);
                 st.close = true;
             }
         }
@@ -1290,7 +1291,7 @@ impl RustCord {
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
             Act::PickIcon => {
-                let Some(path) = rfd::FileDialog::new().set_title("Choose a server icon").add_filter("Images", &IMAGE_EXTS).pick_file() else {
+                let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
                 match prepare_image(&path, 1024, 8 << 20) {
@@ -1315,7 +1316,7 @@ impl RustCord {
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };
-                let Some(paths) = rfd::FileDialog::new().set_title("Upload Emoji").add_filter("Images", &IMAGE_EXTS).pick_files() else {
+                let Some(paths) = rfd::FileDialog::new().set_title(tr("Upload Emoji")).add_filter(tr("Images"), &IMAGE_EXTS).pick_files() else {
                     return;
                 };
                 for path in paths {
@@ -1395,7 +1396,7 @@ impl RustCord {
                     st.page = page;
                 }
             }
-            Act::Note(text) => self.toast(text, false),
+            Act::Note(text) => self.toast(tr(text), false),
             Act::OpenUrl(url) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
             Act::AdoptTag => {
                 let Some(g) = guild else { return };
@@ -1419,7 +1420,7 @@ impl RustCord {
     /// Boost Perks: pick an image and save it as the server's `field`
     /// ("banner" or "splash") right away.
     fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = rfd::FileDialog::new().set_title("Choose an image").add_filter("Images", &IMAGE_EXTS).pick_file() else {
+        let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
             return;
         };
         match prepare_image(&path, 1920, 10 << 20) {
@@ -1442,7 +1443,7 @@ impl RustCord {
                 let (o, c) = (&e.orig, &e.cur);
                 let name = c.name.trim();
                 if !(2..=100).contains(&name.chars().count()) {
-                    self.toast("Server names must be between 2 and 100 characters long.", true);
+                    self.toast(tr("Server names must be between 2 and 100 characters long."), true);
                     return;
                 }
                 let mut b = Map::new();
@@ -1499,7 +1500,7 @@ impl RustCord {
                 if c.name != o.name {
                     let name = c.name.trim();
                     if name.is_empty() {
-                        self.toast("Roles need a name.", true);
+                        self.toast(tr("Roles need a name."), true);
                         return;
                     }
                     b.insert("name".into(), json!(name));
@@ -1528,7 +1529,7 @@ impl RustCord {
                 let (o, c) = (&e.orig, &e.cur);
                 let name = c.name.trim();
                 if name.is_empty() || name.chars().count() > 100 {
-                    self.toast("Channel names must be between 1 and 100 characters long.", true);
+                    self.toast(tr("Channel names must be between 1 and 100 characters long."), true);
                     return;
                 }
                 let mut b = Map::new();
@@ -1633,7 +1634,7 @@ impl RustCord {
             }
             ui.painter().circle_stroke(center, 17.0, Stroke::new(2.0_f32, color));
             ui.painter().text(center, Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), color);
-            ui.painter().text(center + vec2(0.0, 32.0), Align2::CENTER_CENTER, "ESC", bold_font(13.0), t.interactive_normal);
+            ui.painter().text(center + vec2(0.0, 32.0), Align2::CENTER_CENTER, tr("ESC"), bold_font(13.0), t.interactive_normal);
             if resp.clicked() {
                 acts.push(Act::Close);
             }
@@ -1677,7 +1678,7 @@ impl RustCord {
                         return;
                     }
                     side_sep(ui, t);
-                    side_header(ui, WidgetText::from(bold(heading).size(12.0).color(t.text_muted)));
+                    side_header(ui, WidgetText::from(bold(tr(heading)).size(12.0).color(t.text_muted)));
                     for (page, label) in items {
                         item(ui, st, *page, label);
                     }
@@ -1773,7 +1774,7 @@ impl RustCord {
         match self.api_result(tag) {
             Some(Ok(v)) => Some(v),
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("Couldn't load this: {e}")).color(t.danger));
+                ui.label(RichText::new(trf("Couldn't load this: {e}", &[("e", &e)])).color(t.danger));
                 ui.add_space(8.0);
                 if btn(ui, t, Btn::Secondary, "Try Again", true).clicked() {
                     acts.push(Act::Refetch(tag.to_string(), path.to_string()));
@@ -1783,7 +1784,7 @@ impl RustCord {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new("Loading…").color(t.text_muted));
+                    ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
                 });
                 None
             }
@@ -1833,7 +1834,7 @@ impl RustCord {
             }
             if resp.hovered() {
                 ui.painter().circle_filled(r.center(), 50.0, Color32::from_black_alpha(150));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "CHANGE\nICON", bold_font(11.0), Color32::WHITE);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("CHANGE\nICON"), bold_font(11.0), Color32::WHITE);
             }
             if resp.clicked() {
                 acts.push(Act::PickIcon);
@@ -1841,7 +1842,7 @@ impl RustCord {
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.set_width(180.0);
-                ui.label(RichText::new("We recommend an image of at least 512x512 for the server.").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(tr("We recommend an image of at least 512x512 for the server.")).size(13.0).color(t.text_muted));
                 ui.add_space(10.0);
                 if btn(ui, t, Btn::Secondary, "Upload Image", true).clicked() {
                     acts.push(Act::PickIcon);
@@ -1931,12 +1932,12 @@ impl RustCord {
             let label = AFK_TIMEOUTS
                 .iter()
                 .find(|(s, _)| *s == d.afk_timeout)
-                .map(|(_, l)| l.to_string())
-                .unwrap_or_else(|| format!("{} minutes", d.afk_timeout / 60));
+                .map(|(_, l)| tr(l).to_string())
+                .unwrap_or_else(|| trf("{n} minutes", &[("n", &(d.afk_timeout / 60))]));
             let w = cols[1].available_width();
             combo(&mut cols[1], "ss_afk_timeout", w, WidgetText::from(label), |ui| {
                 for (secs, label) in AFK_TIMEOUTS {
-                    if ui.selectable_label(d.afk_timeout == *secs, *label).clicked() {
+                    if ui.selectable_label(d.afk_timeout == *secs, tr(label)).clicked() {
                         d.afk_timeout = *secs;
                     }
                 }
@@ -1976,14 +1977,14 @@ impl RustCord {
                     ui.add_space(8.0);
                     let id = g.to_string();
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("Server ID  {id}")).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(trf("Server ID  {id}", &[("id", &id)])).size(13.0).color(t.text_muted));
                         if link(ui, "Copy", t.text_link).clicked() {
                             ui.ctx().copy_text(id.clone());
                         }
                     });
                     let api = format!("https://discord.com/api/guilds/{g}/widget.json");
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("JSON API  {api}")).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(trf("JSON API  {api}", &[("api", &api)])).size(13.0).color(t.text_muted));
                         if link(ui, "Copy", t.text_link).clicked() {
                             ui.ctx().copy_text(api.clone());
                         }
@@ -1991,7 +1992,7 @@ impl RustCord {
                 }
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("Couldn't load the widget settings: {e}")).color(t.danger));
+                ui.label(RichText::new(trf("Couldn't load the widget settings: {e}", &[("e", &e)])).color(t.danger));
                 if btn(ui, t, Btn::Secondary, "Try Again", true).clicked() {
                     acts.push(Act::Refetch(wtag, format!("/guilds/{g}/widget")));
                 }
@@ -2043,8 +2044,8 @@ impl RustCord {
         ] {
             divider(ui, t);
             ui.horizontal(|ui| {
-                ui.label(bold(name).size(16.0).color(t.header_primary));
-                ui.label(RichText::new(format!("LVL {need}")).size(11.0).color(t.text_muted));
+                ui.label(bold(tr(name)).size(16.0).color(t.header_primary));
+                ui.label(RichText::new(trf("LVL {n}", &[("n", &need)])).size(11.0).color(t.text_muted));
             });
             ui.add_space(6.0);
             help(ui, t, desc);
@@ -2074,8 +2075,8 @@ impl RustCord {
         // Custom invite link (Level 3 / VANITY_URL).
         divider(ui, t);
         ui.horizontal(|ui| {
-            ui.label(bold("Custom Invite Link").size(16.0).color(t.header_primary));
-            ui.label(RichText::new("LVL 3").size(11.0).color(t.text_muted));
+            ui.label(bold(tr("Custom Invite Link")).size(16.0).color(t.header_primary));
+            ui.label(RichText::new(trf("LVL {n}", &[("n", &3)])).size(11.0).color(t.text_muted));
         });
         ui.add_space(6.0);
         help(
@@ -2115,7 +2116,7 @@ impl RustCord {
         ui.data_mut(|d| d.insert_temp(id, code));
         if !current.is_empty() {
             ui.add_space(6.0);
-            help(ui, t, &format!("discord.gg/{current} has been used {uses} times."));
+            help(ui, t, &trf("discord.gg/{code} has been used {uses} times.", &[("code", &current), ("uses", &uses)]));
         }
     }
 
@@ -2152,11 +2153,11 @@ impl RustCord {
         let c = pos2(r.left() + 34.0, r.center().y);
         ui.painter().circle_filled(c, 20.0, overlay(0.16));
         ui.painter().text(c, Align2::CENTER_CENTER, icon::PEOPLE, icon_font(18.0), t.header_primary);
-        ui.painter().text(pos2(r.left() + 68.0, r.center().y - 10.0), Align2::LEFT_CENTER, "Default Permissions", bold_font(16.0), t.header_primary);
+        ui.painter().text(pos2(r.left() + 68.0, r.center().y - 10.0), Align2::LEFT_CENTER, tr("Default Permissions"), bold_font(16.0), t.header_primary);
         ui.painter().text(
             pos2(r.left() + 68.0, r.center().y + 11.0),
             Align2::LEFT_CENTER,
-            "@everyone · applies to all server members",
+            tr("@everyone · applies to all server members"),
             FontId::proportional(13.0),
             t.text_muted,
         );
@@ -2185,8 +2186,8 @@ impl RustCord {
         let w = ui.available_width();
         let (hr, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
         let total = roles.iter().filter(|r| r.id != g).count();
-        ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, format!("ROLES — {total}"), bold_font(12.0), t.header_secondary);
-        ui.painter().text(pos2(hr.right() - 170.0, hr.center().y), Align2::LEFT_CENTER, "MEMBERS", bold_font(12.0), t.header_secondary);
+        ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, trf("ROLES — {n}", &[("n", &total)]), bold_font(12.0), t.header_secondary);
+        ui.painter().text(pos2(hr.right() - 170.0, hr.center().y), Align2::LEFT_CENTER, tr("MEMBERS"), bold_font(12.0), t.header_secondary);
         if self.api_busy(&tag_counts(g)) {
             ui.put(Rect::from_center_size(pos2(hr.right() - 92.0, hr.center().y), vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
         }
@@ -2281,7 +2282,7 @@ impl RustCord {
                 let Ss { role: role_edit, hex, perm_search, role_perms_tab, modal, .. } = &mut *st;
                 let Some(edit) = role_edit.as_mut() else { return };
                 let heading = if everyone { "@EVERYONE".to_string() } else { edit.cur.name.to_uppercase() };
-                ui.add(Label::new(bold(format!("EDIT ROLE — {heading}")).size(12.0).color(t.header_secondary)).truncate());
+                ui.add(Label::new(bold(trf("EDIT ROLE — {name}", &[("name", &heading)])).size(12.0).color(t.header_secondary)).truncate());
                 ui.add_space(12.0);
                 let names: &[&str] = if everyone { &["Permissions"] } else { &["Display", "Permissions"] };
                 let current = if everyone || *role_perms_tab { names.len() - 1 } else { 0 };
@@ -2330,8 +2331,9 @@ impl RustCord {
         help(
             ui,
             t,
-            &format!(
-                "Add up to {slots} custom emoji that anyone can use in this server. Animated GIF emoji may be used by members with Discord Nitro."
+            &trf(
+                "Add up to {slots} custom emoji that anyone can use in this server. Animated GIF emoji may be used by members with Discord Nitro.",
+                &[("slots", &slots)],
             ),
         );
         ui.add_space(16.0);
@@ -2344,7 +2346,7 @@ impl RustCord {
         ] {
             ui.horizontal_top(|ui| {
                 ui.label(RichText::new("•").color(t.text_muted));
-                ui.label(RichText::new(line).size(14.0).color(t.text_muted));
+                ui.label(RichText::new(tr(line)).size(14.0).color(t.text_muted));
             });
         }
         ui.add_space(16.0);
@@ -2364,7 +2366,7 @@ impl RustCord {
         for animated in [false, true] {
             let items: Vec<&Value> = list.iter().filter(|e| vbool(e, "animated") == animated).collect();
             let label = if animated { "Animated Emoji" } else { "Emoji" };
-            ui.label(bold(format!("{label} — {} slots available", slots.saturating_sub(items.len()))).size(16.0).color(t.header_primary));
+            ui.label(bold(trf("{label} — {n} slots available", &[("label", &tr(label)), ("n", &slots.saturating_sub(items.len()))])).size(16.0).color(t.header_primary));
             ui.add_space(12.0);
             if items.is_empty() {
                 help(ui, t, if animated { "No animated emoji yet." } else { "No emoji yet. Upload one to get started." });
@@ -2376,7 +2378,7 @@ impl RustCord {
             let name_x = hr.left() + 72.0;
             let user_x = hr.left() + w * 0.5;
             for (x, h) in [(hr.left(), "IMAGE"), (name_x, "NAME"), (user_x, "UPLOADED BY")] {
-                ui.painter().text(pos2(x, hr.center().y), Align2::LEFT_CENTER, h, bold_font(12.0), t.header_secondary);
+                ui.painter().text(pos2(x, hr.center().y), Align2::LEFT_CENTER, tr(h), bold_font(12.0), t.header_secondary);
             }
             ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0_f32, t.border_subtle));
             for e in items {
@@ -2454,7 +2456,7 @@ impl RustCord {
                     ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                     ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
                 }
-                if can && xr.on_hover_text("Delete").clicked() {
+                if can && xr.on_hover_text(tr("Delete")).clicked() {
                     st.modal = Some(Modal::DeleteEmoji { id, name: name.to_string() });
                 }
                 ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0_f32, t.border_subtle));
@@ -2480,7 +2482,7 @@ impl RustCord {
         let cols = [0.0, w * 0.46, w * 0.68, w * 0.80];
         let (hr, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
         for (x, label) in cols.iter().zip(["INVITER", "INVITE CODE", "USES", "EXPIRES"]) {
-            ui.painter().text(pos2(hr.left() + x, hr.center().y), Align2::LEFT_CENTER, label, bold_font(12.0), t.header_secondary);
+            ui.painter().text(pos2(hr.left() + x, hr.center().y), Align2::LEFT_CENTER, tr(label), bold_font(12.0), t.header_secondary);
         }
         ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         for inv in list {
@@ -2495,7 +2497,7 @@ impl RustCord {
             }
             let user = inv.get("inviter").and_then(|u| User::deserialize(u).ok());
             let av = Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), vec2(32.0, 32.0));
-            let name = user.as_ref().map(|u| u.display_name().to_string()).unwrap_or_else(|| "Unknown".into());
+            let name = user.as_ref().map(|u| u.display_name().to_string()).unwrap_or_else(|| tr("Unknown").into());
             match &user {
                 Some(u) => super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), &name),
                 None => super::paint_avatar(ui, av, None, &name),
@@ -2527,7 +2529,7 @@ impl RustCord {
                 ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
             }
-            if !revoking && xr.on_hover_text("Revoke invite").clicked() {
+            if !revoking && xr.on_hover_text(tr("Revoke invite")).clicked() {
                 acts.push(Act::RevokeInvite { code: code.to_string(), list: tag.to_string() });
             }
             ui.painter().hline(row.x_range(), row.bottom(), Stroke::new(1.0_f32, t.border_subtle));
@@ -2556,7 +2558,7 @@ impl RustCord {
                     || vstr(u, "global_name").to_lowercase().contains(&q)
             })
             .collect();
-        section(ui, t, &format!("BANS — {}", list.len()));
+        section(ui, t, &trf("BANS — {n}", &[("n", &list.len())]));
         if list.is_empty() {
             empty_state(ui, t, "No Bans", "Members you ban from the member list show up here.");
             return;
@@ -2681,7 +2683,7 @@ impl RustCord {
                 match d.user_limit {
                     Some(mut n) => {
                         let stops: Vec<u32> = (0..=99).collect();
-                        if notch_slider(ui, t, &stops, &mut n, |n| if n == 0 { "∞".to_string() } else { format!("{n} users") }, false) {
+                        if notch_slider(ui, t, &stops, &mut n, |n| if n == 0 { "∞".to_string() } else { trf("{n} users", &[("n", &n)]) }, false) {
                             d.user_limit = Some(n);
                         }
                         ui.add_space(4.0);
@@ -2755,7 +2757,7 @@ impl RustCord {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(icon::LINK).font(icon_font(14.0)).color(if synced { t.text_link } else { t.text_muted }));
                     let text = if synced { "Permissions synced with category: " } else { "Permissions not synced with category: " };
-                    ui.label(RichText::new(text).color(t.text_normal));
+                    ui.label(RichText::new(tr(text)).color(t.text_normal));
                     ui.label(bold(Store::channel_label(parent)).color(t.header_primary));
                     if !synced {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2807,14 +2809,14 @@ impl RustCord {
                     .get(&(g, o.id))
                     .and_then(|m| m.nick.clone())
                     .or_else(|| self.store.users.get(&o.id).map(|u| u.display_name().to_string()))
-                    .unwrap_or_else(|| format!("Member {}", o.id));
+                    .unwrap_or_else(|| trf("Member {id}", &[("id", &o.id)]));
                 rows.push(OwRow { id: o.id, kind: 1, label, color: None, pos: i64::MIN });
             } else if o.id != g {
                 let role = gs.guild.roles.iter().find(|r| r.id == o.id);
                 rows.push(OwRow {
                     id: o.id,
                     kind: 0,
-                    label: role.map(|r| r.name.clone()).unwrap_or_else(|| "Deleted Role".into()),
+                    label: role.map(|r| r.name.clone()).unwrap_or_else(|| tr("Deleted Role").into()),
                     color: Some(role.map(|r| r.color).unwrap_or(0)),
                     pos: role.map(|r| r.position as i64).unwrap_or(0),
                 });
@@ -2861,10 +2863,10 @@ impl RustCord {
                 ui.set_width(left_w);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
-                    ui.label(bold("ROLES/MEMBERS").size(12.0).color(t.header_secondary));
+                    ui.label(bold(tr("ROLES/MEMBERS")).size(12.0).color(t.header_secondary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let adding = st.busy(|p| matches!(p, Pending::AddOverwrite(..)));
-                        let plus = icon_button(ui, t, icon::ADD, !adding).on_hover_text("Add a role or member");
+                        let plus = icon_button(ui, t, icon::ADD, !adding).on_hover_text(tr("Add a role or member"));
                         let open_id = egui::Id::new("ss_add_overwrite_open");
                         let query_id = egui::Id::new("ss_add_overwrite_query");
                         let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
@@ -2929,7 +2931,7 @@ impl RustCord {
                         g => g,
                     };
                     ui.add_space(20.0);
-                    ui.label(bold(group.to_uppercase()).size(12.0).color(t.header_secondary));
+                    ui.label(bold(tr(group).to_uppercase()).size(12.0).color(t.header_secondary));
                     ui.add_space(10.0);
                     for p in shown {
                         let state = tri_get(d.allow, d.deny, p.bit);
@@ -2941,8 +2943,8 @@ impl RustCord {
                             let w = ui.available_width() - 110.0;
                             ui.vertical(|ui| {
                                 ui.set_width(w);
-                                ui.label(RichText::new(name).size(15.0).color(t.header_primary));
-                                ui.label(RichText::new(p.desc).size(13.0).color(t.text_muted));
+                                ui.label(RichText::new(tr(name)).size(15.0).color(t.header_primary));
+                                ui.label(RichText::new(tr(p.desc)).size(13.0).color(t.text_muted));
                             });
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                                 ui.add_enabled_ui(enabled, |ui| {
@@ -2996,11 +2998,11 @@ impl RustCord {
                     // (title, confirm label, confirm enabled, danger?)
                     let mut confirm: Option<Act> = None;
                     let (heading, button, enabled, danger) = match &*modal {
-                        Modal::DeleteRole { name, .. } => (format!("Delete '{name}'"), "Okay", true, true),
-                        Modal::DeleteEmoji { name, .. } => (format!("Delete :{name}:"), "Delete", true, true),
+                        Modal::DeleteRole { name, .. } => (trf("Delete '{name}'", &[("name", &name)]), "Okay", true, true),
+                        Modal::DeleteEmoji { name, .. } => (trf("Delete :{name}:", &[("name", &name)]), "Delete", true, true),
                         Modal::Unban { name, .. } => (name.clone(), "Done", true, false),
-                        Modal::DeleteServer { typed } => (format!("Delete '{guild_name}'"), "Delete Server", typed.trim() == guild_name.trim(), true),
-                        Modal::DeleteChannel => (if category { "Delete Category".into() } else { "Delete Channel".into() }, if category { "Delete Category" } else { "Delete Channel" }, true, true),
+                        Modal::DeleteServer { typed } => (trf("Delete '{name}'", &[("name", &guild_name)]), "Delete Server", typed.trim() == guild_name.trim(), true),
+                        Modal::DeleteChannel => (if category { tr("Delete Category").into() } else { tr("Delete Channel").into() }, if category { "Delete Category" } else { "Delete Channel" }, true, true),
                     };
                     Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 20.0, bottom: 20.0 }).show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -3008,14 +3010,14 @@ impl RustCord {
                         ui.add_space(14.0);
                         match &mut *modal {
                             Modal::DeleteRole { name, .. } => {
-                                ui.label(RichText::new(format!("Are you sure you want to delete the {name} role? This action cannot be undone.")).size(15.0).color(t.text_normal));
+                                ui.label(RichText::new(trf("Are you sure you want to delete the {name} role? This action cannot be undone.", &[("name", &name)])).size(15.0).color(t.text_normal));
                             }
                             Modal::DeleteEmoji { name, .. } => {
-                                ui.label(RichText::new(format!("Are you sure you want to delete :{name}:? Messages that use it will show its name instead.")).size(15.0).color(t.text_normal));
+                                ui.label(RichText::new(trf("Are you sure you want to delete :{name}:? Messages that use it will show its name instead.", &[("name", &name)])).size(15.0).color(t.text_normal));
                             }
                             Modal::Unban { user, reason, .. } => {
                                 section(ui, t, "BAN REASON");
-                                let reason = if reason.trim().is_empty() { "No reason provided." } else { reason.as_str() };
+                                let reason = if reason.trim().is_empty() { tr("No reason provided.") } else { reason.as_str() };
                                 ui.label(RichText::new(reason).size(15.0).color(t.text_normal));
                                 ui.add_space(16.0);
                                 let user = *user;
@@ -3027,7 +3029,7 @@ impl RustCord {
                                 Frame::none().fill(Color32::from_rgb(0xf0, 0xb2, 0x32)).rounding(6.0).inner_margin(10.0).show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.label(
-                                        RichText::new(format!("Are you sure you want to delete {guild_name}? This action cannot be undone."))
+                                        RichText::new(trf("Are you sure you want to delete {name}? This action cannot be undone.", &[("name", &guild_name)]))
                                             .size(14.0)
                                             .color(Color32::BLACK),
                                     );
@@ -3039,7 +3041,7 @@ impl RustCord {
                             }
                             Modal::DeleteChannel => {
                                 let what = if category { channel_name.clone() } else { format!("#{channel_name}") };
-                                ui.label(RichText::new(format!("Are you sure you want to delete {what}? This cannot be undone.")).size(15.0).color(t.text_normal));
+                                ui.label(RichText::new(trf("Are you sure you want to delete {what}? This cannot be undone.", &[("what", &what)])).size(15.0).color(t.text_normal));
                             }
                         }
                     });
@@ -3100,18 +3102,18 @@ fn darken(c: Color32, f: f32) -> Color32 {
 }
 
 fn title(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(bold(text).size(20.0).color(t.header_primary));
+    ui.label(bold(tr(text)).size(20.0).color(t.header_primary));
     ui.add_space(16.0);
 }
 
 /// Form label ("SERVER NAME").
 fn section(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(bold(text).size(12.0).color(t.header_secondary));
+    ui.label(bold(tr(text)).size(12.0).color(t.header_secondary));
     ui.add_space(8.0);
 }
 
 fn help(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(RichText::new(text).size(14.0).color(t.text_muted));
+    ui.label(RichText::new(tr(text)).size(14.0).color(t.text_muted));
 }
 
 fn divider(ui: &mut Ui, t: &Theme) {
@@ -3131,16 +3133,16 @@ fn thin_rule(ui: &mut Ui, t: &Theme) {
 fn notice(ui: &mut Ui, t: &Theme, text: &str) {
     Frame::none().fill(overlay(0.08)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).size(14.0).color(t.text_normal));
+        ui.label(RichText::new(tr(text)).size(14.0).color(t.text_normal));
     });
 }
 
 fn empty_state(ui: &mut Ui, t: &Theme, heading: &str, text: &str) {
     ui.add_space(40.0);
     ui.vertical_centered(|ui| {
-        ui.label(bold(heading.to_uppercase()).size(16.0).color(t.header_secondary));
+        ui.label(bold(tr(heading).to_uppercase()).size(16.0).color(t.header_secondary));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(14.0).color(t.text_muted));
+        ui.label(RichText::new(tr(text)).size(14.0).color(t.text_muted));
     });
 }
 
@@ -3157,7 +3159,7 @@ fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, ro
             ui.add(
                 edit.id(id)
                     .frame(false)
-                    .hint_text(hint)
+                    .hint_text(tr(hint))
                     .char_limit(limit)
                     .desired_width((width - 22.0).max(40.0))
                     .font(FontId::proportional(15.0))
@@ -3180,6 +3182,7 @@ enum Btn {
 
 /// Discord's button: filled, 8px corners, bold label.
 fn btn(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Response {
+    let text = tr(text);
     let fg = match kind {
         Btn::Secondary => t.header_primary,
         _ => Color32::WHITE,
@@ -3228,6 +3231,7 @@ fn btn(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Response
 
 /// Text button that underlines on hover ("Reset", "Cancel", "Remove").
 fn link(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let text = tr(text);
     let galley = ui.painter().layout_no_wrap(text.to_string(), bold_font(14.0), color);
     let gsize = galley.size();
     let (rect, resp) = ui.allocate_exact_size(gsize + vec2(8.0, 12.0), Sense::click());
@@ -3243,7 +3247,7 @@ fn back_link(ui: &mut Ui, t: &Theme) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(90.0, 28.0), Sense::click());
     let color = if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
     ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, icon::BACK, icon_font(12.0), color);
-    ui.painter().text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, "BACK", bold_font(13.0), color);
+    ui.painter().text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, tr("BACK"), bold_font(13.0), color);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -3268,6 +3272,7 @@ fn side_header(ui: &mut Ui, text: WidgetText) {
 }
 
 fn side_item(ui: &mut Ui, t: &Theme, label: &str, selected: bool, danger: bool) -> Response {
+    let label = tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
     let hovered = resp.hovered();
     if selected {
@@ -3327,10 +3332,10 @@ fn add_overwrite_popover(
                 .show(ui, |ui| {
                     ui.set_width(300.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(bold("Add:").size(12.0).color(t.header_secondary));
+                    ui.label(bold(tr("Add:")).size(12.0).color(t.header_secondary));
                     ui.add_space(6.0);
                     Frame::none().fill(t.input_bg).rounding(6.0).stroke(Stroke::new(1.0_f32, t.accent)).inner_margin(Margin::symmetric(8.0, 6.0)).show(ui, |ui| {
-                        let r = ui.add(TextEdit::singleline(&mut query).frame(false).hint_text("Role/Member").desired_width(f32::INFINITY));
+                        let r = ui.add(TextEdit::singleline(&mut query).frame(false).hint_text(tr("Role/Member")).desired_width(f32::INFINITY));
                         r.request_focus();
                     });
                     ui.add_space(6.0);
@@ -3340,7 +3345,7 @@ fn add_overwrite_popover(
                         if resp.hovered() {
                             ui.painter().rect_filled(r, 4.0, overlay(0.08));
                         }
-                        ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tag, FontId::proportional(12.0), t.text_muted);
+                        ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tr(tag), FontId::proportional(12.0), t.text_muted);
                         (r, resp)
                     };
                     ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -3351,7 +3356,7 @@ fn add_overwrite_popover(
                             .take(50)
                             .collect();
                         if !roles.is_empty() {
-                            ui.label(bold("ROLES").size(11.0).color(t.text_muted));
+                            ui.label(bold(tr("ROLES")).size(11.0).color(t.text_muted));
                             ui.add_space(4.0);
                         }
                         for r in roles {
@@ -3365,7 +3370,7 @@ fn add_overwrite_popover(
                         }
                         if !members.is_empty() {
                             ui.add_space(6.0);
-                            ui.label(bold("MEMBERS").size(11.0).color(t.text_muted));
+                            ui.label(bold(tr("MEMBERS")).size(11.0).color(t.text_muted));
                             ui.add_space(4.0);
                         }
                         for (id, shown, user, avatar) in members {
@@ -3387,7 +3392,7 @@ fn add_overwrite_popover(
                     {
                         ui.add_space(6.0);
                         let hint = if q.is_empty() { "Every role is here already. Type to find members." } else { "No roles or members match. Members are looked up as you type." };
-                        ui.label(RichText::new(hint).size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(tr(hint)).size(13.0).color(t.text_muted));
                     }
                 });
         });
@@ -3424,10 +3429,10 @@ fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize
         ui.spacing_mut().item_spacing.x = 24.0;
         for (i, name) in names.iter().enumerate() {
             let on = i == selected;
-            let w = ui.painter().layout_no_wrap(name.to_string(), bold_font(15.0), t.header_primary).size().x;
+            let w = ui.painter().layout_no_wrap(tr(name).to_string(), bold_font(15.0), t.header_primary).size().x;
             let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
             let color = if on || resp.hovered() { t.header_primary } else { t.interactive_normal };
-            ui.painter().text(pos2(r.left(), r.center().y - 2.0), Align2::LEFT_CENTER, *name, bold_font(15.0), color);
+            ui.painter().text(pos2(r.left(), r.center().y - 2.0), Align2::LEFT_CENTER, tr(name), bold_font(15.0), color);
             if on {
                 ui.painter().rect_filled(Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max), 1.0, t.accent);
             }
@@ -3442,6 +3447,7 @@ fn tabs(ui: &mut Ui, t: &Theme, names: &[&str], selected: usize) -> Option<usize
 
 /// Label (and description) on the left, Discord's switch on the right.
 fn switch_row(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: &mut bool) -> bool {
+    let (label, desc) = (tr(label), desc.map(tr));
     let mut changed = false;
     ui.horizontal_top(|ui| {
         let w = (ui.available_width() - 60.0).max(80.0);
@@ -3462,6 +3468,7 @@ fn switch_row(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: &mut 
 }
 
 fn radio(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
+    let label = tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     let fill = if on {
         overlay(0.16)
@@ -3518,6 +3525,7 @@ fn combo(ui: &mut Ui, id: &str, width: f32, selected: WidgetText, body: impl FnO
 }
 
 fn channel_combo(ui: &mut Ui, t: &Theme, id: &str, value: &mut Option<Id>, options: &[ChanOpt], none: &str, voice: bool) {
+    let none = tr(none);
     let w = ui.available_width();
     let selected = match value.and_then(|v| options.iter().find(|o| o.id == v)) {
         Some(o) => WidgetText::from(chan_job(t, o, voice)),
@@ -3668,7 +3676,7 @@ fn save_bar(ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, area: Rect
     ui.painter_at(bar.shrink(4.0)).text(
         pos2(bar.left() + 16.0, bar.center().y),
         Align2::LEFT_CENTER,
-        "Careful — you have unsaved changes!",
+        tr("Careful — you have unsaved changes!"),
         bold_font(15.0),
         if nag { Color32::WHITE } else { t.header_primary },
     );
@@ -3695,7 +3703,7 @@ fn display_tab(ui: &mut Ui, t: &Theme, d: &mut RoleDraft, hex: &mut String) {
     ui.add_space(12.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        if swatch(ui, DEFAULT_ROLE_COLOR, vec2(66.0, 50.0), d.color == 0).on_hover_text("Default").clicked() {
+        if swatch(ui, DEFAULT_ROLE_COLOR, vec2(66.0, 50.0), d.color == 0).on_hover_text(tr("Default")).clicked() {
             d.color = 0;
             hex.clear();
         }
@@ -3708,7 +3716,7 @@ fn display_tab(ui: &mut Ui, t: &Theme, d: &mut RoleDraft, hex: &mut String) {
                 egui::color_picker::color_edit_button_srgb(ui, &mut arr)
             })
             .inner
-            .on_hover_text("Custom colour");
+            .on_hover_text(tr("Custom colour"));
         if custom {
             paint_check(ui, r.rect, d.color);
         }
@@ -3766,7 +3774,7 @@ fn perms_tab(ui: &mut Ui, t: &Theme, perms: &mut u64, search: &mut String, grant
     let q = search.trim().to_lowercase();
     let mut any = false;
     for (group, defs) in PERM_GROUPS {
-        let rows: Vec<&PermDef> = defs.iter().filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q)).collect();
+        let rows: Vec<&PermDef> = defs.iter().filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || tr(d.name).to_lowercase().contains(&q)).collect();
         if rows.is_empty() {
             continue;
         }
@@ -3821,7 +3829,7 @@ fn opt_id(id: Option<Id>) -> Value {
 }
 
 fn slowmode_label(secs: u32) -> String {
-    SLOWMODE.iter().find(|(s, _)| *s == secs).map(|(_, l)| l.to_string()).unwrap_or_else(|| format!("{secs}s"))
+    SLOWMODE.iter().find(|(s, _)| *s == secs).map(|(_, l)| tr(l).to_string()).unwrap_or_else(|| format!("{secs}s"))
 }
 
 fn nearest(values: &[u32], v: u32) -> usize {
@@ -3957,7 +3965,7 @@ pub(super) struct Picked {
 /// Read an image for upload. PNG / JPEG / GIF up to `max_bytes` go as they
 /// are; anything else (WEBP, too big) is shrunk to `max_dim` and re-encoded.
 pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usize) -> Result<Picked, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read the file: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| trf("Couldn't read the file: {e}", &[("e", &e)]))?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mime = sniff_mime(&bytes);
     if let Some(mime) = mime {
@@ -3966,26 +3974,26 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
             return Ok(Picked { data_uri, bytes: bytes.into(), stem });
         }
         if mime == "image/gif" {
-            return Err(format!("Animated GIFs must be under {} KB.", max_bytes / 1024));
+            return Err(trf("Animated GIFs must be under {kb} KB.", &[("kb", &(max_bytes / 1024))]));
         }
     }
-    let img = image::load_from_memory(&bytes).map_err(|e| format!("That file isn't an image RustCord can read ({e})."))?;
+    let img = image::load_from_memory(&bytes).map_err(|e| trf("That file isn't an image RustCord can read ({e}).", &[("e", &e)]))?;
     let img = if img.width() > max_dim || img.height() > max_dim {
         img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
     let mut png = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| format!("Couldn't convert the image: {e}"))?;
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| trf("Couldn't convert the image: {e}", &[("e", &e)]))?;
     let (out, mime) = if png.len() <= max_bytes {
         (png, "image/png")
     } else {
         let mut jpg = Vec::new();
         image::DynamicImage::ImageRgb8(img.to_rgb8())
             .write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg)
-            .map_err(|e| format!("Couldn't convert the image: {e}"))?;
+            .map_err(|e| trf("Couldn't convert the image: {e}", &[("e", &e)]))?;
         if jpg.len() > max_bytes {
-            return Err(format!("That image is too big (the limit is {} KB).", max_bytes / 1024));
+            return Err(trf("That image is too big (the limit is {kb} KB).", &[("kb", &(max_bytes / 1024))]));
         }
         (jpg, "image/jpeg")
     };

@@ -127,6 +127,7 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
     let mut x = rect.left();
     let mut out = None;
     for (tb, label) in [(ExpressionTab::Gifs, "GIFs"), (ExpressionTab::Stickers, "Stickers"), (ExpressionTab::Emoji, "Emoji")] {
+        let label = crate::i18n::tr(label);
         let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), strong(14.0), Color32::WHITE).size().x) + 24.0;
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         x += w + 8.0;
@@ -168,7 +169,7 @@ fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &st
         TextEdit::singleline(text)
             .id(id)
             .frame(false)
-            .hint_text(RichText::new(hint).color(t.text_muted))
+            .hint_text(RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
             .font(FontId::proportional(15.0))
             .text_color(t.text_normal)
             .desired_width(edit_rect.width())
@@ -431,7 +432,7 @@ fn skin_tone_selector(ui: &mut Ui, t: &Theme, button: Rect, salt: &str) {
             ui.painter().rect_filled(button, 4.0, t.bg_hover);
         }
         paint(ui, button, now);
-        if resp.on_hover_text(format!("Select emoji skin tone, {}", NAMES[now as usize])).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        if resp.on_hover_text(crate::i18n::trf("Select emoji skin tone, {tone}", &[("tone", &crate::i18n::tr(NAMES[now as usize]))])).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(id, true));
         }
         return;
@@ -448,7 +449,7 @@ fn skin_tone_selector(ui: &mut Ui, t: &Theme, button: Rect, salt: &str) {
             ui.painter().rect_filled(cell, 4.0, t.bg_hover);
         }
         paint(ui, cell, tone);
-        if resp.on_hover_text(NAMES[tone as usize]).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        if resp.on_hover_text(crate::i18n::tr(NAMES[tone as usize])).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             crate::emoji::set_skin_tone(tone);
             close = true;
         }
@@ -899,8 +900,8 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
             let rounding = egui::Rounding::same(6.0);
             ui.painter().rect_filled(rect, rounding, overlay(0.08));
             let (label, bg) = match i {
-                0 => ("Favourites", fav_bg.clone()),
-                1 => ("Trending GIFs", trending_bg.clone()),
+                0 => (crate::i18n::tr("Favourites"), fav_bg.clone()),
+                1 => (crate::i18n::tr("Trending GIFs"), trending_bg.clone()),
                 _ => (cats[i - 2].0.as_str(), Some((poster(&cats[i - 2].1), format!("{}#anim", cats[i - 2].1)))),
             };
             if let Some((still, moving)) = bg {
@@ -1086,7 +1087,7 @@ impl RustCord {
                 }
             }
             Err(e) => {
-                self.toast(format!("Couldn't update your favourite GIFs: {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
                 self.compose.frecency_at = None;
                 self.want_frecency();
             }
@@ -1110,7 +1111,7 @@ impl RustCord {
         let patch = match encode_favorite_gif_patch(f, &gif, add) {
             Ok(p) => p,
             Err(e) => {
-                self.toast(format!("Couldn't update your favourite GIFs: {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
                 return;
             }
         };
@@ -1232,7 +1233,7 @@ impl RustCord {
                 }
                 row.min.x = br.right() + 6.0;
                 if !searching {
-                    let title = if page == GifPage::Favourites { "Favourites" } else { "Trending GIFs" };
+                    let title = if page == GifPage::Favourites { crate::i18n::tr("Favourites") } else { crate::i18n::tr("Trending GIFs") };
                     let tr = ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, title, strong(15.0), t.header_primary);
                     row.min.x = tr.right() + 12.0;
                 }
@@ -1252,7 +1253,7 @@ impl RustCord {
             if page == GifPage::Favourites {
                 match favs {
                     None if frecency_busy => spinner_in(&mut bui, body),
-                    None => centred_note(ui, t, body, "Couldn't load your favourite GIFs."),
+                    None => centred_note(ui, t, body, crate::i18n::tr("Couldn't load your favourite GIFs.")),
                     Some(f) => {
                         let q = p.favourites_search.trim().to_lowercase();
                         let tiles: Vec<Tile> = f
@@ -1262,7 +1263,7 @@ impl RustCord {
                             .map(Tile::from_favourite)
                             .collect();
                         if tiles.is_empty() {
-                            let note = if q.is_empty() { "No favourites yet: hover a GIF and click its star." } else { "No favourites match that search." };
+                            let note = if q.is_empty() { crate::i18n::tr("No favourites yet: hover a GIF and click its star.") } else { crate::i18n::tr("No favourites match that search.") };
                             centred_note(ui, t, body, note);
                         } else {
                             masonry(&mut bui, t, "favourites", &tiles, favs, autoplay, &mut action, &mut played);
@@ -1273,7 +1274,7 @@ impl RustCord {
                 match &g.results {
                     None => spinner_in(&mut bui, body),
                     Some(Err(e)) => centred_note(ui, t, body, e),
-                    Some(Ok(list)) if list.is_empty() => centred_note(ui, t, body, "No GIFs found. Try another search."),
+                    Some(Ok(list)) if list.is_empty() => centred_note(ui, t, body, crate::i18n::tr("No GIFs found. Try another search.")),
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
@@ -1380,7 +1381,7 @@ impl RustCord {
                     .take(FREQUENT_STICKERS)
                     .collect();
                 if !items.is_empty() {
-                    sections.insert(0, Section { key: 0, title: "Frequently Used".into(), badge: Badge::Recent, guild: None, locked: false, items });
+                    sections.insert(0, Section { key: 0, title: crate::i18n::tr("Frequently Used").into(), badge: Badge::Recent, guild: None, locked: false, items });
                 }
             }
             sections
@@ -1404,7 +1405,7 @@ impl RustCord {
         let animate = super::sticker_animation() != 2;
         let (mut send, mut hovered) = (None, None);
         if sections.is_empty() {
-            let msg = if search.trim().is_empty() { "No stickers here yet" } else { "No stickers match that search" };
+            let msg = if search.trim().is_empty() { crate::i18n::tr("No stickers here yet") } else { crate::i18n::tr("No stickers match that search") };
             centred_note(ui, t, r.body, msg);
         } else {
             let (rail_r, grid_r) = split_body(r.body);
@@ -1456,9 +1457,9 @@ impl RustCord {
             Some(s) => {
                 let g = self.store.guilds.get(&s.guild);
                 let sub = if locked(s) {
-                    "Get Nitro to use stickers from other servers".to_string()
+                    crate::i18n::tr("Get Nitro to use stickers from other servers").to_string()
                 } else {
-                    format!("from {}", g.map(|g| g.guild.name.as_str()).unwrap_or("a server"))
+                    crate::i18n::trf("from {name}", &[("name", &g.map(|g| g.guild.name.as_str()).unwrap_or(crate::i18n::tr("a server")))])
                 };
                 let picture = sticker_uri(ui.ctx(), s.id, s.format, 28.0, false);
                 let badge = g.map(|g| guild_badge(&g.guild));
@@ -1542,14 +1543,14 @@ impl RustCord {
                 if let Some(f) = frecency.filter(|f| !f.favorite_emoji.is_empty()) {
                     let items: Vec<EmojiItem> = f.favorite_emoji.iter().filter_map(|k| item(k)).collect();
                     if !items.is_empty() {
-                        sections.push(Section { key: 1 << 62, title: "Favourites".into(), badge: Badge::Favourite, guild: None, locked: false, items });
+                        sections.push(Section { key: 1 << 62, title: crate::i18n::tr("Favourites").into(), badge: Badge::Favourite, guild: None, locked: false, items });
                     }
                 }
                 if let Some(g) = first.and_then(|g| self.store.guilds.get(&g)).filter(|_| !reacting || !top.is_empty()) {
                     // (One row, as Discord shows: nine.)
                     let items: Vec<EmojiItem> = top.iter().filter_map(|id| custom(*id)).take(9).collect();
                     if !items.is_empty() {
-                        sections.push(Section { key: (1 << 62) + 1, title: format!("Top Emoji in {}", g.guild.name), badge: guild_badge(&g.guild), guild: Some(g.guild.id), locked: false, items });
+                        sections.push(Section { key: (1 << 62) + 1, title: crate::i18n::trf("Top Emoji in {name}", &[("name", &g.guild.name)]), badge: guild_badge(&g.guild), guild: Some(g.guild.id), locked: false, items });
                     }
                 }
                 let items: Vec<EmojiItem> = match frecency {
@@ -1562,7 +1563,7 @@ impl RustCord {
                     None => self.frequent.iter().map(|e| EmojiItem::Unicode { emoji: Cow::Owned(e.clone()), name: Cow::Borrowed(unicode_name(e)) }).collect(),
                 };
                 if !items.is_empty() {
-                    sections.push(Section { key: 0, title: "Frequently Used".into(), badge: Badge::Recent, guild: None, locked: false, items });
+                    sections.push(Section { key: 0, title: crate::i18n::tr("Frequently Used").into(), badge: Badge::Recent, guild: None, locked: false, items });
                 }
             }
             let mut guilds = self.store.guild_order.clone();
@@ -1601,7 +1602,7 @@ impl RustCord {
                     .map(|(e, n)| EmojiItem::Unicode { emoji: Cow::Borrowed(crate::emoji::toned(e, tone).unwrap_or(*e)), name: Cow::Borrowed(*n) })
                     .collect();
                 if let Some((first, _)) = list.first().filter(|_| !items.is_empty()) {
-                    sections.push(Section { key: ci as u64 + 1, title: cat.to_string(), badge: Badge::Emoji(twemoji_url(first)), guild: None, locked: false, items });
+                    sections.push(Section { key: ci as u64 + 1, title: crate::i18n::tr(cat).to_string(), badge: Badge::Emoji(twemoji_url(first)), guild: None, locked: false, items });
                 }
             }
             sections
@@ -1634,7 +1635,7 @@ impl RustCord {
         let sections = self.emoji_sections(search, self.emoji_rules(channel), salt == "react");
         let (mut picked, mut hovered, mut anim_now) = (None, None, None);
         if sections.is_empty() {
-            centred_note(ui, t, r.body, "No emoji match that search.");
+            centred_note(ui, t, r.body, crate::i18n::tr("No emoji match that search."));
         } else {
             let (rail_r, grid_r) = split_body(r.body);
             ui.painter().rect_filled(rail_r, 0.0, sunken(t));
@@ -1694,11 +1695,11 @@ impl RustCord {
         match shown.as_ref() {
             Some((url, name, guild)) => {
                 let g = guild.and_then(|g| self.store.guilds.get(&g));
-                let sub = g.map(|g| format!("from {}", g.guild.name)).unwrap_or_default();
+                let sub = g.map(|g| crate::i18n::trf("from {name}", &[("name", &g.guild.name)])).unwrap_or_default();
                 let badge = g.map(|g| guild_badge(&g.guild));
                 footer(ui, t, r.footer, Some(url), name, &sub, badge.as_ref());
             }
-            None => footer(ui, t, r.footer, None, "Shift-click to pick several.", "", None),
+            None => footer(ui, t, r.footer, None, crate::i18n::tr("Shift-click to pick several."), "", None),
         }
         skin_tone_selector(ui, t, tone_button, salt);
         // Discord's button under the rail: straight to the standard emoji,
@@ -1709,7 +1710,7 @@ impl RustCord {
             let resp = ui.interact(br, egui::Id::new(("expr_emoji_standard", salt)), Sense::click());
             let c = if resp.hovered() { t.interactive_hover } else { t.header_secondary };
             ui.painter().text(br.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(22.0), c);
-            if resp.on_hover_text("Scroll to standard emoji").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            if resp.on_hover_text(crate::i18n::tr("Scroll to standard emoji")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("expr_emoji", salt)).with("jump"), first));
                 ui.ctx().request_repaint();
             }

@@ -106,9 +106,9 @@ fn footer_time(ts: &str) -> String {
     let today = chrono::Local::now().date_naive();
     let time = local.format(super::time_fmt());
     if local.date_naive() == today {
-        format!("Today at {time}")
+        crate::i18n::trf("Today at {time}", &[("time", &time)])
     } else if Some(local.date_naive()) == today.pred_opt() {
-        format!("Yesterday at {time}")
+        crate::i18n::trf("Yesterday at {time}", &[("time", &time)])
     } else {
         format!("{} {time}", local.format("%d/%m/%Y"))
     }
@@ -218,7 +218,7 @@ fn play_pill(ui: &mut Ui, center: egui::Pos2, id: egui::Id, play: bool, external
         } else {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(size), color);
         }
-        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked()
+        resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(tip)).clicked()
     };
     if play {
         clicked.0 = button(ui, x, icon::PLAY, 24.0, "play", "Play");
@@ -510,7 +510,7 @@ impl RustCord {
             super::paint_text_emoji(ui, &text, pos2(x, mid + 15.0), d, FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
         }
         if !compact {
-            ui.painter().text(pos2(rect.left() + pad, art_rect.bottom() + 24.0), Align2::LEFT_CENTER, format!("Press play to load the {provider} player"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 120));
+            ui.painter().text(pos2(rect.left() + pad, art_rect.bottom() + 24.0), Align2::LEFT_CENTER, crate::i18n::trf("Press play to load the {provider} player", &[("provider", &provider)]), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 120));
         }
         // The service's round play button.
         let c = pos2(rect.right() - 32.0, if compact { rect.center().y } else { art_rect.center().y });
@@ -520,7 +520,7 @@ impl RustCord {
         let open = Rect::from_center_size(pos2(rect.right() - 14.0, rect.top() + 14.0), vec2(20.0, 20.0));
         let open_resp = ui.interact(open, ui.id().with(("music_open", m.id.0, idx)), Sense::click());
         ui.painter().text(open.center(), Align2::CENTER_CENTER, EXTERNAL, icon_font(12.0), crate::style::rgba(255, 255, 255, if open_resp.hovered() { 255 } else { 140 }));
-        if let (true, Some(url)) = (open_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Open in Browser").clicked(), &e.url) {
+        if let (true, Some(url)) = (open_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Open in Browser")).clicked(), &e.url) {
             actions.push(UiAction::OpenUrl(url.clone()));
         } else if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             actions.push(UiAction::PlayEmbed { key, channel: m.channel_id, src, bg });
@@ -577,7 +577,7 @@ impl RustCord {
         if let Some(err) = &st.error {
             painter.rect_filled(rect, rounding, Color32::from_black_alpha(170));
             painter.text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, err, FontId::proportional(13.0), Color32::WHITE);
-            painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "Click to open it in your browser", FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
+            painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, crate::i18n::tr("Click to open it in your browser"), FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
             if resp.clone().on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 actions.push(UiAction::OpenUrl(url.to_string()));
             }
@@ -600,7 +600,7 @@ impl RustCord {
             let button = |ui: &mut Ui, left: f32, key: &str, tip: &str| -> (egui::Pos2, bool) {
                 let r = Rect::from_min_size(pos2(left, bar.top()), vec2(32.0, 32.0));
                 let b = ui.interact(r, id.with(key), Sense::click());
-                (r.center(), b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked())
+                (r.center(), b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(tip)).clicked())
             };
             let (c, clicked) = button(ui, bar.left(), "play", if st.playing { "Pause" } else { "Play" });
             if st.playing {
@@ -845,7 +845,7 @@ impl RustCord {
             if ui.rect_contains_pointer(r.union(x)) && self.context_menu.is_none() {
                 let b = ui.interact(x, ui.id().with(("embed_suppress", m.id.0, idx)), Sense::click());
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(11.0), if b.hovered() { t.interactive_hover } else { t.interactive_normal });
-                if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Remove all embeds (hold Shift to skip the confirmation)").clicked() {
+                if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove all embeds (hold Shift to skip the confirmation)")).clicked() {
                     actions.push(UiAction::SuppressEmbeds { channel: m.channel_id, msg: m.id });
                 }
             }
@@ -1054,7 +1054,7 @@ impl RustCord {
     fn message_notes(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         if m.content.is_empty() && m.edited_timestamp.is_some() && m.meta.edit_history.is_empty() && !m.meta.deleted {
-            ui.label(RichText::new("(edited)").size(10.0).color(t.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("(edited)")).size(10.0).color(t.text_muted));
         }
         if self.interaction_failed == Some(m.id) {
             ui.horizontal(|ui| {
@@ -1062,7 +1062,7 @@ impl RustCord {
                 let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 7.0, t.danger);
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", strong(11.0), Color32::WHITE);
-                ui.label(RichText::new("This interaction failed").size(12.0).color(t.danger));
+                ui.label(RichText::new(crate::i18n::tr("This interaction failed")).size(12.0).color(t.danger));
             });
         }
         if m.flags & (1 << 6) != 0 {
@@ -1081,10 +1081,10 @@ impl RustCord {
                     .collect();
                 ui.painter().add(egui::Shape::closed_line(eye, Stroke::new(1.3_f32, col)));
                 ui.painter().circle_filled(c, 2.2, col);
-                ui.label(RichText::new("Only you can see this • ").size(12.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Only you can see this • ")).size(12.0).color(t.text_muted));
                 let id = ui.id().with(("dismiss", m.id.0));
                 let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered());
-                let mut text = RichText::new("Dismiss message").size(12.0).color(t.text_link);
+                let mut text = RichText::new(crate::i18n::tr("Dismiss message")).size(12.0).color(t.text_link);
                 if hovered {
                     text = text.underline();
                 }
@@ -1235,7 +1235,7 @@ impl RustCord {
         let off = c.disabled || waiting.is_some();
         let fade = if off { 0.5 } else { 1.0 };
         let current = c.options.iter().find(|o| o.default);
-        let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| "Make a selection".into());
+        let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
         let border = if open { BRAND } else { overlay(0.2) };
@@ -1282,7 +1282,7 @@ impl RustCord {
                         ui.set_width(w - 2.0);
                         if c.options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "Pick in Discord (user, role and channel menus aren't supported yet)", FontId::proportional(13.0), t.text_muted);
+                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("Pick in Discord (user, role and channel menus aren't supported yet)"), FontId::proportional(13.0), t.text_muted);
                         }
                         for o in &c.options {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());

@@ -103,8 +103,8 @@ impl RustCord {
             // Text and button centred together between 4 px of padding on the
             // left and 28 on the right (room for the close button).
             let font = crate::style::medium(14.0);
-            let text = p.layout_no_wrap(MESSAGE.into(), font.clone(), fg);
-            let label = p.layout_no_wrap("Reconnect".into(), font, fg);
+            let text = p.layout_no_wrap(crate::i18n::tr(MESSAGE).into(), font.clone(), fg);
+            let label = p.layout_no_wrap(crate::i18n::tr("Reconnect").into(), font, fg);
             let button_w = (label.size().x + 22.0).round();
             let total = text.size().x + 10.0 + button_w;
             let middle = (row.left() + 4.0 + row.right() - 28.0) / 2.0;
@@ -123,7 +123,7 @@ impl RustCord {
             let c = ui.interact(close, egui::Id::new("voice_notice_dismiss"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let cross = Rect::from_min_size(pos2(close.left(), close.center().y - 9.0), vec2(18.0, 18.0));
             super::paint_icon(p, cross, icon::CLOSE, fg);
-            dismiss = c.on_hover_text("Dismiss").clicked();
+            dismiss = c.on_hover_text(crate::i18n::tr("Dismiss")).clicked();
         });
         if reconnect {
             log::info!("voice: reconnecting to last session's channel {channel}");

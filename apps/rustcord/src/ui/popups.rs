@@ -116,14 +116,14 @@ impl RustCord {
                 ui.ctx().move_to_top(ui.layer_id());
                 ui.allocate_ui_with_layout(vec2(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
-                    let open = ui.add(Label::new(RichText::new("Open in Browser").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
+                    let open = ui.add(Label::new(RichText::new(crate::i18n::tr("Open in Browser")).size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
                     if open.hovered() {
                         ui.painter().hline(open.rect.x_range(), open.rect.bottom(), Stroke::new(1.0_f32, t.header_primary));
                     }
                     if open.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&v.link));
                     }
-                    let copy = ui.add(Label::new(RichText::new("Copy Link").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
+                    let copy = ui.add(Label::new(RichText::new(crate::i18n::tr("Copy Link")).size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
                     if copy.hovered() {
                         ui.painter().hline(copy.rect.x_range(), copy.rect.bottom(), Stroke::new(1.0_f32, t.header_primary));
                     }
@@ -131,7 +131,7 @@ impl RustCord {
                         ui.ctx().copy_text(v.link.clone());
                         copied = true;
                     }
-                    let image = ui.add(Label::new(RichText::new("Copy Image").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
+                    let image = ui.add(Label::new(RichText::new(crate::i18n::tr("Copy Image")).size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
                     if image.hovered() {
                         ui.painter().hline(image.rect.x_range(), image.rect.bottom(), Stroke::new(1.0_f32, t.header_primary));
                     }
@@ -143,7 +143,7 @@ impl RustCord {
         });
         ctx.data_mut(|d| d.insert_temp(zoom_id, (v.link.clone(), zoom)));
         if copied {
-            self.toast("Link copied.", false);
+            self.toast(crate::i18n::tr("Link copied."), false);
         }
         if close {
             self.viewer = None;
@@ -188,7 +188,7 @@ impl RustCord {
                         let full = Rect::from_min_size(ui.max_rect().min, vec2(w, h));
                         let rects = expression::panel_rects(full, false, true);
                         ui.painter().hline(full.x_range(), rects.body().top(), Stroke::new(1.0_f32, t.border_subtle));
-                        let hint = if reacting { "Find the perfect reaction" } else { "Find the perfect emoji" };
+                        let hint = if reacting { crate::i18n::tr("Find the perfect reaction") } else { crate::i18n::tr("Find the perfect emoji") };
                         picked = self.emoji_panel(ui, &t, &rects, "react", channel, &mut search, &mut shown, hint, first_frame);
                     });
             });
@@ -243,7 +243,7 @@ impl RustCord {
 
         let (mut send, mut cancel) = (false, false);
         let mut open = true;
-        let window = egui::Window::new(if f.share.is_some() { "Share Profile" } else { "Forward To" })
+        let window = egui::Window::new(if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -251,10 +251,10 @@ impl RustCord {
             .default_width(440.0)
             .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
             .show(ctx, |ui| {
-                let what = if f.share.is_some() { "profile" } else { "message" };
-                ui.label(RichText::new(format!("Select where you want to share this {what}.")).color(t.text_muted));
+                let what = if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
+                ui.label(RichText::new(what).color(t.text_muted));
                 ui.add_space(8.0);
-                ui.add(TextEdit::singleline(&mut f.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
+                ui.add(TextEdit::singleline(&mut f.search).hint_text(crate::i18n::tr("Search")).desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
                 ui.add_space(8.0);
                 ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (id, label, sub, avatar, dm) in &dests {
@@ -293,7 +293,7 @@ impl RustCord {
                         ui.set_width(ui.available_width());
                         ui.label(bold(m.display_name()).size(13.0).color(t.header_secondary));
                         let snippet: String = m.content.chars().take(200).collect();
-                        let snippet = if snippet.is_empty() { format!("{} attachment(s)", m.attachments.len()) } else { snippet };
+                        let snippet = if snippet.is_empty() { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) } else { snippet };
                         ui.add(Label::new(RichText::new(snippet).color(t.text_normal)).wrap());
                     });
                 }
@@ -305,16 +305,16 @@ impl RustCord {
                     });
                 }
                 ui.add_space(8.0);
-                ui.add(TextEdit::singleline(&mut f.note).hint_text("Add an optional message…").desired_width(f32::INFINITY).margin(vec2(8.0, 8.0)));
+                ui.add(TextEdit::singleline(&mut f.note).hint_text(crate::i18n::tr("Add an optional message…")).desired_width(f32::INFINITY).margin(vec2(8.0, 8.0)));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_send = f.target.is_some();
                     let send_btn = ui.add_enabled(
                         can_send,
-                        Button::new(RichText::new("Send").color(Color32::WHITE)).fill(t.accent).min_size(vec2(90.0, 36.0)),
+                        Button::new(RichText::new(crate::i18n::tr("Send")).color(Color32::WHITE)).fill(t.accent).min_size(vec2(90.0, 36.0)),
                     );
                     send |= send_btn.clicked();
-                    cancel |= ui.add(Button::new("Cancel").frame(false).min_size(vec2(70.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    cancel |= ui.add(Button::new(crate::i18n::tr("Cancel")).frame(false).min_size(vec2(70.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 });
             });
         // Clicking off the dialog closes it, unless a message is typed in.
@@ -396,7 +396,7 @@ impl RustCord {
                             Some(Ok(p)) => p.clone(),
                             Some(Err(e)) => {
                                 Frame::none().inner_margin(16.0).show(ui, |ui| {
-                                    ui.label(RichText::new(format!("Couldn't load this server: {e}")).color(t.text_muted));
+                                    ui.label(RichText::new(crate::i18n::trf("Couldn't load this server: {error}", &[("error", &e)])).color(t.text_muted));
                                 });
                                 return;
                             }
@@ -455,13 +455,13 @@ impl RustCord {
                                     ui.painter().circle_filled(r.center(), 4.0, c);
                                 };
                                 dot(ui, Color32::from_rgb(0x23, 0xa5, 0x59));
-                                ui.label(RichText::new(format!("{} Online", group_digits(p.online_count))).size(13.0).color(t.text_muted));
+                                ui.label(RichText::new(crate::i18n::trf("{n} Online", &[("n", &group_digits(p.online_count))])).size(13.0).color(t.text_muted));
                                 ui.add_space(6.0);
                                 dot(ui, t.text_muted);
-                                ui.label(RichText::new(format!("{} Members", group_digits(p.member_count))).size(13.0).color(t.text_muted));
+                                ui.label(RichText::new(crate::i18n::trf("{n} Members", &[("n", &group_digits(p.member_count))])).size(13.0).color(t.text_muted));
                             });
                             let est = chrono::DateTime::from_timestamp_millis(p.id.timestamp_ms() as i64)
-                                .map(|d| d.format("Est. %b %Y").to_string())
+                                .map(|d| crate::i18n::trf("Est. {date}", &[("date", &d.format("%b %Y"))]))
                                 .unwrap_or_default();
                             ui.label(RichText::new(est).size(13.0).color(t.text_muted));
                             if !p.description.is_empty() {
@@ -498,7 +498,7 @@ impl RustCord {
                                     }
                                     if p.traits.len() > 3 {
                                         let more = Frame::none().stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(14.0).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                                            ui.add(Label::new(RichText::new(format!("+ {} more", p.traits.len() - 3)).size(13.0).color(t.text_normal)).extend());
+                                            ui.add(Label::new(RichText::new(crate::i18n::trf("+ {n} more", &[("n", &(p.traits.len() - 3))])).size(13.0).color(t.text_normal)).extend());
                                         });
                                         let rest = &p.traits[3..];
                                         more.response.on_hover_ui(|ui| {
@@ -514,7 +514,7 @@ impl RustCord {
                                 ui.add_space(4.0);
                                 let b = ui.add_sized(
                                     [ui.available_width(), 36.0],
-                                    Button::new(bold("Go to Server").size(14.0).color(Color32::WHITE)).fill(Color32::from_rgb(0x24, 0x80, 0x46)).rounding(8.0),
+                                    Button::new(bold(crate::i18n::tr("Go to Server")).size(14.0).color(Color32::WHITE)).fill(Color32::from_rgb(0x24, 0x80, 0x46)).rounding(8.0),
                                 );
                                 go = b.clicked();
                             }
@@ -536,14 +536,14 @@ impl RustCord {
 /// 2026-11-23), by: Nitro, joined the server, this server, server is public.
 fn sticker_source_text(nitro: bool, joined: bool, here: bool, public: bool) -> &'static str {
     match (nitro, joined, here, public) {
-        (true, true, true, _) => "This sticker is from this server. You can use it everywhere.",
-        (true, true, false, _) => "This sticker is from one of your servers. Type its name in the chat bar to use it.",
-        (true, false, _, true) => "Want to use this sticker everywhere? Join the server.",
-        (true, false, _, false) => "This sticker is from a server that is either invite-only or unavailable.",
-        (false, true, true, _) => "This sticker is from this server. Get Nitro to use it everywhere.",
-        (false, true, false, _) => "This sticker is from one of your servers. Get Nitro to use it everywhere.",
-        (false, false, _, true) => "Want to use this sticker everywhere? Get Nitro and join the server.",
-        (false, false, _, false) => "This sticker is from a server that is either invite-only or unavailable. Learn more about using custom stickers.",
+        (true, true, true, _) => crate::i18n::tr("This sticker is from this server. You can use it everywhere."),
+        (true, true, false, _) => crate::i18n::tr("This sticker is from one of your servers. Type its name in the chat bar to use it."),
+        (true, false, _, true) => crate::i18n::tr("Want to use this sticker everywhere? Join the server."),
+        (true, false, _, false) => crate::i18n::tr("This sticker is from a server that is either invite-only or unavailable."),
+        (false, true, true, _) => crate::i18n::tr("This sticker is from this server. Get Nitro to use it everywhere."),
+        (false, true, false, _) => crate::i18n::tr("This sticker is from one of your servers. Get Nitro to use it everywhere."),
+        (false, false, _, true) => crate::i18n::tr("Want to use this sticker everywhere? Get Nitro and join the server."),
+        (false, false, _, false) => crate::i18n::tr("This sticker is from a server that is either invite-only or unavailable. Learn more about using custom stickers."),
     }
 }
 
@@ -692,8 +692,8 @@ impl RustCord {
                                 ui.add_space(2.0);
                                 let pack_name = pack.as_ref().and_then(|p| p["name"].as_str()).unwrap_or("Discord");
                                 let line = match pack {
-                                    Some(_) => format!("This is a {pack_name} sticker."),
-                                    None => format!("This is a {pack_name} sticker. They are no longer available."),
+                                    Some(_) => crate::i18n::trf("This is a {pack_name} sticker.", &[("pack_name", &pack_name)]),
+                                    None => crate::i18n::trf("This is a {pack_name} sticker. They are no longer available.", &[("pack_name", &pack_name)]),
                                 };
                                 ui.label(RichText::new(line).size(14.0).color(t.text_normal));
                                 // Three more from the pack's first four, 80 px, spread out.
@@ -716,7 +716,7 @@ impl RustCord {
                                 }
                                 if pack.is_some() {
                                     ui.add_space(8.0);
-                                    view_pack = button(ui, "View More Stickers", None);
+                                    view_pack = button(ui, crate::i18n::tr("View More Stickers"), None);
                                 }
                             });
                         }
@@ -727,7 +727,7 @@ impl RustCord {
                                 header(ui, sticker_source_text(nitro, *joined, here, public.is_some()));
                                 if !nitro && (*joined || public.is_some()) {
                                     ui.add_space(16.0);
-                                    get_nitro = button(ui, "Get Nitro", Some((Color32::from_rgb(0xa3, 0x5b, 0xdb), Color32::from_rgb(0x8f, 0x4a, 0xc9))));
+                                    get_nitro = button(ui, crate::i18n::tr("Get Nitro"), Some((Color32::from_rgb(0xa3, 0x5b, 0xdb), Color32::from_rgb(0x8f, 0x4a, 0xc9))));
                                 }
                             });
                             // The server, on the darker strip.
@@ -744,7 +744,7 @@ impl RustCord {
                             let bottom = egui::Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 };
                             Frame::none().fill(t.bg_secondary).rounding(bottom).inner_margin(PAD).show(ui, |ui| {
                                 ui.set_width(INNER);
-                                let title = if *joined { "This sticker is from" } else { "Get this sticker from" };
+                                let title = if *joined { crate::i18n::tr("This sticker is from") } else { crate::i18n::tr("Get this sticker from") };
                                 ui.label(RichText::new(title).size(14.0).color(t.text_muted));
                                 ui.add_space(8.0);
                                 ui.horizontal(|ui| {
@@ -772,13 +772,13 @@ impl RustCord {
                                             ui.spacing_mut().item_spacing.x = 0.0;
                                             match online {
                                                 Some(n) => {
-                                                    ui.label(RichText::new(format!("{} Online", group_digits(n))).size(12.0).color(t.text_normal));
+                                                    ui.label(RichText::new(crate::i18n::trf("{n} Online", &[("n", &group_digits(n))])).size(12.0).color(t.text_normal));
                                                     let (d, _) = ui.allocate_exact_size(vec2(20.0, 12.0), Sense::hover());
                                                     ui.painter().circle_filled(d.center(), 2.0, t.text_muted.gamma_multiply(0.5));
-                                                    ui.label(RichText::new("Discoverable Server").size(12.0).color(t.text_normal));
+                                                    ui.label(RichText::new(crate::i18n::tr("Discoverable Server")).size(12.0).color(t.text_normal));
                                                 }
                                                 None => {
-                                                    ui.label(RichText::new("Invite-Only Server").size(12.0).color(t.text_normal));
+                                                    ui.label(RichText::new(crate::i18n::tr("Invite-Only Server")).size(12.0).color(t.text_normal));
                                                 }
                                             }
                                         });
@@ -797,7 +797,7 @@ impl RustCord {
                                 toggle_more = ui
                                     .horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let l = ui.add(Label::new(RichText::new("Show More Stickers").font(semibold(12.0)).color(t.interactive_normal)).sense(Sense::click()));
+                                        let l = ui.add(Label::new(RichText::new(crate::i18n::tr("Show More Stickers")).font(semibold(12.0)).color(t.interactive_normal)).sense(Sense::click()));
                                         // Chevron down when open, right when closed.
                                         let chevron = if show_more { "\u{E70D}" } else { "\u{E76C}" };
                                         let c = ui.add(Label::new(RichText::new(chevron).font(icon_font(12.0)).color(t.interactive_normal)).sense(Sense::click()));

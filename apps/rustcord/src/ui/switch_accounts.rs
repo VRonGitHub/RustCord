@@ -80,7 +80,7 @@ pub fn flyout_rows(ui: &mut Ui, t: &Theme, accounts: &[Account], active: Option<
     if resp.hovered() {
         ui.painter().rect_filled(r, 4.0, overlay(0.16));
     }
-    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Manage Accounts", crate::style::medium(14.0), t.header_primary);
+    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Manage Accounts"), crate::style::medium(14.0), t.header_primary);
     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         pick = Some(FlyoutPick::Manage);
     }
@@ -115,8 +115,8 @@ impl RustCord {
             Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 16.0, bottom: 8.0 }).show(ui, |ui| {
                 ui.set_width(WINDOW_W - 48.0);
                 let (r, _) = ui.allocate_exact_size(vec2(WINDOW_W - 48.0, 52.0), Sense::hover());
-                ui.painter().text(pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, "Manage Accounts", semibold(20.0), t.header_primary);
-                ui.painter().text(pos2(r.left(), r.top() + 42.0), Align2::LEFT_CENTER, "Switch accounts, sign in, sign out, go wild.", FontId::proportional(16.0), t.header_secondary);
+                ui.painter().text(pos2(r.left(), r.top() + 12.0), Align2::LEFT_CENTER, crate::i18n::tr("Manage Accounts"), semibold(20.0), t.header_primary);
+                ui.painter().text(pos2(r.left(), r.top() + 42.0), Align2::LEFT_CENTER, crate::i18n::tr("Switch accounts, sign in, sign out, go wild."), FontId::proportional(16.0), t.header_secondary);
             });
             let right = ui.max_rect().right();
             if close_button(ui, &t, pos2(right - 28.0, top + 29.0), "manage_accounts") {
@@ -147,7 +147,7 @@ impl RustCord {
                         let x = av.right() + 8.0;
                         if is_active {
                             ui.painter().text(pos2(x, r.center().y - 9.0), Align2::LEFT_CENTER, &a.username, semibold(16.0), t.header_primary);
-                            ui.painter().text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, "Active account", semibold(14.0), POSITIVE_TEXT);
+                            ui.painter().text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Active account"), semibold(14.0), POSITIVE_TEXT);
                         } else {
                             ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, &a.username, semibold(16.0), t.header_primary);
                         }
@@ -171,7 +171,7 @@ impl RustCord {
                 let (r, resp) = ui.allocate_exact_size(vec2(WINDOW_W - 48.0, 40.0), Sense::click());
                 ui.painter().rect_filled(r, 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }));
                 ui.painter().rect_stroke(r.shrink(0.5), 8.0, Stroke::new(1.0_f32, overlay(0.04)));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Add an account", crate::style::medium(16.0), t.header_primary);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Add an account"), crate::style::medium(16.0), t.header_primary);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     action = Some(Action::Add);
                 }
@@ -193,7 +193,7 @@ impl RustCord {
                         if hovered {
                             ui.painter().rect_filled(r, 4.0, t.danger);
                         }
-                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, "Log out", crate::style::medium(14.0), if hovered { Color32::WHITE } else { t.danger });
+                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Log out"), crate::style::medium(14.0), if hovered { Color32::WHITE } else { t.danger });
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             action = Some(Action::LogOut(id));
                         }

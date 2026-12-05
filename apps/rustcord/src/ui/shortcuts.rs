@@ -467,7 +467,7 @@ fn semibold(size: f32) -> FontId {
 fn combos_header(ui: &mut Ui, t: &Theme, w: f32) -> f32 {
     let sub = ui.fonts(|f| {
         let mut job = egui::text::LayoutJob::single_section(
-            "Master these to be the greatest Discord Discord Revolution player".into(),
+            crate::i18n::tr("Master these to be the greatest Discord Discord Revolution player").into(),
             egui::TextFormat { font_id: FontId::proportional(16.0), color: t.text_normal, line_height: Some(20.0), ..Default::default() },
         );
         job.wrap.max_width = w - 80.0;
@@ -475,7 +475,7 @@ fn combos_header(ui: &mut Ui, t: &Theme, w: f32) -> f32 {
     });
     let h = 59.0 + sub.size().y + 21.0;
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    let title = ui.painter().layout_no_wrap("Keyboard Combos".into(), FontId::proportional(26.0), t.header_primary);
+    let title = ui.painter().layout_no_wrap(crate::i18n::tr("Keyboard Combos").into(), FontId::proportional(26.0), t.header_primary);
     let title_w = title.size().x;
     ui.painter().galley(pos2(r.left() + 40.0, r.top() + 37.0 - title.size().y / 2.0), title, t.header_primary);
     paint_combo(ui, t, pos2(r.left() + 40.0 + title_w + 20.0, r.top() + 25.0), COMBOS_TOGGLE);
@@ -618,7 +618,7 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
     let avail = w - 48.0;
     let label_job = |text: &str, wrap: f32| {
         let mut job = egui::text::LayoutJob::single_section(
-            text.into(),
+            crate::i18n::tr(text).into(),
             egui::TextFormat { font_id: FontId::proportional(14.0), color: t.text_normal, line_height: Some(18.0), ..Default::default() },
         );
         job.wrap.max_width = wrap;
@@ -628,7 +628,7 @@ fn layout_groups(ui: &Ui, t: &Theme, w: f32) -> (Vec<Group>, f32) {
     let mut y = 0.0;
     for (name, list) in groups(MAC) {
         let top = y;
-        let heading = ui.painter().layout_no_wrap(name.into(), semibold(20.0), t.header_primary);
+        let heading = ui.painter().layout_no_wrap(crate::i18n::tr(name).into(), semibold(20.0), t.header_primary);
         y += 24.0 + 24.0 + 8.0 + 8.0;
         let n = grid_columns(avail);
         let widest: Vec<f32> = (0..n)

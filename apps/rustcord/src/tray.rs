@@ -170,11 +170,11 @@ mod linux {
             // (Windows also offers Reset; its native message box asks first.
             // There's no confirmation dialog here yet, so it's left out.)
             vec![
-                StandardItem { label: "Open".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
-                StandardItem { label: "About".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
-                StandardItem { label: "Restart".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Open").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
-                StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Quit").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
             ]
         }
         /// A panel restart takes the watcher away for a moment: keep the
@@ -515,7 +515,7 @@ mod win {
                 if icon.is_null() {
                     return;
                 }
-                let text = wide("Unread messages");
+                let text = wide(crate::i18n::tr("Unread messages"));
                 let _ = tb.SetOverlayIcon(h, windows::Win32::UI::WindowsAndMessaging::HICON(icon as *mut core::ffi::c_void), windows::core::PCWSTR(text.as_ptr()));
                 DestroyIcon(icon);
             }
@@ -641,7 +641,7 @@ mod win {
             if id == ID_RESTART {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
-            let w = wide(label);
+            let w = wide(crate::i18n::tr(label));
             AppendMenuW(menu, MF_STRING, id, w.as_ptr());
         }
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
@@ -671,8 +671,8 @@ mod win {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
                     ID_RESET => {
-                        let text = wide("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards.");
-                        let title = wide("Reset RustCord");
+                        let text = wide(crate::i18n::tr("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards."));
+                        let title = wide(crate::i18n::tr("Reset RustCord"));
                         if MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES {
                             send(TrayAction::Reset);
                         }

@@ -165,7 +165,7 @@ impl EmbedView {
             use wry::WebViewBuilderExtWindows;
             builder.with_https_scheme(true)
         };
-        let view = builder.build_as_child(parent).map_err(|e| format!("Couldn't open the player: {e}"))?;
+        let view = builder.build_as_child(parent).map_err(|e| crate::i18n::trf("Couldn't open the player: {e}", &[("e", &e)]))?;
         Ok(Self { view, _context: context, html, loads: 0, playing: None, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
     }
 

@@ -82,7 +82,7 @@ impl QuestVideo {
             };
             let bytes = match bytes {
                 Ok(b) => b,
-                Err(e) => return fail(format!("Couldn't download the video: {e}")),
+                Err(e) => return fail(crate::i18n::trf("Couldn't download the video: {e}", &[("e", &e)])),
             };
             if st.load(Ordering::Relaxed) {
                 return;
@@ -130,5 +130,5 @@ fn play(bytes: &[u8], start_at: f64, shared: &Arc<Mutex<Shared>>, stop: &Arc<Ato
 
 #[cfg(not(windows))]
 fn play(_: &[u8], _: f64, _: &Arc<Mutex<Shared>>, _: &Arc<AtomicBool>, _: &egui::Context) -> Result<(), String> {
-    Err("Video quests play on Windows only for now.".into())
+    Err(crate::i18n::tr("Video quests play on Windows only for now.").into())
 }

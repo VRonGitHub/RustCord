@@ -90,7 +90,7 @@ impl RustCord {
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main => match self.current_guild {
-                Some(crate::app::FAVORITES) => Some((None, "Favourites".into())),
+                Some(crate::app::FAVORITES) => Some((None, crate::i18n::tr("Favourites").into())),
                 // A server without an icon gets its acronym tile, as in Discord.
                 Some(g) => self.store.guilds.get(&g).map(|gs| (gs.guild.icon_url(32).or_else(|| Some(format!("acronym:{}", acronym(&gs.guild.name)))), gs.guild.name.clone())),
                 None if self.friends_open || self.current_channel.is_none() => {
@@ -103,11 +103,11 @@ impl RustCord {
                         (_, Some(StorePage::Quests)) => (icon::QUESTS, "Quests"),
                         _ => (icon::FRIENDS, "Friends"),
                     };
-                    Some((Some(format!("glyph:{glyph}")), title.into()))
+                    Some((Some(format!("glyph:{glyph}")), crate::i18n::tr(title).into()))
                 }
                 // Discord: every DM and group DM is titled "Direct Messages",
                 // after its logo.
-                None => Some((Some("logo:".into()), "Direct Messages".into())),
+                None => Some((Some("logo:".into()), crate::i18n::tr("Direct Messages").into())),
             },
         };
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -131,7 +131,7 @@ impl RustCord {
                     }
                     let c = if b.hovered() && cmd == 0 { Color32::WHITE } else { t.interactive_normal };
                     paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c);
-                    if b.on_hover_text(tip).clicked() {
+                    if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                         match cmd {
                             0 => ctx.send_viewport_cmd(ViewportCommand::Close),
                             1 => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
@@ -154,7 +154,7 @@ impl RustCord {
                         }
                         let c = if b.hovered() || active { t.header_primary } else { t.interactive_normal };
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
-                        if b.on_hover_text(tip).clicked() {
+                        if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                             if which == 0 {
                                 ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com"));
                             } else {
@@ -199,7 +199,7 @@ impl RustCord {
                         }
                         let c = if !enabled { t.interactive_normal.gamma_multiply(0.35) } else if b.hovered() { t.header_primary } else { t.interactive_normal };
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(12.0), c);
-                        if enabled && b.on_hover_text(tip).clicked() {
+                        if enabled && b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                             nav = Some(fwd);
                         }
                     }
@@ -566,8 +566,8 @@ impl RustCord {
         let card = Rect::from_center_size(screen.center(), vec2(320.0, 200.0));
         painter.rect(card, 12.0, t.accent.gamma_multiply(0.9), Stroke::new(1.5_f32, Color32::WHITE));
         let name = self.destination_name(ch);
-        painter.text(card.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, format!("Upload to {name}"), FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
-        painter.text(card.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, "Up to 10 files", FontId::proportional(14.0), Color32::WHITE);
+        painter.text(card.center() - vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::trf("Upload to {name}", &[("name", &name)]), FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+        painter.text(card.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, crate::i18n::tr("Up to 10 files"), FontId::proportional(14.0), Color32::WHITE);
     }
 
     pub fn toasts_ui(&mut self, ctx: &egui::Context) {
@@ -590,7 +590,7 @@ impl RustCord {
                         .stroke(Stroke::new(1.0_f32,if toast.error { t.danger } else { t.accent }))
                         .show(ui, |ui| {
                             ui.set_max_width(360.0);
-                            ui.label(egui::RichText::new(&toast.text).color(t.text_normal));
+                            ui.label(egui::RichText::new(crate::i18n::tr(&toast.text)).color(t.text_normal));
                         });
                     ui.add_space(6.0);
                 }
@@ -1954,11 +1954,11 @@ pub fn status_color(status: &str) -> Color32 {
 
 pub fn status_label(status: &str) -> &'static str {
     match status {
-        "online" | "mobile" => "Online",
-        "idle" => "Idle",
-        "dnd" => "Do Not Disturb",
-        "invisible" => "Invisible",
-        _ => "Offline",
+        "online" | "mobile" => crate::i18n::tr("Online"),
+        "idle" => crate::i18n::tr("Idle"),
+        "dnd" => crate::i18n::tr("Do Not Disturb"),
+        "invisible" => crate::i18n::tr("Invisible"),
+        _ => crate::i18n::tr("Offline"),
     }
 }
 
@@ -2204,7 +2204,7 @@ pub fn format_timestamp(ts: &str) -> String {
     if day == today {
         local.format(time_fmt()).to_string()
     } else if Some(day) == today.pred_opt() {
-        format!("Yesterday at {}", local.format(time_fmt()))
+        crate::i18n::trf("Yesterday at {time}", &[("time", &local.format(time_fmt()))])
     } else {
         format!("{}, {}", local.format("%d/%m/%Y"), local.format(time_fmt()))
     }
@@ -2236,44 +2236,47 @@ pub fn format_unix(unix: i64, style: char) -> String {
 pub fn relative_time(secs: i64) -> String {
     let s = secs.unsigned_abs() as f64;
     let (m, h, d) = (s / 60.0, s / 3600.0, s / 86_400.0);
-    let text = if s < 45.0 {
-        "a few seconds".to_string()
-    } else if s < 90.0 {
-        "a minute".to_string()
-    } else if m < 45.0 {
-        format!("{} minutes", m.round() as i64)
-    } else if m < 90.0 {
-        "an hour".to_string()
-    } else if h < 22.0 {
-        format!("{} hours", h.round() as i64)
-    } else if h < 36.0 {
-        "a day".to_string()
-    } else if d < 26.0 {
-        format!("{} days", d.round() as i64)
-    } else if d < 45.0 {
-        "a month".to_string()
-    } else if d < 320.0 {
-        format!("{} months", (d / 30.4).round().max(2.0) as i64)
-    } else if d < 548.0 {
-        "a year".to_string()
-    } else {
-        format!("{} years", (d / 365.0).round() as i64)
+    // Whole sentences, not pieces: the word order differs by language.
+    let when = |future: &'static str, past: &'static str, n: Option<i64>| {
+        let template = if secs > 0 { future } else { past };
+        match n {
+            Some(n) => crate::i18n::trf(template, &[("n", &n)]),
+            None => crate::i18n::tr(template).to_string(),
+        }
     };
-    if secs > 0 {
-        format!("in {text}")
+    if s < 45.0 {
+        when("in a few seconds", "a few seconds ago", None)
+    } else if s < 90.0 {
+        when("in a minute", "a minute ago", None)
+    } else if m < 45.0 {
+        when("in {n} minutes", "{n} minutes ago", Some(m.round() as i64))
+    } else if m < 90.0 {
+        when("in an hour", "an hour ago", None)
+    } else if h < 22.0 {
+        when("in {n} hours", "{n} hours ago", Some(h.round() as i64))
+    } else if h < 36.0 {
+        when("in a day", "a day ago", None)
+    } else if d < 26.0 {
+        when("in {n} days", "{n} days ago", Some(d.round() as i64))
+    } else if d < 45.0 {
+        when("in a month", "a month ago", None)
+    } else if d < 320.0 {
+        when("in {n} months", "{n} months ago", Some((d / 30.4).round().max(2.0) as i64))
+    } else if d < 548.0 {
+        when("in a year", "a year ago", None)
     } else {
-        format!("{text} ago")
+        when("in {n} years", "{n} years ago", Some((d / 365.0).round() as i64))
     }
 }
 
 pub fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1_048_576.0 {
-        format!("{:.1} MB", b / 1_048_576.0)
+        crate::i18n::trf("{n} MB", &[("n", &format!("{:.1}", b / 1_048_576.0))])
     } else if b >= 1024.0 {
-        format!("{:.1} KB", b / 1024.0)
+        crate::i18n::trf("{n} KB", &[("n", &format!("{:.1}", b / 1024.0))])
     } else {
-        format!("{bytes} bytes")
+        crate::i18n::trf("{n} bytes", &[("n", &bytes)])
     }
 }
 
@@ -2312,6 +2315,7 @@ pub const CTX_CONTROL: &str = "";
 /// text-muted, white while hovered); 34 px tall, 36 with an icon; hover fill
 /// mod 12 % with 4 px corners.
 pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: Option<&str>, danger: bool, enabled: bool) -> Response {
+    let label = crate::i18n::tr(label);
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

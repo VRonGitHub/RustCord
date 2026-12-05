@@ -46,14 +46,14 @@ pub fn stream_key(guild: Option<Id>, channel: Id, user: Id) -> String {
 
 /// Discord's STREAM_DELETE reasons, said the way the official app says them.
 fn delete_reason(reason: Option<&str>) -> Option<&'static str> {
-    Some(match reason? {
+    Some(crate::i18n::tr(match reason? {
         "stream_full" => "The stream is full.",
         "unauthorized" => "You don't have permission to stream here.",
         "user_requested" => return None,
         "stream_ended" => "The stream ended.",
         "user_moved" | "user_disconnected" => return None,
         _ => "The stream ended.",
-    })
+    }))
 }
 
 /// The second voice connection's credentials, as they arrive.
@@ -174,7 +174,7 @@ fn fit(outer: Rect, w: f32, h: f32) -> Rect {
 /// Discord's red "LIVE" pill; returns its width.
 pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 {
     let font = FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
-    let g = p.layout_no_wrap("LIVE".into(), font, Color32::WHITE);
+    let g = p.layout_no_wrap(crate::i18n::tr("LIVE").into(), font, Color32::WHITE);
     let r = Rect::from_min_size(pos2(left_center.x, left_center.y - g.size().y / 2.0 - 2.0), g.size() + vec2(10.0, 4.0));
     p.rect_filled(r, 4.0, LIVE_RED);
     p.galley(r.min + vec2(5.0, 2.0), g, Color32::WHITE);
@@ -231,7 +231,7 @@ impl RustCord {
     fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
-            self.toast("Join a voice channel to stream.", true);
+            self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
             return;
         };
         let key = stream_key(guild, channel, me);
@@ -279,7 +279,7 @@ impl RustCord {
     /// put it on the stage.
     pub fn watch_stream(&mut self, streamer: Id) {
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
-            self.toast("Join the voice channel to watch.", true);
+            self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
         };
         if self.watching.iter().any(|w| w.streamer == streamer) {
@@ -297,7 +297,7 @@ impl RustCord {
             self.stop_watch(s);
         }
         if self.watching.len() >= MAX_WATCHING {
-            self.toast(format!("You can watch up to {MAX_WATCHING} streams at once. Stop one first."), true);
+            self.toast(crate::i18n::trf("You can watch up to {n} streams at once. Stop one first.", &[("n", &MAX_WATCHING)]), true);
             return;
         }
         let key = stream_key(guild, channel, streamer);
@@ -444,11 +444,11 @@ impl RustCord {
                         }
                     }
                     if let Some(w) = why {
-                        self.toast(format!("Your stream ended: {w}"), true);
+                        self.toast(crate::i18n::trf("Your stream ended: {reason}", &[("reason", &w)]), true);
                     }
                 } else if let Some(i) = watched {
                     self.drop_watch(i);
-                    self.toast(why.unwrap_or("The stream ended."), false);
+                    self.toast(why.unwrap_or(crate::i18n::tr("The stream ended.")), false);
                 }
                 return;
             }
@@ -528,10 +528,10 @@ impl RustCord {
                 let Some(r) = reason else { return };
                 if mine {
                     self.stop_go_live();
-                    self.toast(format!("Your stream stopped: {r}"), true);
+                    self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
                 } else if let Some(streamer) = watched {
                     self.stop_watch(streamer);
-                    self.toast(format!("Stopped watching: {r}"), true);
+                    self.toast(crate::i18n::trf("Stopped watching: {reason}", &[("reason", &r)]), true);
                 }
             }
         }
@@ -542,14 +542,14 @@ impl RustCord {
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
-            self.toast("Discord didn't set up the stream in time. Try again.", true);
+            self.toast(crate::i18n::tr("Discord didn't set up the stream in time. Try again."), true);
         }
         let late: Vec<Id> = self.watching.iter().filter(|w| !w.connected && now >= w.requested_at + SETUP_TIMEOUT).map(|w| w.streamer).collect();
         if !late.is_empty() {
             for s in late {
                 self.stop_watch(s);
             }
-            self.toast("Couldn't connect to the stream. Try again.", true);
+            self.toast(crate::i18n::tr("Couldn't connect to the stream. Try again."), true);
         }
         // The call went away: so do its streams.
         if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {
@@ -715,10 +715,10 @@ impl RustCord {
             let lines = 1 + rows.len() + extra.len();
             let card = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(210.0, 12.0 + 19.0 * lines as f32));
             p.rect_filled(card, 8.0, Color32::from_black_alpha(185));
-            p.text(card.min + vec2(10.0, 8.0), Align2::LEFT_TOP, "Stream Info", bold(13.0), Color32::WHITE);
+            p.text(card.min + vec2(10.0, 8.0), Align2::LEFT_TOP, crate::i18n::tr("Stream Info"), bold(13.0), Color32::WHITE);
             for (i, (k, v)) in rows.iter().map(|(k, v)| (*k, v.clone())).chain(extra.into_iter()).enumerate() {
                 let y = card.top() + 8.0 + 19.0 * (i + 1) as f32;
-                p.text(pos2(card.left() + 10.0, y), Align2::LEFT_TOP, k, FontId::proportional(12.5), crate::style::rgba(255, 255, 255, 200));
+                p.text(pos2(card.left() + 10.0, y), Align2::LEFT_TOP, crate::i18n::tr(k), FontId::proportional(12.5), crate::style::rgba(255, 255, 255, 200));
                 p.text(pos2(card.right() - 10.0, y), Align2::RIGHT_TOP, v, bold(13.0), Color32::WHITE);
             }
             // Keep the numbers fresh while it's shown.
@@ -738,7 +738,7 @@ impl RustCord {
                 let r = ui.interact(b, egui::Id::new(("watch_close", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 p.rect_filled(b, 8.0, if r.hovered() { LIVE_RED } else { Color32::from_black_alpha(170) });
                 p.text(b.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, icon_font(12.0), Color32::WHITE);
-                out.close = r.on_hover_text("Stop Watching").clicked();
+                out.close = r.on_hover_text(crate::i18n::tr("Stop Watching")).clicked();
             }
         }
         // Double-click the picture: full screen, like Discord. Right-click: the stream's menu.
@@ -812,7 +812,7 @@ impl RustCord {
                 egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
             }
             if ui.rect_contains_pointer(r) {
-                ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, "Esc to exit full screen", FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
+                ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
             }
             leave |= resp.double_clicked();
             if resp.secondary_clicked() {
@@ -856,11 +856,11 @@ impl RustCord {
         let p = self.store.presences.get(&user)?;
         let a = p.activities.iter().find(|a| a.kind != 4)?;
         let verb = match a.kind {
-            1 => "Streaming",
-            2 => "Listening to",
-            3 => "Watching",
-            5 => "Competing in",
-            _ => "Playing",
+            1 => crate::i18n::tr("Streaming"),
+            2 => crate::i18n::tr("Listening to"),
+            3 => crate::i18n::tr("Watching"),
+            5 => crate::i18n::tr("Competing in"),
+            _ => crate::i18n::tr("Playing"),
         };
         let icon = a.large_image_url().or_else(|| a.application_id.and_then(|id| self.apps.get(&id)).and_then(|app| app.icon_url()));
         if let (None, Some(app)) = (&icon, a.application_id) {
@@ -963,7 +963,7 @@ impl RustCord {
                         });
                     }
                     ui.add_space(10.0);
-                    let label = if watching { "Watching Stream" } else { "Watch Stream" };
+                    let label = crate::i18n::tr(if watching { "Watching Stream" } else { "Watch Stream" });
                     let b = ui.add_enabled(
                         !watching,
                         egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
@@ -1027,7 +1027,7 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(620.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Screen Share").font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr("Screen Share")).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (x, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
                             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1065,14 +1065,14 @@ impl RustCord {
                         }
                         Some(Err(e)) => {
                             ui.add_space(20.0);
-                            ui.label(RichText::new(format!("Screen sharing isn't available: {e}")).size(14.0).color(t.text_muted));
+                            ui.label(RichText::new(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)])).size(14.0).color(t.text_muted));
                             ui.add_space(20.0);
                         }
                         Some(Ok(list)) => {
                             let shown: Vec<&voice::ScreenSource> = list.iter().filter(|s| s.is_window == pk.windows_tab).collect();
                             if shown.is_empty() {
                                 ui.add_space(20.0);
-                                ui.label(RichText::new("Nothing to share here.").size(14.0).color(t.text_muted));
+                                ui.label(RichText::new(crate::i18n::tr("Nothing to share here.")).size(14.0).color(t.text_muted));
                             }
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(12.0, 12.0);
@@ -1117,15 +1117,15 @@ impl RustCord {
                     };
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
+                        ui.label(RichText::new(crate::i18n::tr("RESOLUTION")).size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, label, pk.quality.max_height == h) {
+                            if chip(ui, crate::i18n::tr(label), pk.quality.max_height == h) {
                                 pk.quality.max_height = h;
                             }
                         }
                         ui.add_space(18.0);
-                        ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
+                        ui.label(RichText::new(crate::i18n::tr("FRAME RATE")).size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for fps in [15u32, 30, 60] {
                             if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
@@ -1136,7 +1136,7 @@ impl RustCord {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         crate::ui::toggle_switch(ui, &mut pk.audio, &t);
-                        ui.label(RichText::new("Share audio").size(14.0).color(t.text_normal));
+                        ui.label(RichText::new(crate::i18n::tr("Share audio")).size(14.0).color(t.text_normal));
                     });
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
@@ -1155,7 +1155,7 @@ impl RustCord {
                                     go = Some((s, pk.quality, pk.audio));
                                 }
                             }
-                            if ui.add(egui::Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if ui.add(egui::Button::new(RichText::new(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 close = true;
                             }
                         });
