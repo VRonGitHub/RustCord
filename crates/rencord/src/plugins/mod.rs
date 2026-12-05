@@ -3,7 +3,6 @@
 
 mod always_trust;
 mod better_nsfw_tag;
-mod call_time_counter;
 mod clear_urls;
 mod game_activity_toggle;
 mod message_logger;
@@ -15,7 +14,6 @@ mod text_replace;
 
 pub use always_trust::AlwaysTrust;
 pub use better_nsfw_tag::BetterNsfwTag;
-pub use call_time_counter::CallTimeCounter;
 pub use clear_urls::ClearUrls;
 pub use game_activity_toggle::GameActivityToggle;
 pub use message_logger::MessageLogger;
@@ -38,7 +36,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(AlwaysTrust),
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
-        Box::new(CallTimeCounter),
         Box::new(GameActivityToggle),
     ]
 }

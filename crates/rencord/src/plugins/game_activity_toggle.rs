@@ -1,7 +1,8 @@
-//! Port of GameActivityToggle: adds a quick game activity toggle button in
-//! the user panel next to Mute, Deafen, and Settings.
+//! Port of Vencord's GameActivityToggle: a button in the user panel, beside
+//! Mute, Deafen and Settings, that turns "Share my activity" (Discord's
+//! show_current_game setting) on and off.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Plugin, PluginMeta};
 
 pub struct GameActivityToggle;
 
@@ -17,9 +18,6 @@ impl Plugin for GameActivityToggle {
         }
     }
 
-    fn settings(&self) -> Vec<SettingDef> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]

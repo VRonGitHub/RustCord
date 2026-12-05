@@ -1,7 +1,7 @@
-//! Port of BetterNsfwTag: shows an NSFW badge next to age-restricted
-//! channels in the server channel list.
+//! BetterNsfwTag: an NSFW badge after the name of age-restricted channels
+//! in the channel list.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Plugin, PluginMeta};
 
 pub struct BetterNsfwTag;
 
@@ -17,9 +17,6 @@ impl Plugin for BetterNsfwTag {
         }
     }
 
-    fn settings(&self) -> Vec<SettingDef> {
-        Vec::new()
-    }
 }
 
 #[cfg(test)]

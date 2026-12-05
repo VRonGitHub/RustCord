@@ -1953,8 +1953,9 @@ impl RustCord {
         let mut toggle_game = false;
         let cy = row.center().y;
         // Discord's geometry: 12 px in from the border on both sides; the
-        // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide.
-        let buttons_left = row.right() - 13.0 - if show_game_toggle { 182.0 } else { 146.0 };
+        // buttons are 32 + 1 + 16, 8, 32 + 1 + 16, 8, 32 wide (and Rencord's
+        // GameActivityToggle adds 32 and 8 more before Settings).
+        let buttons_left = row.right() - 13.0 - if show_game_toggle { 186.0 } else { 146.0 };
         let area = Rect::from_min_max(pos2(row.left() + 8.0, cy - 23.5), pos2(buttons_left - 8.0, cy + 23.5));
         let resp = ui.interact(area, ui.id().with("panel_account"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
@@ -2064,7 +2065,7 @@ impl RustCord {
         }
         if show_game_toggle {
             let game_on = self.discord_setting("show_current_game", true);
-            let gr = Rect::from_min_size(pos2(row.right() - 13.0 - 68.0, cy - 16.0), vec2(32.0, 32.0));
+            let gr = Rect::from_min_size(pos2(row.right() - 13.0 - 72.0, cy - 16.0), vec2(32.0, 32.0));
             let gb = ui.interact(gr, ui.id().with("panel_game_activity"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(gr, 8.0, fill(!game_on, gb.hovered()));
             let gc = if !game_on { MUTED_RED } else { icon_c(gb.hovered()) };
@@ -2072,7 +2073,7 @@ impl RustCord {
             if !game_on {
                 ui.painter().line_segment([gr.center() + vec2(-8.0, -8.0), gr.center() + vec2(8.0, 8.0)], Stroke::new(2.0_f32, gc));
             }
-            let tip = if game_on { "Game Activity: On (click to hide)" } else { "Game Activity: Off (click to share)" };
+            let tip = if game_on { "Sharing your activity (click to stop)" } else { "Not sharing your activity (click to share)" };
             if gb.on_hover_text(tip).clicked() {
                 toggle_game = true;
             }
