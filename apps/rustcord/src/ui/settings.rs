@@ -3528,6 +3528,114 @@ fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
     }
 }
 
+/// RustCord's GitHub page (the About tab's button), and the repository's
+/// contributors as GitHub lists them.
+const REPO_PAGE: &str = "https://github.com/VRonGitHub/RustCord";
+const CONTRIBUTORS_API: &str = "https://api.github.com/repos/VRonGitHub/RustCord/contributors?per_page=100";
+
+#[derive(Clone)]
+struct Contributor {
+    login: String,
+    avatar: String,
+}
+
+#[derive(Clone)]
+enum Contributors {
+    Loading,
+    Ready(Vec<Contributor>),
+    Failed(String),
+}
+
+/// The fetched list (None until the first fetch, and again after a failure).
+fn contributors_store() -> &'static std::sync::Mutex<Option<Contributors>> {
+    static STORE: std::sync::OnceLock<std::sync::Mutex<Option<Contributors>>> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// Who has contributed: GitHub's list, fetched in the background the first
+/// time the About tab asks for it.
+fn contributors(ctx: &egui::Context) -> Contributors {
+    let mut store = contributors_store().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(list) = store.as_ref() {
+        return list.clone();
+    }
+    *store = Some(Contributors::Loading);
+    drop(store);
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new().name("rustcord-contributors".into()).spawn(move || {
+        let list = match fetch_contributors() {
+            Ok(list) => Contributors::Ready(list),
+            Err(e) => Contributors::Failed(e),
+        };
+        *contributors_store().lock().unwrap_or_else(|e| e.into_inner()) = Some(list);
+        ctx.request_repaint();
+    });
+    Contributors::Loading
+}
+
+/// `GET` the repository's contributors (most contributions first).
+fn fetch_contributors() -> Result<Vec<Contributor>, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("Couldn't start the request ({e})"))?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).user_agent("RustCord").build().map_err(|e| format!("Couldn't reach GitHub ({})", e.without_url()))?;
+    let answer = runtime.block_on(async {
+        let reply = client.get(CONTRIBUTORS_API).header("Accept", "application/vnd.github+json").send().await.map_err(|e| format!("Couldn't reach GitHub ({})", e.without_url()))?;
+        let reply = reply.error_for_status().map_err(|e| format!("GitHub didn't answer with the list ({})", e.without_url()))?;
+        reply.json::<Value>().await.map_err(|e| format!("GitHub's answer was unreadable ({})", e.without_url()))
+    })?;
+    Ok(answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            Some(Contributor {
+                login: c["login"].as_str()?.to_string(),
+                avatar: c["avatar_url"].as_str()?.to_string(),
+            })
+        })
+        .collect())
+}
+
+/// The About tab's "Contributors": a chip per person (their GitHub avatar
+/// and name) that opens their page.
+fn contributors_section(ui: &mut Ui, t: &Theme) {
+    match contributors(ui.ctx()) {
+        Contributors::Loading => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.add_space(8.0);
+                ui.label(RichText::new("Asking GitHub\u{2026}").size(14.0).color(t.text_muted));
+            });
+            ui.add_space(12.0);
+        }
+        Contributors::Failed(e) => {
+            note(ui, t, &format!("Couldn't load the contributors: {e}"));
+            if secondary_button(ui, t, "Try Again").clicked() {
+                *contributors_store().lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        Contributors::Ready(list) if list.is_empty() => {
+            note(ui, t, "GitHub doesn't list any contributors yet.");
+        }
+        Contributors::Ready(list) => {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for c in list {
+                    let w = ui.painter().layout_no_wrap(c.login.clone(), crate::style::medium(14.0), t.header_primary).size().x;
+                    let (rect, resp) = ui.allocate_exact_size(vec2(36.0 + w + 14.0, 32.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("github.com/{}", c.login));
+                    ui.painter().rect_filled(rect, 16.0, overlay(if resp.hovered() { 0.16 } else { 0.08 }));
+                    paint_avatar(ui, Rect::from_min_size(pos2(rect.left() + 4.0, rect.top() + 4.0), vec2(24.0, 24.0)), Some(c.avatar.clone()), &c.login);
+                    ui.painter().text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, &c.login, crate::style::medium(14.0), t.header_primary);
+                    if resp.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://github.com/{}", c.login)));
+                    }
+                }
+            });
+            ui.add_space(12.0);
+        }
+    }
+}
+
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
@@ -3537,6 +3645,11 @@ impl RustCord {
                 ui.add_space(10.0);
                 ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
                 ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(14.0).color(t.text_muted));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(ui, t, "GitHub").clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_PAGE));
+                }
             });
         });
         ui.add_space(16.0);
@@ -3551,27 +3664,34 @@ impl RustCord {
         );
         divider(ui, t);
         subheading(ui, t, "Updates");
-        let Some(updater) = &mut self.updater else {
+        let mut restart = false;
+        if let Some(updater) = &mut self.updater {
+            let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
+            if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
+                updater.set_enabled(on);
+            }
+            let status = updater.status();
+            let ready = matches!(status, crate::updater::Status::Ready(_));
+            let (title, desc) = update_status(&status, updater.enabled());
+            if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
+                if ready {
+                    restart = true;
+                } else {
+                    updater.check_now();
+                }
+            }
+        } else {
             note(ui, t, "This copy of RustCord wasn't installed with RustCordSetup, so it doesn't update itself. New versions are on GitHub.");
             if secondary_button(ui, t, "Open Releases").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(crate::updater::RELEASES_PAGE));
             }
-            return;
-        };
-        let desc = "New versions are downloaded in the background and installed for the next time RustCord starts. RustCord looks for them on GitHub a minute after it starts and every 6 hours.";
-        if let Some(on) = toggle_row(ui, t, "Update automatically", desc, updater.enabled()) {
-            updater.set_enabled(on);
         }
-        let status = updater.status();
-        let ready = matches!(status, crate::updater::Status::Ready(_));
-        let (title, desc) = update_status(&status, updater.enabled());
-        if button_row(ui, t, &title, &desc, if ready { "Restart" } else { "Check for Updates" }, ButtonKind::Secondary) && !status.busy() {
-            if ready {
-                self.install_update(ui.ctx());
-            } else {
-                updater.check_now();
-            }
+        if restart {
+            self.install_update(ui.ctx());
         }
+        divider(ui, t);
+        subheading(ui, t, "Contributors");
+        contributors_section(ui, t);
     }
 }
 
