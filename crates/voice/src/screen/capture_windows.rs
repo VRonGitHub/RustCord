@@ -402,8 +402,8 @@ fn start_item<T: Item>(
     if width == 0 || height == 0 || width > MAX_SOURCE_WIDTH || height > MAX_SOURCE_HEIGHT {
         return Err("Selected source exceeds the capture limit");
     }
-    // Windows 11 keeps a per-application consent; an application that never asks is denied and
-    // the Settings page lists no request. Asking here shows the system prompt once.
+    // Windows 11 keeps a per-application consent; asking shows its prompt once and lists the app
+    // in Settings. The answer isn't final (see `request_access`): the item and session below are.
     request_access(cancel)?;
     // The item conversion can still refuse the source (a protected window, for example).
     item.probe()?;
@@ -484,57 +484,42 @@ const DENIED: &str = "Windows blocked screen capture for this app; allow it in S
 /// How often a pending consent wait checks whether the share was cancelled.
 const CONSENT_POLL: Duration = Duration::from_millis(50);
 
-/// Asks Windows for the programmatic capture consent this application needs.
+/// Asks Windows for the programmatic capture consent, once per process.
 ///
-/// The consent is per application: an application that never asks is denied outright and the
-/// Settings page lists no request. The call shows the system prompt once; the wait stays
-/// cancellable so a share stopped while the prompt is open releases the worker at once.
-/// A granted consent is remembered for the process, so thumbnails do not ask again.
+/// The call shows the system prompt where Windows has one and lists the app on the Settings
+/// page; the wait stays cancellable so a share stopped while the prompt is open releases the
+/// worker at once. Its answer is only advice: an unpackaged executable can be told it is denied
+/// (by its own switch or the whole PC's) while Windows still lets it capture, and Discord shares
+/// without asking at all. So a share only stops when the capture item or session itself is
+/// refused, and that refusal still names the setting.
 fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
     use windows::Graphics::Capture::{GraphicsCaptureAccess, GraphicsCaptureAccessKind};
-    use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
     use windows_future::AsyncStatus;
-    static ALLOWED: OnceLock<()> = OnceLock::new();
-    if ALLOWED.get().is_some() {
+    static ASKED: OnceLock<()> = OnceLock::new();
+    if ASKED.get().is_some() {
         return Ok(());
     }
-    // SAFETY: WinRT activation needs an initialized apartment on this worker thread. Only the
-    // consent call below decides the outcome, so an already-initialized mode is harmless.
+    // SAFETY: WinRT activation needs an initialized apartment on this worker thread; an
+    // already-initialized mode is harmless, since nothing here depends on the consent's answer.
     #[allow(unsafe_code)]
     unsafe {
         let _ = windows::Win32::System::WinRT::RoInitialize(
             windows::Win32::System::WinRT::RO_INIT_MULTITHREADED,
         );
     }
-    let Ok(operation) =
+    // Builds without the consent API report their decision through the capture item instead.
+    if let Ok(operation) =
         GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Programmatic)
-    else {
-        // Builds without the consent API report their decision through the capture item instead.
-        let _ = ALLOWED.set(());
-        return Ok(());
-    };
-    while operation.Status() == Ok(AsyncStatus::Started) {
-        if stop.load(Ordering::Acquire) {
-            return Err("Screen sharing was cancelled");
+    {
+        while operation.Status() == Ok(AsyncStatus::Started) {
+            if stop.load(Ordering::Acquire) {
+                return Err("Screen sharing was cancelled");
+            }
+            std::thread::sleep(CONSENT_POLL);
         }
-        std::thread::sleep(CONSENT_POLL);
     }
-    match operation.GetResults() {
-        Ok(status) if status == AppCapabilityAccessStatus::Allowed => {
-            let _ = ALLOWED.set(());
-            Ok(())
-        }
-        // A decision the owner made is the only answer this call can be trusted with: an
-        // unpackaged executable reports NotDeclaredByApp even where capture is already allowed,
-        // and that decision still belongs to the capture item.
-        Ok(status)
-            if status == AppCapabilityAccessStatus::DeniedByUser
-                || status == AppCapabilityAccessStatus::DeniedBySystem =>
-        {
-            Err(DENIED)
-        }
-        _ => Ok(()),
-    }
+    let _ = ASKED.set(());
+    Ok(())
 }
 
 /// The item conversion is the first place Windows reports the privacy decision.
