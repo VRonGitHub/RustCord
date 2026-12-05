@@ -1235,6 +1235,9 @@ pub struct Component {
     pub min_values: Option<u32>,
     pub max_values: Option<u32>,
     pub component: Option<Box<Component>>,
+    /// Channel select menus: the kinds of channel it offers (empty: any).
+    #[serde(deserialize_with = "null_default")]
+    pub channel_types: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
