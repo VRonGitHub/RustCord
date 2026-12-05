@@ -133,6 +133,7 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
 /// "Input Device / Default ›": a two-line row that opens a submenu.
 fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::Response {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    super::a11y(&resp, egui::WidgetType::Button, label);
     let fg = row_bg(ui, t, row, resp.hovered() || open);
     if open && !resp.hovered() {
         ui.painter().rect_filled(row, 4.0, hover_fill());
