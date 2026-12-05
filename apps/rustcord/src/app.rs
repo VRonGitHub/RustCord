@@ -3123,8 +3123,10 @@ impl RustCord {
             Some(m) => self.rencord.run_message_action(plugin, action, m),
             None => return,
         };
-        if outcome == rencord::ActionOutcome::RemoveMessage {
-            self.store.remove_message(channel, msg);
+        match outcome {
+            rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
+            rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            _ => {}
         }
     }
 

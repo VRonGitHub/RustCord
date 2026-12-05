@@ -1103,6 +1103,12 @@ impl RustCord {
         }
         ui.painter().text(pos2(status.left() + 12.0, status.center().y), Align2::CENTER_CENTER, SIGNAL, icon_font(13.0), color);
         ui.painter().text(pos2(status.left() + 24.0, status.center().y), Align2::LEFT_CENTER, label, bold, color);
+        // Rencord's CallTimer (Vencord's): how long you've been in the call.
+        if let (Some(p), Some(at)) = (self.rencord.enabled(rencord::plugins::ui_plugins::CALL_TIMER_ID), v.connected_at.filter(|_| connected)) {
+            let time = rencord::plugins::ui_plugins::call_time(at.elapsed().as_secs(), p.settings.text("format") == "human");
+            ui.painter().text(pos2(status.right() + 2.0, status.center().y), Align2::LEFT_CENTER, time, FontId::monospace(12.0), t.text_muted);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         let tip = match ping {
             Some(ms) => format!("{ms} ms"),
             None => "Measuring ping…".into(),

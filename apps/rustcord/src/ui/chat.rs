@@ -2459,6 +2459,16 @@ impl RustCord {
         Some((if m.kind == 3 { call_text(m, &who, self.store.me_id()).0 } else { line }, who))
     }
 
+    /// The message header's name, and with Rencord's ShowMeYourName
+    /// (Vencord's) the other name in brackets after it.
+    fn header_names(&self, m: &Message) -> (String, Option<String>) {
+        let name = self.author_name(m);
+        match self.rencord.enabled(rencord::plugins::ui_plugins::SHOW_ME_YOUR_NAME_ID) {
+            Some(p) => rencord::plugins::ui_plugins::shown_names(&p.settings.text("mode"), &name, &m.author.username),
+            None => (name, None),
+        }
+    }
+
     /// Server nickname in a server, friend nickname in a DM, else display name.
     pub(super) fn author_name(&self, m: &Message) -> String {
         m.member
@@ -2571,10 +2581,14 @@ impl RustCord {
                     open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
                 }
                 let name_font = self.author_font(m, crate::style::medium(text_px()));
+                let (shown, also) = self.header_names(m);
                 let name = ui
-                    .add(Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))).selectable(false).sense(Sense::click()))
+                    .add(Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).selectable(false).sense(Sense::click()))
                     .on_hover_cursor(CursorIcon::PointingHand);
                 open_profile(&name, actions);
+                if let Some(also) = also {
+                    ui.label(RichText::new(format!("({also})")).size(text_px() * 0.85).color(t.text_muted));
+                }
                 self.role_dot(ui, m);
                 super::bot_badge(ui, t, &m.author);
             }
@@ -2749,10 +2763,14 @@ impl RustCord {
                         // Their Nitro display-name font (Discord's chat shows the font
                         // with the role colour; the effects are for profiles).
                         let name_font = self.author_font(m, crate::style::medium(text_px()));
+                        let (shown, also) = self.header_names(m);
                         let name = ui
-                            .add(Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))).sense(Sense::click()))
+                            .add(Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).sense(Sense::click()))
                             .on_hover_cursor(CursorIcon::PointingHand);
                         open_profile(&name, actions);
+                        if let Some(also) = also {
+                            ui.label(RichText::new(format!("({also})")).size(text_px() * 0.85).color(self.theme.text_muted));
+                        }
                         self.role_dot(ui, m);
                         if let Some((tag, badge)) = m.author.server_tag() {
                             if let (Some(pos), Some(guild)) = (self.tag_chip(ui, &tag, badge), m.author.server_tag_guild()) {
