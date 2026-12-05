@@ -353,6 +353,25 @@ impl RustCord {
                 .resizable(false)
                 .frame(Frame::none().fill(t.bg_primary))
                 .show(ctx, |ui| self.new_thread_panel(ui));
+        } else if let Some(th) = self.split_thread() {
+            // "Open threads in split view": the thread beside its channel, as in Discord.
+            SidePanel::right("thread_split")
+                .default_width(460.0)
+                .width_range(360.0..=760.0)
+                .resizable(true)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(t.bg_primary))
+                .show(ctx, |ui| {
+                    let r = ui.max_rect();
+                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                    if self.voice_chat_panel(ui, th) {
+                        self.thread_panel = None;
+                    }
+                });
+            // Read while it's in view, like the open channel.
+            if ctx.input(|i| i.focused) && self.store.messages.get(&th).is_some_and(|cm| cm.loaded) && (self.store.is_unread(th) || self.store.mentions(th) > 0) {
+                self.mark_channel_read(th);
+            }
         }
         self.perf.add("right panel", start);
         let start = std::time::Instant::now();
@@ -451,7 +470,7 @@ impl RustCord {
     /// thread has the window's right side.
     pub(crate) fn chat_side_panel(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        if self.search.is_some() || self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
+        if self.search.is_some() || self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) || self.split_thread().is_some() {
             return;
         }
         let in_guild_text = self.current_guild.is_some()

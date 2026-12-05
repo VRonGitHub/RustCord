@@ -459,6 +459,9 @@ pub struct LocalPrefs {
     pub compact_chat: bool,
     /// Small avatars beside names in Compact.
     pub compact_avatars: bool,
+    /// "Open threads in split view": a thread opened from its channel shows
+    /// beside it (on by default, as in Discord).
+    pub thread_split: bool,
     /// Other people's profiles in their own colours (their Nitro profile theme).
     pub profile_themes: bool,
     /// Saturation also greys role colours.
@@ -556,6 +559,7 @@ impl Default for LocalPrefs {
             typing_color_b: [235, 69, 158],
             compact_chat: false,
             compact_avatars: false,
+            thread_split: true,
             profile_themes: true,
             saturation_custom: false,
             high_contrast: false,

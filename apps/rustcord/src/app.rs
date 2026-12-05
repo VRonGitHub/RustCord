@@ -314,6 +314,8 @@ pub struct RustCord {
     pub dev_wave: Option<(Id, bool)>,
     /// The header's Threads popout: (channel, anchor, frame opened).
     pub threads_popout: Option<(Id, Pos2, u64)>,
+    /// A thread open beside its channel ("Open threads in split view").
+    pub thread_panel: Option<Id>,
     /// The forum channel that's open: its posts, filters and New Post form.
     pub forum: crate::ui::forum::ForumState,
     /// Markdown `**bold**` is drawn semibold (600) instead of bold (700)
@@ -696,6 +698,7 @@ impl RustCord {
             relationship_busy: Default::default(),
             dev_wave: None,
             threads_popout: None,
+            thread_panel: None,
             forum: Default::default(),
             markup_semibold: Default::default(),
             markup_wrapped: Default::default(),
@@ -2082,6 +2085,7 @@ impl RustCord {
             self.context_menu = None;
             self.emoji_picker = None;
             self.profile = None;
+            self.thread_panel = None;
             // Leaving a channel clears its "Mark Unread" line.
             if let Some(old) = self.current_channel {
                 self.unread_marker.remove(&old);
