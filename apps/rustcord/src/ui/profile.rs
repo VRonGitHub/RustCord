@@ -9,7 +9,6 @@ use super::motion::{self, Motion};
 use super::profile_theme as theme;
 use super::{paint_avatar, paint_status_dot, status_label, SizedOffScreen};
 use crate::app::RustCord;
-use crate::store::ChannelRow;
 use crate::style::{bold, icon, icon_font, overlay};
 use discord::model::{channel_kind, Id, Message, User};
 use discord::settings_proto::CustomStatus;
@@ -3872,39 +3871,83 @@ impl RustCord {
     }
 
     pub fn switcher_ui(&mut self, ctx: &egui::Context) {
+        const MAX_ITEMS: usize = 60;
         let Some(mut query) = self.switcher.take() else { return };
         let t = self.theme.clone();
         let q = query.trim().to_lowercase();
 
         // (label, sub, avatar url, target)
-        let mut items: Vec<(String, String, Option<String>, SwitchTo)> = Vec::new();
+        let mut items: Vec<(String, String, Option<String>, SwitchTo)> = Vec::with_capacity(MAX_ITEMS);
         for id in self.store.dm_list() {
+            if items.len() >= MAX_ITEMS {
+                break;
+            }
             if let Some(c) = self.store.channels.get(&id) {
+                let label = self.store.label(c);
+                if !q.is_empty() && !contains_ci(&label, &q) && !contains_ci("Direct Message", &q) {
+                    continue;
+                }
                 let avatar = (c.kind == channel_kind::DM).then(|| c.recipients.first().map(|u| u.avatar_or_default(64))).flatten();
-                items.push((self.store.label(c), "Direct Message".into(), avatar, SwitchTo::Channel(id)));
+                items.push((label, "Direct Message".into(), avatar, SwitchTo::Channel(id)));
             }
         }
-        for r in self.store.relationships.values().filter(|r| r.kind == 1) {
-            if let Some(u) = self.store.users.get(&r.id) {
-                items.push((u.display_name().to_string(), u.username.clone(), Some(u.avatar_or_default(64)), SwitchTo::User(u.id)));
-            }
-        }
-        for gid in &self.store.guild_order {
-            let Some(g) = self.store.guilds.get(gid) else { continue };
-            items.push((g.guild.name.clone(), "Server".into(), g.guild.icon_url(64), SwitchTo::Guild(*gid)));
-            for row in self.store.channel_rows(*gid) {
-                if let ChannelRow::Channel { id, name, kind, .. } = row {
-                    if channel_kind::is_text(kind) {
-                        items.push((format!("#{name}"), g.guild.name.clone(), None, SwitchTo::Channel(id)));
+        if items.len() < MAX_ITEMS {
+            for r in self.store.relationships.values().filter(|r| r.kind == 1) {
+                if items.len() >= MAX_ITEMS {
+                    break;
+                }
+                if let Some(u) = self.store.users.get(&r.id) {
+                    let display = u.display_name();
+                    if !q.is_empty() && !contains_ci(display, &q) && !contains_ci(&u.username, &q) {
+                        continue;
                     }
+                    items.push((display.to_string(), u.username.clone(), Some(u.avatar_or_default(64)), SwitchTo::User(u.id)));
                 }
             }
         }
-        items.retain(|(l, s, ..)| q.is_empty() || l.to_lowercase().contains(&q) || s.to_lowercase().contains(&q));
-        items.truncate(60);
+        if items.len() < MAX_ITEMS {
+            for gid in &self.store.guild_order {
+                if items.len() >= MAX_ITEMS {
+                    break;
+                }
+                let Some(g) = self.store.guilds.get(gid) else { continue };
+                let guild_matches = q.is_empty() || contains_ci(&g.guild.name, &q) || contains_ci("Server", &q);
+                if guild_matches {
+                    items.push((g.guild.name.clone(), "Server".into(), g.guild.icon_url(64), SwitchTo::Guild(*gid)));
+                    if items.len() >= MAX_ITEMS {
+                        break;
+                    }
+                }
+                let hide_muted = self.store.hide_muted.contains(gid);
+                let mut base_perms: Option<Option<u64>> = None;
+                for cid in &g.channels {
+                    if items.len() >= MAX_ITEMS {
+                        break;
+                    }
+                    let Some(c) = self.store.channels.get(cid) else { continue };
+                    if !channel_kind::is_text(c.kind) || c.flags & discord::model::Channel::FLAG_OBFUSCATED != 0 {
+                        continue;
+                    }
+                    if hide_muted && self.store.muted_channels.contains(cid) {
+                        continue;
+                    }
+                    let name = c.name.as_deref().unwrap_or("");
+                    if !q.is_empty() && !contains_ci(name, &q) && !contains_ci(&g.guild.name, &q) {
+                        continue;
+                    }
+                    let base = *base_perms.get_or_insert_with(|| self.store.base_perms(*gid));
+                    if base.and_then(|b| self.store.channel_perms_from(c, b)).is_some_and(|p| p & discord::model::permissions::VIEW_CHANNEL == 0) {
+                        continue;
+                    }
+                    items.push((format!("#{name}"), g.guild.name.clone(), None, SwitchTo::Channel(*cid)));
+                }
+            }
+        }
 
         let mut chosen: Option<usize> = None;
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+        let opened = ctx.data(|d| d.get_temp::<u64>(egui::Id::new("switcher_opened"))).unwrap_or(0);
+        let fresh = ctx.cumulative_pass_nr() <= opened + 1;
         egui::Window::new("switcher")
             .title_bar(false)
             .collapsible(false)
@@ -3916,7 +3959,9 @@ impl RustCord {
                 ui.label(bold("Search for servers, channels or DMs").size(13.0).color(t.header_secondary));
                 ui.add_space(6.0);
                 let r = ui.add(TextEdit::singleline(&mut query).hint_text("Where would you like to go?").desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
-                r.request_focus();
+                if fresh {
+                    r.request_focus();
+                }
                 if ui.input(|i| i.key_pressed(Key::Enter)) && !items.is_empty() {
                     chosen = Some(0);
                 }
@@ -3943,8 +3988,6 @@ impl RustCord {
                 });
                 // The click on "Find or start a conversation" that opened this is still
                 // this frame's click: it used to close the switcher at once.
-                let opened = ui.data(|d| d.get_temp::<u64>(egui::Id::new("switcher_opened"))).unwrap_or(0);
-                let fresh = ui.ctx().cumulative_pass_nr() <= opened + 1;
                 if !fresh && ui.input(|i| i.pointer.any_click()) && !ui.rect_contains_pointer(ui.max_rect()) {
                     close = true;
                 }
@@ -4200,6 +4243,18 @@ impl RustCord {
     }
 }
 
+fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4239,5 +4294,13 @@ mod tests {
         assert_eq!(returning_after(at("2026-09-19T16:01:38Z"), at("2026-11-07T13:49:38Z")), "Returning after 1 month");
         assert_eq!(returning_after(at("2026-09-19T16:01:38Z"), at("2026-12-01T00:00:00Z")), "Returning after 2 months");
         assert_eq!(returning_after(at("2026-11-20T00:00:00Z"), at("2026-12-01T00:00:00Z")), "Returning after 11 days");
+    }
+
+    #[test]
+    fn switcher_case_insensitive_match() {
+        assert!(contains_ci("General-Chat", "general"));
+        assert!(contains_ci("RustCord", ""));
+        assert!(!contains_ci("dev", "general"));
+        assert!(contains_ci("Café", "café"));
     }
 }
