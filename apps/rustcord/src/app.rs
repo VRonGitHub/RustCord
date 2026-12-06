@@ -4168,6 +4168,10 @@ impl eframe::App for RustCord {
         {
             let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || self.embed_view.is_some();
             crate::linux::pump(ctx, web_page_open);
+            // RustCord was launched again: that one replaces this one.
+            if crate::linux::quit_asked() {
+                self.quit(ctx);
+            }
         }
         self.tray_actions(ctx);
         self.close_to_tray(ctx);

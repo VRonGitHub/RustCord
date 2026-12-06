@@ -184,12 +184,14 @@ mod windows_crash {
 /// Close other running RustCord windows (asked politely first, then forced).
 /// Skipped when `RUSTCORD_KEEP_OTHERS` is set (used for side-by-side testing).
 pub fn close_other_instances() {
+    if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    crate::linux::replace_running();
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
-            return;
-        }
         // Through their tray icon first: the one polite close that makes a
         // RustCord quit rather than go to the tray (see `tray::ask_others_to_quit`).
         let quitting = crate::tray::ask_others_to_quit();
