@@ -108,6 +108,11 @@ pub fn init() {
     for module in ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2", "rustls", "native_tls"] {
         builder.filter_module(module, log::LevelFilter::Info);
     }
+    // D-Bus on Linux (the keyring, accessibility) logs every socket read at info,
+    // raw bytes included, and the keyring's traffic carries the login: warnings only.
+    for module in ["zbus", "zvariant", "tracing"] {
+        builder.filter_module(module, log::LevelFilter::Warn);
+    }
     builder
         .target(env_logger::Target::Pipe(Box::new(Tee { file: file.map(Mutex::new) })))
         .format_timestamp_millis()
