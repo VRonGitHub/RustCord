@@ -54,8 +54,11 @@ pub struct Check {
     tries: u8,
     /// The marker is on screen: since when, for how many frames, and the
     /// read-back once it has been asked for.
-    showing: Option<(Instant, u32, Option<std::sync::mpsc::Receiver<Option<(i32, i32)>>>)>,
+    showing: Option<(Instant, u32, Option<ReadBack>)>,
 }
+
+/// The worker thread's answer: where it found the marker, if it did.
+type ReadBack = std::sync::mpsc::Receiver<Option<(i32, i32)>>;
 
 impl Check {
     pub fn new(after: Duration) -> Self {
@@ -136,7 +139,7 @@ fn find_marker(bgra: &[u8], width: usize) -> Option<(i32, i32)> {
     let green = |p: &[u8]| p[2] <= 80 && p[1] >= 200 && p[0] <= 80;
     let block = |is: &dyn Fn(&[u8]) -> bool| -> Option<[usize; 4]> {
         let (mut x0, mut y0, mut x1, mut y1, mut n) = (usize::MAX, usize::MAX, 0, 0, 0);
-        for (i, p) in bgra.chunks_exact(4).enumerate() {
+        for (i, p) in bgra.as_chunks::<4>().0.iter().enumerate() {
             if is(p) {
                 let (x, y) = (i % width, i / width);
                 (x0, y0, x1, y1, n) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y), n + 1);
@@ -316,7 +319,7 @@ mod tests {
         assert_eq!(find_marker(&p, W), None);
         // The green block missing.
         let mut p = picture(0, 0);
-        for px in p.chunks_exact_mut(4) {
+        for px in p.as_chunks_mut::<4>().0 {
             if px[..3] == [0, 255, 0] {
                 px[..3].copy_from_slice(&[34, 31, 30]);
             }
