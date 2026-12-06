@@ -372,10 +372,10 @@ impl RustCord {
 
                 let received = rows.iter().filter(|r| r.kind == 3).count();
                 let title = |n: usize| match tab {
-                    FriendsTab::Online => format!("Online – {n}"),
-                    FriendsTab::All => format!("All friends – {n}"),
-                    FriendsTab::Pending => format!("Received – {n}"),
-                    _ => format!("Blocked – {n}"),
+                    FriendsTab::Online => format!("Online — {n}"),
+                    FriendsTab::All => format!("All friends — {n}"),
+                    FriendsTab::Pending => format!("Received — {n}"),
+                    _ => format!("Blocked — {n}"),
                 };
                 let section = |ui: &mut Ui, text: String| {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
@@ -406,7 +406,7 @@ impl RustCord {
                             if i > 0 {
                                 ui.add_space(8.0);
                             }
-                            section(ui, format!("Sent – {}", rows.len() - received));
+                            section(ui, format!("Sent — {}", rows.len() - received));
                             prev_hovered = true;
                         }
                         let (a, hovered) = self.friend_row(ui, &t, row, prev_hovered);
@@ -1088,7 +1088,7 @@ impl RustCord {
         let now = now_ms();
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 14.0, right: 16.0, top: 16.0, bottom: 0.0 })).show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let title = if spam_tab { format!("Spam – {}", reqs.len()) } else { format!("Pending requests – {}", reqs.len()) };
+            let title = if spam_tab { format!("Spam — {}", reqs.len()) } else { format!("Pending requests — {}", reqs.len()) };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text_muted);
             if reqs.is_empty() {
