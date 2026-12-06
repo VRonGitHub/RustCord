@@ -2517,7 +2517,7 @@ impl RustCord {
             let inner = &tail[1..end];
             let id = |s: &str| s.parse::<u64>().ok().map(Id);
             let replaced = if let Some(r) = inner.strip_prefix("@&") {
-                id(r).map(|r| format!("@{}", self.store.role_name(m.guild_id, r).unwrap_or_else(|| "deleted-role".into())))
+                id(r).map(|r| format!("@{}", self.store.role_name(self.guild_of(m), r).unwrap_or_else(|| "deleted-role".into())))
             } else if let Some(u) = inner.strip_prefix("@!").or_else(|| inner.strip_prefix('@')) {
                 id(u).map(|u| format!("@{}", self.user_name(m, u)))
             } else if let Some(c) = inner.strip_prefix('#') {
@@ -2585,7 +2585,7 @@ impl RustCord {
                     return;
                 }
                 if resp.hovered() {
-                    self.profiles_wanted.borrow_mut().push((m.author.id, m.guild_id));
+                    self.profiles_wanted.borrow_mut().push((m.author.id, self.guild_of(m)));
                 }
                 if resp.clicked() {
                     let at = resp.interact_pointer_pos().unwrap_or(resp.rect.right_top());
@@ -2741,7 +2741,9 @@ impl RustCord {
         if compact {
             self.compact_row(ui, m, color, forced, editing, actions);
         } else {
-        let (mut avatar, mut thread_card) = (None, None);
+        // (The avatar column's middle: a grouped message has no avatar, but
+        // its thread still gets the spine.)
+        let (mut avatar, mut spine_x, mut thread_card) = (None, None, None);
         ui.horizontal_top(|ui| {
             ui.add_space(16.0);
             let open_profile = |resp: &Response, actions: &mut Vec<UiAction>| {
@@ -2751,7 +2753,7 @@ impl RustCord {
                 }
                 // Hovering a name / avatar fetches the profile ahead of the click.
                 if resp.hovered() {
-                    self.profiles_wanted.borrow_mut().push((m.author.id, m.guild_id));
+                    self.profiles_wanted.borrow_mut().push((m.author.id, self.guild_of(m)));
                 }
                 if resp.clicked() {
                     let at = resp.interact_pointer_pos().unwrap_or(resp.rect.right_top());
@@ -2761,7 +2763,8 @@ impl RustCord {
             };
             let system = is_system(m);
             if grouped {
-                ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                let (gutter, _) = ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                spine_x = Some(gutter.center().x);
             } else if system {
                 // The gutter icon, level with the 22 px line.
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::hover());
@@ -2770,6 +2773,7 @@ impl RustCord {
             } else {
                 let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                 avatar = Some(rect);
+                spine_x = Some(rect.center().x);
                 // Like Discord: an animated avatar and decoration play while the
                 // message is hovered (last frame's hover: the row's size isn't
                 // known until it's laid out).
@@ -2825,10 +2829,12 @@ impl RustCord {
                 thread_card = self.message_body(ui, m, color, forced, editing, actions);
             });
         });
-        // Discord's spine from the avatar down into the thread's card.
-        if let (Some(av), Some(card)) = (avatar, thread_card) {
-            let (x0, y_mid, rad) = (av.center().x, card.center().y, 6.0);
-            let mut pts = vec![pos2(x0, av.bottom() + 4.0), pos2(x0, y_mid - rad)];
+        // Discord's spine down into the thread's card: from where the
+        // message's accessories begin, below the avatar if there is one.
+        if let (Some(x0), Some((accessories_top, card))) = (spine_x, thread_card) {
+            let top = avatar.map_or(accessories_top, |av: Rect| accessories_top.max(av.bottom() + 4.0));
+            let (y_mid, rad) = (card.center().y, 6.0);
+            let mut pts = vec![pos2(x0, top.min(y_mid - rad)), pos2(x0, y_mid - rad)];
             for k in 1..=6 {
                 let a = std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
                 pts.push(pos2(x0 + rad - rad * a.cos(), y_mid - rad + rad * a.sin()));
@@ -2854,7 +2860,8 @@ impl RustCord {
                 ui.rect_contains_pointer(rect)
             };
         // Highlighted like Discord: you, @everyone / @here, or one of your roles.
-        let my_roles = m.guild_id.and_then(|g| self.store.my_roles.get(&g));
+        // (A message loaded from history carries no guild_id: from its channel.)
+        let my_roles = self.guild_of(m).and_then(|g| self.store.my_roles.get(&g));
         let mentions_me = me.is_some_and(|me| m.mentions.iter().any(|u| u.id == me))
             || m.mention_everyone
             || my_roles.is_some_and(|r| m.mention_roles.iter().any(|id| r.contains(id)));
@@ -3025,7 +3032,8 @@ impl RustCord {
     }
 
     /// A message's content and accessories; the card of a thread started
-    /// from it comes back, for the spine joining it to the avatar.
+    /// from it comes back with where the accessories begin, for the spine
+    /// joining it to the avatar column.
     fn message_body(
         &self,
         ui: &mut Ui,
@@ -3034,7 +3042,7 @@ impl RustCord {
         forced: bool,
         editing: &mut Option<EditState>,
         actions: &mut Vec<UiAction>,
-    ) -> Option<Rect> {
+    ) -> Option<(f32, Rect)> {
         let t = &self.theme;
 
         if let Some(es) = editing.as_mut().filter(|e| e.msg == m.id) {
@@ -3186,6 +3194,8 @@ impl RustCord {
             }
         }
 
+        // Discord's thread spine starts where the accessories do.
+        let accessories_top = ui.cursor().top();
         self.attachments_ui(ui, &m.attachments, actions);
 
         // Stickers.
@@ -3276,7 +3286,7 @@ impl RustCord {
         const HAS_THREAD: u64 = 1 << 5;
         let thread = (m.flags & HAS_THREAD != 0).then(|| self.store.channels.get(&m.id)).flatten().filter(|c| channel_kind::is_thread(c.kind))?;
         ui.add_space(4.0);
-        Some(self.thread_card(ui, Some(thread.id), &Store::channel_label(thread), actions))
+        Some((accessories_top, self.thread_card(ui, Some(thread.id), &Store::channel_label(thread), actions)))
     }
 
     /// A thread's card (Discord: mod-subtle fill, 4 px corners, 8 px padding;
@@ -3536,7 +3546,7 @@ impl RustCord {
                     Inline::Link { text, style, .. } => measure(text, FontId::new(size, crate::style::markup_family(style.bold, style.italic))),
                     Inline::User(id) => chip(format!("@{}", self.user_name(m, *id))),
                     Inline::Channel(id) => chip(self.store.channel_name(*id)) + size + 2.0,
-                    Inline::Role(id) => chip(format!("@{}", self.store.role_name(m.guild_id, *id).unwrap_or_else(|| "deleted-role".into()))),
+                    Inline::Role(id) => chip(format!("@{}", self.store.role_name(self.guild_of(m), *id).unwrap_or_else(|| "deleted-role".into()))),
                     Inline::Everyone(word) => chip(word.to_string()),
                     Inline::Command(name) => chip(format!("/{name}")),
                     Inline::Nav(label) => chip(label.to_string()),
@@ -3712,7 +3722,7 @@ impl RustCord {
                         }
                     }
                     Inline::Role(id) => {
-                        let name = self.store.role_name(m.guild_id, *id).unwrap_or_else(|| "deleted-role".into());
+                        let name = self.store.role_name(self.guild_of(m), *id).unwrap_or_else(|| "deleted-role".into());
                         // Coloured roles tint their mention.
                         let rc = self.store.role_color(self.guild_of(m), &[*id]).filter(|c| *c != 0).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
                         mention_chip_with(ui, t, None, format!("@{name}"), size, rc, false);

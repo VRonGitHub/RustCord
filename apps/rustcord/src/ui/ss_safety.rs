@@ -638,7 +638,9 @@ impl RustCord {
     fn ss_audit_row(&self, ui: &mut Ui, t: &Theme, g: Id, log: &Value, e: &Value, st: &mut AuditUi) {
         let id = vid(e, "id").unwrap_or_default();
         let open = st.open.contains(&id);
-        let details = e["changes"].as_array().is_some_and(|c| !c.is_empty()) || !vstr(e, "reason").is_empty();
+        // A voice channel status (192) comes in the options, not as a change.
+        let status = Some(vstr(&e["options"], "status")).filter(|s| vu64(e, "action_type") == 192 && !s.is_empty());
+        let details = e["changes"].as_array().is_some_and(|c| !c.is_empty()) || !vstr(e, "reason").is_empty() || status.is_some();
         let w = ui.available_width();
         let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), if details { Sense::click() } else { Sense::hover() });
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -695,6 +697,14 @@ impl RustCord {
             Frame::none().fill(t.bg_tertiary).rounding(Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 }).inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 6.0;
+                if let Some(s) = status {
+                    // Discord: "Set to chilling".
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new("Set to").size(14.0).color(t.text_normal));
+                        ui.label(bold(s).size(14.0).color(t.header_primary));
+                    });
+                }
                 for c in e["changes"].as_array().into_iter().flatten() {
                     let key = vstr(c, "key");
                     let (old, new) = (c.get("old_value"), c.get("new_value"));
