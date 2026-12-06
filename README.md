@@ -53,6 +53,10 @@ administrator rights needed.
 - Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
   with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
   `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
+- Your login is kept in your desktop's keyring (GNOME Keyring or KDE Wallet). Some desktops,
+  such as Lubuntu's, don't run one: `install.sh` says so, and without one RustCord asks you to
+  log in at every start. `sudo apt install gnome-keyring libpam-gnome-keyring` and logging out
+  and back in fixes that on Ubuntu/Debian.
 - Chat, voice calls and everything else work; Go Live screen sharing and the camera are
   Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
 - RustCord has a notification-area icon, and closing the window leaves it running there, as
