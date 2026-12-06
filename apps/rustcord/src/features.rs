@@ -391,6 +391,9 @@ pub struct LocalPrefs {
     pub theme_color: Option<String>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
+    /// Self mute / deafen, kept across restarts like Discord's client.
+    pub self_mute: bool,
+    pub self_deaf: bool,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
     /// your profile, as other RustCord users see it).
     pub share_rustcord: bool,
@@ -522,6 +525,8 @@ impl Default for LocalPrefs {
     fn default() -> Self {
         Self { zoom: 1.0, reduced_motion: false, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, theme_color: None,
             spellcheck: true,
+            self_mute: false,
+            self_deaf: false,
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             skin_tone: 0,
@@ -1620,6 +1625,18 @@ mod tests {
         let now = json!({ "zoom": 1.2, "sidebar_width": 340.0 });
         let disk = json!({ "zoom": 1.1, "sidebar_width": 312.0 });
         assert_eq!(merge_changed(Some(disk), Some(&seen), &now), json!({ "zoom": 1.1, "sidebar_width": 340.0 }));
+    }
+
+    #[test]
+    fn prefs_mute_old_file_defaults_false_and_roundtrips() {
+        let old: super::LocalPrefs = serde_json::from_str(r#"{"zoom":1.1}"#).unwrap();
+        assert!(!old.self_mute && !old.self_deaf);
+        let dir = std::env::temp_dir().join(format!("rustcord-prefs-mute-{}", std::process::id()));
+        let prefs = super::LocalPrefs { self_mute: true, self_deaf: true, ..Default::default() };
+        super::save_prefs(Some(&dir), &prefs);
+        let back = super::load_prefs(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(back.self_mute && back.self_deaf);
     }
 
     #[test]

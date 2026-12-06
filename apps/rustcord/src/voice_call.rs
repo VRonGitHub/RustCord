@@ -758,6 +758,12 @@ impl RustCord {
 
     /// Mute / deafen changed in the user panel.
     pub fn voice_mute_changed(&mut self) {
+        if (self.prefs.self_mute, self.prefs.self_deaf) != (self.self_mute, self.self_deaf) {
+            self.prefs.self_mute = self.self_mute;
+            self.prefs.self_deaf = self.self_deaf;
+            log::info!("op=voice_mute_persist mute={} deaf={}", self.self_mute, self.self_deaf);
+            self.save_prefs();
+        }
         if self.voice.is_some() {
             // Deafening mutes too, as in Discord's own voice states.
             log::info!("voice: self mute {} deaf {}", self.self_mute || self.self_deaf, self.self_deaf);
