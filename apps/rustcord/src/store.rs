@@ -1196,8 +1196,51 @@ impl Store {
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
     }
 
+    /// The server's red number, counted as Discord counts it
+    /// ([`Self::countable_mentions`]).
     pub fn guild_mentions(&self, gid: Id) -> u32 {
-        self.guild_channel_ids(gid).map(|c| self.mentions(c)).sum()
+        let base = self.base_perms(gid);
+        self.guild_channel_ids(gid).filter_map(|c| self.channels.get(&c)).map(|c| self.countable_mentions(c, base)).sum()
+    }
+
+    /// Your mentions in every server and DM: the taskbar badge's number, as
+    /// Discord totals it. A channel RustCord doesn't know doesn't count.
+    pub fn badge_mentions(&self) -> u32 {
+        let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
+        self.read_states
+            .iter()
+            .filter(|(_, r)| r.mentions > 0)
+            .filter_map(|(id, _)| self.channels.get(id))
+            .map(|c| {
+                let base = c.guild_id.and_then(|g| *bases.entry(g).or_insert_with(|| self.base_perms(g)));
+                self.countable_mentions(c, base)
+            })
+            .sum()
+    }
+
+    /// A channel's mentions as Discord's red numbers count them (web's
+    /// GuildReadStateStore): none from a server's resource channel, or from a
+    /// server channel you can't open (View Channel, and Connect for a voice
+    /// channel). Muting a channel or server, and "Show All Channels", leave out
+    /// only channels without mentions, so neither hides any here.
+    /// (`base`: the server-wide permissions, from `base_perms`.)
+    fn countable_mentions(&self, c: &Channel, base: Option<u64>) -> u32 {
+        const GUILD_RESOURCE_CHANNEL: u32 = 1 << 7;
+        const CONNECT: u64 = 1 << 20;
+        let n = self.mentions(c.id);
+        if n == 0 || c.flags & GUILD_RESOURCE_CHANNEL != 0 {
+            return 0;
+        }
+        if c.guild_id.is_none() {
+            return n;
+        }
+        let needed = if channel_kind::is_voice(c.kind) { permissions::VIEW_CHANNEL | CONNECT } else { permissions::VIEW_CHANNEL };
+        let allowed = base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & needed == needed);
+        if allowed {
+            n
+        } else {
+            0
+        }
     }
 
     /// Mark a channel read locally. Returns the message to ack, if it changed.
@@ -2393,5 +2436,45 @@ mod tests {
         // Idempotent if CHANNEL_DELETE arrives after local removal.
         store.remove_channel_by_id(Id(31));
         assert_eq!(store.dm_list(), [Id(30)]);
+    }
+
+    /// The red numbers count mentions the way Discord's do: not from a channel
+    /// you can't open (a voice channel needs Connect too), a server's resource
+    /// channel, or one RustCord doesn't know; DMs too. Muting and "Show All
+    /// Channels" hide none.
+    #[test]
+    fn badges_count_mentions_like_discord() {
+        let mut store = Store::default();
+        let (view, connect) = (permissions::VIEW_CHANNEL, 1u64 << 20);
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "users": [{ "id": "2", "username": "friend" }],
+            "guilds": [{ "id": "500", "properties": { "name": "S", "owner_id": "2" }, "roles": [{ "id": "500", "name": "@everyone", "permissions": (view | connect).to_string(), "position": 0 }], "channels": [
+                { "id": "10", "type": 0, "name": "general" },
+                { "id": "11", "type": 0, "name": "staff", "permission_overwrites": [{ "id": "500", "type": 0, "allow": "0", "deny": view.to_string() }] },
+                { "id": "12", "type": 2, "name": "locked-voice", "permission_overwrites": [{ "id": "500", "type": 0, "allow": "0", "deny": connect.to_string() }] },
+                { "id": "13", "type": 2, "name": "voice" },
+                { "id": "14", "type": 0, "name": "rules", "flags": 128 },
+                { "id": "15", "type": 0, "name": "muted" },
+            ] }],
+            "merged_members": [[{ "user_id": "1", "roles": [] }]],
+            "private_channels": [{ "id": "20", "type": 1, "recipient_ids": ["2"] }],
+            "read_state": { "version": 3, "partial": false, "entries": [
+                { "id": "10", "read_state_type": 0, "last_message_id": "9", "mention_count": 1 },
+                { "id": "11", "read_state_type": 0, "last_message_id": "9", "mention_count": 3 },
+                { "id": "12", "read_state_type": 0, "last_message_id": "9", "mention_count": 4 },
+                { "id": "13", "read_state_type": 0, "last_message_id": "9", "mention_count": 1 },
+                { "id": "14", "read_state_type": 0, "last_message_id": "9", "mention_count": 6 },
+                { "id": "15", "read_state_type": 0, "last_message_id": "9", "mention_count": 2 },
+                { "id": "20", "read_state_type": 0, "last_message_id": "9", "mention_count": 2 },
+                { "id": "30", "read_state_type": 0, "last_message_id": "9", "mention_count": 5 },
+            ] },
+            "user_guild_settings": { "version": 1, "partial": false, "entries": [{
+                "guild_id": "500", "muted": true, "flags": GuildNotify::OPT_IN_CHANNELS_ON,
+                "channel_overrides": [{ "channel_id": "15", "muted": true }],
+            }] },
+        }));
+        assert_eq!(store.guild_mentions(Id(500)), 4, "general 1, voice 1, the muted channel's 2");
+        assert_eq!(store.badge_mentions(), 6, "the server's 4 and the DM's 2");
     }
 }
