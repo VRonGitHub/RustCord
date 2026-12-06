@@ -10,6 +10,7 @@ mod member_count;
 mod message_logger;
 pub mod message_select;
 mod no_blocked_messages;
+pub mod no_pending_count;
 mod no_reply_mention;
 mod platform_indicators;
 mod reverse_image_search;
@@ -30,6 +31,7 @@ pub use member_count::MemberCount;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use no_blocked_messages::NoBlockedMessages;
+pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
 pub use platform_indicators::PlatformIndicators;
 pub use reverse_image_search::ReverseImageSearch;
@@ -67,5 +69,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
+        Box::new(NoPendingCount),
     ]
 }
