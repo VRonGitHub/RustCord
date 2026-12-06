@@ -191,6 +191,9 @@ pub enum Command {
 
 pub enum Event {
     Gateway(GatewayEvent),
+    /// Discord refused the login on a request: the session is over, as
+    /// with the gateway's `AuthFailed` (see `Http::login_refused`).
+    LoginRefused,
     Messages { channel: Id, before: Option<Id>, result: Result<Vec<Message>, String> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
@@ -711,6 +714,7 @@ fn load_client_identity() {
 /// couldn't be reached).
 async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
     match tokio::time::timeout(std::time::Duration::from_secs(8), http.logout()).await {
+        _ if http.login_refused() => log::info!("logout: Discord had already ended this login"),
         Ok(Ok(())) => log::info!("logout: the session was ended at Discord"),
         Ok(Err(e)) => log::warn!("logout: Discord didn't end the session ({e:#}); it stays listed under Devices until it is logged out there"),
         Err(_) => log::warn!("logout: no answer from Discord; the session stays listed under Devices until it is logged out there"),
@@ -806,6 +810,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 em = base.for_session(session);
                 presence_cache::set_account(account);
                 http = Http::new(Some(token.clone()));
+                // Discord refusing the login on a request ends the session
+                // here as its gateway refusing it does (#153).
+                let refused = em.clone();
+                http.on_login_refused(move || refused.emit(Event::LoginRefused));
                 // Show the account as it was last time while the gateway
                 // connects (READY for a big account takes a few seconds).
                 if let Some(account) = account {
@@ -862,8 +870,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         // Discord retires the old login as it hands over the new
                         // one: every request from here on sends the new one, not
                         // only those after the app has heard of it.
-                        if let GatewayEvent::TokenRefreshed(token) = &e {
-                            http2.set_token(token.clone());
+                        match &e {
+                            GatewayEvent::TokenRefreshed(token) => http2.set_token(token.clone()),
+                            GatewayEvent::Connected => http2.set_session_live(true),
+                            GatewayEvent::Connecting | GatewayEvent::Disconnected { .. } | GatewayEvent::AuthFailed | GatewayEvent::Fatal(_) => http2.set_session_live(false),
+                            GatewayEvent::Dispatch { .. } => {}
                         }
                         if let GatewayEvent::Dispatch { name, data } = &e {
                             if name == "READY" {

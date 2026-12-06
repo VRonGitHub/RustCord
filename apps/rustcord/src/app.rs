@@ -268,6 +268,8 @@ pub struct RustCord {
     token: Option<String>,
     /// Counts sessions: events of a replaced one are ignored (see `Command::Login`).
     session: u64,
+    /// When the login page last handed over a login (see `login_ended`).
+    login_handed_at: Option<Instant>,
     /// The login page was opened by "Add an account" (closing it goes back).
     pub adding_account: bool,
     /// The "Manage Accounts" window.
@@ -695,6 +697,7 @@ impl RustCord {
             account: None,
             token: None,
             session: 0,
+            login_handed_at: None,
             adding_account: false,
             manage_accounts: None,
             switcher: None,
@@ -1365,6 +1368,31 @@ impl RustCord {
         }
     }
 
+    /// Discord ended the running session (its gateway or a request refused
+    /// the login): the account goes, and the login page or a toast says so.
+    fn login_ended(&mut self, what: &str) {
+        log::warn!("{what} (login {})", self.token.as_deref().map(crate::accounts::token_tag).unwrap_or_default());
+        let name = self.store.me.as_ref().map(|me| me.username.clone());
+        // A login the page handed over moments ago: logging in again and
+        // again is what Discord may count against the account (#75, #153).
+        let fresh = self.login_handed_at.take().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        self.account_gone();
+        let text = if fresh {
+            log::warn!("login: Discord ended a login that started moments ago");
+            "Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on RustCord's GitHub.".to_string()
+        } else {
+            match name {
+                Some(n) => format!("Discord ended {n}'s session. Log in again."),
+                None => "Discord ended this session. Log in again.".to_string(),
+            }
+        };
+        if self.screen == Screen::Login {
+            self.login.notice = Some(text);
+        } else {
+            self.toast(text, true);
+        }
+    }
+
     fn reset_session(&mut self) {
         self.store = Store::default();
         self.registry.clear();
@@ -1429,22 +1457,15 @@ impl RustCord {
                     log::error!("gateway: fatal: {e}");
                     self.conn = ConnState::Failed(e)
                 }
-                GatewayEvent::AuthFailed => {
-                    log::warn!("gateway: Discord rejected the session (login {})", self.token.as_deref().map(crate::accounts::token_tag).unwrap_or_default());
-                    let name = self.store.me.as_ref().map(|me| me.username.clone());
-                    self.account_gone();
-                    let text = match name {
-                        Some(n) => format!("Discord ended {n}'s session. Log in again."),
-                        None => "Discord ended this session. Log in again.".to_string(),
-                    };
-                    if self.screen == Screen::Login {
-                        self.login.notice = Some(text);
-                    } else {
-                        self.toast(text, true);
-                    }
-                }
+                GatewayEvent::AuthFailed => self.login_ended("gateway: Discord rejected the session"),
                 GatewayEvent::Dispatch { name, data } => self.handle_dispatch(&name, data),
             },
+            Event::LoginRefused => {
+                // (The gateway is still up: it goes, without a logout call,
+                // which would only be refused too.)
+                self.backend.send(Command::Logout { done: None });
+                self.login_ended("http: Discord refused the session's login");
+            }
             Event::Messages { channel, before, result } => match result {
                 Ok(msgs) => {
                     // History has no member objects: ask the gateway for the
@@ -3569,6 +3590,7 @@ impl RustCord {
         if let Some(token) = token {
             log::info!("login: got login {} from the login page", crate::accounts::token_tag(&token));
             self.retire_login_view();
+            self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
         }
     }

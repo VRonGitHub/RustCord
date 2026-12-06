@@ -52,8 +52,29 @@ pub struct Http {
     /// replaces it (READY's `auth_token`), the copies that tasks already hold
     /// send the new one too, never the one Discord has just retired.
     token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
+    /// Whether Discord still takes the login (see [`Http::login_refused`]).
+    login: std::sync::Arc<LoginState>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
     pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
+}
+
+/// What a client knows about its login, shared by its copies.
+#[derive(Default)]
+struct LoginState {
+    /// The gateway session is up (READY or RESUMED, and not dropped since):
+    /// any new login token Discord had for it has been taken by then.
+    live: std::sync::atomic::AtomicBool,
+    /// Discord refused the login: nothing more is sent with it.
+    refused: std::sync::atomic::AtomicBool,
+    /// Told once, when that happens.
+    on_refused: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// Discord's answer to a login it no longer takes: 401 with error code 0
+/// (`{"message": "401: Unauthorized", "code": 0}`). Other 401s ask for
+/// something first (a 2FA code: 60003) and leave the login as it is.
+fn is_dead_login(status: StatusCode, code: Option<u64>) -> bool {
+    status == StatusCode::UNAUTHORIZED && code == Some(0)
 }
 
 /// Percent-encode a query-string value.
@@ -392,7 +413,7 @@ impl Http {
             .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), spotify: Default::default() }
+        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
     }
 
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
@@ -403,6 +424,51 @@ impl Http {
 
     fn token(&self) -> Option<String> {
         self.token.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// The gateway session went up (READY, RESUMED) or down. Only a refusal
+    /// of a request sent while it was up counts: until READY, a 401 can just
+    /// mean Discord has retired the token READY is bringing a new one for.
+    pub fn set_session_live(&self, live: bool) {
+        self.login.live.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `f` runs once, when Discord refuses this client's login.
+    pub fn on_login_refused(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.login.on_refused.set(Box::new(f));
+    }
+
+    /// Discord refused the login on a request (a plain 401): it has ended
+    /// the session, as it does after a logout elsewhere or a password
+    /// change. Discord web takes such a 401 the same way (its gateway closes
+    /// as on 4004). From then on this client sends nothing more with it:
+    /// requests fail at once, the way Discord would have answered them.
+    pub fn login_refused(&self) -> bool {
+        self.login.refused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The `Authorization` value for a request about to be sent, and whether
+    /// the session was live then (see [`Http::set_session_live`]).
+    fn authorization(&self) -> Result<(Option<String>, bool)> {
+        if self.login_refused() {
+            return Err(ApiError { status: 401, code: Some(0), message: "401: Unauthorized".into() }.into());
+        }
+        Ok((self.token(), self.login.live.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// A request sent with `sent` (while the session was `live`) got Discord's
+    /// "401: Unauthorized". The login is over if it is still the one in use.
+    fn refused_with(&self, sent: Option<&str>, live: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !live || sent.is_none() || self.token().as_deref() != sent {
+            return;
+        }
+        if !self.login.refused.swap(true, Relaxed) {
+            log::warn!("http: Discord no longer takes this login; nothing more is sent with it");
+            if let Some(f) = self.login.on_refused.get() {
+                f();
+            }
+        }
     }
 
     /// Client for non-Discord requests (themes, CDN files). Sends no token
@@ -431,10 +497,11 @@ impl Http {
         for attempt in 0..5 {
             let waiting = Instant::now();
             ratelimit::acquire(&route).await;
+            let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
             let mut req = self.client.request(method.clone(), &url);
-            if let Some(token) = self.token() {
+            if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
             if let Some(locale) = account_locale() {
@@ -502,6 +569,9 @@ impl Http {
                 if status == StatusCode::UNAUTHORIZED {
                     note_unauthorized(&method, path, &message);
                 }
+                if is_dead_login(status, code) {
+                    self.refused_with(token.as_deref(), live);
+                }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
             return Ok(if text.is_empty() {
@@ -530,8 +600,9 @@ impl Http {
             }
             let (name, bytes, mime) = &file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
+            let (token, live) = self.authorization()?;
             let mut req = self.client.post(&url).multipart(form).timeout(Duration::from_secs(120));
-            if let Some(token) = self.token() {
+            if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
             let (status, text) = match answer(req, &route, &mut trace).await? {
@@ -546,6 +617,9 @@ impl Http {
                     message = format!("{message} ({})", fields.join("; "));
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
+                if is_dead_login(status, code) {
+                    self.refused_with(token.as_deref(), live);
+                }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
             return Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? });
@@ -556,8 +630,9 @@ impl Http {
     /// One request, no retries, answered whatever the status: (status, body).
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
+        let (token, live) = self.authorization()?;
         let mut req = self.client.request(method.clone(), format!("{API_BASE}{path}"));
-        if let Some(token) = self.token() {
+        if let Some(token) = &token {
             req = req.header("Authorization", token);
         }
         if let Some(locale) = account_locale() {
@@ -575,7 +650,13 @@ impl Http {
         guard::note(&method, path, body.as_ref());
         let mut trace = Sent::start(&method, path, Duration::ZERO);
         match answer(req, &route, &mut trace).await? {
-            Some((status, text)) => Ok((status.as_u16(), serde_json::from_str(&text).unwrap_or(Value::Null))),
+            Some((status, text)) => {
+                let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if is_dead_login(status, body["code"].as_u64()) {
+                    self.refused_with(token.as_deref(), live);
+                }
+                Ok((status.as_u16(), body))
+            }
             None => Ok((429, json!({ "message": "You are being rate limited." }))),
         }
     }
@@ -1112,7 +1193,8 @@ impl Http {
     /// End this session at Discord, the way its own client logs out: the token
     /// stops working everywhere. Nothing to do without a token.
     pub async fn logout(&self) -> Result<()> {
-        if self.token().is_none() {
+        // (A login Discord refused is over already.)
+        if self.token().is_none() || self.login_refused() {
             return Ok(());
         }
         self.request(Method::POST, "/auth/logout", Some(json!({ "provider": null, "voip_provider": null }))).await?;
@@ -1133,6 +1215,39 @@ mod tests {
         assert_eq!(held.token().as_deref(), Some("new"));
         // Another session's client keeps its own.
         assert_eq!(Http::new(Some("other".into())).token().as_deref(), Some("other"));
+    }
+
+    /// Discord's plain 401 ends the login once the session is up, and from
+    /// then on nothing is sent with it (#153).
+    #[test]
+    fn a_refused_login_is_not_used_again() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let http = Http::new(Some("tok".into()));
+        let told = std::sync::Arc::new(AtomicU32::new(0));
+        let count = told.clone();
+        http.on_login_refused(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        // Before READY: a retired token READY may be replacing. Not acted on.
+        let (sent, live) = http.authorization().unwrap();
+        http.refused_with(sent.as_deref(), live);
+        assert!(!http.login_refused());
+        // Sent with a token that has since been replaced: not this login's.
+        http.set_session_live(true);
+        http.refused_with(Some("older"), true);
+        assert!(!http.login_refused());
+        // Sent with this login while the session was up: it's over, once.
+        let (sent, live) = http.clone().authorization().unwrap();
+        http.refused_with(sent.as_deref(), live);
+        http.refused_with(sent.as_deref(), live);
+        assert!(http.login_refused() && http.clone().login_refused());
+        assert_eq!(told.load(Ordering::Relaxed), 1);
+        let e = http.authorization().unwrap_err();
+        assert_eq!(e.downcast_ref::<ApiError>().map(|a| (a.status, a.code)), Some((401, Some(0))));
+        // Only the plain 401 counts: a 2FA prompt leaves the login alone.
+        assert!(is_dead_login(StatusCode::UNAUTHORIZED, Some(0)));
+        assert!(!is_dead_login(StatusCode::UNAUTHORIZED, Some(60003)) && !is_dead_login(StatusCode::UNAUTHORIZED, None));
+        assert!(!is_dead_login(StatusCode::FORBIDDEN, Some(0)));
     }
 
     /// The request Discord web made for `hello has:forward has:sound

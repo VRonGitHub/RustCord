@@ -16,10 +16,13 @@ impl RustCord {
             let adding = self.adding_account && self.login.notice.is_none();
             let notice = self.login.notice.clone().or_else(|| adding.then(|| "Log in to add an account".to_string()));
             if let Some(text) = notice {
-                let bar = Rect::from_min_size(area.min, vec2(area.width(), NOTICE));
+                // (A long notice wraps, and the bar grows to fit it.)
+                let galley = ui.painter().layout(text, crate::style::medium(14.0), Color32::WHITE, (area.width() - 2.0 * NOTICE).max(100.0));
+                let bar = Rect::from_min_size(area.min, vec2(area.width(), NOTICE.max(galley.size().y + 18.0)));
                 area.min.y = bar.bottom();
                 ui.painter().rect_filled(bar, 0.0, if adding { t.accent } else { t.danger });
-                ui.painter().text(bar.center(), Align2::CENTER_CENTER, text, crate::style::medium(14.0), Color32::WHITE);
+                let text_rect = Align2::CENTER_CENTER.anchor_size(bar.center(), galley.size());
+                ui.painter().galley(text_rect.min, galley, Color32::WHITE);
                 let close = Rect::from_center_size(egui::pos2(bar.right() - NOTICE / 2.0, bar.center().y), vec2(24.0, 24.0));
                 let b = ui.interact(close, egui::Id::new("login_notice_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let c = if b.hovered() { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 200) };
