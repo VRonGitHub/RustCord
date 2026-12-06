@@ -158,6 +158,15 @@ fn endpoint_name(endpoint: &str) -> String {
     host.strip_suffix(".discord.media").unwrap_or(host).to_string()
 }
 
+/// Display Names mode for the in-game voice overlay (matches Discord's settings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum OverlayNames {
+    #[default]
+    Always,
+    Speaking,
+    Never,
+}
+
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -211,6 +220,20 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// Floating transparent voice overlay (Windows).
+    pub overlay_enabled: bool,
+    /// Only show the overlay while a game is in the foreground (Discord's default).
+    pub overlay_only_in_games: bool,
+    /// Only show participants who are currently speaking.
+    pub overlay_only_speaking: bool,
+    /// When to display participant names in the overlay.
+    pub overlay_names: OverlayNames,
+    /// Use large (32 px) avatars instead of small (24 px) avatars.
+    pub overlay_large_avatars: bool,
+    /// Overlay lock/unlock shortcut (Windows virtual-key code; 0 = Shift + `).
+    pub overlay_key: u32,
+    /// Saved screen position of the overlay in physical pixels.
+    pub overlay_pos: Option<(i32, i32)>,
 }
 
 impl Default for VoicePrefs {
@@ -242,6 +265,13 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            overlay_enabled: true,
+            overlay_only_in_games: true,
+            overlay_only_speaking: false,
+            overlay_names: OverlayNames::Always,
+            overlay_large_avatars: false,
+            overlay_key: 0,
+            overlay_pos: None,
         }
     }
 }
