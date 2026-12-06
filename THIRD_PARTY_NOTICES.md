@@ -211,16 +211,23 @@ beside profile connections and in "Member Since") are from [Simple Icons](https:
 The logos themselves remain trademarks of their owners; RustCord only uses them
 to say which service an account is on, as Discord does.
 
-## egui_glow and epaint
+## eframe, egui_glow, egui-winit and epaint
 
-`crates/vendor/egui_glow` and `crates/vendor/epaint` are
-[egui_glow and epaint](https://github.com/emilk/egui) 0.29.1 (MIT OR Apache-2.0, Copyright (c)
-2018-2021 Emil Ernerfeldt; their licence texts are in both folders), changed so text looks as
-it does in Chrome:
+`crates/vendor/eframe`, `crates/vendor/egui_glow`, `crates/vendor/egui-winit` and
+`crates/vendor/epaint` are [eframe, egui_glow, egui-winit and epaint](https://github.com/emilk/egui)
+0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
+each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
 
+- eframe (`src/native/glow_integration.rs`): a frame that would look the same as the one on
+  screen is not tessellated, drawn or presented again (and the next frame waits for the
+  display's refresh), and raw mouse motion no longer wakes a frame.
 - egui_glow (`src/painter.rs`, `src/shader/fragment.glsl`): the font atlas's coverage gamma
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
-  blending (GLSL 3.30), and a mipmap bias for downscaled images.
+  blending (GLSL 3.30), a mipmap bias for downscaled images, and a frame's meshes uploaded
+  in one buffer, without repeating texture, clip and uniform calls that change nothing.
+- egui-winit (`src/lib.rs`): text typed with AltGr stays Ctrl + Alt on Windows, a paste with
+  no text on the clipboard is an empty paste off Windows, and raw mouse motion between
+  frames is added up.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
   not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour
   emoji glyphs, shaping for Arabic and other joining scripts (through rustybuzz) and

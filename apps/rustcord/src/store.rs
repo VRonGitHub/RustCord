@@ -1141,8 +1141,19 @@ impl Store {
         self.guild_channel_ids(gid).any(|c| self.channels.get(&c).is_some_and(|c| self.is_unread_with(c, base)))
     }
 
-    pub fn guild_mentions(&self, gid: Id) -> u32 {
-        self.guild_channel_ids(gid).map(|c| self.mentions(c)).sum()
+    /// Each server's mentions, for the rail (drawn every frame): summed from
+    /// the few channels that have any rather than by looking up each of a
+    /// server's channels (thousands of lookups a frame on a big account).
+    /// Counts what a server lists among its channels, like `guild_channel_ids`.
+    pub fn mentions_by_guild(&self) -> HashMap<Id, u32> {
+        let mut out = HashMap::new();
+        for (ch, rs) in self.read_states.iter().filter(|(_, rs)| rs.mentions > 0) {
+            let Some(gid) = self.channels.get(ch).and_then(|c| c.guild_id) else { continue };
+            if self.guilds.get(&gid).is_some_and(|g| g.channels.contains(ch)) {
+                *out.entry(gid).or_default() += rs.mentions;
+            }
+        }
+        out
     }
 
     /// Mark a channel read locally. Returns the message to ack, if it changed.
