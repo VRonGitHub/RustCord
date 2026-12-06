@@ -517,6 +517,16 @@ fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: Bu
     p.galley(at, g, text);
 }
 
+/// The Account page's buttons: Discord's 40 px medium button, 20 px either
+/// side of its label and never under 96 px wide.
+fn account_button(ui: &mut Ui, t: &Theme, label: &str) -> egui::Response {
+    let w = ui.painter().layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x;
+    let (_, resp) = ui.allocate_exact_size(vec2((w + 40.0).max(96.0), 40.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_button(ui, t, &resp, label, ButtonKind::Secondary);
+    resp
+}
+
 /// A button as wide as its label, where the layout puts it.
 pub(super) fn action_button(ui: &mut Ui, t: &Theme, label: &str, kind: ButtonKind) -> egui::Response {
     let (_, resp) = ui.allocate_exact_size(button_size(ui, label), Sense::click());
@@ -1077,27 +1087,45 @@ impl RustCord {
         let streaming = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
         let reveal = !streaming && ui.data(|d| d.get_temp::<bool>(reveal_id).unwrap_or(false));
         section(ui, t, 0, "Account Info");
-        // Label on the left; value, "Reveal" and a button on the right.
+        // Discord's rows (2026-12): label on the left; value, "Reveal" and a
+        // 40 px button on the right; 72 px from one row to the next (56
+        // between the rows without a button).
         let row = |ui: &mut Ui, label: &str, value: String, reveal_toggle: bool, button: &str| -> bool {
             let mut clicked = false;
             ui.horizontal(|ui| {
-                ui.set_height(40.0);
+                ui.set_height(if button.is_empty() { 24.0 } else { 40.0 });
                 ui.label(RichText::new(label).font(crate::style::medium(16.0)).color(t.header_primary));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     if !button.is_empty() {
-                        clicked = secondary_button(ui, t, button).clicked();
-                        ui.add_space(4.0);
+                        clicked = account_button(ui, t, button).clicked();
+                        ui.add_space(12.0);
                     }
-                    if reveal_toggle && !streaming {
-                        if ui.add(egui::Label::new(RichText::new(if reveal { "Hide" } else { "Reveal" }).size(14.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    // (Nothing to reveal when there's no email or phone.)
+                    if reveal_toggle && !streaming && value != "None" {
+                        if ui.add(egui::Label::new(RichText::new(if reveal { "Hide" } else { "Reveal" }).size(16.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             ui.data_mut(|d| d.insert_temp(reveal_id, !reveal));
                         }
                     }
-                    ui.label(RichText::new(value).size(16.0).color(t.text_normal));
+                    ui.label(RichText::new(value).size(16.0).color(t.header_primary));
                 });
             });
-            ui.add_space(8.0);
+            // (With the 4 px item spacing: 72 px row to row.)
+            ui.add_space(28.0);
             clicked
+        };
+        // A row that leads somewhere: its value and a chevron, all of it clickable.
+        let nav_row = |ui: &mut Ui, label: &str, value: String, open: bool| -> bool {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let p = ui.painter();
+            p.text(r.left_center(), Align2::LEFT_CENTER, label, crate::style::medium(16.0), t.header_primary);
+            let chevron = Rect::from_center_size(pos2(r.right() - 12.0, r.center().y), vec2(24.0, 24.0));
+            let tint = if resp.hovered() { t.header_primary } else { t.interactive_normal };
+            p.text(chevron.center(), Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON }, crate::style::icon_font(14.0), tint);
+            p.text(pos2(chevron.left() - 8.0, r.center().y), Align2::RIGHT_CENTER, value, FontId::proportional(16.0), t.header_primary);
+            ui.add_space(28.0);
+            resp.clicked()
         };
         let s = |k: &str| me.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let mask_email = |e: &str| match e.split_once('@') {
@@ -1120,10 +1148,6 @@ impl RustCord {
         }
         self.account_editor(ui, t, 2);
         open_web |= row(ui, "Phone Number", if phone.is_empty() { "None".into() } else { mask_phone(&phone) }, true, "Edit");
-        let id = s("id");
-        if row(ui, "User ID", id.clone(), false, "Copy") {
-            ui.ctx().copy_text(id);
-        }
 
         section(ui, t, 1, "Password & Security");
         if row(ui, "Password", String::new(), false, label(3)) {
@@ -1134,7 +1158,8 @@ impl RustCord {
             self.account_edit = crate::features::AccountEdit { kind: if editing == kind { 0 } else { kind }, ..Default::default() };
         }
         let mfa = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
-        row(ui, "Multi-Factor Authentication", if mfa { "Enabled".into() } else { "Not enabled".into() }, false, "");
+        // (Discord opens its MFA page; turning it on or off is on discord.com.)
+        let open_mfa = nav_row(ui, "Multi-Factor Authentication", if mfa { "Enabled".into() } else { "Not enabled".into() }, false);
         let sessions = match self.api_results.get("us:sessions") {
             Some(Ok(v)) => v["user_sessions"].as_array().cloned(),
             _ => None,
@@ -1146,7 +1171,7 @@ impl RustCord {
         };
         let shown_id = egui::Id::new("settings_devices_open");
         let shown = ui.data(|d| d.get_temp::<bool>(shown_id).unwrap_or(false));
-        if row(ui, "Logged-in Devices", count, false, if shown { "Hide" } else { "Show" }) {
+        if nav_row(ui, "Logged-in Devices", count, shown) {
             ui.data_mut(|d| d.insert_temp(shown_id, !shown));
         }
         if shown {
@@ -1232,6 +1257,9 @@ impl RustCord {
         }
         if open_web {
             self.open_discord(ui, "your phone number is changed");
+        }
+        if open_mfa {
+            self.open_discord(ui, "multi-factor authentication is set up");
         }
     }
 
