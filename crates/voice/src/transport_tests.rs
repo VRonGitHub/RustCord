@@ -745,25 +745,34 @@ async fn lost_discovery_probes_are_repeated_and_a_normal_close_resumes() {
 
 /// RustCord: a peer's camera, end to end. The loopback server announces a video stream for
 /// "bob" (opcode 12) and sends one DAVE-encrypted H.264 keyframe over UDP until the client
-/// has decoded it into that user's camera feed. Also checks the client asks for video
-/// (opcode 15) once a camera is announced.
+/// has decoded it into that user's camera feed. Then a sequence gap precedes a
+/// complete prediction. It should still be displayed even though no new IDR arrives.
 #[tokio::test]
-async fn a_peers_camera_is_decrypted_decoded_and_published() {
-    fn keyframe(width: usize, height: usize) -> Vec<u8> {
+async fn a_peers_camera_keeps_decoding_complete_pictures_after_a_gap() {
+    fn pictures() -> (Vec<u8>, Vec<u8>) {
         use openh264::{
             OpenH264API,
             encoder::{Encoder, EncoderConfig},
             formats::YUVBuffer,
         };
-        let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), EncoderConfig::new()).unwrap();
-        let mut data = Vec::new();
-        encoder.encode(&YUVBuffer::new(width, height)).unwrap().write_vec(&mut data);
-        data
+        let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), EncoderConfig::new().skip_frames(false)).unwrap();
+        let frame = YUVBuffer::new(64, 64);
+        let mut idr = Vec::new();
+        encoder.encode(&frame).unwrap().write_vec(&mut idr);
+        let mut yuv = vec![128; 64 * 64 * 3 / 2];
+        yuv[..64 * 64].fill(48);
+        let frame = YUVBuffer::from_vec(yuv, 64, 64);
+        let mut prediction = Vec::new();
+        encoder.encode(&frame).unwrap().write_vec(&mut prediction);
+        assert!(crate::video_codec::is_keyframe(&idr));
+        assert!(!prediction.is_empty() && !crate::video_codec::is_keyframe(&prediction));
+        (idr, prediction)
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let (wanted_tx, wanted_rx) = tokio::sync::oneshot::channel();
+    let (gap_tx, mut gap_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -800,20 +809,30 @@ async fn a_peers_camera_is_decrypted_decoded_and_published() {
         // Bob turns his camera on.
         text(&mut ws, json!({"op":12,"seq":5,"d":{"user_id":"2","audio_ssrc":43,"video_ssrc":50,"rtx_ssrc":51,
             "streams":[{"type":"video","rid":"100","ssrc":50,"active":true,"quality":100,"rtx_ssrc":51}]}})).await;
-        let picture = keyframe(64, 64);
+        let (idr, prediction) = pictures();
         let mut transport = Encryption::new(&[7; 32]);
         let mut sequence = 100u16;
         let mut timestamp = 9_000u32;
         let mut wanted_tx = Some(wanted_tx);
-        // One keyframe every 100 ms until the test ends (the socket closes), while
-        // answering heartbeats and noting the request for video.
+        let mut sent_idr = false;
         loop {
-            let encrypted = bob.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, &picture).unwrap();
-            for packet in crate::video::packetize(&encrypted, &mut sequence, timestamp, 50).unwrap() {
-                let sealed = transport.seal(&packet.header, &packet.payload).unwrap();
-                let _ = udp.send_to(&sealed, client).await;
+            let picture = if !sent_idr && wanted_tx.is_none() {
+                sent_idr = true;
+                Some(&idr)
+            } else if gap_rx.try_recv().is_ok() {
+                sequence = sequence.wrapping_add(1);
+                Some(&prediction)
+            } else {
+                None
+            };
+            if let Some(picture) = picture {
+                let encrypted = bob.session.encrypt(davey::MediaType::VIDEO, davey::Codec::H264, picture).unwrap();
+                for packet in crate::video::packetize(&encrypted, &mut sequence, timestamp, 50).unwrap() {
+                    let sealed = transport.seal(&packet.header, &packet.payload).unwrap();
+                    udp.send_to(&sealed, client).await.unwrap();
+                }
+                timestamp = timestamp.wrapping_add(9_000);
             }
-            timestamp = timestamp.wrapping_add(9_000);
             match timeout(Duration::from_millis(100), ws.next()).await {
                 Ok(Some(Ok(Message::Text(frame)))) => {
                     let value: Value = serde_json::from_str(&frame).unwrap();
@@ -860,6 +879,15 @@ async fn a_peers_camera_is_decrypted_decoded_and_published() {
     assert_eq!((frame.width, frame.height), (64, 64));
     assert_eq!(feeds.users(), vec![2]);
     timeout(Duration::from_secs(5), wanted_rx).await.expect("video was asked for").unwrap();
+    gap_tx.send(()).unwrap();
+    timeout(Duration::from_secs(3), async {
+        while !feeds.latest(2).is_some_and(|next| next.seq > frame.seq) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a complete prediction reaches the decoder after a sequence gap");
+
     drop(control_tx);
     let _ = timeout(Duration::from_secs(5), task).await;
     server.abort();

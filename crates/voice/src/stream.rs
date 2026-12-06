@@ -249,13 +249,14 @@ fn announce_video(
     Ok(())
 }
 
-/// Validate a complete picture before watched-video pacing. DAVE and prediction-chain gates
-/// apply before plaintext enters the bounded queue.
+/// Authenticate a complete picture and enforce keyframe recovery before queuing it.
+/// An existing camera decoder may try predictions while the receiver still requests an IDR.
 pub(crate) fn decrypt_video(
     receivers: &mut Receivers,
     dave: &mut Dave,
     user: u64,
     frame: &[u8],
+    allow_prediction_during_recovery: bool,
 ) -> Option<Encoded> {
     if !dave.contains(user) {
         return None;
@@ -265,7 +266,7 @@ pub(crate) fn decrypt_video(
         return None;
     };
     let keyframe = crate::video_codec::is_keyframe(&data);
-    if !receivers.accept(user, keyframe) {
+    if !receivers.accept(user, keyframe) && !allow_prediction_during_recovery {
         return None;
     }
     Some(Encoded {
@@ -286,7 +287,7 @@ fn receive_stream_video(
 ) -> u64 {
     let mut dropped = 0;
     while let Some(received) = first.take().or_else(|| receivers.pop_timed()) {
-        let Some(frame) = decrypt_video(receivers, dave, received.user, &received.data) else {
+        let Some(frame) = decrypt_video(receivers, dave, received.user, &received.data, false) else {
             dropped += 1;
             continue;
         };

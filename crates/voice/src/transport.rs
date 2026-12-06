@@ -280,19 +280,38 @@ fn camera_sources(data: &Value) -> Option<Vec<(u32, Option<u32>)>> {
     Some(sources)
 }
 
-/// Every picture that is complete: decrypted (DAVE) and handed to its sender's decoder.
-/// Anything that cannot be decoded waits for that sender's next keyframe.
+struct CameraDecoder {
+    queue: crate::video_receive::DecoderQueue,
+    lost: crate::video_receive::Lost,
+    reference_source: Option<u32>,
+}
+
+type CameraDecoders = std::collections::HashMap<u64, CameraDecoder>;
+
+/// After transport loss, a working decoder can conceal missing pictures in the same
+/// camera layer while the receiver still requests an IDR. New sources and encryption
+/// epochs start with an IDR; decoder-side errors still stop prediction in the worker.
 fn decode_cameras(
     receivers: &mut crate::video_receive::Receivers,
     dave: &mut Dave,
-    decoders: &std::collections::HashMap<u64, (crate::video_receive::DecoderQueue, crate::video_receive::Lost)>,
+    decoders: &mut CameraDecoders,
     mut first: Option<crate::video_receive::Received>,
 ) {
     while let Some(received) = first.take().or_else(|| receivers.pop_timed()) {
         let user = received.user;
-        let Some(frame) = crate::stream::decrypt_video(receivers, dave, user, &received.data) else { continue };
-        let queued = decoders.get(&user).is_some_and(|(queue, _)| matches!(crate::video_receive::offer(queue, frame), Ok(true)));
-        if !queued {
+        let Some(decoder) = decoders.get_mut(&user) else { continue };
+        let same_source = decoder.reference_source == Some(received.source);
+        if !same_source {
+            receivers.require_keyframe(user);
+        }
+        let allow_prediction = same_source && decoder.queue.counters.pictures.load(std::sync::atomic::Ordering::Relaxed) != 0;
+        let Some(frame) = crate::stream::decrypt_video(receivers, dave, user, &received.data, allow_prediction) else { continue };
+        let keyframe = frame.keyframe;
+        if matches!(crate::video_receive::offer(&decoder.queue, frame), Ok(true)) {
+            if keyframe {
+                decoder.reference_source = Some(received.source);
+            }
+        } else {
             receivers.require_keyframe(user);
         }
     }
@@ -303,7 +322,7 @@ fn receive_camera(
     rtp: crate::crypto::Rtp,
     receivers: &mut crate::video_receive::Receivers,
     dave: &mut Dave,
-    decoders: &std::collections::HashMap<u64, (crate::video_receive::DecoderQueue, crate::video_receive::Lost)>,
+    decoders: &mut CameraDecoders,
     reports: &mut crate::video_feedback::ReceiveReports,
 ) {
     // Authenticated network probes never reach media decoding.
@@ -678,7 +697,7 @@ pub(crate) async fn run(
     use std::sync::atomic::Ordering as Atomic;
     // RustCord: other people's cameras, one decoder each.
     let mut receivers = crate::video_receive::Receivers::default();
-    let mut decoders: std::collections::HashMap<u64, (crate::video_receive::DecoderQueue, crate::video_receive::Lost)> = std::collections::HashMap::new();
+    let mut decoders = CameraDecoders::new();
     let mut receive_reports = crate::video_feedback::ReceiveReports::new(std::time::Instant::now());
     let mut transport_feedback = crate::transport_feedback::TransportFeedback::new(std::time::Instant::now());
     let mut next_sink_wants = Instant::now();
@@ -901,7 +920,7 @@ pub(crate) async fn run(
                         }
                         let arrivals = receivers.has_sources().then_some(&mut transport_feedback);
                         if let Some(rtp) = receive_audio(&packet, length, crypto, &mut dave, &mut mixer, deafened, arrivals) {
-                            receive_camera(rtp, &mut receivers, &mut dave, &decoders, &mut receive_reports);
+                            receive_camera(rtp, &mut receivers, &mut dave, &mut decoders, &mut receive_reports);
                         }
                     }
                 }
@@ -967,16 +986,19 @@ pub(crate) async fn run(
                     cameras_enabled = enabled;
                     // Pictures predicted from before an encryption change are useless.
                     receivers.require_all_keyframes();
+                    for decoder in decoders.values_mut() {
+                        decoder.reference_source = None;
+                    }
                 }
                 if enabled && receivers.has_sources() && let (Some(crypto), Some(socket)) = (encryption.as_mut(), udp.as_ref()) {
                     let wall = now.into_std();
                     // Pictures that were waiting for a packet that never came.
-                    decode_cameras(&mut receivers, &mut dave, &decoders, None);
+                    decode_cameras(&mut receivers, &mut dave, &mut decoders, None);
                     for (header, body) in receivers.nacks(ssrc, wall) {
                         udp_failures.send(socket, &crypto.seal_rtcp(&header, &body)?, "Camera NACK send failed")?;
                     }
-                    for (_, lost) in decoders.values() {
-                        receivers.absorb(lost);
+                    for decoder in decoders.values() {
+                        receivers.absorb(&decoder.lost);
                     }
                     for media in receivers.take_keyframe_requests(wall) {
                         let (header, body) = crate::video_receive::pli(ssrc, media);
@@ -1190,7 +1212,7 @@ pub(crate) async fn run(
                 let deafened = controls.borrow().deafened;
                 let arrivals = receivers.has_sources().then_some(&mut transport_feedback);
                 if let Some(rtp) = receive_audio(&packet, length, crypto, &mut dave, &mut mixer, deafened, arrivals) {
-                    receive_camera(rtp, &mut receivers, &mut dave, &decoders, &mut receive_reports);
+                    receive_camera(rtp, &mut receivers, &mut dave, &mut decoders, &mut receive_reports);
                 }
             }
             event = ws.next() => {
@@ -1450,9 +1472,9 @@ pub(crate) async fn run(
                                     } else {
                                         if !decoders.contains_key(&user)
                                             && decoders.len() < crate::video_receive::MAX_SOURCES
-                                            && let Ok(decoder) = crate::video_receive::spawn_decoder(feeds.add(user))
+                                            && let Ok((queue, lost)) = crate::video_receive::spawn_decoder(feeds.add(user))
                                         {
-                                            decoders.insert(user, decoder);
+                                            decoders.insert(user, CameraDecoder { queue, lost, reference_source: None });
                                         }
                                         receivers.require_keyframe(user);
                                         next_sink_wants = Instant::now();
