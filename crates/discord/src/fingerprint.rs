@@ -318,8 +318,17 @@ fn build_number_in(js: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// The identity's languages and zone are process-wide, and tests run in
+    /// parallel: those that change them or compare two snapshots of the
+    /// identity take turns.
+    fn identity_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn the_identity_is_consistent_with_itself() {
+        let _turn = identity_turn();
         let p = properties();
         // One user agent everywhere, and the version in it is the version claimed.
         assert_eq!(p["browser_user_agent"], user_agent());
@@ -356,8 +365,8 @@ mod tests {
 
     #[test]
     fn language_and_zone_are_the_browsers() {
+        let _turn = identity_turn();
         // Until the app sets them: en-US, and no zone (as web without one).
-        // (One test: the values are process-wide.)
         assert_eq!(accept_language(), "en-US,en;q=0.9");
         assert_eq!((discord_locale(), timezone()), ("en-US", None));
         assert!(!set_languages(&[]) && !set_languages(&["pt BR".into()]) && !set_timezone("Europe/../x y"));
@@ -366,6 +375,9 @@ mod tests {
         assert_eq!(accept_language(), "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7");
         assert_eq!(properties()["system_locale"], "pt-BR");
         assert_eq!((discord_locale(), timezone().as_deref()), ("pt-BR", Some("America/Sao_Paulo")));
+        // Back to the defaults for the other tests.
+        LANGUAGES.write().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+        *ZONE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     #[test]
