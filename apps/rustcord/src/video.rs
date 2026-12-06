@@ -1681,16 +1681,17 @@ fn read_frames(
 
 /// A video's sound, decoded by Media Foundation (every AAC flavour, MP3,
 /// AC-3…) as it is needed: `on_format` gets (channels, sample rate) once,
-/// then `on_chunk` each block of interleaved samples until it returns false.
-/// `seek` is asked before every block for a position to jump to (100 ns);
-/// at the end it is polled until it gives one (a replay) or `on_chunk`
-/// (called with an empty block) says stop. `Ok(false)`: no audio track.
+/// then `on_chunk` each block of interleaved samples, with the time it
+/// starts at (100 ns), until it returns false. `seek` is asked before
+/// every block for a position to jump to (100 ns); at the end it is polled
+/// until it gives one (a replay) or `on_chunk` (called with an empty block)
+/// says stop. `Ok(false)`: no audio track.
 #[cfg(windows)]
 pub fn mp4_audio_stream(
     src: MediaSrc,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_format: &mut dyn FnMut(u16, u32),
-    on_chunk: &mut dyn FnMut(Vec<f32>) -> bool,
+    on_chunk: &mut dyn FnMut(i64, Vec<f32>) -> bool,
 ) -> Result<bool, String> {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -1730,15 +1731,16 @@ pub fn mp4_audio_stream(
                 }
                 if ended {
                     // Wait for a replay (or to be told to stop).
-                    if !on_chunk(Vec::new()) {
+                    if !on_chunk(0, Vec::new()) {
                         return Ok(true);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(30));
                     continue;
                 }
                 let mut flags = 0u32;
+                let mut ts = 0i64;
                 let mut sample: Option<IMFSample> = None;
-                reader.ReadSample(ix, 0, None, Some(&mut flags), None, Some(&mut sample)).map_err(e)?;
+                reader.ReadSample(ix, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).map_err(e)?;
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     ended = true;
                     continue;
@@ -1751,7 +1753,7 @@ pub fn mp4_audio_stream(
                 let data = std::slice::from_raw_parts(ptr, len as usize);
                 let pcm: Vec<f32> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
                 let _ = buf.Unlock();
-                if !on_chunk(pcm) {
+                if !on_chunk(ts, pcm) {
                     return Ok(true);
                 }
             }

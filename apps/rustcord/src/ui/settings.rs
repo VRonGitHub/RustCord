@@ -1314,7 +1314,7 @@ impl RustCord {
                             self.profiles.remove(&(me.id, None));
                             self.profile_requested.remove(&(me.id, None));
                         }
-                        if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).clicked() {
+                        if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             edit = original.clone();
                         }
                     });
@@ -2633,7 +2633,8 @@ impl RustCord {
         let at = (self.prefs.saturation.clamp(0.0, 1.0) * 10.0).round() as usize;
         if let Some(i) = marks_slider(ui, t, "Saturation", "Reduce the saturation of colours within the app, for those with colour sensitivities. This does not affect the saturation of images, videos, role colours or other user content.", &["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"], at) {
             self.prefs.saturation = i as f32 / 10.0;
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            // (Through apply_prefs too, so role colours follow at once.)
+            self.save_prefs();
             self.apply_theme();
         }
         if let Some(v) = toggle_row(ui, t, "Apply saturation setting to custom colours", "Apply the above setting to custom colour choices, like role colours.", self.prefs.saturation_custom) {
@@ -2795,7 +2796,7 @@ impl RustCord {
 
     fn language_tab(&mut self, ui: &mut Ui, t: &Theme) {
         section(ui, t, 0, "Select a Language");
-        note(ui, t, "Choose the language Discord uses for your account, in its official apps and emails.");
+        note(ui, t, "Choose the language Discord uses for your account, in its official apps and emails. RustCord itself is only in English for now: this doesn't change its own menus and buttons.");
         if self.settings_ready(ui, t) {
             let current = self.setting_value("locale").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "en-US".into());
             let label = LOCALES.iter().find(|(k, _)| *k == current).map(|(_, l)| *l).unwrap_or(current.as_str()).to_string();

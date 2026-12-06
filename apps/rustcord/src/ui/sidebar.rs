@@ -1267,7 +1267,7 @@ impl RustCord {
             let glyph = super::channel_icon(c.kind);
             let selected = this.current_channel == Some(f.id);
             let unread = this.store.is_unread(f.id);
-            let muted = this.store.muted_channels.contains(&f.id);
+            let muted = this.store.channel_muted(f.id);
             let guild = c.guild_id.and_then(|g| this.store.guilds.get(&g)).map(|g| g.guild.name.clone()).unwrap_or_default();
             if channel_row(ui, t, selected, unread, muted, this.store.mentions(f.id), glyph, &name, RowRight::default()).0.on_hover_text(guild).clicked() {
                 *select = Some(f.id);
@@ -1557,7 +1557,7 @@ impl RustCord {
                     if category.is_some_and(|p| self.collapsed.contains(&p)) && !selected && !unread && mentions == 0 {
                         continue;
                     }
-                    let muted = self.store.muted_channels.contains(id);
+                    let muted = self.store.channel_muted(*id);
                     if thread_row(ui, t, selected, unread, muted, mentions, name, *last).clicked() {
                         select = Some(*id);
                     }
@@ -1570,7 +1570,7 @@ impl RustCord {
                         continue;
                     }
                     let glyph = super::channel_icon(*kind);
-                    let muted = self.store.muted_channels.contains(id);
+                    let muted = self.store.channel_muted(*id);
                     let ch = self.store.channels.get(id);
                     // Discord's user-limit pill: voice channels with a limit
                     // (10000 means none) that you may join.
@@ -1769,6 +1769,8 @@ impl RustCord {
             self.requests_open = false;
             self.store_page = None;
             self.current_channel = None;
+            // Home (and the next start) comes back to Friends, as in Discord.
+            self.last_channel.remove(&None);
         }
         // Message Requests, Nitro Home, Shop and Quests: in-app pages.
         use crate::features::StorePage;
@@ -2011,6 +2013,10 @@ impl RustCord {
             self.store_page = None;
             self.current_channel = None;
         }
+        // A closed DM isn't where Home goes back to.
+        if self.last_channel.get(&None) == Some(&id) {
+            self.last_channel.remove(&None);
+        }
     }
 
     /// The DM / group DM right-click menu.
@@ -2225,9 +2231,10 @@ impl RustCord {
             (false, false) if hovered => t.bg_hover,
             _ => Color32::TRANSPARENT,
         };
+        let (server_mute, server_deaf) = self.server_muted_me();
         for (which, glyph, on, tip, kind, more) in [
-            (0, icon::MIC, self.self_mute || self.self_deaf, if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
-            (1, icon::HEADPHONES, self.self_deaf, if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
+            (0, icon::MIC, self.self_mute || self.self_deaf || server_mute, if server_mute { "Server Muted" } else if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
+            (1, icon::HEADPHONES, self.self_deaf || server_deaf, if server_deaf { "Server Deafened" } else if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
         ] {
             let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));
             let main = Rect::from_min_size(r.min, vec2(32.0, 32.0));

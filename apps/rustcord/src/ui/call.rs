@@ -494,7 +494,8 @@ impl RustCord {
     fn call_controls(&mut self, ui: &mut Ui, t: &Theme, bar: Rect, can_invite: bool) {
         use super::voice_menu::{chevron, left_half, right_half, VoiceMenuKind, MUTED_RED};
         self.voice_ui.menu_drawn = ui.ctx().cumulative_pass_nr();
-        let muted = self.self_mute || self.self_deaf;
+        let server_mute = self.server_muted_me().0;
+        let muted = self.self_mute || self.self_deaf || server_mute;
         let cy = bar.center().y;
         let (btn, gap, pad) = (40.0, 8.0, 4.0);
         let group1_w = btn + 1.0 + 20.0 + pad * 2.0;
@@ -526,7 +527,7 @@ impl RustCord {
         let color = if muted { MUTED_RED } else { Color32::WHITE };
         ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(20.0), color);
         ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
-        if mr.on_hover_text(if muted { "Unmute" } else { "Mute" }).clicked() {
+        if mr.on_hover_text(if server_mute { "Server Muted" } else if muted { "Unmute" } else { "Mute" }).clicked() {
             self.toggle_self_mute();
         }
         let group_rect = mic.union(nub);

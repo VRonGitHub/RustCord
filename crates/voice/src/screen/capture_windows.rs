@@ -220,12 +220,8 @@ impl GraphicsCaptureApiHandler for Handler {
             control.stop();
             return Err("Captured frame dimensions are invalid");
         };
-        if width == 0
-            || height == 0
-            || width > MAX_FRAME_WIDTH
-            || height > MAX_FRAME_HEIGHT
-            || data_len > MAX_RAW_BYTES
-        {
+        // 4K's pixels in any shape: a screen turned to portrait is taller than 2160.
+        if width == 0 || height == 0 || data_len > MAX_RAW_BYTES {
             self.0.stop.store(true, Ordering::Release);
             control.stop();
             return Err("Captured frame exceeds the 4K limit");

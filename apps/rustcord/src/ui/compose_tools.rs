@@ -1405,7 +1405,7 @@ impl RustCord {
                     ui.label(RichText::new(format!("— {}", d.app_name)).size(13.0).color(t.text_muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         run = button(ui, "Send", BRAND, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
-                        let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click()));
+                        let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         cancel = x.on_hover_text("Cancel").clicked();
                     });
                 });

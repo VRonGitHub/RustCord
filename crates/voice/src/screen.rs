@@ -315,6 +315,8 @@ impl Worker {
             .spawn(move || {
                 // The MFT event poll and capture pacing sleep 1 ms at a time.
                 let _resolution = crate::timer::Resolution::acquire();
+                // Ahead of a game that keeps every core busy (#43).
+                let _priority = crate::timer::Realtime::capture("screen encoding");
                 let result = encode_loop(&shared, &send, audio_send);
                 shared.ready.store(false, Ordering::Release);
                 if let Err(reason) = result {
@@ -822,10 +824,9 @@ fn validate_frame(frame: &RawFrame) -> Result<(usize, usize), &'static str> {
         .stride
         .checked_mul(frame.height as usize)
         .ok_or("Screen capture returned an unsupported frame size")?;
+    // A pixel budget, not 3840 wide by 2160 tall: a portrait or ultrawide screen fits it too.
     if frame.width == 0
         || frame.height == 0
-        || frame.width > 3840
-        || frame.height > 2160
         || frame.data.len() > MAX_RAW_BYTES
         || frame.stride < row_bytes
         || required > frame.data.len()
@@ -986,6 +987,21 @@ mod tests {
         oversized.width = 3841;
         assert!(step(&mut latest, Some(oversized), true, true).is_err());
         assert_eq!(latest.unwrap().data, vec![2; 16]);
+    }
+
+    #[test]
+    fn a_portrait_or_ultrawide_screen_is_shared() {
+        // A 3840x1100 display turned to portrait: taller than 4K, yet fewer pixels.
+        let tall = RawFrame { width: 1100, height: 3840, stride: 1100 * 4, data: vec![0; 1100 * 3840 * 4] };
+        assert!(validate_frame(&tall).is_ok());
+        let wide = RawFrame { width: 5120, height: 1440, stride: 5120 * 4, data: vec![0; 5120 * 1440 * 4] };
+        assert!(validate_frame(&wide).is_ok());
+        // More pixels than 4K stays refused.
+        let big = RawFrame { width: 5120, height: 2160, stride: 5120 * 4, data: vec![0; 5120 * 2160 * 4] };
+        assert!(validate_frame(&big).is_err());
+        let source = SourceId::Display(1);
+        let portrait = Settings::new(source, (1100, 3840), quality(1080, 30), false).unwrap();
+        assert_eq!((portrait.width, portrait.height), (308, 1080));
     }
 
     #[test]
