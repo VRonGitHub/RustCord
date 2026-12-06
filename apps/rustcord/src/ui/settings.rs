@@ -584,6 +584,7 @@ const NAV: &[(&str, &[Page])] = &[
     (
         "Games & Apps",
         &[
+            page(SettingsTab::RegisteredGames, "Registered Games", icon::GAME_CONTROLLER, &["Current Game", "Added Games"]),
             page(SettingsTab::ActivityPrivacy, "Activity Privacy", "activity", &["What Activity I Share", "Where I Share Activity", "Activity Joining"]),
             page(SettingsTab::Connections, "Connected Apps", "connections", &["Connections", "Authorised Apps"]),
         ],
@@ -987,6 +988,7 @@ impl RustCord {
                             SettingsTab::Accessibility => self.accessibility_tab(ui, &t),
                             SettingsTab::System => self.system_tab(ui, &t),
                             SettingsTab::Language => self.language_tab(ui, &t),
+                            SettingsTab::RegisteredGames => self.registered_games_tab(ui, &t),
                             SettingsTab::ActivityPrivacy => self.activity_tab(ui, &t),
                             SettingsTab::Connections => self.connections_tab(ui, &t),
                             SettingsTab::Developer => self.developer_tab(ui, &t),
@@ -2826,6 +2828,147 @@ impl RustCord {
 
     // ---- Games & Apps ---------------------------------------------------------
 
+    fn registered_games_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        if self.games.processes.is_empty() {
+            self.games.refresh_now();
+        }
+        section(ui, t, 0, "Current Game");
+        let current = self.games.current.clone();
+        let share_on = self.discord_setting("show_current_game", true);
+        let fill = if current.is_some() { Color32::from_rgba_unmultiplied(0x23, 0xa5, 0x5a, 28) } else { overlay(0.04) };
+        let stroke = if current.is_some() { Color32::from_rgba_unmultiplied(0x23, 0xa5, 0x5a, 110) } else { t.border_subtle };
+        Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, stroke)).rounding(8.0).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(g) = &current {
+                ui.label(RichText::new(g.name.as_str()).font(strong(16.0)).color(t.header_primary));
+                let elapsed = crate::games::now_ms().saturating_sub(g.started_ms) / 60_000;
+                let sub = if !share_on {
+                    "Detected right now (hidden because Share my activity is off in Activity Privacy).".to_string()
+                } else if elapsed == 0 {
+                    format!("Playing now ({})", g.exe_key)
+                } else {
+                    format!("Playing for {} min ({})", elapsed, g.exe_key)
+                };
+                ui.label(RichText::new(sub).size(13.0).color(t.text_muted));
+            } else {
+                ui.label(RichText::new("No game detected").font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new("Launch a game or add a running application below.").size(13.0).color(t.text_muted));
+            }
+        });
+
+        ui.add_space(12.0);
+        let pick_id = egui::Id::new("settings_add_game_exe");
+        let name_id = egui::Id::new("settings_add_game_name");
+        let mut selected: String = ui.data(|d| d.get_temp(pick_id)).unwrap_or_default();
+        let mut custom_name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
+        if selected.is_empty() {
+            if let Some(first) = self.games.processes.first() {
+                selected = first.exe_lower.clone();
+                custom_name = first.label.clone();
+            }
+        }
+        subheading(ui, t, "Not seeing your game? Add it!");
+        ui.horizontal(|ui| {
+            let selected_label = self
+                .games
+                .processes
+                .iter()
+                .find(|p| p.exe_lower == selected)
+                .map(|p| format!("{} ({})", p.label, p.exe_lower))
+                .unwrap_or_else(|| if selected.is_empty() { "Select running process…".into() } else { selected.clone() });
+            ComboBox::from_id_salt("registered_games_picker").width(260.0).selected_text(selected_label).show_ui(ui, |ui| {
+                for proc in &self.games.processes {
+                    let lbl = format!("{} ({})", proc.label, proc.exe_lower);
+                    if ui.selectable_label(selected == proc.exe_lower, lbl).clicked() {
+                        selected = proc.exe_lower.clone();
+                        custom_name = proc.label.clone();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(TextEdit::singleline(&mut custom_name).desired_width(170.0).hint_text("Game name"));
+            ui.add_space(6.0);
+            if primary_button(ui, t, "Add Game").clicked() && !selected.is_empty() && !custom_name.trim().is_empty() {
+                self.games.config.upsert(crate::games::RegisteredGame {
+                    exe_key: selected.clone(),
+                    name: custom_name.trim().to_string(),
+                    app_id: None,
+                    enabled: true,
+                    last_played_unix: crate::games::now_unix(),
+                });
+                self.games.sync_config();
+                self.games.poll();
+                self.sync_rpc_presence();
+            }
+            ui.add_space(6.0);
+            if secondary_button(ui, t, "Refresh").clicked() {
+                self.games.refresh_now();
+            }
+        });
+        ui.data_mut(|d| {
+            d.insert_temp(pick_id, selected);
+            d.insert_temp(name_id, custom_name);
+        });
+
+        section(ui, t, 1, "Added Games");
+        let db_note = if self.games.index_len > 0 {
+            format!("Discord detectable catalog loaded ({} game executables indexed). Toggle detection per game or remove an entry below.", self.games.index_len)
+        } else {
+            "Loading Discord's detectable games catalog… Manually added games still work right away.".into()
+        };
+        note(ui, t, &db_note);
+
+        let mut list = self.games.config.games.clone();
+        list.sort_by(|a, b| b.last_played_unix.cmp(&a.last_played_unix).then_with(|| a.name.cmp(&b.name)));
+        let mut toggle_game: Option<(String, bool)> = None;
+        let mut remove_game: Option<String> = None;
+        if list.is_empty() {
+            note(ui, t, "No detected or manually added games yet.");
+        }
+        for game in &list {
+            Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(14.0)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&game.name).font(strong(15.0)).color(t.header_primary));
+                        let tag = if game.app_id.is_some() { "Detectable" } else { "Custom" };
+                        ui.label(RichText::new(format!("{} • {}", tag, game.exe_key)).size(12.0).color(t.text_muted));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action_button(ui, t, "Remove", ButtonKind::CriticalSecondary).clicked() {
+                            remove_game = Some(game.exe_key.clone());
+                        }
+                        ui.add_space(10.0);
+                        let mut on = game.enabled;
+                        if switch(ui, t, &mut on).changed() {
+                            toggle_game = Some((game.exe_key.clone(), on));
+                        }
+                    });
+                });
+            });
+            ui.add_space(8.0);
+        }
+        if let Some((key, on)) = toggle_game {
+            self.games.config.set_enabled(&key, on);
+            self.games.sync_config();
+            if !on && self.games.current.as_ref().is_some_and(|c| c.exe_key.eq_ignore_ascii_case(&key)) {
+                self.games.current = None;
+                self.sync_rpc_presence();
+            }
+        }
+        if let Some(key) = remove_game {
+            self.games.config.remove(&key);
+            self.games.sync_config();
+            if self.games.current.as_ref().is_some_and(|c| c.exe_key.eq_ignore_ascii_case(&key)) {
+                self.games.current = None;
+                self.sync_rpc_presence();
+            }
+        }
+        if related(ui, t, "activity", "Activity Privacy", "Control whether your current game activity is shared with friends and servers.") {
+            self.go_settings(SettingsTab::ActivityPrivacy);
+        }
+    }
+
     fn activity_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = self.settings_ready(ui, t);
         section(ui, t, 0, "What Activity I Share");
@@ -2856,6 +2999,9 @@ impl RustCord {
             web(ui, t, "Automatically share my activity when joining a server", "Your activity is always shared with your friends. Share in all servers, in servers with 200 or fewer members, or in none.");
         }
         note(ui, t, "Looking for per-server controls? Open the server's menu and choose Privacy Settings.");
+        if related(ui, t, "activity", "Registered Games", "See the game currently detected, add an executable manually, or hide a specific game.") {
+            self.go_settings(SettingsTab::RegisteredGames);
+        }
         if related(ui, t, "privacy", "Data & Privacy", "Control who can see your profile info – like your bio and connected accounts.") {
             self.go_settings(SettingsTab::DataPrivacy);
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));

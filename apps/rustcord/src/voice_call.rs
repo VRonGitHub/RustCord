@@ -642,21 +642,24 @@ impl RustCord {
         self.backend.send(Command::SpotifyPoll { share, user, fresh });
     }
 
-    /// Put the games' Rich Presence in your presence, unless "Share your detected
-    /// activities with others" is off. Only sends when something changed.
+    /// Put the games' Rich Presence and detected running game in your presence,
+    /// unless "Share your detected activities with others" is off. Only sends when changed.
     pub fn sync_rpc_presence(&mut self) {
         let share = self.discord_setting("show_current_game", true);
         let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
-        if self.rpc_sent.as_ref() == Some(&now) {
-            return;
-        }
-        // Nothing to clear on a fresh session.
-        if self.rpc_sent.is_none() && now.is_empty() {
+        if self.rpc_sent.as_ref() != Some(&now) {
+            if !(self.rpc_sent.is_none() && now.is_empty()) {
+                self.backend.send(Command::RpcActivities(now.clone()));
+            }
             self.rpc_sent = Some(now);
-            return;
         }
-        self.rpc_sent = Some(now.clone());
-        self.backend.send(Command::RpcActivities(now));
+        let detected = if share { self.games.current.as_ref().map(|g| g.to_gateway()) } else { None };
+        if self.detected_sent.as_ref() != Some(&detected) {
+            if !(self.detected_sent.is_none() && detected.is_none()) {
+                self.backend.send(Command::DetectedGame(detected.clone()));
+            }
+            self.detected_sent = Some(detected);
+        }
     }
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.

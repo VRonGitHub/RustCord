@@ -689,6 +689,25 @@ impl AppInfo {
     }
 }
 
+/// One executable entry in Discord's `/applications/detectable` catalog.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DetectableExecutable {
+    pub name: String,
+    pub os: String,
+    pub is_launcher: bool,
+}
+
+/// One game/application entry in Discord's `/applications/detectable` catalog.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DetectableApp {
+    pub id: Id,
+    pub name: String,
+    pub icon_hash: Option<String>,
+    pub executables: Vec<DetectableExecutable>,
+}
+
 impl UserProfile {
     fn pick<'a>(&'a self, f: impl Fn(&'a ProfileMeta) -> Option<&'a String>) -> Option<&'a str> {
         let nonempty = |s: Option<&'a String>| s.map(String::as_str).filter(|s| !s.trim().is_empty());

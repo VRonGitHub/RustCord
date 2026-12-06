@@ -18,6 +18,7 @@ mod diagnostics;
 mod emoji;
 mod emoji_data;
 mod features;
+mod games;
 mod login_view;
 mod captcha_view;
 #[cfg(feature = "memprof")]

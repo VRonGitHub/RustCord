@@ -843,6 +843,14 @@ impl Http {
         Ok(v.as_array().into_iter().flatten().filter_map(crate::model::AppInfo::from_game).collect())
     }
 
+    /// Discord's detectable games database (`GET /applications/detectable`):
+    /// maps local executable paths to official game names and application IDs.
+    pub async fn detectable_games(&self) -> Result<Vec<crate::model::DetectableApp>> {
+        let v = self.request(Method::GET, "/applications/detectable", None).await?;
+        let apps: Vec<crate::model::DetectableApp> = serde_json::from_value(v)?;
+        Ok(apps.into_iter().filter(|a| !a.name.is_empty() && a.executables.iter().any(|e| !e.name.is_empty())).collect())
+    }
+
     /// The server card behind a server tag.
     pub async fn guild_profile(&self, guild: Id) -> Result<GuildProfile> {
         let v = self.request(Method::GET, &format!("/guilds/{guild}/profile"), None).await?;

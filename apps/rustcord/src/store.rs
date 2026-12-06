@@ -451,11 +451,12 @@ impl Store {
             }
         }
 
-        // Your own status from the sessions list (what other clients show you as).
+        // Your own status and activities from the sessions list.
         if let Some(s) = d["sessions"].as_array().and_then(|a| a.first()) {
             if let Some(st) = s["status"].as_str() {
                 self.my_status = st.to_string();
             }
+            self.set_own_presence(s);
         }
         if self.my_status.is_empty() {
             self.my_status = "online".into();
@@ -1571,9 +1572,28 @@ impl Store {
     pub fn sessions_replace(&mut self, v: &Value) {
         let list = v.as_array();
         let all = list.and_then(|a| a.iter().find(|s| s["session_id"] == "all")).or_else(|| list.and_then(|a| a.first()));
-        if let Some(st) = all.and_then(|s| s["status"].as_str()) {
-            self.my_status = st.to_string();
+        if let Some(s) = all {
+            if let Some(st) = s["status"].as_str() {
+                self.my_status = st.to_string();
+            }
+            self.set_own_presence(s);
         }
+    }
+
+    /// Update your own presence entry (`self.presences[me]`) so profile cards
+    /// and member lists show your current game, Rich Presence, or Spotify activity.
+    pub fn set_own_presence(&mut self, v: &Value) {
+        let Some(me) = self.me_id() else { return };
+        let status = v["status"].as_str().filter(|s| !s.is_empty()).unwrap_or(&self.my_status);
+        let activities: Vec<discord::model::Activity> = v["activities"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| serde_json::from_value(a.clone()).ok())
+            .collect();
+        let p = self.presences.entry(me).or_default();
+        p.status = if status == "invisible" { "offline".into() } else { status.to_string() };
+        p.activities = activities;
     }
 
     // ---- messages ---------------------------------------------------------
@@ -2122,5 +2142,22 @@ mod tests {
         // Idempotent if CHANNEL_DELETE arrives after local removal.
         store.remove_channel_by_id(Id(31));
         assert_eq!(store.dm_list(), [Id(30)]);
+    }
+
+    #[test]
+    fn own_presence_updates_from_local_compose_and_sessions_replace() {
+        let mut store = Store::default();
+        store.load_ready(&json!({ "user": { "id": "42", "username": "me" }, "sessions": [{ "status": "online", "activities": [] }] }));
+        store.set_own_presence(&json!({
+            "status": "online",
+            "activities": [{ "type": 0, "name": "Fortnite", "application_id": "1402418703554842694", "timestamps": { "start": 1000 } }]
+        }));
+        let p = store.presences.get(&Id(42)).expect("own presence");
+        assert_eq!(p.activities.len(), 1);
+        assert_eq!(p.activities[0].name, "Fortnite");
+
+        store.sessions_replace(&json!([{ "session_id": "all", "status": "dnd", "activities": [] }]));
+        assert_eq!(store.my_status, "dnd");
+        assert!(store.presences[&Id(42)].activities.is_empty());
     }
 }

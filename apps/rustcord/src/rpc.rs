@@ -392,6 +392,27 @@ pub fn compose(base: &Value, extra: &[Value]) -> Value {
     p
 }
 
+/// Combine Rich Presence (`discord-ipc`), an auto-detected running game
+/// (skipped when Rich Presence already covers it), and Spotify into one presence.
+pub fn compose_all(base: &Value, rpc: &[Value], detected: Option<&Value>, spotify: Option<&Value>) -> Value {
+    let mut extra = rpc.to_vec();
+    if let Some(d) = detected {
+        let app_id = d["application_id"].as_str();
+        let name = d["name"].as_str().unwrap_or("");
+        let covered = rpc.iter().any(|r| {
+            app_id.is_some_and(|id| r["application_id"].as_str() == Some(id))
+                || (!name.is_empty() && r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+        });
+        if !covered {
+            extra.push(d.clone());
+        }
+    }
+    if let Some(s) = spotify {
+        extra.push(s.clone());
+    }
+    compose(base, &extra)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
