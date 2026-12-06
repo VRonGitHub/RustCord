@@ -1266,7 +1266,7 @@ pub fn medium(size: f32) -> egui::FontId {
 }
 
 /// Discord's icons (its 24×24 SVGs, as a font).
-const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
+pub(crate) const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
 /// Off Windows: Discord's icons at the Segoe code points that Windows' own
 /// icon font draws there.
 #[cfg(not(windows))]
