@@ -1748,7 +1748,8 @@ impl RustCord {
         }
     }
 
-    /// Home: Friends + the DM list. Returns true if "+" (new DM) was clicked.
+    /// Home: Friends + the DM list. The "+" opens the Select Friends dialog;
+    /// returns true only when the quick switcher should open.
     fn home_list(&mut self, ui: &mut Ui, t: &Theme) -> bool {
         // Discord's rows sit exactly 40 (pages) / 44 (DMs) px apart.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1991,7 +1992,10 @@ impl RustCord {
         if let Some(id) = select {
             self.select_channel(Some(id));
         }
-        plus
+        if plus {
+            self.open_create_dm();
+        }
+        false
     }
 
     /// Right-click on a DM or group DM (in the DM list or on the server rail).

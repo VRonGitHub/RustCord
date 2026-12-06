@@ -35,8 +35,9 @@ fn leave_group_title(name: &str) -> String {
 
 /// The invite dialog while it is up.
 pub struct GroupInvite {
-    /// The DM or group DM it was opened from.
-    channel: Id,
+    /// The DM or group DM it was opened from; none for the "+" of the
+    /// Direct Messages list, which starts a conversation from scratch.
+    channel: Option<Id>,
     search: String,
     picked: Vec<Id>,
     /// Frame it opened on (the search field takes the focus then).
@@ -167,17 +168,23 @@ impl RustCord {
 
     /// The header's "Invite to Group DM" / "Add Friends to DM" button.
     pub fn open_group_invite(&mut self, channel: Id) {
-        self.group_invite = Some(GroupInvite { channel, search: String::new(), picked: Vec::new(), opened: self.ctx.cumulative_pass_nr() });
+        self.group_invite = Some(GroupInvite { channel: Some(channel), search: String::new(), picked: Vec::new(), opened: self.ctx.cumulative_pass_nr() });
+    }
+
+    /// The "+" next to "Direct Messages": Discord's "Select Friends" dialog,
+    /// which opens a DM with one friend or starts a group with several.
+    pub fn open_create_dm(&mut self) {
+        self.group_invite = Some(GroupInvite { channel: None, search: String::new(), picked: Vec::new(), opened: self.ctx.cumulative_pass_nr() });
     }
 
     pub fn group_invite_open(&self, channel: Id) -> bool {
-        self.group_invite.as_ref().is_some_and(|d| d.channel == channel)
+        self.group_invite.as_ref().is_some_and(|d| d.channel == Some(channel))
     }
 
     /// Friends who could be added: not in the conversation yet, matching the
     /// search, the ones you talk to most recently first (by your DM with them).
-    fn invite_candidates(&self, channel: Id, search: &str) -> Vec<User> {
-        let present: Vec<Id> = self.store.channels.get(&channel).map(|c| c.recipients.iter().map(|u| u.id).collect()).unwrap_or_default();
+    fn invite_candidates(&self, channel: Option<Id>, search: &str) -> Vec<User> {
+        let present: Vec<Id> = channel.and_then(|ch| self.store.channels.get(&ch)).map(|c| c.recipients.iter().map(|u| u.id).collect()).unwrap_or_default();
         let recent: std::collections::HashMap<Id, Id> = self
             .store
             .channels
@@ -212,17 +219,23 @@ impl RustCord {
         self.group_invite_results();
         let Some(dialog) = self.group_invite.as_ref() else { return };
         let ch = dialog.channel;
-        let Some(channel) = self.store.channels.get(&ch).cloned() else {
-            self.group_invite = None;
-            return;
+        let channel = match ch {
+            Some(id) => match self.store.channels.get(&id).cloned() {
+                Some(c) => Some(c),
+                None => {
+                    self.group_invite = None;
+                    return;
+                }
+            },
+            None => None,
         };
         let t = self.theme.clone();
-        let is_group = channel.kind == channel_kind::GROUP_DM;
+        let is_group = channel.as_ref().is_some_and(|c| c.kind == channel_kind::GROUP_DM);
         // A new group from a DM holds you, them and whoever is picked.
-        let room = MAX_MEMBERS.saturating_sub(channel.recipients.len() + 1);
+        let room = MAX_MEMBERS.saturating_sub(channel.as_ref().map_or(0, |c| c.recipients.len()) + 1);
         let candidates = self.invite_candidates(ch, &dialog.search);
         let creating = self.api_pending.contains(CREATE_TAG);
-        let search_id = egui::Id::new(("group_invite_search", ch.0));
+        let search_id = egui::Id::new(("group_invite_search", ch.map_or(0, |c| c.0)));
         if ctx.cumulative_pass_nr() <= dialog.opened + 1 {
             ctx.memory_mut(|m| m.request_focus(search_id));
         }
@@ -234,7 +247,11 @@ impl RustCord {
         close |= super::guild_pages::modal_frame(ctx, &t, "group_invite", DIALOG_W, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(DIALOG_W, 24.0 + 24.0 + 8.0 + 20.0), Sense::hover());
             let left = head.left() + 24.0;
-            let title = if is_group { "Invite to Group DM" } else { "Add Friends to DM" };
+            let title = match (&channel, is_group) {
+                (None, _) => "Select Friends",
+                (Some(_), true) => "Invite to Group DM",
+                (Some(_), false) => "Add Friends to DM",
+            };
             ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, super::guild_pages::strong(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("group_invite_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -270,7 +287,11 @@ impl RustCord {
             let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
             let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
             ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-            let label = if is_group { "Add" } else { "Create" };
+            let label = match (&channel, is_group) {
+                (None, _) => "Create DM",
+                (Some(_), true) => "Add",
+                (Some(_), false) => "Create",
+            };
             ui.painter().text(button.center(), Align2::CENTER_CENTER, label, medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
             add |= enabled && (br.on_hover_cursor(CursorIcon::PointingHand).clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))));
             ui.add_space(6.0);
@@ -327,7 +348,7 @@ impl RustCord {
 
         if add {
             let picked = dialog.picked.clone();
-            if is_group {
+            if let (Some(ch), true) = (ch, is_group) {
                 // One request per person, as Discord's client does.
                 for user in &picked {
                     log::info!("group dm: adding {user} to {ch}");
@@ -336,9 +357,9 @@ impl RustCord {
                 self.group_adds.extend(picked);
                 self.group_invite = None;
             } else {
-                let mut recipients: Vec<Id> = channel.recipients.iter().map(|u| u.id).collect();
+                let mut recipients: Vec<Id> = channel.iter().flat_map(|c| c.recipients.iter().map(|u| u.id)).collect();
                 recipients.extend(picked);
-                log::info!("group dm: starting a group of {} from {ch}", recipients.len() + 1);
+                log::info!("group dm: starting a conversation of {} people", recipients.len() + 1);
                 self.api(CREATE_TAG, reqwest::Method::POST, "/users/@me/channels", Some(json!({ "recipients": recipients })));
             }
         } else if close {
