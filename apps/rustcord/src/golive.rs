@@ -189,6 +189,16 @@ impl RustCord {
         self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
     }
 
+    fn premium_type(&self) -> u8 {
+        self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0)
+    }
+
+    /// The boost level of the server whose voice channel you're in (None in a DM call).
+    fn voice_guild_tier(&self) -> Option<u8> {
+        let guild = self.voice.as_ref()?.guild?;
+        self.store.guilds.get(&guild)?.guild.premium_tier
+    }
+
     pub fn open_share_picker(&mut self) {
         if !self.can_go_live() {
             return;
@@ -216,8 +226,8 @@ impl RustCord {
             thumbs: HashMap::new(),
             windows_tab: false,
             selected: None,
-            // Discord's defaults: 1080p60 with Nitro, 720p30 without.
-            quality: if self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0) {
+            // Discord's defaults: 1080p60 with the Nitro that allows it, 720p30 without.
+            quality: if stream_quality_allowed(self.premium_type(), None, 1080, 60) {
                 voice::StreamQuality { max_height: 1080, fps: 60 }
             } else {
                 voice::StreamQuality { max_height: 720, fps: 30 }
@@ -990,6 +1000,8 @@ impl RustCord {
     /// each, then Resolution, Frame Rate, "Share audio" and Go Live.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
+        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let mut locked = None;
         let Some(pk) = self.share_picker.as_mut() else { return };
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
@@ -1109,11 +1121,14 @@ impl RustCord {
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                     ui.add_space(14.0);
                     // Quality and audio.
-                    let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
+                    // Choices Discord doesn't allow you here stay listed, as in
+                    // Discord, but dimmed: picking one says what unlocks it.
+                    let chip = |ui: &mut Ui, label: &str, on: bool, allowed: bool| -> bool {
                         let g = ui.painter().layout_no_wrap(label.into(), FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
                         let (r, resp) = ui.allocate_exact_size(g.size() + vec2(22.0, 12.0), Sense::click());
                         ui.painter().rect(r, 16.0, if on { t.accent } else { overlay(if resp.hovered() { 0.16 } else { 0.08 }) }, Stroke::NONE);
-                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, if on { Color32::WHITE } else { t.text_normal });
+                        let color = if on { Color32::WHITE } else if allowed { t.text_normal } else { t.text_muted };
+                        ui.painter().galley(r.min + vec2(11.0, 6.0), g, color);
                         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
                     ui.horizontal(|ui| {
@@ -1121,16 +1136,26 @@ impl RustCord {
                         ui.label(RichText::new("RESOLUTION").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for (h, label) in [(720u32, "720p"), (1080, "1080p"), (1440, "1440p"), (0, "Source")] {
-                            if chip(ui, label, pk.quality.max_height == h) {
-                                pk.quality.max_height = h;
+                            let allowed = stream_quality_allowed(premium, tier, h, pk.quality.fps);
+                            if chip(ui, label, pk.quality.max_height == h, allowed) {
+                                if allowed {
+                                    pk.quality.max_height = h;
+                                } else {
+                                    locked = Some(stream_quality_needs(h));
+                                }
                             }
                         }
                         ui.add_space(18.0);
                         ui.label(RichText::new("FRAME RATE").size(11.5).strong().color(t.header_secondary));
                         ui.add_space(6.0);
                         for fps in [15u32, 30, 60] {
-                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps) {
-                                pk.quality.fps = fps;
+                            let allowed = stream_quality_allowed(premium, tier, pk.quality.max_height, fps);
+                            if chip(ui, &format!("{fps} FPS"), pk.quality.fps == fps, allowed) {
+                                if allowed {
+                                    pk.quality.fps = fps;
+                                } else {
+                                    locked = Some(stream_quality_needs(pk.quality.max_height));
+                                }
                             }
                         }
                     });
@@ -1163,12 +1188,46 @@ impl RustCord {
                     });
                 });
         });
+        if let Some(needs) = locked {
+            self.toast(needs, false);
+        }
         if let Some((s, q, a)) = go {
             self.share_picker = None;
             self.start_go_live(s, q, a);
         } else if close {
             self.share_picker = None;
         }
+    }
+}
+
+/// Whether Discord lets you stream at `height` (0 = Source) and `fps` in a call,
+/// as Discord web's `canStreamWithSettings` decides for a custom quality:
+///
+/// - 720p at up to 30 FPS: everyone.
+/// - 720p at 60 FPS: Nitro Classic or Nitro, or a server boosted to Level 1.
+/// - 1080p and 1440p: Nitro Classic or Nitro, or a server at Level 2.
+/// - Source: Nitro.
+///
+/// `premium_type` is 0 none, 1 Classic, 2 Nitro, 3 Basic (which adds none of
+/// these); `guild_tier` is the server's boost level (None in a DM call).
+/// Discord holds other streams to a low bitrate, so a 1080p 60 FPS stream from
+/// an account without Nitro reached viewers at a fraction of its frame rate.
+pub(crate) fn stream_quality_allowed(premium_type: u8, guild_tier: Option<u8>, height: u32, fps: u32) -> bool {
+    let mid = matches!(premium_type, 1 | 2);
+    let level = |needed: u8| guild_tier.is_some_and(|tier| tier >= needed);
+    match height {
+        0 => premium_type == 2,
+        1080 | 1440 => mid || level(2),
+        _ => fps <= 30 || mid || level(1),
+    }
+}
+
+/// What unlocks a quality `stream_quality_allowed` refused.
+fn stream_quality_needs(height: u32) -> &'static str {
+    match height {
+        0 => "Streaming at Source resolution needs Nitro.",
+        1080 | 1440 => "Streaming above 720p needs Nitro, or a server boosted to Level 2.",
+        _ => "Streaming at 60 FPS needs Nitro, or a server boosted to Level 1.",
     }
 }
 
@@ -1194,6 +1253,26 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_qualities_follow_discords_nitro_and_boost_rules() {
+        use super::stream_quality_allowed as allowed;
+        // (premium type, server boost level) and what each may pick, from
+        // Discord web's quality table (Source needs Nitro, 1080p/1440p need
+        // Nitro Classic/Nitro or Level 2, 720p60 Nitro Classic/Nitro or Level 1).
+        let free = (0, None);
+        for (who, tier) in [free, (3, None), (0, Some(0))] {
+            assert!(allowed(who, tier, 720, 30) && allowed(who, tier, 720, 15));
+            assert!(!allowed(who, tier, 720, 60));
+            assert!(!allowed(who, tier, 1080, 30) && !allowed(who, tier, 1440, 15));
+            assert!(!allowed(who, tier, 0, 30));
+        }
+        assert!(allowed(0, Some(1), 720, 60) && !allowed(0, Some(1), 1080, 30));
+        assert!(allowed(0, Some(2), 1080, 60) && allowed(0, Some(3), 1440, 60));
+        assert!(!allowed(0, Some(3), 0, 15), "Source needs Nitro whatever the boosts");
+        assert!(allowed(1, None, 1440, 60) && allowed(1, None, 720, 60) && !allowed(1, None, 0, 60));
+        assert!(allowed(2, None, 0, 60) && allowed(2, None, 1080, 60));
+    }
 
     #[test]
     fn quality_badges_read_like_discords() {
