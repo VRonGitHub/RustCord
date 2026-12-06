@@ -240,7 +240,7 @@ impl RustCord {
 
     pub fn friends_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let pending = self.store.incoming_requests();
+        let pending = self.pending_friend_badge() as usize;
         let mut action = None;
         TopBottomPanel::top("friends_header")
             .exact_height(48.0)
