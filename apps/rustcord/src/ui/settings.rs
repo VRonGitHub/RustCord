@@ -185,6 +185,23 @@ pub(super) fn heading(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(16.0);
 }
 
+/// The answer to a "verify it's you" step as Discord checks it. Authenticator
+/// apps show codes in groups ("123 456") and backup codes are often copied with
+/// a dash, so spaces and dashes are dropped from both; a password is sent as typed.
+fn mfa_answer(kind: &str, typed: &str) -> String {
+    match kind {
+        "totp" | "backup" => typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect(),
+        _ => typed.to_string(),
+    }
+}
+
+#[test]
+fn mfa_codes_drop_grouping_but_passwords_do_not() {
+    assert_eq!(mfa_answer("totp", " 123 456 "), "123456");
+    assert_eq!(mfa_answer("backup", "abcd-1234"), "abcd1234");
+    assert_eq!(mfa_answer("password", " pass word "), " pass word ");
+}
+
 /// A group label inside a section (Discord: 16 px semibold, e.g. "Default Themes").
 fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(8.0);
@@ -1557,7 +1574,8 @@ impl RustCord {
         }
         if verify {
             if let Some((ticket, _)) = self.account_edit.mfa.clone() {
-                let (kind, data) = (self.account_edit.mfa_kind.clone(), self.account_edit.mfa_data.trim().to_string());
+                let kind = self.account_edit.mfa_kind.clone();
+                let data = mfa_answer(&kind, &self.account_edit.mfa_data);
                 self.account_edit.error = None;
                 self.account_request(Some((ticket, kind, data)));
             }
