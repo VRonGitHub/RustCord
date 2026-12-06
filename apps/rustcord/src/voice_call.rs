@@ -349,12 +349,25 @@ impl VoiceUi {
         }
     }
 
+    /// Current system default microphone or speaker name, once devices are enumerated.
+    pub fn default_device_name(&self, input: bool) -> Option<&str> {
+        self.devices.as_ref().and_then(|d| if input { d.default_input.as_deref() } else { d.default_output.as_deref() })
+    }
+
+    /// Short label for the voice popover's default option: "Default (Device)" or "Default".
+    pub fn default_menu_label(&self, input: bool) -> String {
+        match self.default_device_name(input) {
+            Some(name) => format!("Default ({name})"),
+            None => "Default".into(),
+        }
+    }
+
     /// The picker's current text: "System Default – Speakers (FxSound)" or the device.
     pub fn device_label(&self, input: bool) -> String {
         let (id, name) = if input { (&self.prefs.input_device, &self.prefs.input_name) } else { (&self.prefs.output_device, &self.prefs.output_name) };
         let list = self.devices.as_ref();
         match id {
-            None => match list.and_then(|d| if input { d.default_input.clone() } else { d.default_output.clone() }) {
+            None => match self.default_device_name(input) {
                 Some(default) => format!("System Default – {default}"),
                 None => "System Default".into(),
             },
@@ -372,7 +385,7 @@ impl VoiceUi {
     /// Rows for a microphone / speaker picker: System Default, then each device.
     pub fn device_choices(&self, input: bool) -> Vec<DeviceChoice> {
         let current = if input { &self.prefs.input_device } else { &self.prefs.output_device };
-        let default_name = self.devices.as_ref().and_then(|d| if input { d.default_input.clone() } else { d.default_output.clone() });
+        let default_name = self.default_device_name(input);
         let mut out = vec![DeviceChoice {
             id: None,
             name: None,
@@ -1403,5 +1416,20 @@ mod tests {
         assert!(!studio.audio().echo_cancellation);
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+    }
+
+    #[test]
+    fn default_menu_label_includes_system_device_when_known() {
+        let mut ui = VoiceUi::load();
+        ui.devices = None;
+        assert_eq!(ui.default_menu_label(true), "Default");
+        ui.devices = Some(voice::AudioDevices {
+            inputs: vec![],
+            outputs: vec![],
+            default_input: Some("Микрофон (HK2)".into()),
+            default_output: Some("Наушники (WALKER WBT-93)".into()),
+        });
+        assert_eq!(ui.default_menu_label(true), "Default (Микрофон (HK2))");
+        assert_eq!(ui.default_menu_label(false), "Default (Наушники (WALKER WBT-93))");
     }
 }

@@ -310,11 +310,11 @@ impl RustCord {
         }
     }
 
-    /// Short device name for a row's second line ("Default" or the device).
+    /// Short device name for a row's second line ("Default (device)" or the device).
     fn device_subtitle(&self, input: bool) -> String {
         let id = if input { &self.voice_ui.prefs.input_device } else { &self.voice_ui.prefs.output_device };
         if id.is_none() {
-            "Default".into()
+            self.voice_ui.default_menu_label(input)
         } else {
             self.voice_ui.device_label(input)
         }
@@ -628,11 +628,17 @@ impl RustCord {
             let screen = ctx.screen_rect();
             let right = main_rect.right() - 5.0 + 300.0 <= screen.right();
             let (pivot, at) = if right { (Align2::LEFT_TOP, pos2(main_rect.right() - 5.0, row_top - PAD - 1.0)) } else { (Align2::RIGHT_TOP, pos2(main_rect.left() + 5.0, row_top - PAD - 1.0)) };
-            let choices = match which {
+            let mut choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
                 Sub::InputProfile | Sub::MuteFor => None,
             };
+            if let Some(list) = &mut choices {
+                let default_lbl = self.voice_ui.default_menu_label(which == Sub::InputDevice);
+                for c in list.iter_mut().filter(|c| c.id.is_none()) {
+                    c.label = default_lbl.clone();
+                }
+            }
             let loading = self.voice_ui.devices.is_none();
             // Wide enough for the longest device name (Discord's grows too).
             let widest = choices.iter().flatten().map(|c| ctx.fonts(|f| f.layout_no_wrap(c.label.clone(), label_font(), Color32::WHITE).size().x)).fold(0.0_f32, f32::max);
@@ -644,8 +650,7 @@ impl RustCord {
                     match &choices {
                         Some(list) => {
                             for c in list {
-                                let label = if c.id.is_none() { "Default" } else { c.label.as_str() };
-                                if radio_row(ui, &t, label, c.selected).clicked() {
+                                if radio_row(ui, &t, c.label.as_str(), c.selected).clicked() {
                                     acts.push(Act::PickDevice { input: which == Sub::InputDevice, id: c.id.clone(), name: c.name.clone() });
                                 }
                             }
