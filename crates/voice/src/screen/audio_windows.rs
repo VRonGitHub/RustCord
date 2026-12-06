@@ -44,7 +44,12 @@ impl Audio {
             .name("rustcord-stream-audio".into())
             .spawn(move || {
                 if let Err(error) = native::run(&input, started) {
-                    log::warn!("Go Live: system audio stopped ({error})");
+                    // A share that ends while capture is starting also ends here: only a
+                    // failure is logged.
+                    let ended = input.stop.load(Ordering::Acquire) || input.send.is_closed();
+                    if input.failed.load(Ordering::Acquire) || !ended {
+                        log::warn!("Go Live: system audio stopped ({error})");
+                    }
                     native::abort(&input);
                 }
             })
