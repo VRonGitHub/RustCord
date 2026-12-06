@@ -1099,12 +1099,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel } => {
-                if let Some(old) = call.take() {
-                    old.disconnect();
-                }
                 let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0 };
                 let em2 = em.clone();
-                let handle = voice::VoiceHandle::connect(cfg, tokio::runtime::Handle::current(), move |e| em2.emit(Event::Voice(gen, e)));
+                let on_event = move |e| em2.emit(Event::Voice(gen, e));
+                let rt = tokio::runtime::Handle::current();
+                // A call still running here was moved to another voice server: the
+                // streams being watched keep playing through the new one.
+                let handle = match call.take() {
+                    Some(old) => old.reconnect(cfg, rt, on_event),
+                    None => voice::VoiceHandle::connect(cfg, rt, on_event),
+                };
                 if let Some((_, _, mute, deaf)) = voice_where {
                     handle.set_self_mute(mute);
                     handle.set_self_deaf(deaf);

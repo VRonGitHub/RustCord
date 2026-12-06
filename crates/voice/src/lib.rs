@@ -264,7 +264,22 @@ impl VoiceHandle {
         on_event: impl Fn(VoiceEvent) + Send + Sync + 'static,
     ) -> VoiceHandle {
         let url = transport::endpoint(&cfg.endpoint);
-        Self::start(cfg, url, &rt, Arc::new(on_event))
+        Self::start(cfg, url, &rt, Arc::new(on_event), Arc::default())
+    }
+
+    /// `connect` in place of this call, which is disconnected first: Discord moved the
+    /// call to another voice server (a failover, or a new region for the channel).
+    /// Streams watched through this call keep running, so their audio plays through the
+    /// new call.
+    pub fn reconnect(
+        &self,
+        cfg: VoiceConfig,
+        rt: tokio::runtime::Handle,
+        on_event: impl Fn(VoiceEvent) + Send + Sync + 'static,
+    ) -> VoiceHandle {
+        self.disconnect();
+        let url = transport::endpoint(&cfg.endpoint);
+        Self::start(cfg, url, &rt, Arc::new(on_event), self.shared.streams.clone())
     }
 
     /// Stop sending (the media loop sends trailing silence and `speaking: 0`).
@@ -309,6 +324,7 @@ impl VoiceHandle {
         url: Result<String, &'static str>,
         rt: &tokio::runtime::Handle,
         on_event: Callback,
+        streams: Arc<stream_mix::StreamMix>,
     ) -> VoiceHandle {
         // Sixteen frames (320 ms) each way: a media thread that wakes late (a game using
         // every core) catches up from these queues instead of losing speech.
@@ -331,7 +347,7 @@ impl VoiceHandle {
                 audio: Mutex::new(audio),
                 failure,
                 identity: crypto::Identity::generate(),
-                streams: Arc::default(),
+                streams,
                 camera: Mutex::new(camera_send),
                 feeds: Arc::default(),
             }
@@ -1181,6 +1197,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         assert_eq!(
             next_outcome(&events, Duration::from_secs(20)),
@@ -1204,6 +1221,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         let _socket = listener.accept().unwrap();
         handle.disconnect();
@@ -1227,6 +1245,7 @@ mod tests {
             Ok(format!("ws://{address}")),
             runtime.handle(),
             callback,
+            Arc::default(),
         );
         let _socket = listener.accept().unwrap();
         drop(handle);
@@ -1403,6 +1422,44 @@ mod tests {
         );
         drop(watch);
         assert!(events.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    /// Discord moving the call to another voice server replaces the call, not the streams
+    /// being watched: their audio plays through the new call until they stop.
+    #[test]
+    fn a_watched_stream_plays_through_the_call_that_replaces_its_call() {
+        let runtime = runtime();
+        let (old, _controls) = idle_handle();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (callback, events) = collector();
+        let watch = old.watch_at(
+            stream_config("unused"),
+            Ok(format!("ws://{address}")),
+            runtime.handle(),
+            || {},
+            move |event| callback(event),
+        );
+        let _socket = listener.accept().unwrap();
+        let (voice_callback, _voice_events) = collector();
+        let new = old.reconnect(
+            config("evil.example.com:443"),
+            runtime.handle().clone(),
+            move |event| voice_callback(event),
+        );
+        assert!(!old.shared.running(), "the old call was disconnected");
+        assert!(
+            Arc::ptr_eq(&old.shared.streams, &new.shared.streams),
+            "the new call mixes the old call's watched streams"
+        );
+        assert_eq!(new.shared.streams.inputs(), 1);
+        // Stopping the watch takes its audio out of the new call's mix.
+        watch.stop();
+        assert_eq!(
+            events.recv_timeout(Duration::from_secs(10)).unwrap(),
+            StreamEvent::Disconnected { reason: None }
+        );
+        assert_eq!(new.shared.streams.inputs(), 0);
     }
 
     #[test]
