@@ -1462,7 +1462,7 @@ impl RustCord {
         let mut select = None;
         let mut toggle = None;
         let mut voice_profile: Option<(discord::model::User, egui::Pos2)> = None;
-        let mut voice_menu: Option<(Id, egui::Pos2)> = None;
+        let mut voice_menu: Option<(Id, Id, egui::Pos2)> = None;
         let mut stream_hover: Option<(Id, Id, egui::Pos2)> = None;
         let mut watch_stream: Option<(Id, Id)> = None;
         let mut join_voice: Option<Id> = None;
@@ -1634,7 +1634,7 @@ impl RustCord {
                     if channel_kind::is_voice(*kind) {
                         // Whoever is live goes first, like Discord.
                         let mut in_voice = self.store.voice.get(id).cloned().unwrap_or_default();
-                        in_voice.sort_by_key(|u| !self.store.voice_flags.get(u).is_some_and(|f| f.streaming));
+                        in_voice.sort_by_key(|u| !self.store.voice_flags_in(*id, *u).streaming);
                         for uid in in_voice {
                             let user = self.store.users.get(&uid).cloned();
                             let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
@@ -1651,7 +1651,7 @@ impl RustCord {
                             if self.is_speaking(uid) {
                                 ui.painter().circle_stroke(av.center(), av.width() / 2.0 + 1.0, Stroke::new(2.0_f32, Color32::from_rgb(0x23, 0xa5, 0x5a)));
                             }
-                            let flags = self.store.voice_flags.get(&uid).copied().unwrap_or_default();
+                            let flags = self.store.voice_flags_in(*id, uid);
                             // Marks on the right, right-most first.
                             let mut right = row.right() - 6.0;
                             let mut marks: Vec<(&str, Color32)> = Vec::new();
@@ -1685,7 +1685,7 @@ impl RustCord {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0)));
                             }
                             if vresp.secondary_clicked() {
-                                voice_menu = Some((uid, vresp.interact_pointer_pos().unwrap_or(row.center())));
+                                voice_menu = Some((uid, *id, vresp.interact_pointer_pos().unwrap_or(row.center())));
                             }
                             if vresp.clicked() {
                                 if flags.streaming && Some(uid) != self.store.me_id() {
@@ -1705,8 +1705,8 @@ impl RustCord {
         if let Some((u, at)) = voice_profile {
             self.open_profile(u, Some(gid), at + vec2(16.0, -40.0));
         }
-        if let Some((uid, at)) = voice_menu {
-            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        if let Some((uid, channel, at)) = voice_menu {
+            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         if let Some((uid, ch, at)) = stream_hover {
             let frame = self.ctx.cumulative_pass_nr();

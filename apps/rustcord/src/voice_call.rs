@@ -774,7 +774,7 @@ impl RustCord {
     /// A moderator's Server Mute / Server Deafen on you in the call you're in:
     /// (muted, deafened). Discord shows them on your own buttons too.
     pub fn server_muted_me(&self) -> (bool, bool) {
-        let f = self.voice.as_ref().and(self.store.me_id()).and_then(|me| self.store.voice_flags.get(&me).copied()).unwrap_or_default();
+        let f = self.voice.as_ref().zip(self.store.me_id()).map(|(v, me)| self.store.voice_flags_in(v.channel, me)).unwrap_or_default();
         (f.server_mute || f.server_deaf, f.server_deaf)
     }
 

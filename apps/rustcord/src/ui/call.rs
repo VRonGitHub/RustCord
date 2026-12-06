@@ -307,7 +307,7 @@ impl RustCord {
                     .unwrap_or_else(|| rgb(TILE_COLORS[(id.0 >> 22) as usize % TILE_COLORS.len()]));
                 // Animated banners stay still here: a call can run for hours.
                 let banner = profile.and_then(|p| p.banner_url()).map(|u| u.replace(".gif", ".png"));
-                let flags = self.store.voice_flags.get(&id).copied().unwrap_or_default();
+                let flags = self.store.voice_flags_in(channel, id);
                 let (muted, deafened) = if Some(id) == me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
                 let me_tile = Some(id) == me;
                 let streaming = !ringing && if me_tile { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming };
@@ -418,7 +418,7 @@ impl RustCord {
             });
         }
         if let Some((uid, at)) = menu {
-            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid), Rect::from_min_size(at, vec2(1.0, 1.0)));
+            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         if let Some((i, at)) = clicked {
             if watched.iter().any(|(s, _)| *s == tiles[i].id) {
@@ -893,7 +893,12 @@ impl RustCord {
         if in_call && (self.watching.iter().any(|w| w.channel == channel) || self.go_live.as_ref().is_some_and(|g| g.channel == channel) || self.camera.on.is_some()) {
             return true;
         }
-        self.store.voice.get(&channel).is_some_and(|users| users.iter().any(|id| self.store.voice_flags.get(id).is_some_and(|f| f.streaming || f.video)))
+        self.store.voice.get(&channel).is_some_and(|users| {
+            users.iter().any(|id| {
+                let f = self.store.voice_flags_in(channel, *id);
+                f.streaming || f.video
+            })
+        })
     }
 
     /// Discord's call area above a DM's messages: everyone in the DM (in the call, being
@@ -975,7 +980,7 @@ impl RustCord {
                     p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(2.0_f32, VOICE_GREEN.gamma_multiply(s)));
                 }
                 if presence == Presence::InCall {
-                    let flags = self.store.voice_flags.get(id).copied().unwrap_or_default();
+                    let flags = self.store.voice_flags_in(channel, *id);
                     let (muted, deafened) = if is_me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
                     if muted || deafened {
                         let badge = pos2(av.right() - 8.0, av.bottom() - 8.0);
@@ -1013,7 +1018,7 @@ impl RustCord {
                 p.text(pos2(stage.center().x, stage.center().y + size / 2.0 + 22.0), Align2::CENTER_CENTER, status, FontId::proportional(13.0), rgba(255, 255, 255, 170));
             }
             if let Some((uid, at)) = menu {
-                self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid), Rect::from_min_size(at, vec2(1.0, 1.0)));
+                self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
             } else if let Some((user, at)) = open {
                 self.open_profile(user, None, at + vec2(12.0, 0.0));
             }

@@ -1978,7 +1978,7 @@ impl RustCord {
                 // you) went live or stopped.
                 let user = Id::from_value(&d["user_id"]);
                 let ours = self.voice.as_ref().filter(|v| v.connected).map(|v| v.channel);
-                let live = |app: &Self| user.and_then(|u| app.store.voice_flags.get(&u)).is_some_and(|f| f.streaming);
+                let live = |app: &Self| user.is_some_and(|u| app.store.voice_flags.iter().any(|((_, who), f)| *who == u && f.streaming));
                 let here = |app: &Self| ours.is_some_and(|c| user.is_some_and(|u| app.store.voice.get(&c).is_some_and(|l| l.contains(&u))));
                 let (was_live, was_here) = (live(self), here(self));
                 self.store.voice_state_update(&d);
@@ -2016,10 +2016,10 @@ impl RustCord {
                 // members they involve (a list per server, in the same order).
                 let members = d["merged_members"].as_array();
                 for (i, g) in d["guilds"].as_array().into_iter().flatten().enumerate() {
-                    for vs in g["voice_states"].as_array().into_iter().flatten() {
-                        self.store.voice_state_update(vs);
-                    }
                     let Some(gid) = Id::from_value(&g["id"]) else { continue };
+                    for vs in g["voice_states"].as_array().into_iter().flatten() {
+                        self.store.voice_state_in(Some(gid), vs);
+                    }
                     for m in members.and_then(|m| m.get(i)).and_then(Value::as_array).into_iter().flatten() {
                         self.store.remember_member(gid, m);
                     }
@@ -2361,7 +2361,7 @@ impl RustCord {
             if let Some(ch) = group {
                 let people: Vec<Id> = self.store.channels[&ch].recipients.iter().map(|u| u.id).collect();
                 self.store.voice.insert(ch, vec![people[0]]);
-                self.store.voice_flags.entry(people[0]).or_default().streaming = true;
+                self.store.voice_flags.entry((ch, people[0])).or_default().streaming = true;
                 self.calls.insert(ch, crate::voice_call::DmCall { ringing: vec![people[1]] });
             }
             self.current_guild = None;

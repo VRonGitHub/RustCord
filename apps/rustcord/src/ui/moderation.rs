@@ -629,7 +629,7 @@ impl RustCord {
         let their_voice = self.mod_voice_channel(g, uid);
         let my_call = self.voice.as_ref().filter(|v| v.connected).map(|v| v.channel);
         let in_my_call = their_voice.is_some() && their_voice == my_call;
-        let flags = self.store.voice_flags.get(&uid).copied().unwrap_or_default();
+        let flags = their_voice.map(|ch| self.store.voice_flags_in(ch, uid)).unwrap_or_default();
         let volume = self.voice_ui.user_volume(uid);
         let stream_volume = self.watched_stream_volume(uid);
         let local_mute = self.voice_ui.locally_muted(uid);

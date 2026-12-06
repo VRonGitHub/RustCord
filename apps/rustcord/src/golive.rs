@@ -298,7 +298,7 @@ impl RustCord {
         }
         let me = self.store.me_id();
         let live = self.store.voice.get(&channel).map_or(0, |users| {
-            users.iter().filter(|u| Some(**u) != me && self.store.voice_flags.get(*u).is_some_and(|f| f.streaming)).count()
+            users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
         let multiple = live >= 2;
         // Streams of a call you've left go first; one stream replaces another.

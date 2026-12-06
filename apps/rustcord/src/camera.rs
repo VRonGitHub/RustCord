@@ -328,9 +328,9 @@ impl RustCord {
         if resp.double_clicked() {
             self.toggle_camera_fullscreen();
         }
-        if resp.secondary_clicked() {
+        if let (true, Some(channel)) = (resp.secondary_clicked(), self.current_channel) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
-            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
+            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max)
     }

@@ -261,10 +261,15 @@ pub struct Store {
     pub members_requested: HashSet<(Id, Id)>,
     /// Who's in which voice channel: channel → users.
     pub voice: HashMap<Id, Vec<Id>>,
+    /// Where each person is in voice, per server (`None`: DM and group calls).
+    /// Discord keeps one voice state per server, so a bot can be in several
+    /// servers' calls at once.
+    voice_at: HashMap<(Option<Id>, Id), Id>,
     /// When the shown presence was processed (`processed_at_timestamp`).
     presence_ts: HashMap<Id, u64>,
-    /// Mute / deafen / stream flags of everyone in voice, by user.
-    pub voice_flags: HashMap<Id, VoiceFlags>,
+    /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
+    /// see [`Self::voice_flags_in`].
+    pub voice_flags: HashMap<(Id, Id), VoiceFlags>,
 }
 
 /// See [`Store::guild_voice_users`].
@@ -464,11 +469,13 @@ impl Store {
         self.presences.clear();
         self.presence_ts.clear();
         self.voice.clear();
+        self.voice_at.clear();
         self.voice_flags.clear();
         if let Some(guilds) = d["guilds"].as_array() {
             for g in guilds {
+                let gid = Id::from_value(&g["id"]);
                 for vs in g["voice_states"].as_array().into_iter().flatten() {
-                    self.voice_state_update(vs);
+                    self.voice_state_in(gid, vs);
                 }
                 for p in g["presences"].as_array().into_iter().flatten() {
                     self.put_presence(p);
@@ -590,22 +597,12 @@ impl Store {
             }
         }
         for vs in d["updated_voice_states"].as_array().into_iter().flatten() {
-            self.voice_state_update(vs);
+            self.voice_state_in(Some(guild), vs);
         }
         // Left voice in this server (they may still be in a call elsewhere).
-        let left = ids(&d["removed_voice_states"]);
-        if !left.is_empty() {
-            let channels = &self.channels;
-            self.voice.retain(|ch, list| {
-                if channels.get(ch).is_some_and(|c| c.guild_id == Some(guild)) {
-                    list.retain(|u| !left.contains(u));
-                }
-                !list.is_empty()
-            });
-            for user in left {
-                if self.voice_channel_of(user).is_none() {
-                    self.voice_flags.remove(&user);
-                }
+        for user in ids(&d["removed_voice_states"]) {
+            if let Some(channel) = self.voice_at.remove(&(Some(guild), user)) {
+                self.leave_voice_channel(channel, user);
             }
         }
     }
@@ -728,6 +725,8 @@ impl Store {
         self.read_states.remove(&id);
         self.typing.remove(&id);
         self.voice.remove(&id);
+        self.voice_at.retain(|_, ch| *ch != id);
+        self.voice_flags.retain(|(ch, _), _| *ch != id);
     }
 
     /// THREAD_LIST_SYNC: the active threads of a server (or of the channels
@@ -1553,40 +1552,48 @@ impl Store {
         self.voice.iter().find(|(_, users)| users.contains(&user)).map(|(c, _)| *c)
     }
 
-    /// A voice state (READY, READY_SUPPLEMENTAL or VOICE_STATE_UPDATE):
-    /// where someone is, and their mute / deafen / stream / camera flags.
+    /// A voice state (VOICE_STATE_UPDATE): where someone is, and their
+    /// mute / deafen / stream / camera flags.
     pub fn voice_state_update(&mut self, v: &Value) {
+        self.voice_state_in(Id::from_value(&v["guild_id"]), v);
+    }
+
+    /// A voice state of `guild` (READY and READY_SUPPLEMENTAL list them per
+    /// server, without the server's id; `None` for a DM or group call, or to
+    /// go by the channel's server). Like Discord's VoiceStateStore, it moves
+    /// the person within that server only: a bot can be in a call in each
+    /// server, and leaving one doesn't take it out of the others.
+    pub fn voice_state_in(&mut self, guild: Option<Id>, v: &Value) {
         let Some(user) = Id::from_value(&v["user_id"]) else { return };
         let channel = Id::from_value(&v["channel_id"]);
-        let already_there = channel.is_some_and(|c| self.voice.get(&c).is_some_and(|l| l.contains(&user)));
-        if !already_there {
-            for list in self.voice.values_mut() {
-                list.retain(|u| *u != user);
-            }
-            self.voice.retain(|_, l| !l.is_empty());
-            if let Some(ch) = channel {
-                self.voice.entry(ch).or_default().push(user);
+        let guild = guild.or_else(|| channel.and_then(|c| self.channels.get(&c)).and_then(|c| c.guild_id));
+        let before = match channel {
+            Some(ch) => self.voice_at.insert((guild, user), ch),
+            None => self.voice_at.remove(&(guild, user)),
+        };
+        if before != channel {
+            if let Some(old) = before {
+                self.leave_voice_channel(old, user);
             }
         }
-        match channel {
-            Some(_) => {
-                let flag = |k: &str| v[k].as_bool().unwrap_or(false);
-                self.voice_flags.insert(
-                    user,
-                    VoiceFlags {
-                        muted: flag("self_mute") || flag("mute"),
-                        deafened: flag("self_deaf") || flag("deaf"),
-                        server_muted: flag("mute") || flag("deaf"),
-                        server_mute: flag("mute"),
-                        server_deaf: flag("deaf"),
-                        streaming: flag("self_stream"),
-                        video: flag("self_video"),
-                    },
-                );
+        if let Some(ch) = channel {
+            let list = self.voice.entry(ch).or_default();
+            if !list.contains(&user) {
+                list.push(user);
             }
-            None => {
-                self.voice_flags.remove(&user);
-            }
+            let flag = |k: &str| v[k].as_bool().unwrap_or(false);
+            self.voice_flags.insert(
+                (ch, user),
+                VoiceFlags {
+                    muted: flag("self_mute") || flag("mute"),
+                    deafened: flag("self_deaf") || flag("deaf"),
+                    server_muted: flag("mute") || flag("deaf"),
+                    server_mute: flag("mute"),
+                    server_deaf: flag("deaf"),
+                    streaming: flag("self_stream"),
+                    video: flag("self_video"),
+                },
+            );
         }
         let member = &v["member"];
         if let Ok(m) = User::deserialize(&member["user"]) {
@@ -1598,6 +1605,23 @@ impl Store {
                 self.users.insert(m.id, m);
             }
         }
+    }
+
+    /// Takes `user` out of a voice channel's list, with their flags there.
+    fn leave_voice_channel(&mut self, channel: Id, user: Id) {
+        if let Some(list) = self.voice.get_mut(&channel) {
+            list.retain(|u| *u != user);
+            if list.is_empty() {
+                self.voice.remove(&channel);
+            }
+        }
+        self.voice_flags.remove(&(channel, user));
+    }
+
+    /// Mute / deafen / stream / camera flags of `user` in `channel` (all off
+    /// when they aren't there).
+    pub fn voice_flags_in(&self, channel: Id, user: Id) -> VoiceFlags {
+        self.voice_flags.get(&(channel, user)).copied().unwrap_or_default()
     }
 
     /// People in voice channels of `guild` RustCord has no user / member info for.
@@ -1717,7 +1741,7 @@ impl Store {
         let mut out = GuildVoiceUsers::default();
         for c in channels {
             for &u in self.voice.get(&c.id).into_iter().flatten() {
-                if self.voice_flags.get(&u).is_some_and(|f| f.streaming) {
+                if self.voice_flags_in(c.id, u).streaming {
                     out.streaming.push(u);
                 } else if c.kind == channel_kind::GUILD_STAGE_VOICE {
                     out.stage.push(u);
@@ -2294,10 +2318,46 @@ mod tests {
         assert_eq!(store.channels[&Id(10)].last_message_id, Some(Id(9)));
         assert_eq!(store.voice[&Id(11)], [Id(4)]);
         assert_eq!(store.voice[&Id(12)], [Id(3)]);
-        assert!(store.voice_flags[&Id(4)].muted);
-        assert!(!store.voice_flags.contains_key(&Id(2)) && store.voice_flags.contains_key(&Id(3)));
+        assert!(store.voice_flags_in(Id(11), Id(4)).muted);
+        assert!(!store.voice_flags.contains_key(&(Id(11), Id(2))) && store.voice_flags.contains_key(&(Id(12), Id(3))));
         assert_eq!(store.members[&(Id(500), Id(4))].nick.as_deref(), Some("Four"));
         assert_eq!(store.users[&Id(4)].username, "four");
+    }
+
+    /// A bot can be in a call in every server at once, as Discord keeps one
+    /// voice state per server: each server's call lists it with its own
+    /// flags, and it leaving one server's call leaves the others alone.
+    #[test]
+    fn a_bot_is_in_a_call_in_each_server() {
+        let mut store = Store::default();
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [{ "id": "11", "type": 2, "name": "Lofi" }] }));
+        store.upsert_guild(&json!({ "id": "600", "name": "T", "channels": [
+            { "id": "12", "type": 2, "name": "Music" },
+            { "id": "13", "type": 2, "name": "Chill" },
+        ] }));
+        // READY_SUPPLEMENTAL: per server, without the server's id.
+        store.voice_state_in(Some(Id(500)), &json!({ "user_id": "7", "channel_id": "11", "self_deaf": true }));
+        store.voice_state_in(Some(Id(600)), &json!({ "user_id": "7", "channel_id": "12", "mute": true }));
+        assert_eq!(store.voice[&Id(11)], [Id(7)]);
+        assert_eq!(store.voice[&Id(12)], [Id(7)]);
+        assert!(store.voice_flags_in(Id(11), Id(7)).deafened && !store.voice_flags_in(Id(11), Id(7)).server_mute);
+        assert!(store.voice_flags_in(Id(12), Id(7)).server_mute && !store.voice_flags_in(Id(12), Id(7)).deafened);
+
+        // Moving within a server moves it there only.
+        store.voice_state_update(&json!({ "guild_id": "600", "user_id": "7", "channel_id": "13" }));
+        assert!(!store.voice.contains_key(&Id(12)) && !store.voice_flags.contains_key(&(Id(12), Id(7))));
+        assert_eq!(store.voice[&Id(13)], [Id(7)]);
+        assert_eq!(store.voice[&Id(11)], [Id(7)]);
+
+        // Leaving one server's call.
+        store.voice_state_update(&json!({ "guild_id": "600", "user_id": "7", "channel_id": null }));
+        assert!(!store.voice.contains_key(&Id(13)));
+        assert_eq!(store.voice[&Id(11)], [Id(7)]);
+        assert!(store.voice_flags_in(Id(11), Id(7)).deafened);
+
+        // And the other one, in a passive update.
+        store.passive_update(&json!({ "guild_id": "500", "removed_voice_states": ["7"] }));
+        assert!(store.voice.is_empty() && store.voice_flags.is_empty());
     }
 
     /// A thread you never joined doesn't light up its server; one you're in does.

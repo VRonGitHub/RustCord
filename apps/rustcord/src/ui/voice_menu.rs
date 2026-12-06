@@ -36,8 +36,9 @@ pub enum VoiceMenuKind {
     CallMic,
     /// Call view "More Options" (…).
     CallMore,
-    /// Right-click on someone in voice.
-    User(Id),
+    /// Right-click on someone in voice: (user, the voice channel they were
+    /// clicked in; a bot can be in a call in each server).
+    User(Id, Id),
     /// Right-click on the stream you're watching (its streamer).
     Stream(Id),
     /// The channel header's bell: mute the channel, its notification level.
@@ -286,9 +287,9 @@ impl RustCord {
     pub fn toggle_voice_menu(&mut self, kind: VoiceMenuKind, anchor: Rect) {
         // Someone in a server's voice channel: the member menu, which has the
         // voice rows too (volume, mute, server mute…) plus roles and moderation.
-        if let VoiceMenuKind::User(uid) = kind {
+        if let VoiceMenuKind::User(uid, channel) = kind {
             let user = if Some(uid) == self.store.me_id() { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };
-            if let (Some((Some(g), _)), Some(user)) = (self.voice_place_of(uid), user) {
+            if let (Some(g), Some(user)) = (self.voice_guild(channel), user) {
                 return self.open_member_menu(g, user, anchor.min);
             }
         }
@@ -320,10 +321,9 @@ impl RustCord {
         }
     }
 
-    /// The guild and channel a user is in voice in (for the moderator actions).
-    fn voice_place_of(&self, user: Id) -> Option<(Option<Id>, Id)> {
-        let (ch, _) = self.store.voice.iter().find(|(_, users)| users.contains(&user))?;
-        Some((self.store.channels.get(ch).and_then(|c| c.guild_id), *ch))
+    /// The server of a voice channel (None for a DM or group call).
+    fn voice_guild(&self, channel: Id) -> Option<Id> {
+        self.store.channels.get(&channel).and_then(|c| c.guild_id)
     }
 
     /// Draw the open voice menu (every frame, after the panels that anchor it).
@@ -372,11 +372,10 @@ impl RustCord {
         // Someone in voice: what you may do to them.
         let me = self.store.me_id();
         let (user_ctx, mod_perms) = match kind {
-            VoiceMenuKind::User(uid) => {
-                let place = self.voice_place_of(uid);
-                let gid = place.and_then(|(g, _)| g);
+            VoiceMenuKind::User(uid, channel) => {
+                let gid = self.voice_guild(channel);
                 let perm = |p: u64| gid.is_some_and(|g| self.store.has_perm(g, p));
-                let flags = self.store.voice_flags.get(&uid).copied().unwrap_or_default();
+                let flags = self.store.voice_flags_in(channel, uid);
                 (
                     Some((uid, Some(uid) == me, self.voice_ui.user_volume(uid), self.voice_ui.locally_muted(uid), flags)),
                     (perm(permissions::MUTE_MEMBERS), perm(permissions::DEAFEN_MEMBERS), perm(permissions::MOVE_MEMBERS)),
@@ -385,7 +384,7 @@ impl RustCord {
             _ => (None, (false, false, false)),
         };
         let stream_volume = match kind {
-            VoiceMenuKind::User(uid) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
+            VoiceMenuKind::User(uid, _) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
             _ => None,
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
@@ -394,7 +393,7 @@ impl RustCord {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
         };
         let notify_state = match kind {
@@ -553,7 +552,7 @@ impl RustCord {
                                 }
                             }
                         }
-                        VoiceMenuKind::User(_) => {
+                        VoiceMenuKind::User(..) => {
                             let Some((uid, is_me, vol, local_mute, flags)) = user_ctx else { return };
                             if item_row(ui, &t, None, "Profile", false).clicked() {
                                 acts.push(Act::Profile(uid));
@@ -686,6 +685,12 @@ impl RustCord {
             m.sub = sub_state;
         }
 
+        // The call the person was clicked in, and its server (moderator actions).
+        let place = match kind {
+            VoiceMenuKind::User(_, channel) => Some((self.voice_guild(channel), channel)),
+            _ => None,
+        };
+        let place_guild = place.and_then(|(g, _)| g);
         for act in acts {
             match act {
                 Act::PickDevice { input, id, name } => {
@@ -747,7 +752,7 @@ impl RustCord {
                     close = true;
                 }
                 Act::WatchStream(uid) => {
-                    if let Some((_, ch)) = self.voice_place_of(uid) {
+                    if let Some((_, ch)) = place {
                         self.watch_from_list(uid, ch);
                     }
                     close = true;
@@ -758,7 +763,7 @@ impl RustCord {
                 }
                 Act::LocalMute(uid) => self.toggle_local_mute(uid),
                 Act::Profile(uid) => {
-                    let gid = self.voice_place_of(uid).and_then(|(g, _)| g);
+                    let gid = place_guild;
                     let user = if Some(uid) == me { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };
                     if let Some(u) = user {
                         self.open_profile(u, gid, menu.anchor.min);
@@ -782,19 +787,19 @@ impl RustCord {
                     close = true;
                 }
                 Act::ServerMute(uid, on) => {
-                    if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "mute": on })));
                     }
                 }
                 Act::ServerDeaf(uid, on) => {
-                    if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "deaf": on })));
                     }
                 }
                 Act::Disconnect(uid) => {
                     if Some(uid) == me {
                         self.leave_voice();
-                    } else if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    } else if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "channel_id": null })));
                     }
                     close = true;
