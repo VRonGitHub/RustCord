@@ -250,6 +250,9 @@ pub struct Store {
     /// Your own status and custom status.
     pub my_status: String,
     pub my_custom: Option<CustomStatus>,
+    /// Your own activities (see `own_activities`): Discord sends no presence
+    /// updates about yourself, only your sessions.
+    pub my_activities: Vec<Activity>,
     /// Lazy member lists by (guild, list id).
     pub member_lists: HashMap<(Id, String), MemberList>,
     /// Known server members by (guild, user).
@@ -293,9 +296,14 @@ fn parse_presence(v: &Value) -> Option<(Id, Presence)> {
     if *TRACE.get_or_init(|| crate::diagnostics::dev_var("RUSTCORD_TRACE_USER").ok().and_then(|s| s.parse().ok())) == Some(id.0) {
         log::info!("presence for {id}: {v}");
     }
-    // One odd activity mustn't drop the rest.
-    let activities = v["activities"]
-        .as_array()
+    let activities = parse_activities(&v["activities"]);
+    let client_status = discord::model::ClientStatus::deserialize(&v["client_status"]).unwrap_or_default();
+    Some((id, Presence { status, activities, client_status }))
+}
+
+/// A presence's or session's activities. One odd activity mustn't drop the rest.
+fn parse_activities(v: &Value) -> Vec<Activity> {
+    v.as_array()
         .map(|a| {
             a.iter()
                 .filter_map(|x| match Activity::deserialize(x) {
@@ -307,9 +315,35 @@ fn parse_presence(v: &Value) -> Option<(Id, Presence)> {
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    let client_status = discord::model::ClientStatus::deserialize(&v["client_status"]).unwrap_or_default();
-    Some((id, Presence { status, activities, client_status }))
+        .unwrap_or_default()
+}
+
+/// Your own activities from your sessions (READY's `sessions`, then each
+/// SESSIONS_REPLACE), the way Discord web's SelfPresenceStore builds them:
+/// this session's own (the games and Spotify RustCord shares; none while
+/// you're invisible), then the first other active session's (say, the
+/// desktop app you're playing on) but its custom status; one per type,
+/// application and name, ordered as Discord orders activities, and a single
+/// game.
+fn own_activities(sessions: &[Value], mine: Option<&str>, invisible: bool) -> Vec<Activity> {
+    let local = sessions.iter().find(|s| mine.is_some() && s["session_id"].as_str() == mine).filter(|_| !invisible);
+    let remote = sessions.iter().find(|s| s["active"].as_bool() == Some(true) && s["session_id"].as_str() != mine);
+    let mut all: Vec<Activity> = local.map(|s| parse_activities(&s["activities"])).unwrap_or_default();
+    all.extend(remote.map(|s| parse_activities(&s["activities"])).unwrap_or_default().into_iter().filter(|a| a.kind != 4));
+    // Custom status, competing, streaming, playing, then the rest.
+    let rank = |a: &Activity| match a.kind {
+        4 => 0,
+        5 => 1,
+        1 => 2,
+        0 => 3,
+        _ => 4,
+    };
+    all.sort_by_key(rank);
+    let mut seen = HashSet::new();
+    all.retain(|a| seen.insert((a.kind, a.application_id, a.name.clone())));
+    let mut game = false;
+    all.retain(|a| a.kind != 0 || !std::mem::replace(&mut game, true));
+    all
 }
 
 /// Accepts `{entries: [...]}` or a bare array.
@@ -468,6 +502,8 @@ impl Store {
         if self.my_status.is_empty() {
             self.my_status = "online".into();
         }
+        let sessions = d["sessions"].as_array().map_or(&[][..], Vec::as_slice);
+        self.my_activities = own_activities(sessions, self.session_id.as_deref(), self.my_status == "invisible");
 
         if reconnect {
             for cm in self.messages.values_mut() {
@@ -1660,6 +1696,15 @@ impl Store {
         if let Some(st) = all.and_then(|s| s["status"].as_str()) {
             self.my_status = st.to_string();
         }
+        self.my_activities = own_activities(list.map_or(&[][..], Vec::as_slice), self.session_id.as_deref(), self.my_status == "invisible");
+    }
+
+    /// What someone is doing; for you, `my_activities`.
+    pub fn activities_of(&self, user: Id) -> &[Activity] {
+        if Some(user) == self.me_id() {
+            return &self.my_activities;
+        }
+        self.presences.get(&user).map_or(&[][..], |p| p.activities.as_slice())
     }
 
     // ---- messages ---------------------------------------------------------
@@ -2084,6 +2129,47 @@ mod tests {
         store.load_ready(&ready(false));
         assert!(store.joined_threads.is_empty(), "a new READY replaces the old memberships");
         assert_eq!(rows(&store, Id(500)), ["general"]);
+    }
+
+    /// Your own activities come from your sessions, as in Discord web (no
+    /// presence update is sent about yourself): what this session shares,
+    /// then the other active session's (its custom status aside), one game.
+    #[test]
+    fn your_own_activities_come_from_your_sessions() {
+        let mut store = Store::default();
+        let game = |id: &str, name: &str| json!({ "type": 0, "name": name, "application_id": id });
+        let custom = json!({ "type": 4, "name": "Custom Status", "state": "hi" });
+        let spotify = json!({ "type": 2, "name": "Spotify", "details": "Song" });
+        store.load_ready(&json!({
+            "user": { "id": "1", "username": "me" },
+            "session_id": "mine",
+            "sessions": [
+                { "session_id": "all", "status": "online", "activities": [game("9", "Everything")] },
+                { "session_id": "mine", "status": "online", "activities": [custom.clone(), spotify.clone()] },
+            ],
+        }));
+        let names = |store: &Store| store.activities_of(Id(1)).iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&store), ["Custom Status", "Spotify"], "not the combined \"all\" session");
+
+        // The desktop app plays a game; RustCord's own Rich Presence has one too.
+        store.sessions_replace(&json!([
+            { "session_id": "all", "status": "dnd", "activities": [] },
+            { "session_id": "mine", "status": "dnd", "activities": [custom.clone(), game("7", "Mine"), spotify.clone()] },
+            { "session_id": "phone", "status": "dnd", "activities": [] },
+            { "session_id": "desktop", "status": "dnd", "active": true, "activities": [{ "type": 4, "name": "Custom Status", "state": "other" }, game("8", "Theirs"), spotify] },
+        ]));
+        assert_eq!(names(&store), ["Custom Status", "Mine", "Spotify"], "one game, the same song once, their custom status left out");
+
+        // Invisible: only the other session's.
+        store.sessions_replace(&json!([
+            { "session_id": "all", "status": "invisible" },
+            { "session_id": "mine", "status": "invisible", "activities": [game("7", "Mine")] },
+            { "session_id": "desktop", "status": "invisible", "active": true, "activities": [game("8", "Theirs")] },
+        ]));
+        assert_eq!(names(&store), ["Theirs"]);
+        store.sessions_replace(&json!([{ "session_id": "all", "status": "online" }]));
+        assert!(store.activities_of(Id(1)).is_empty(), "the game ended");
+        assert!(store.activities_of(Id(2)).is_empty());
     }
 
     /// Discord's crown rule: the owner has it unless a role with

@@ -1751,7 +1751,7 @@ impl RustCord {
             // What they're doing right now (Discord's popout shows the first
             // activity: a song with its progress, a game…).
             if expandable {
-                let acts = self.store.presences.get(&user.id).map(|p| p.activities.iter().filter(|a| a.kind != 4).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                let acts = self.store.activities_of(user.id).iter().filter(|a| a.kind != 4).cloned().collect::<Vec<_>>();
                 if let Some(a) = acts.first() {
                     ui.add_space(10.0);
                     out.listen_along |= self.activity_card(ui, a, user.id, true);
@@ -3317,7 +3317,7 @@ impl RustCord {
                         }
                     }
                     _ => {
-                        let acts: Vec<discord::model::Activity> = self.store.presences.get(&user.id).map(|p| p.activities.iter().filter(|a| a.kind != 4).cloned().collect()).unwrap_or_default();
+                        let acts: Vec<discord::model::Activity> = self.store.activities_of(user.id).iter().filter(|a| a.kind != 4).cloned().collect();
                         let recent: Vec<serde_json::Value> = match self.api_results.get(&format!("outbox:{}", user.id)) {
                             Some(Ok(v)) => v["entries"].as_array().cloned().unwrap_or_default(),
                             _ => Vec::new(),

@@ -853,8 +853,7 @@ impl RustCord {
     /// What `user` is doing, for stream cards and the stream header:
     /// (verb, name, picture, started at ms).
     pub fn stream_activity(&self, user: Id) -> Option<(&'static str, String, Option<String>, Option<u64>)> {
-        let p = self.store.presences.get(&user)?;
-        let a = p.activities.iter().find(|a| a.kind != 4)?;
+        let a = self.store.activities_of(user).iter().find(|a| a.kind != 4)?;
         let verb = match a.kind {
             1 => "Streaming",
             2 => "Listening to",
