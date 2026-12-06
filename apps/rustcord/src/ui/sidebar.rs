@@ -1216,7 +1216,7 @@ impl RustCord {
                         }
                         None => {
                             ui.add_space(8.0);
-                            open_switcher |= self.home_list(ui, &t)
+                            self.home_list(ui, &t);
                         }
                     }
                     ui.add_space(16.0);
@@ -1749,7 +1749,7 @@ impl RustCord {
     }
 
     /// Home: Friends + the DM list. Returns true if "+" (new DM) was clicked.
-    fn home_list(&mut self, ui: &mut Ui, t: &Theme) -> bool {
+    fn home_list(&mut self, ui: &mut Ui, t: &Theme) {
         // Discord's rows sit exactly 40 (pages) / 44 (DMs) px apart.
         ui.spacing_mut().item_spacing.y = 0.0;
         // Friends row: 20 px icon 8 px in, 16 px medium label at 40 px, 8 px corners.
@@ -1816,7 +1816,9 @@ impl RustCord {
         let pr = Rect::from_center_size(pos2(hr.right() - 24.0, hr.center().y), vec2(18.0, 18.0));
         let pb = ui.interact(pr, ui.id().with("dm_plus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(pr.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), if pb.hovered() { t.header_primary } else { t.channel_default });
-        let plus = pb.on_hover_text("Create DM").clicked();
+        if pb.on_hover_text("Create DM").clicked() {
+            self.open_new_group_dm();
+        }
 
         let mut select = None;
         // Pinned DMs first (Discord: its own group, newest message first like the rest).
@@ -1989,7 +1991,6 @@ impl RustCord {
         if let Some(id) = select {
             self.select_channel(Some(id));
         }
-        plus
     }
 
     /// Right-click on a DM or group DM (in the DM list or on the server rail).

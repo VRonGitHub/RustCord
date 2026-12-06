@@ -11,6 +11,19 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
+/// Discord's ChatPlusIcon: a round speech bubble (its bottom-left corner
+/// square) with a plus cut into its bottom-right, `bg` showing through the cut.
+fn paint_chat_plus(p: &egui::Painter, r: Rect, color: Color32, bg: Color32) {
+    let u = r.width() / 24.0;
+    let bubble = Rect::from_min_size(r.min + vec2(2.0, 2.0) * u, vec2(18.0, 18.0) * u);
+    p.rect_filled(bubble, egui::Rounding { nw: 9.0 * u, ne: 9.0 * u, sw: 2.0 * u, se: 9.0 * u }, color);
+    let c = r.min + vec2(19.0, 19.0) * u;
+    p.circle_filled(c, 6.0 * u, bg);
+    let s = Stroke::new(2.0 * u, color);
+    p.line_segment([c - vec2(4.0 * u, 0.0), c + vec2(4.0 * u, 0.0)], s);
+    p.line_segment([c - vec2(0.0, 4.0 * u), c + vec2(0.0, 4.0 * u)], s);
+}
+
 /// Width of Discord's "Active Now" column.
 const ACTIVE_NOW_W: f32 = 360.0;
 /// Below this content width the column is hidden, like Discord.
@@ -242,6 +255,7 @@ impl RustCord {
         let t = self.theme.clone();
         let pending = self.store.incoming_requests();
         let mut action = None;
+        let mut new_group = false;
         TopBottomPanel::top("friends_header")
             .exact_height(48.0)
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(16.0, 0.0)))
@@ -265,8 +279,19 @@ impl RustCord {
                     if pill(ui, &t, "Add Friend", kind, 0).clicked() {
                         action = Some(FriendAction::Tab(FriendsTab::AddFriend));
                     }
+                    // Discord's "New Group DM", at the header's right end.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, b) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+                        let c = if b.hovered() { t.header_primary } else { t.text_muted };
+                        let bg = super::theme_surface_color(ui.ctx(), r.center(), super::surface::CHAT, &t, t.bg_primary);
+                        paint_chat_plus(ui.painter(), Rect::from_center_size(r.center(), vec2(24.0, 24.0)), c, bg);
+                        new_group = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("New Group DM").clicked();
+                    });
                 });
             });
+        if new_group {
+            self.open_new_group_dm();
+        }
 
         if ui.available_width() >= ACTIVE_NOW_MIN {
             SidePanel::right("active_now")
