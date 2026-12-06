@@ -687,6 +687,7 @@ fn load_client_identity() {
         Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in Chrome version"),
     }
     voice::set_user_agent(discord::fingerprint::user_agent());
+    crate::browser_locale::load();
 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let saved = client_build_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());

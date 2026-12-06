@@ -7,8 +7,8 @@
 //! custom user agent with no super-properties reads as an automated tool and can
 //! get the account restricted, so RustCord presents the same browser-shaped
 //! identity as Discord's web client, consistently on every transport. Nothing
-//! here carries account data or anything about the PC it runs on: it's
-//! identical for every user.
+//! here carries account data, and of the PC only what a browser tells every
+//! site: its language and time zone (see below).
 //!
 //! What this is not: a disguise. It names the client the way the web client
 //! names itself and nothing more. The web client's integrity fields
@@ -26,10 +26,18 @@
 //! ([`fetch_client_build_number`], kept between runs by the app), and on
 //! Windows the Chrome version follows the PC's own WebView2, which updates
 //! along with Chrome. The constants below are only the floor.
+//!
+//! Language and time zone are the PC's, as a browser on it reports them
+//! ([`set_languages`], [`set_timezone`]), because Discord's own login page
+//! sends exactly those. A login that says pt-BR and America/Sao_Paulo at
+//! sign-in and en-US and UTC a second later looks like a login changing
+//! hands, and Discord ended such logins at once on every non-English PC that
+//! reported it (#153). Until the app sets them: en-US, no zone.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::RwLock;
 
 /// Chrome version advertised on Windows and Linux when the PC's own isn't
 /// known (stable on 2026-11-22).
@@ -43,15 +51,104 @@ pub const CLIENT_BUILD_NUMBER: u64 = 686_755;
 /// client sends it (2026-11-27). What each bit asks for, and what RustCord
 /// does with it, is listed in [`crate::gateway`].
 pub const CAPABILITIES: u64 = 1_767_421;
-pub const LOCALE: &str = "en-US";
 /// `X-Debug-Options`: the web client's developer options that are on, and
 /// out of the box that is only the bug reporter (2026-12-03).
 pub const DEBUG_OPTIONS: &str = "bugReporterEnabled";
-pub const ACCEPT_LANGUAGE: &str = "en-US,en;q=0.9";
 
 /// Newer values found at startup (0: use the constants).
 static LIVE_CHROME: AtomicU32 = AtomicU32::new(0);
 static LIVE_BUILD: AtomicU64 = AtomicU64::new(0);
+
+/// The browser's `navigator.languages` (empty: en-US, en) and its time zone
+/// (`Intl.DateTimeFormat().resolvedOptions().timeZone`).
+static LANGUAGES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+static ZONE: RwLock<Option<String>> = RwLock::new(None);
+
+/// Discord's interface languages, in the order of web's language list (its
+/// `languages.json`, 2026-12-06): the order decides "es-MX" → es-419.
+const DISCORD_LOCALES: &[&str] = &[
+    "en-US", "en-GB", "zh-CN", "zh-TW", "cs", "da", "nl", "fr", "de", "el", "hu", "it", "ja", "ko", "pl", "pt-BR", "ru", "es-419", "es-ES", "sv-SE", "tr", "bg", "uk", "fi", "no",
+    "hr", "ro", "lt", "th", "vi", "hi",
+];
+
+/// A language tag as browsers write them ("pt-BR", "zh-Hant-TW", "es-419").
+fn language_tag(tag: &str) -> bool {
+    (2..=35).contains(&tag.len()) && tag.split('-').all(|p| (1..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// Use the browser's languages, most wanted first (`navigator.languages`).
+/// Anything that isn't a list of language tags is ignored. Call before the
+/// session's first request: the identity must not change mid-session.
+pub fn set_languages(languages: &[String]) -> bool {
+    let ok = !languages.is_empty() && languages.len() <= 16 && languages.iter().all(|l| language_tag(l));
+    if ok {
+        *LANGUAGES.write().unwrap_or_else(std::sync::PoisonError::into_inner) = languages.to_vec();
+    }
+    ok
+}
+
+pub fn languages() -> Vec<String> {
+    let l = LANGUAGES.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if l.is_empty() {
+        vec!["en-US".into(), "en".into()]
+    } else {
+        l.clone()
+    }
+}
+
+/// `system_locale`: web's `navigator.languages[0]`.
+pub fn system_locale() -> String {
+    languages().swap_remove(0)
+}
+
+/// The `Accept-Language` a Chromium browser sends for [`languages`]:
+/// "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7".
+pub fn accept_language() -> String {
+    languages()
+        .iter()
+        .enumerate()
+        .map(|(i, l)| if i == 0 { l.clone() } else { format!("{l};q=0.{}", 10usize.saturating_sub(i).max(1)) })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Use the PC's time zone, an IANA name ("America/Sao_Paulo").
+pub fn set_timezone(zone: &str) -> bool {
+    let ok = (1..=64).contains(&zone.len()) && zone.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-+".contains(&b));
+    if ok {
+        *ZONE.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(zone.to_owned());
+    }
+    ok
+}
+
+/// `X-Discord-Timezone`; web leaves the header out when it has no zone.
+pub fn timezone() -> Option<String> {
+    ZONE.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// `X-Discord-Locale` until the account's own language is known: the
+/// Discord language web picks for the browser's (its `getLocale` match:
+/// the tag itself, its language, "es" → es-ES, "nb"/"nn" → no, Traditional
+/// Chinese → zh-TW, else the first with the same language; en-US failing all).
+pub fn discord_locale() -> &'static str {
+    discord_locale_for(&system_locale())
+}
+
+fn discord_locale_for(tag: &str) -> &'static str {
+    let known = |t: &str| DISCORD_LOCALES.iter().copied().find(|l| l.eq_ignore_ascii_case(t));
+    let parts: Vec<&str> = tag.split('-').collect();
+    let alias = match (parts.len(), parts[0]) {
+        (1, "es") => Some("es-ES"),
+        (1, "nb" | "nn") => Some("no"),
+        _ => None,
+    };
+    known(tag)
+        .or_else(|| known(parts[0]))
+        .or_else(|| alias.and_then(known))
+        .or_else(|| (parts[0] == "zh" && parts.get(1) == Some(&"Hant")).then_some("zh-TW"))
+        .or_else(|| DISCORD_LOCALES.iter().copied().find(|l| l.split('-').next() == Some(parts[0])))
+        .unwrap_or("en-US")
+}
 
 /// Use the Chromium version this PC has (`158.0.4370.33`, WebView2's on
 /// Windows) when it's newer than [`CHROME_MAJOR`]. Call at startup, before
@@ -111,12 +208,6 @@ fn os_version() -> &'static str {
     }
 }
 
-/// `X-Discord-Timezone`. The web client sends the PC's own time zone here;
-/// RustCord tells Discord nothing about the PC that the service doesn't need,
-/// so everyone is in UTC. (Times are shown in your zone all the same: that
-/// happens here, not at Discord.)
-pub const TIMEZONE: &str = "UTC";
-
 pub fn browser() -> &'static str {
     if cfg!(target_os = "macos") {
         "Safari"
@@ -156,7 +247,7 @@ pub fn properties() -> serde_json::Value {
         "browser": browser(),
         "device": "",
         "device_model_name": "",
-        "system_locale": LOCALE,
+        "system_locale": system_locale(),
         "browser_user_agent": user_agent(),
         "browser_version": browser_version(),
         "os_version": os_version(),
@@ -181,7 +272,7 @@ pub fn websocket_headers() -> [(&'static str, String); 5] {
     [
         ("user-agent", user_agent()),
         ("origin", "https://discord.com".into()),
-        ("accept-language", ACCEPT_LANGUAGE.into()),
+        ("accept-language", accept_language()),
         ("cache-control", "no-cache".into()),
         ("pragma", "no-cache".into()),
     ]
@@ -197,7 +288,7 @@ pub async fn fetch_client_build_number() -> anyhow::Result<u64> {
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
     let get = |url: String| {
-        let req = client.get(url).header("accept-language", ACCEPT_LANGUAGE);
+        let req = client.get(url).header("accept-language", accept_language());
         async move { anyhow::Ok(req.send().await?.error_for_status()?.text().await?) }
     };
     let html = get("https://discord.com/app".into()).await?;
@@ -264,9 +355,36 @@ mod tests {
     }
 
     #[test]
-    fn nothing_about_the_pc_is_sent() {
-        // The same identity on every PC: no time zone, no locale of its own.
-        assert_eq!(TIMEZONE, "UTC");
-        assert_eq!(properties()["system_locale"], LOCALE);
+    fn language_and_zone_are_the_browsers() {
+        // Until the app sets them: en-US, and no zone (as web without one).
+        // (One test: the values are process-wide.)
+        assert_eq!(accept_language(), "en-US,en;q=0.9");
+        assert_eq!((discord_locale(), timezone()), ("en-US", None));
+        assert!(!set_languages(&[]) && !set_languages(&["pt BR".into()]) && !set_timezone("Europe/../x y"));
+        let langs: Vec<String> = ["pt-BR", "pt", "en-US", "en"].map(String::from).to_vec();
+        assert!(set_languages(&langs) && set_timezone("America/Sao_Paulo"));
+        assert_eq!(accept_language(), "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7");
+        assert_eq!(properties()["system_locale"], "pt-BR");
+        assert_eq!((discord_locale(), timezone().as_deref()), ("pt-BR", Some("America/Sao_Paulo")));
+    }
+
+    #[test]
+    fn discord_language_is_picked_like_web() {
+        for (tag, want) in [
+            ("pt-BR", "pt-BR"),
+            ("fr-FR", "fr"),
+            ("ru", "ru"),
+            ("es-MX", "es-419"),
+            ("es", "es-ES"),
+            ("pt-PT", "pt-BR"),
+            ("en-AU", "en-US"),
+            ("en-GB", "en-GB"),
+            ("nb", "no"),
+            ("zh-Hant-HK", "zh-TW"),
+            ("zh-HK", "zh-CN"),
+            ("he", "en-US"),
+        ] {
+            assert_eq!(discord_locale_for(tag), want, "{tag}");
+        }
     }
 }

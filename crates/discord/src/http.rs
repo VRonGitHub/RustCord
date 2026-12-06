@@ -390,10 +390,12 @@ fn discord_headers() -> reqwest::header::HeaderMap {
         }
     };
     put("x-super-properties", crate::fingerprint::super_properties());
-    put("x-discord-locale", crate::fingerprint::LOCALE.into());
-    put("x-discord-timezone", crate::fingerprint::TIMEZONE.into());
+    put("x-discord-locale", crate::fingerprint::discord_locale().into());
+    if let Some(zone) = crate::fingerprint::timezone() {
+        put("x-discord-timezone", zone);
+    }
     put("x-debug-options", crate::fingerprint::DEBUG_OPTIONS.into());
-    put("accept-language", crate::fingerprint::ACCEPT_LANGUAGE.into());
+    put("accept-language", crate::fingerprint::accept_language());
     put("origin", "https://discord.com".into());
     put("referer", "https://discord.com/channels/@me".into());
     h

@@ -13,6 +13,7 @@ mod camera;
 mod golive;
 mod audio;
 mod backend;
+mod browser_locale;
 mod demo;
 mod diagnostics;
 mod emoji;

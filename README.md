@@ -358,6 +358,8 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 - **No telemetry:** RustCord sends none and doesn't call Discord's tracking endpoints.
 - **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
   requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
+  That includes your PC's language and time zone, which Discord's login page sends anyway: a
+  login that changes them a second after sign-in is one Discord ends.
 - **Local data:** so your account opens instantly, a snapshot of it (servers, channels, DMs,
   friends, read states; never the token) and the newest messages of recently opened channels
   are kept in `%LOCALAPPDATA%\RustCord`, encrypted for your Windows account, and deleted when
