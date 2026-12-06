@@ -325,12 +325,12 @@ pub fn trim_after_graphics_setup() {
 /// A call or stream keeps touching its own memory, but leaves behind what
 /// joining and decoding set up once (watching a stream took a 200 MB working
 /// set down to 85 MB). Those pages are released too, on a slower clock: a
-/// minute in, then after a real regrowth once you stop clicking around. Pages
-/// another program reads in are handed back during a call as at any other
-/// time: a voice call itself holds only ~5 MB, and a call left at 200 MB was
-/// mostly such pages. What the call still uses comes straight back from
-/// Windows' standby list (a soft fault, microseconds), so audio and video
-/// carry on undisturbed.
+/// minute in, then after a real regrowth once you stop clicking around, and
+/// once more a moment after the call ends. Pages another program reads in are
+/// handed back during a call as at any other time: a voice call itself holds
+/// only ~5 MB, and a call left at 200 MB was mostly such pages. What the call
+/// still uses comes straight back from Windows' standby list (a soft fault,
+/// microseconds), so audio and video carry on undisturbed.
 pub mod idle {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     use std::time::Duration;
@@ -350,6 +350,10 @@ pub mod idle {
     const CALL_SETTLE_SECS: u64 = 60;
     const CALL_REGROW_SECS: u64 = 60;
     const CALL_QUIET_SECS: u64 = 10;
+    /// After a call or stream ends: one release this long after it (its
+    /// threads and buffers are gone by then). What it left behind would
+    /// otherwise wait for the next idle release, a minute or more away.
+    const CALL_ENDED_SECS: u64 = 3;
 
     static LAST_INPUT: AtomicU64 = AtomicU64::new(0);
     static FOREGROUND: AtomicBool = AtomicBool::new(true);
@@ -404,6 +408,32 @@ pub mod idle {
 
         fn released(&mut self, now: u64) {
             (self.released, self.floor) = (now, 0);
+        }
+    }
+
+    /// Notices a call or stream ending, for one release `CALL_ENDED_SECS`
+    /// later (none if another starts before then).
+    #[derive(Default)]
+    struct CallEnd {
+        in_call: bool,
+        /// When the last one ended (seconds since start), until released.
+        ended: Option<u64>,
+    }
+
+    impl CallEnd {
+        /// Looked at every second: whether to release now.
+        fn due(&mut self, now: u64, in_call: bool) -> bool {
+            if std::mem::replace(&mut self.in_call, in_call) && !in_call {
+                self.ended = Some(now);
+            }
+            if in_call {
+                self.ended = None;
+            }
+            let due = self.ended.is_some_and(|at| now >= at + CALL_ENDED_SECS);
+            if due {
+                self.ended = None;
+            }
+            due
         }
     }
 
@@ -495,12 +525,29 @@ pub mod idle {
         assert!(call.due(300, 190, true), "regrown 70 MB from the least it needed");
     }
 
+    #[cfg(test)]
+    #[test]
+    fn a_release_follows_the_end_of_a_call() {
+        let mut end = CallEnd::default();
+        assert!(!end.due(10, false), "no call, nothing to release");
+        assert!(!end.due(11, true));
+        assert!(!end.due(100, false), "just ended: its threads are still closing");
+        assert!(!end.due(102, false));
+        assert!(end.due(103, false));
+        assert!(!end.due(104, false), "once");
+        assert!(!end.due(200, true));
+        assert!(!end.due(201, false));
+        assert!(!end.due(202, true), "rejoined straight away");
+        assert!(!end.due(210, true));
+    }
+
     /// Start watching (once, at start-up).
     pub fn start() {
         let _ = std::thread::Builder::new().name("idle-memory".into()).spawn(|| {
             // (Seconds since start of the last release, and its size soon after.)
             let (mut released_at, mut settled) = (0u64, 0u64);
             let mut call: Option<CallReleases> = None;
+            let mut call_end = CallEnd::default();
             #[cfg(windows)]
             let mut page_ins = PageIns::default();
             let mut tick = 0u64;
@@ -517,6 +564,15 @@ pub mod idle {
                 // to do may not for a long time. This is that call, and costs
                 // next to nothing when there is nothing to hand back.
                 unsafe { libmimalloc_sys::mi_collect(false) };
+                if call_end.due(now(), IN_CALL.load(Relaxed)) {
+                    let size = super::working_set_mb();
+                    super::release_unused_memory();
+                    super::trim_working_set();
+                    log::info!("memory: call ended with {size} MB in RAM, unused pages handed back to the system");
+                    // It stands in for this idle stretch's release.
+                    (released_at, settled) = (now(), 0);
+                    continue;
+                }
                 // In a call too: a call that was swept stayed ~150 MB up until
                 // it ended, because the in-call release waits for a regrowth.
                 #[cfg(windows)]
