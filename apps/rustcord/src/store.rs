@@ -225,8 +225,6 @@ pub struct Store {
     pub channel_mute_until: HashMap<Id, String>,
     /// Threads you are a member of (Discord lists these under their channel).
     pub joined_threads: HashSet<Id>,
-    /// Threads whose membership was already asked of `GET /channels/{id}`.
-    pub probed_threads: HashSet<Id>,
     /// DMs pinned to the top of the list. Discord keeps this as the FAVORITED flag
     /// (2048) of the DM's channel override in the private ("@me") notification settings.
     pub pinned_dms: HashSet<Id>,
@@ -366,6 +364,8 @@ impl Store {
         self.guilds.clear();
         self.channels.clear();
         self.my_roles.clear();
+        // Before the servers: their threads carry your membership (`member`).
+        self.joined_threads.clear();
 
         let merged = d["merged_members"].as_array();
         if let Some(guilds) = d["guilds"].as_array() {
@@ -420,8 +420,6 @@ impl Store {
         self.muted_guilds.clear();
         self.muted_channels.clear();
         self.channel_mute_until.clear();
-        self.joined_threads.clear();
-        self.probed_threads.clear();
         self.pinned_dms.clear();
         self.dm_flags.clear();
         for s in entries(&d["user_guild_settings"]) {
@@ -986,22 +984,6 @@ impl Store {
     pub fn role_name(&self, guild: Option<Id>, role: Id) -> Option<String> {
         let g = self.guilds.get(&guild?)?;
         g.guild.roles.iter().find(|r| r.id == role).map(|r| r.name.clone())
-    }
-
-    /// Active threads under a listed channel that the gateway sent no `member`
-    /// for and nobody asked about yet: their membership is still unknown.
-    pub fn thread_member_candidates(&self) -> Vec<Id> {
-        let listed = |p: &Id| self.channels.get(p).is_some_and(|c| channel_kind::is_listed(c.kind) && c.flags & Channel::FLAG_OBFUSCATED == 0);
-        let mut out: Vec<Id> = self
-            .channels
-            .values()
-            .filter(|t| channel_kind::is_thread(t.kind) && !t.archived() && t.guild_id.is_some())
-            .filter(|t| !self.joined_threads.contains(&t.id) && !self.probed_threads.contains(&t.id))
-            .filter(|t| t.parent_id.as_ref().is_some_and(listed))
-            .map(|t| t.id)
-            .collect();
-        out.sort();
-        out
     }
 
     /// Visible channel rows for a guild's sidebar, in Discord's order.
@@ -1917,25 +1899,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn thread_member_candidates_are_active_unknown_threads() {
-        let mut store = Store::default();
-        store
-            .upsert_guild(&json!({
-                "id": "500", "name": "Server",
-                "channels": [{ "id": "11", "type": 0, "name": "general", "position": 0 }],
-                "threads": [
-                    { "id": "20", "type": 11, "name": "unknown", "parent_id": "11" },
-                    { "id": "21", "type": 11, "name": "archived", "parent_id": "11", "thread_metadata": { "archived": true } },
-                    { "id": "22", "type": 11, "name": "joined", "parent_id": "11", "member": {} },
-                    { "id": "23", "type": 11, "name": "probed", "parent_id": "11" },
-                ],
-            }))
-            .unwrap();
-        store.probed_threads.insert(Id(23));
-        assert_eq!(store.thread_member_candidates(), [Id(20)], "only the active unknown thread; channels are never probed");
-    }
-
     /// Opening a server by itself never lands in a channel you can't see:
     /// with your roles unknown, locked channels are skipped; once known, a
     /// locked channel your role is let into counts again.
@@ -2091,6 +2054,36 @@ mod tests {
         assert_eq!(rows(&store, gid), ["general", "  older (last)", "help"]);
         store.thread_list_sync(&json!({ "guild_id": "500", "threads": [{ "id": "24", "type": 11, "name": "synced", "parent_id": "12" }], "members": [{ "id": "24", "user_id": "7" }] }));
         assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "  synced (last)"]);
+    }
+
+    /// READY's threads say which ones you're in (`member`), as Discord's
+    /// JoinedThreadsStore reads them on CONNECTION_OPEN; the rest of READY
+    /// (server settings included) mustn't drop them, and the next READY
+    /// starts over.
+    #[test]
+    fn threads_you_are_in_from_ready_stay_listed() {
+        let ready = |member: bool| {
+            let mut joined = json!({ "id": "20", "type": 11, "name": "added by a bot", "parent_id": "11" });
+            if member {
+                joined["member"] = json!({ "flags": 1, "muted": false, "join_timestamp": "2026-12-06T05:00:00+00:00" });
+            }
+            json!({
+                "user": { "id": "1", "username": "me" },
+                "guilds": [{
+                    "id": "500", "properties": { "name": "S" }, "roles": [],
+                    "channels": [{ "id": "11", "type": 0, "name": "general", "position": 0 }],
+                    "threads": [joined, { "id": "21", "type": 11, "name": "not yours", "parent_id": "11" }],
+                }],
+                "user_guild_settings": { "version": 1, "partial": false, "entries": [{ "guild_id": "500", "muted": false }] },
+            })
+        };
+        let mut store = Store::default();
+        store.load_ready(&ready(true));
+        assert!(store.joined_threads.contains(&Id(20)) && !store.joined_threads.contains(&Id(21)));
+        assert_eq!(rows(&store, Id(500)), ["general", "  added by a bot (last)"]);
+        store.load_ready(&ready(false));
+        assert!(store.joined_threads.is_empty(), "a new READY replaces the old memberships");
+        assert_eq!(rows(&store, Id(500)), ["general"]);
     }
 
     /// Discord's crown rule: the owner has it unless a role with
