@@ -491,7 +491,7 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
             send(&tx, (gen.get(), ts as f64 / 10_000_000.0, pcm))
         };
         if let Err(e) = crate::video::mp4_audio_stream(crate::video::MediaSrc::Url(&source), &mut seek, &mut on_format, &mut on_chunk) {
-            log::debug!("video: no sound ({e})");
+            log::warn!("video: no sound ({e})");
         }
     });
 }
