@@ -151,9 +151,10 @@ pub(crate) fn negotiation_timeout(
 /// Turn the `endpoint` of VOICE_SERVER_UPDATE into the voice WebSocket URL.
 ///
 /// Discord sends `host:port` (e.g. `c-ams05-1a2b3c4d.discord.media:443`), sometimes without
-/// the port; stream servers append a numeric stream ID to the host. A `wss://` scheme and
-/// a trailing slash are tolerated. Only Discord media hosts are accepted so the voice token
-/// is never sent elsewhere.
+/// the port, and some servers add a path (stream servers a numeric stream ID). Discord web
+/// connects to `wss://` + whatever it was sent, so any plain path is kept. A `wss://` scheme
+/// and a trailing slash are tolerated. Only Discord media hosts are accepted so the voice
+/// token is never sent elsewhere.
 pub(crate) fn endpoint(raw: &str) -> Result<String, &'static str> {
     let raw = raw.trim();
     let raw = raw.strip_prefix("wss://").unwrap_or(raw);
@@ -165,11 +166,18 @@ pub(crate) fn endpoint(raw: &str) -> Result<String, &'static str> {
         || raw.contains('@')
         || raw.contains('?')
         || raw.contains('#')
+        || raw.contains('\\')
+        || raw.contains('%')
     {
         return Err("Invalid Discord voice endpoint");
     }
     if let Some((_, path)) = raw.split_once('/') {
-        if path.is_empty() || path.len() > 24 || !path.bytes().all(|c| c.is_ascii_digit()) {
+        let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'~' | b'/');
+        if path.is_empty()
+            || path.len() > 128
+            || !path.bytes().all(plain)
+            || path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
             return Err("Invalid Discord voice endpoint");
         }
     }
@@ -1556,6 +1564,14 @@ mod tests {
                 " voice-1.discord.media:2096 ",
                 "wss://voice-1.discord.media:2096/?v=8",
             ),
+            (
+                "enam.discord.media:443/rtc/a1-b2_c3",
+                "wss://enam.discord.media/rtc/a1-b2_c3?v=8",
+            ),
+            (
+                "voice.discord.media/123/456",
+                "wss://voice.discord.media/123/456?v=8",
+            ),
         ] {
             assert_eq!(endpoint(raw).unwrap(), expected, "{raw}");
         }
@@ -1564,8 +1580,10 @@ mod tests {
             "127.0.0.1",
             "127.0.0.1:9",
             "voice.discord.media.evil.test",
-            "voice.discord.media/path",
-            "voice.discord.media/123/456",
+            "voice.discord.media/../x",
+            "voice.discord.media/a//b",
+            "voice.discord.media/%2e%2e",
+            "voice.discord.media\\@evil.test",
             "voice.discord.media/123?token=x",
             "voice.discord.media.evil.test/123",
             "token@voice.discord.media",
