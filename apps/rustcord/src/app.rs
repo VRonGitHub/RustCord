@@ -596,6 +596,7 @@ impl RustCord {
         let last_call = if demo { None } else { crate::ui::voice_notice::load(config_dir.as_deref()) };
         crate::emoji::set_skin_tone(prefs.skin_tone);
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
+        crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);

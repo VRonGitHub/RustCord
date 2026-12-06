@@ -759,6 +759,20 @@ mod tests {
     }
 
     #[test]
+    fn zoom_keys_with_alt_leave_the_zoom_alone() {
+        let ctx = egui::Context::default();
+        crate::features::own_zoom_keys(&ctx);
+        let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
+        for key in [Key::Plus, Key::Equals, Key::Minus] {
+            assert_eq!(action(key, altgr, false), None);
+            let event = egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: altgr };
+            let _ = ctx.run(egui::RawInput { events: vec![event], ..Default::default() }, |_| {});
+            let _ = ctx.run(Default::default(), |_| {});
+            assert_eq!(ctx.zoom_factor(), 1.0, "{key:?}");
+        }
+    }
+
+    #[test]
     fn zoom_steps_stay_in_the_settings_range() {
         assert_eq!(zoom_step(1.0, 0.1), 1.1);
         assert_eq!(zoom_step(1.0, -0.1), 0.9);

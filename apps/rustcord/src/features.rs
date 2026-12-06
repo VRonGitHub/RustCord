@@ -719,6 +719,14 @@ pub fn apply_zoom(ctx: &egui::Context, zoom: f32) {
     }
 }
 
+/// The zoom keys are RustCord's alone (`ui::shortcuts`), which keeps each
+/// zoom in prefs.json. egui's own keyboard zoom also took the ones RustCord
+/// leaves alone, with Alt held (AltGr, Ctrl + Alt): that zoom showed, also
+/// in Settings, and was gone at the next start.
+pub fn own_zoom_keys(ctx: &egui::Context) {
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+}
+
 pub fn apply_prefs(prefs: &LocalPrefs) {
     use std::sync::atomic::Ordering::Relaxed;
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
