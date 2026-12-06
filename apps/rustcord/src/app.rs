@@ -349,6 +349,8 @@ pub struct RustCord {
     /// Answers to `api()` calls by tag, and the tags still in flight.
     pub api_results: HashMap<String, Result<Value, String>>,
     pub api_pending: HashSet<String>,
+    /// Last time a batch of thread-membership probes went out.
+    pub thread_probe_at: Option<Instant>,
     pub profile_requested: HashSet<(Id, Option<Id>)>,
     /// User panel mic / headphone buttons.
     pub self_mute: bool,
@@ -715,6 +717,7 @@ impl RustCord {
             gif_trending: None,
             api_results: HashMap::new(),
             api_pending: HashSet::new(),
+            thread_probe_at: None,
             profile_requested: HashSet::new(),
             self_mute: false,
             self_deaf: false,
@@ -2846,6 +2849,38 @@ impl RustCord {
         }
     }
 
+    /// The gateway may omit `member` for threads you are in (e.g. added by a
+    /// bot): ask `GET /channels/{id}` once per such thread, 3 per 2 seconds.
+    fn resolve_thread_members(&mut self) {
+        let answered: Vec<String> = self.api_results.keys().filter(|k| k.starts_with("thread-member:")).cloned().collect();
+        for tag in answered {
+            let Some(result) = self.api_results.remove(&tag) else { continue };
+            match (tag["thread-member:".len()..].parse::<u64>(), result) {
+                (Ok(id), Ok(v)) => {
+                    let member = v["member"].is_object();
+                    log::info!("op=thread_member_resolve thread={id} member={member}");
+                    if member {
+                        self.store.joined_threads.insert(Id(id));
+                    }
+                }
+                (_, Err(e)) => log::error!("op=thread_member_resolve tag={tag} error={e}"),
+                (Err(e), _) => log::error!("op=thread_member_resolve tag={tag} error=bad thread id: {e}"),
+            }
+        }
+        if self.thread_probe_at.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        let batch: Vec<Id> = self.store.thread_member_candidates().into_iter().take(3).collect();
+        if batch.is_empty() {
+            return;
+        }
+        self.thread_probe_at = Some(Instant::now());
+        for id in batch {
+            self.store.probed_threads.insert(id);
+            self.api_get_once(&format!("thread-member:{}", id.0), format!("/channels/{}", id.0));
+        }
+    }
+
     /// Call a Discord endpoint; the answer lands in `api_results[tag]`.
     pub fn api(&mut self, tag: &str, method: reqwest::Method, path: impl Into<String>, body: Option<Value>) {
         self.api_results.remove(tag);
@@ -4042,6 +4077,7 @@ impl eframe::App for RustCord {
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
+        self.resolve_thread_members();
         crate::emoji::pump_text_emoji(ctx);
         if !self.corners_rounded {
             self.corners_rounded = true;

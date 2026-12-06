@@ -225,6 +225,8 @@ pub struct Store {
     pub channel_mute_until: HashMap<Id, String>,
     /// Threads you are a member of (Discord lists these under their channel).
     pub joined_threads: HashSet<Id>,
+    /// Threads whose membership was already asked of `GET /channels/{id}`.
+    pub probed_threads: HashSet<Id>,
     /// DMs pinned to the top of the list. Discord keeps this as the FAVORITED flag
     /// (2048) of the DM's channel override in the private ("@me") notification settings.
     pub pinned_dms: HashSet<Id>,
@@ -412,6 +414,7 @@ impl Store {
         self.muted_channels.clear();
         self.channel_mute_until.clear();
         self.joined_threads.clear();
+        self.probed_threads.clear();
         self.pinned_dms.clear();
         self.dm_flags.clear();
         for s in entries(&d["user_guild_settings"]) {
@@ -973,6 +976,22 @@ impl Store {
     pub fn role_name(&self, guild: Option<Id>, role: Id) -> Option<String> {
         let g = self.guilds.get(&guild?)?;
         g.guild.roles.iter().find(|r| r.id == role).map(|r| r.name.clone())
+    }
+
+    /// Active threads under a listed channel that the gateway sent no `member`
+    /// for and nobody asked about yet: their membership is still unknown.
+    pub fn thread_member_candidates(&self) -> Vec<Id> {
+        let listed = |p: &Id| self.channels.get(p).is_some_and(|c| channel_kind::is_listed(c.kind) && c.flags & Channel::FLAG_OBFUSCATED == 0);
+        let mut out: Vec<Id> = self
+            .channels
+            .values()
+            .filter(|t| channel_kind::is_thread(t.kind) && !t.archived() && t.guild_id.is_some())
+            .filter(|t| !self.joined_threads.contains(&t.id) && !self.probed_threads.contains(&t.id))
+            .filter(|t| t.parent_id.as_ref().is_some_and(listed))
+            .map(|t| t.id)
+            .collect();
+        out.sort();
+        out
     }
 
     /// Visible channel rows for a guild's sidebar, in Discord's order.
@@ -1811,6 +1830,25 @@ mod tests {
                 ChannelRow::Thread { name, last, .. } => format!("  {name}{}", if last { " (last)" } else { "" }),
             })
             .collect()
+    }
+
+    #[test]
+    fn thread_member_candidates_are_active_unknown_threads() {
+        let mut store = Store::default();
+        store
+            .upsert_guild(&json!({
+                "id": "500", "name": "Server",
+                "channels": [{ "id": "11", "type": 0, "name": "general", "position": 0 }],
+                "threads": [
+                    { "id": "20", "type": 11, "name": "unknown", "parent_id": "11" },
+                    { "id": "21", "type": 11, "name": "archived", "parent_id": "11", "thread_metadata": { "archived": true } },
+                    { "id": "22", "type": 11, "name": "joined", "parent_id": "11", "member": {} },
+                    { "id": "23", "type": 11, "name": "probed", "parent_id": "11" },
+                ],
+            }))
+            .unwrap();
+        store.probed_threads.insert(Id(23));
+        assert_eq!(store.thread_member_candidates(), [Id(20)], "only the active unknown thread; channels are never probed");
     }
 
     /// Opening a server by itself never lands in a channel you can't see:
