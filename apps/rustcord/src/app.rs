@@ -2562,6 +2562,7 @@ impl RustCord {
                     "settings-billing" => SettingsTab::Billing,
                     "settings-activity" => SettingsTab::ActivityPrivacy,
                     "settings-appearance" => SettingsTab::Appearance,
+                    "settings-themes" => SettingsTab::Themes,
                     "settings-process" => SettingsTab::ProcessViewer,
                     "settings-experimental" => SettingsTab::Experimental,
                     _ => SettingsTab::Account,
@@ -3395,6 +3396,9 @@ impl RustCord {
             self.theme = self.theme.clone().high_contrast();
         }
         self.theme.apply(&self.ctx);
+        // The font it names, if any (#45).
+        let fonts = self.theme_report.as_ref().map(|r| r.fonts.clone()).unwrap_or_default();
+        crate::style::use_theme_fonts(&self.ctx, &fonts);
     }
 
     /// Your Discord settings arrived (at start, after a change of yours, or

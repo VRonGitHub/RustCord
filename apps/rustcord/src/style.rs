@@ -648,15 +648,102 @@ impl Theme {
 
 /// A system font file, memory-mapped: the ~20 MB of fonts (Yu Gothic alone
 /// is 11 MB) then live in file-backed pages that are only read in when a
-/// glyph needs them, instead of being copied into the heap. Fonts are
-/// installed once per run, so the mapping is leaked on purpose.
+/// glyph needs them, instead of being copied into the heap. Each file is
+/// mapped once per run and kept (egui holds the bytes while it uses them;
+/// fonts are installed again when a theme's font changes).
 fn font_file(path: impl AsRef<std::path::Path>) -> Option<FontData> {
+    static MAPPED: std::sync::Mutex<Vec<(std::path::PathBuf, &'static [u8])>> = std::sync::Mutex::new(Vec::new());
+    let path = path.as_ref();
+    let mut mapped = MAPPED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, bytes)) = mapped.iter().find(|(p, _)| p == path) {
+        return Some(FontData::from_static(bytes));
+    }
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: Windows' own font files aren't modified while they're in use;
     // the mapping is never unmapped (egui keeps the bytes for the whole run).
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     let bytes: &'static [u8] = Box::leak(Box::new(map));
+    mapped.push((path.to_path_buf(), bytes));
     Some(FontData::from_static(bytes))
+}
+
+/// The font a theme or QuickCSS names (`font-family`, `--font-primary`,
+/// `--font-code`, #45), found among the PC's fonts off the UI thread.
+#[derive(Default)]
+struct ThemeFont {
+    /// What the theme asks for.
+    asked: rencord::theme::Fonts,
+    /// Bumped with each new request; an older lookup's answer is dropped.
+    generation: u64,
+    text: Option<crate::system_fonts::Family>,
+    code: Option<crate::system_fonts::Family>,
+    /// For the theme settings.
+    status: Option<String>,
+}
+
+static THEME_FONT: std::sync::Mutex<Option<ThemeFont>> = std::sync::Mutex::new(None);
+
+fn theme_font() -> std::sync::MutexGuard<'static, Option<ThemeFont>> {
+    THEME_FONT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Use the fonts the current theme names, or RustCord's own when it names
+/// none. Looking them up reads the PC's font files, so it runs on its own
+/// thread; RustCord's fonts are installed again once they're found.
+pub fn use_theme_fonts(ctx: &egui::Context, asked: &rencord::theme::Fonts) {
+    let mut guard = theme_font();
+    let state = guard.get_or_insert_with(ThemeFont::default);
+    if state.asked == *asked {
+        return;
+    }
+    state.asked = asked.clone();
+    state.generation += 1;
+    let had_font = state.text.is_some() || state.code.is_some();
+    (state.text, state.code) = (None, None);
+    if asked.text.is_empty() && asked.code.is_empty() {
+        state.status = None;
+        if had_font {
+            install_font_definitions(ctx, state);
+        }
+        return;
+    }
+    state.status = Some(format!("Looking for {}…", asked.text.first().or(asked.code.first()).map_or("", String::as_str)));
+    let (generation, asked, ctx) = (state.generation, asked.clone(), ctx.clone());
+    drop(guard);
+    let spawned = std::thread::Builder::new().name("theme-font".into()).spawn(move || {
+        use crate::system_fonts::{Found, Lookup, Use};
+        let started = std::time::Instant::now();
+        let mut fonts = Lookup::new();
+        let (text, code) = (fonts.find(&asked.text, Use::Text), fonts.find(&asked.code, Use::Code));
+        let mut guard = theme_font();
+        let Some(state) = guard.as_mut().filter(|s| s.generation == generation) else { return };
+        let mut notes = Vec::new();
+        for (found, asked, role) in [(&text, &asked.text, "Font"), (&code, &asked.code, "Code font")] {
+            match found {
+                Found::Family(f) => notes.push(format!("{role}: {}", f.name)),
+                Found::Missing if asked.len() == 1 => notes.push(format!("{role}: {} isn't installed on this PC, so RustCord's is used", asked[0])),
+                Found::Missing => notes.push(format!("{role}: none of {} is installed on this PC, so RustCord's is used", asked.join(", "))),
+                Found::Default if asked.is_empty() => {}
+                Found::Default => notes.push(format!("{role}: RustCord's")),
+            }
+        }
+        log::info!("theme: {} ({} ms)", notes.join("; "), started.elapsed().as_millis());
+        state.status = Some(notes.join("\n"));
+        let family = |f: Found| if let Found::Family(f) = f { Some(f) } else { None };
+        (state.text, state.code) = (family(text), family(code));
+        if state.text.is_some() || state.code.is_some() || had_font {
+            install_font_definitions(&ctx, state);
+        }
+        ctx.request_repaint();
+    });
+    if let Err(e) = spawned {
+        log::warn!("theme: couldn't look for the theme's font: {e}");
+    }
+}
+
+/// What the theme's font lookup found, for the theme settings.
+pub fn theme_font_status() -> Option<String> {
+    theme_font().as_ref().and_then(|s| s.status.clone())
 }
 
 /// Windows' font folder, `%SystemRoot%\Fonts` (Windows needn't be on C:).
@@ -856,6 +943,13 @@ fn wheel_points_per_notch() -> f32 {
 /// fallbacks so more of Discord's text renders.
 pub fn install_fonts(ctx: &egui::Context) {
     use_system_text_antialiasing();
+    let mut guard = theme_font();
+    install_font_definitions(ctx, guard.get_or_insert_with(ThemeFont::default));
+}
+
+/// Builds RustCord's fonts, with the theme's in front, and hands them to egui.
+/// (Called with the theme font's lock held, so two installs can't cross.)
+fn install_font_definitions(ctx: &egui::Context, theme: &ThemeFont) {
     let mut fonts = FontDefinitions::default();
     let (gg_regular, gg_heavy) = find_gg_sans();
     // (On Windows, files in its font folder.)
@@ -1044,6 +1138,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong.clone());
     fonts.families.insert(FontFamily::Name(ITALIC.into()), italic);
     fonts.families.insert(FontFamily::Name(STRONG_ITALIC.into()), strong_italic.clone());
+    add_theme_fonts(&mut fonts, theme);
 
     // Discord's display face for badge names ("ABC Ginto Discord Nord": Bold,
     // Bold Italic and Black Italic), falling back to gg sans in the same style.
@@ -1091,6 +1186,31 @@ pub fn install_fonts(ctx: &egui::Context) {
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
     ctx.set_fonts(fonts);
+}
+
+/// The theme's font in front of RustCord's, in each weight and style
+/// RustCord draws (the nearest face the font has, as a browser picks it); the
+/// characters it lacks still come from RustCord's fonts.
+fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
+    let text = [(FontFamily::Proportional, 400, false), (FontFamily::Name(MEDIUM.into()), 500, false), (FontFamily::Name(BOLD.into()), 600, false), (FontFamily::Name(STRONG.into()), 700, false), (FontFamily::Name(ITALIC.into()), 400, true), (FontFamily::Name(STRONG_ITALIC.into()), 700, true)];
+    let code = [(FontFamily::Monospace, 400, false)];
+    for (family, uses) in [(&theme.text, &text[..]), (&theme.code, &code[..])] {
+        let Some(family) = family else { continue };
+        for (egui_family, weight, italic) in uses {
+            let face = family.nearest(*weight, *italic);
+            let key = format!("theme:{}#{}", face.path.display(), face.index);
+            if !fonts.font_data.contains_key(&key) {
+                let Some(mut data) = font_file(&face.path) else { continue };
+                // (egui can't draw a face it can't read: it would panic.)
+                if ttf_parser::Face::parse(&data.font, face.index).is_err() {
+                    continue;
+                }
+                data.index = face.index;
+                fonts.font_data.insert(key.clone(), data);
+            }
+            fonts.families.entry(egui_family.clone()).or_default().insert(0, key);
+        }
+    }
 }
 
 /// Arial, for Hebrew and Arabic only (see `install_fonts`).
@@ -1421,6 +1541,45 @@ mod tests {
         let galley = fonts.layout_job(LayoutJob::single_section("Hello, world".into(), TextFormat::default()));
         assert!(galley.rows[0].glyphs.iter().all(|g| g.bidi_level == 0));
         assert!(galley.rows[0].glyphs.windows(2).all(|w| w[0].pos.x < w[1].pos.x));
+    }
+
+    /// A font a theme names is drawn in front of RustCord's, its own bold
+    /// and italic faces for bold and italic text, and in code too (#45).
+    #[cfg(windows)]
+    #[test]
+    fn a_theme_font_is_drawn() {
+        use crate::system_fonts::{Found, Lookup, Use};
+        let Found::Family(times) = Lookup::new().find(&["Times New Roman".into()], Use::Text) else { panic!("Times New Roman is installed on Windows") };
+        let width = |ctx: &eframe::egui::Context, family: FontFamily| {
+            let _ = ctx.run(Default::default(), |_| {});
+            let text = "The quick brown fox jumps over the lazy dog";
+            ctx.fonts(|f| f.layout_job(LayoutJob::simple_singleline(text.into(), FontId::new(16.0, family), Default::default())).rect.width())
+        };
+        let themed = eframe::egui::Context::default();
+        // (Not install_fonts: that would change the fonts of the other tests.)
+        super::install_font_definitions(&themed, &super::ThemeFont { text: Some(times.clone()), code: Some(times.clone()), ..Default::default() });
+        // The same text in one of Times New Roman's faces alone.
+        let alone = |weight, italic| {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert("face".into(), FontData::from_owned(std::fs::read(&times.nearest(weight, italic).path).unwrap()));
+            fonts.families.insert(FontFamily::Proportional, vec!["face".into()]);
+            let ctx = eframe::egui::Context::default();
+            ctx.set_fonts(fonts);
+            width(&ctx, FontFamily::Proportional)
+        };
+        let (regular, bold, italic) = (alone(400, false), alone(700, false), alone(400, true));
+        assert!((bold - regular).abs() > 1.0 && (italic - regular).abs() > 1.0, "{regular} {bold} {italic}");
+        for (family, face) in [
+            (FontFamily::Proportional, regular),
+            // Semibold (600) and bold (700) both take Times' bold, as in a browser.
+            (FontFamily::Name(super::BOLD.into()), bold),
+            (FontFamily::Name(super::STRONG.into()), bold),
+            (FontFamily::Name(super::ITALIC.into()), italic),
+            (FontFamily::Monospace, regular),
+        ] {
+            let drawn = width(&themed, family.clone());
+            assert!((drawn - face).abs() < 0.01, "{family:?}: {drawn}, Times New Roman's face {face}");
+        }
     }
 
     /// Arabic letters join (issue #13: a word came out as separate letters):

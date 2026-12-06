@@ -5589,6 +5589,7 @@ dependencies = [
  "thumbhash",
  "tiny-skia",
  "tokio",
+ "ttf-parser",
  "url",
  "voice",
  "windows 0.58.0",

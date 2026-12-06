@@ -309,8 +309,9 @@ Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin 
 turned off instead of taking RustCord down.
 
 **Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
-QuickCSS. Rencord resolves the theme's CSS variables and maps its colours onto RustCord (layout
-rules, fonts and background images don't carry over).
+QuickCSS. Rencord resolves the theme's CSS variables and maps its colours onto RustCord. The font
+a theme names (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is
+used when it's installed on the PC; layout rules and background images don't carry over.
 
 <details>
 <summary><b>Writing a plugin</b></summary>

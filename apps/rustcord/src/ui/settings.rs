@@ -3037,7 +3037,7 @@ impl RustCord {
         ui.label(
             RichText::new(
                 "Load a Vencord / BetterDiscord theme from a URL or a local .css file. RustCord applies the theme's \
-                 colour variables (--background-primary, --text-normal, --brand-experiment, …).",
+                 colour variables (--background-primary, --text-normal, --brand-experiment, …) and the font it names, if it's installed on this PC.",
             )
             .color(t.text_muted),
         );
@@ -3081,6 +3081,10 @@ impl RustCord {
                     ui.end_row();
                 }
             });
+            // The font it names, once looked up (#45).
+            if let Some(status) = crate::style::theme_font_status() {
+                ui.label(RichText::new(status).size(12.0).color(t.text_muted));
+            }
             if !report.warnings.is_empty() {
                 CollapsingHeader::new(format!("{} variables couldn't be translated", report.warnings.len())).id_salt("theme_warnings").show(ui, |ui| {
                     for w in &report.warnings {
@@ -3092,7 +3096,7 @@ impl RustCord {
 
         divider(ui, t);
         subheading(ui, t, "QuickCSS");
-        ui.label(RichText::new("Variables set here override the theme, e.g.  :root { --brand-experiment: #e8590c; }").color(t.text_muted));
+        ui.label(RichText::new("Variables and fonts set here override the theme, e.g.  :root { --brand-experiment: #e8590c; --font-primary: Arial; }").color(t.text_muted));
         ui.add(TextEdit::multiline(&mut self.quick_css_input).code_editor().desired_rows(8).desired_width(f32::INFINITY));
         if ui.button("Apply QuickCSS").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.save_quick_css();
