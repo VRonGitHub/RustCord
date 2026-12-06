@@ -758,10 +758,10 @@ impl RustCord {
 
     /// Mute / deafen changed in the user panel.
     pub fn voice_mute_changed(&mut self) {
+        // Kept for the next start, also outside a call.
         if (self.prefs.self_mute, self.prefs.self_deaf) != (self.self_mute, self.self_deaf) {
             self.prefs.self_mute = self.self_mute;
             self.prefs.self_deaf = self.self_deaf;
-            log::info!("op=voice_mute_persist mute={} deaf={}", self.self_mute, self.self_deaf);
             self.save_prefs();
         }
         if self.voice.is_some() {

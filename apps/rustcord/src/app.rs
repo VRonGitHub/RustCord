@@ -589,7 +589,8 @@ impl RustCord {
         crate::emoji::set_skin_tone(prefs.skin_tone);
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
         crate::features::apply_prefs(&prefs);
-        let (self_mute0, self_deaf0) = (prefs.self_mute, prefs.self_deaf);
+        // Kept from the last run, like Discord's MediaEngineStore.
+        let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
         let Launch { accounts, session } = launch;
         let nav = crate::features::load_nav(crate::features::nav_file(session.as_ref().map(|(id, _)| *id)).as_deref());
         let tray = crate::tray::start(cc.egui_ctx.clone());
@@ -717,8 +718,8 @@ impl RustCord {
             api_results: HashMap::new(),
             api_pending: HashSet::new(),
             profile_requested: HashSet::new(),
-            self_mute: self_mute0,
-            self_deaf: self_deaf0,
+            self_mute,
+            self_deaf,
             custom_status_dialog: None,
             reactions_dialog: None,
             viewer: None,
