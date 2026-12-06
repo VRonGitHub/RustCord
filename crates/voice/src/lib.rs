@@ -915,8 +915,9 @@ impl VoiceHandle {
     /// Go Live: capture `source`, encode H.264 (Media Foundation hardware encoder, OpenH264
     /// fallback) and send it on a second voice connection that shares this call's DAVE
     /// identity. `with_audio` also sends what this computer plays, except RustCord itself
-    /// (process loopback: Windows 11 or Server 2022, build 20348+; on older Windows the
-    /// share continues without audio). `wake` is called (from any thread) when a new preview frame
+    /// (process loopback: Windows build 20348+ leaves out RustCord's process tree, Windows 10
+    /// from version 2004 captures every other application and mixes them; on older Windows
+    /// the share continues without audio). `wake` is called (from any thread) when a new preview frame
     /// is ready. Returns at once; failures arrive as `StreamEvent::Disconnected`.
     #[allow(clippy::too_many_arguments)] // The documented public API.
     pub fn start_stream(
