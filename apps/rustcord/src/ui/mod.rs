@@ -119,9 +119,9 @@ impl RustCord {
                 let bar = ui.max_rect();
                 paint_theme_surface(ctx, ui.painter(), bar, 0.0, surface::FRAME, &t);
                 // Window buttons. macOS has the window's own traffic lights,
-                // at the left end instead.
+                // at the left end instead; Windows' own title bar has its own.
                 let mut x = bar.right();
-                let own_buttons = if cfg!(target_os = "macos") { 0 } else { 3 };
+                let own_buttons = if cfg!(target_os = "macos") || self.native_frame { 0 } else { 3 };
                 for (tip, cmd) in [("Close", 0), (if maximized { "Restore" } else { "Maximize" }, 1), ("Minimize", 2)].into_iter().take(own_buttons) {
                     let r = Rect::from_min_max(pos2(x - 46.0, bar.top()), pos2(x, bar.bottom()));
                     x -= 46.0;
@@ -214,14 +214,18 @@ impl RustCord {
                         self.backend.send(crate::backend::Command::FetchMentions);
                     }
                 }
-                // Drag area (everything else).
-                let drag = Rect::from_min_max(pos2(left, bar.top()), pos2(x, bar.bottom()));
-                let d = ui.interact(drag, egui::Id::new("title_drag"), Sense::click_and_drag());
-                if d.drag_started() {
-                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
-                }
-                if d.double_clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                // Drag area (everything else). Under Windows' title bar this
+                // is Discord's bar as a browser shows it: it doesn't move the
+                // window.
+                if !self.native_frame {
+                    let drag = Rect::from_min_max(pos2(left, bar.top()), pos2(x, bar.bottom()));
+                    let d = ui.interact(drag, egui::Id::new("title_drag"), Sense::click_and_drag());
+                    if d.drag_started() {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if d.double_clicked() {
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                    }
                 }
                 // Where you are, centred.
                 // Discord: 14 px medium, a 16 px icon (4 px corners) 8 px before it.
@@ -252,9 +256,10 @@ impl RustCord {
     }
 
     /// Frameless windows need their own resize handles at the edges. (macOS
-    /// windows keep their frame, which resizes them.)
+    /// windows, and Windows ones with Windows' own title bar, keep their
+    /// frame, which resizes them.)
     fn resize_edges(&self, ctx: &egui::Context) {
-        if cfg!(target_os = "macos") || ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+        if cfg!(target_os = "macos") || self.native_frame || ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             return;
         }
         let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };

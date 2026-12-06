@@ -456,6 +456,15 @@ desktop notifications or spell checking yet.
 </details>
 
 <details>
+<summary><b>There's a black bar at the top and clicks land below the pointer</b></summary>
+
+Some older graphics drivers (often Intel HD Graphics on Windows) draw a window without Windows'
+frame in the wrong place. RustCord checks for this when it starts and switches to Windows' own
+title bar by itself; you can also switch it in Settings → System → Use Windows' Title Bar.
+
+</details>
+
+<details>
 <summary><b>Can I use my Vencord plugins?</b></summary>
 
 Not directly. Vencord plugins patch Discord's web code, which RustCord doesn't have. Popular

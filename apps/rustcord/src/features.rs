@@ -401,6 +401,14 @@ pub struct LocalPrefs {
     /// had it off as `close_to_tray`; a new name, so the default reaches
     /// everyone that file already says "off" for.)
     pub minimize_to_tray: bool,
+    /// Windows' own title bar and frame instead of RustCord's (Windows).
+    /// None until chosen: RustCord's, unless the start-up check found the
+    /// graphics driver drawing the frameless window out of place (see
+    /// window_frame.rs), which makes it Some(true).
+    pub windows_title_bar: Option<bool>,
+    /// The graphics driver ("renderer, OpenGL version") last seen drawing the
+    /// frameless window in place: no check while it stays the same.
+    pub frame_checked: String,
     // ---- Notifications ----
     /// Windows notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
@@ -526,6 +534,8 @@ impl Default for LocalPrefs {
             share_rustcord: false,
             skin_tone: 0,
             minimize_to_tray: true,
+            windows_title_bar: None,
+            frame_checked: String::new(),
             desktop_notifications: true,
             unread_badge: true,
             sound_message: true,
@@ -598,6 +608,20 @@ pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
         *seen = Some(v);
     }
     prefs
+}
+
+/// The saved "Use Windows' Title Bar", read before the window is made (the
+/// rest of the preferences are read later, with the app).
+pub fn windows_title_bar(dir: Option<&Path>) -> bool {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Saved {
+        windows_title_bar: Option<bool>,
+    }
+    dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
+        .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
+        .and_then(|s| s.windows_title_bar)
+        .unwrap_or(false)
 }
 
 pub fn save_prefs(dir: Option<&Path>, prefs: &LocalPrefs) {

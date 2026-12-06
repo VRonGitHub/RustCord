@@ -2778,6 +2778,11 @@ impl RustCord {
             } else {
                 note(ui, t, "Clicking X closes RustCord: this desktop doesn't show notification-area icons.");
             }
+            if cfg!(windows) {
+                if let Some(v) = toggle_row(ui, t, "Use Windows' Title Bar", "Show Windows' own title bar and window frame instead of RustCord's. Some older graphics drivers draw RustCord's out of place (a black bar at the top, clicks landing below the pointer); RustCord switches by itself when it sees that.", self.native_frame) {
+                    self.set_windows_title_bar(ui.ctx(), v);
+                }
+            }
         }
         section(ui, t, general, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");

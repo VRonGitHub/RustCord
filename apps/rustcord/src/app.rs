@@ -482,6 +482,12 @@ pub struct RustCord {
     pub update_confirm: bool,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
+    /// The window has Windows' own title bar and frame (see window_frame.rs).
+    pub native_frame: bool,
+    /// The start-up look at where the graphics driver draws the window.
+    frame_check: Option<crate::window_frame::Check>,
+    /// The graphics driver: "renderer, OpenGL version".
+    gpu: String,
     pub apps_requested: HashSet<Id>,
     /// Channel the pointer is resting on, and since when (message prefetch).
     pub hover_prefetch: Option<(Id, Instant)>,
@@ -595,6 +601,18 @@ impl RustCord {
         let tray_usable = tray.is_some();
         let window_file = crate::window_place::file(demo);
         let window_place = crate::window_place::load(window_file.as_deref());
+        let gpu = cc.gl.as_ref().map(|gl| {
+            use eframe::glow::HasContext;
+            let (renderer, version) = unsafe { (gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION)) };
+            format!("{renderer}, OpenGL {version}")
+        }).unwrap_or_default();
+        if !gpu.is_empty() {
+            log::info!("graphics: {gpu}");
+        }
+        // As main.rs made the window.
+        let native_frame = cfg!(windows) && prefs.windows_title_bar == Some(true);
+        let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != gpu;
+        let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
@@ -798,6 +816,9 @@ impl RustCord {
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
+            native_frame,
+            frame_check,
+            gpu,
             apps_requested: HashSet::new(),
             search: None,
             profiles: HashMap::new(),
@@ -1036,6 +1057,44 @@ impl RustCord {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.window_hidden = false;
+    }
+
+    /// "Use Windows' Title Bar": Windows' own title bar and frame, or
+    /// RustCord's (frameless) one. Applies at once.
+    pub fn set_windows_title_bar(&mut self, ctx: &egui::Context, on: bool) {
+        self.prefs.windows_title_bar = Some(on);
+        self.save_prefs();
+        self.frame_check = None;
+        if self.native_frame != on {
+            self.native_frame = on;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(on));
+        }
+    }
+
+    /// The start-up check of where the graphics driver draws the frameless
+    /// window (window_frame.rs): out of place, the window takes Windows'
+    /// title bar, then is checked once more.
+    fn check_window_frame(&mut self, ctx: &egui::Context) {
+        let Some(check) = self.frame_check.as_mut() else { return };
+        let ready = self.hwnd != 0 && !self.window_hidden && !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let Some(outcome) = check.step(ctx, self.hwnd, ready) else { return };
+        self.frame_check = None;
+        use crate::window_frame::Outcome;
+        match (outcome, self.native_frame) {
+            (Outcome::InPlace, false) => {
+                log::info!("window: the graphics driver draws the window in place");
+                self.prefs.frame_checked = self.gpu.clone();
+                self.save_prefs();
+            }
+            (Outcome::OutOfPlace(x, y), false) => {
+                log::warn!("window: the graphics driver draws the window {x} px right and {y} px down of where it is; using Windows' title bar");
+                self.set_windows_title_bar(ctx, true);
+                self.frame_check = Some(crate::window_frame::Check::soon());
+            }
+            (Outcome::InPlace, true) => log::info!("window: with Windows' title bar the picture is in place"),
+            (Outcome::OutOfPlace(x, y), true) => log::warn!("window: with Windows' title bar the picture is still {x} px right and {y} px down"),
+            (Outcome::Unknown, _) => log::info!("window: couldn't see where the graphics driver draws the window"),
+        }
     }
 
     /// Keep where the window is for the next start (on exit).
@@ -4127,6 +4186,7 @@ impl eframe::App for RustCord {
             Screen::Login => self.login_ui(ctx),
             Screen::Main => self.main_ui(ctx),
         }
+        self.check_window_frame(ctx);
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();
         if !wanted.is_empty() {
