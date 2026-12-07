@@ -395,7 +395,21 @@ impl RustCord {
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
-            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            let fav_url = e.url.clone().unwrap_or_else(|| media.url.clone());
+            let is_fav = self.compose.frecency.as_ref().is_some_and(|f| f.is_favorite_gif(&fav_url));
+            let hovered = r.hovered() || ui.rect_contains_pointer(r.rect);
+            let (fav_clicked, on_star) = super::gif_fav_button(ui, egui::Id::new(("gif_fav_embed", m.id.0, idx)), r.rect, hovered, is_fav);
+            if fav_clicked {
+                let src = video.clone().or_else(|| e.gif_url()).unwrap_or_else(|| still.clone());
+                actions.push(UiAction::FavoriteGif(discord::settings_proto::FavoriteGif {
+                    url: fav_url,
+                    format: if video.is_some() { 2 } else { 1 },
+                    src,
+                    width: dw as u32,
+                    height: dh as u32,
+                    order: 0,
+                }));
+            } else if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on_star {
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
                 let link = e.url.clone().unwrap_or_else(|| media.url.clone());
                 actions.push(UiAction::View(crate::features::MediaView { image, video, link, size: Some((dw, dh)) }));
@@ -417,7 +431,25 @@ impl RustCord {
         let shown = media_sized(ui, img, w, h);
         let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
-        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        let is_gif = img.url.split('?').next().is_some_and(|p| p.to_ascii_lowercase().ends_with(".gif"));
+        let mut on_star = false;
+        if is_gif {
+            let is_fav = self.compose.frecency.as_ref().is_some_and(|f| f.is_favorite_gif(&img.url));
+            let hovered = r.hovered() || ui.rect_contains_pointer(r.rect);
+            let (fav_clicked, over_star) = super::gif_fav_button(ui, egui::Id::new(("gif_fav_img", &img.url)), r.rect, hovered, is_fav);
+            on_star = over_star;
+            if fav_clicked {
+                actions.push(UiAction::FavoriteGif(discord::settings_proto::FavoriteGif {
+                    url: img.url.clone(),
+                    format: 1,
+                    src: url.clone(),
+                    width: dw as u32,
+                    height: dh as u32,
+                    order: 0,
+                }));
+            }
+        }
+        if r.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on_star {
             actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: img.url.clone(), size: Some((dw, dh)) }));
         }
     }

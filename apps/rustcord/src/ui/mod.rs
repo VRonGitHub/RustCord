@@ -2062,35 +2062,54 @@ fn active_platforms(client: &discord::model::ClientStatus) -> Vec<(u8, &'static 
 
 fn paint_platform_icon(p: &egui::Painter, rect: Rect, kind: u8, color: Color32) {
     let c = rect.center();
-    let s = Stroke::new(1.3_f32, color);
+    let s = Stroke::new(1.25_f32, color);
+    let screen_fill = color.gamma_multiply(0.18);
     match kind {
         // Desktop monitor.
         0 => {
-            let screen = Rect::from_center_size(pos2(c.x, c.y - 1.2), vec2(10.0, 7.0));
+            let screen = Rect::from_center_size(pos2(c.x, c.y - 1.5), vec2(11.0, 7.5));
+            p.rect_filled(screen, 1.5, screen_fill);
             p.rect_stroke(screen, 1.5, s);
             p.line_segment([pos2(c.x, screen.bottom()), pos2(c.x, screen.bottom() + 2.0)], s);
-            p.line_segment([pos2(c.x - 2.8, screen.bottom() + 2.0), pos2(c.x + 2.8, screen.bottom() + 2.0)], s);
+            p.line_segment([pos2(c.x - 3.0, screen.bottom() + 2.2), pos2(c.x + 3.0, screen.bottom() + 2.2)], s);
         }
         // Mobile phone.
         1 => {
-            let body = Rect::from_center_size(c, vec2(6.5, 10.5));
-            p.rect_stroke(body, 1.5, s);
-            p.circle_filled(pos2(c.x, body.bottom() - 1.8), 0.75, color);
+            let body = Rect::from_center_size(c, vec2(7.0, 11.5));
+            p.rect_filled(body, 1.8, screen_fill);
+            p.rect_stroke(body, 1.8, s);
+            p.line_segment([pos2(c.x - 1.1, body.top() + 1.8), pos2(c.x + 1.1, body.top() + 1.8)], Stroke::new(1.0, color));
+            p.line_segment([pos2(c.x - 1.3, body.bottom() - 1.7), pos2(c.x + 1.3, body.bottom() - 1.7)], Stroke::new(1.1, color));
         }
-        // Web globe.
+        // Web globe (curved meridians + equator).
         2 => {
-            let r = 4.8;
-            p.circle_stroke(c, r, s);
-            p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], s);
-            p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], s);
+            let r = 5.2;
+            p.circle_filled(c, r, screen_fill);
+            p.circle_stroke(c, r, Stroke::new(1.2, color));
+            p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], Stroke::new(1.0, color));
+            p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], Stroke::new(1.0, color));
+            for sign in [-1.0_f32, 1.0_f32] {
+                let pts: Vec<Pos2> = (0..=6)
+                    .map(|i| {
+                        let a = std::f32::consts::FRAC_PI_2 * ((i as f32 / 3.0) - 1.0);
+                        pos2(c.x + sign * 2.4 * a.cos(), c.y + r * a.sin())
+                    })
+                    .collect();
+                p.add(egui::Shape::line(pts, Stroke::new(1.0, color)));
+            }
         }
         // Console controller.
         _ => {
-            let body = Rect::from_center_size(c, vec2(10.5, 6.5));
-            p.rect_stroke(body, 2.5, s);
-            p.circle_filled(pos2(c.x - 2.3, c.y), 0.85, color);
-            p.circle_filled(pos2(c.x + 2.3, c.y - 0.7), 0.7, color);
-            p.circle_filled(pos2(c.x + 2.3, c.y + 0.9), 0.7, color);
+            let body = Rect::from_center_size(c, vec2(12.0, 7.5));
+            p.rect_filled(body, 3.2, screen_fill);
+            p.rect_stroke(body, 3.2, s);
+            // Left D-pad cross.
+            let d = pos2(c.x - 2.7, c.y);
+            p.line_segment([pos2(d.x - 1.4, d.y), pos2(d.x + 1.4, d.y)], Stroke::new(1.1, color));
+            p.line_segment([pos2(d.x, d.y - 1.4), pos2(d.x, d.y + 1.4)], Stroke::new(1.1, color));
+            // Right action buttons.
+            p.circle_filled(pos2(c.x + 2.9, c.y - 1.1), 0.75, color);
+            p.circle_filled(pos2(c.x + 1.9, c.y + 1.0), 0.75, color);
         }
     }
 }
@@ -2110,7 +2129,7 @@ pub(crate) fn paint_platform_indicators(
     if active.is_empty() {
         return 0.0;
     }
-    const SIZE: f32 = 12.0;
+    const SIZE: f32 = 13.0;
     const GAP: f32 = 3.0;
     let total_w = active.len() as f32 * SIZE + (active.len().saturating_sub(1)) as f32 * GAP;
     let strip = Rect::from_min_size(pos2(x, y - SIZE / 2.0), vec2(total_w, SIZE));
@@ -2128,7 +2147,7 @@ pub(crate) fn paint_platform_indicators(
     total_w
 }
 
-/// Inline platform icons for `ui.horizontal` message headers.
+/// Inline platform icons for `ui.horizontal` message headers and profiles.
 pub(crate) fn platform_indicators_ui(
     ui: &mut Ui,
     client: &discord::model::ClientStatus,
@@ -2139,7 +2158,7 @@ pub(crate) fn platform_indicators_ui(
     if active.is_empty() {
         return;
     }
-    const SIZE: f32 = 12.0;
+    const SIZE: f32 = 13.0;
     const GAP: f32 = 3.0;
     let total_w = active.len() as f32 * SIZE + (active.len().saturating_sub(1)) as f32 * GAP;
     let (strip, resp) = ui.allocate_exact_size(vec2(total_w, SIZE), Sense::hover());
@@ -2152,6 +2171,28 @@ pub(crate) fn platform_indicators_ui(
     }
     let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
     resp.on_hover_text(tip);
+}
+
+/// Top-right star button on a GIF in chat/embeds (shown on hover or while
+/// already favourited). Returns `(clicked, pointer_over_star)`.
+pub(super) fn gif_fav_button(ui: &mut Ui, id: egui::Id, rect: Rect, hovered: bool, fav: bool) -> (bool, bool) {
+    if !hovered && !fav {
+        return (false, false);
+    }
+    let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
+    let star_resp = ui
+        .interact(sr, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if fav { "Remove from Favorites" } else { "Add to Favorites" });
+    let on_star = star_resp.hovered() || ui.rect_contains_pointer(sr);
+    ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if on_star { 210 } else { 150 }));
+    let (glyph, col) = if fav {
+        ("\u{E735}", Color32::from_rgb(0xf0, 0xb2, 0x32))
+    } else {
+        ("\u{E734}", if on_star { Color32::from_rgb(0xf0, 0xb2, 0x32) } else { Color32::WHITE })
+    };
+    ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), col);
+    (star_resp.clicked(), on_star)
 }
 
 /// Server-icon text for guilds without an icon: "Rust Lounge" → "RL".

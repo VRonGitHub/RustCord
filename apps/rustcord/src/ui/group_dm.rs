@@ -50,10 +50,14 @@ fn add_tag(user: Id) -> String {
 
 impl RustCord {
     /// Who is in the group: its recipients and you, by username (as Discord
-    /// lists them).
+    /// lists them), preferring the store's fresher user records when present.
     fn group_members(&self, ch: Id) -> Vec<User> {
         let Some(channel) = self.store.channels.get(&ch) else { return Vec::new() };
-        let mut people: Vec<User> = channel.recipients.clone();
+        let mut people: Vec<User> = channel
+            .recipients
+            .iter()
+            .map(|u| self.store.users.get(&u.id).cloned().unwrap_or_else(|| u.clone()))
+            .collect();
         if let Some(me) = self.store.me.clone().filter(|me| !people.iter().any(|u| u.id == me.id)) {
             people.push(me);
         }
@@ -70,6 +74,11 @@ impl RustCord {
         let people = self.group_members(ch);
         let owner = self.store.channels.get(&ch).and_then(|c| c.owner_id);
         let me = self.store.me_id();
+        let platform_cfg = self
+            .rencord
+            .enabled("PlatformIndicators")
+            .filter(|e| e.settings.bool("list"))
+            .map(|e| e.settings.bool("colorMobileIndicator"));
         let mut open: Option<(User, egui::Pos2)> = None;
         let mut invite = false;
         ScrollArea::vertical().id_salt(("group_members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
@@ -79,6 +88,8 @@ impl RustCord {
             ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("Members—{}", people.len()), medium(14.0), t.channel_default);
             ui.add_space(4.0);
             for user in &people {
+                let styled = self.user_in(user, None);
+                let user: &discord::model::User = &styled;
                 let status = self.store.dot_status(user.id).to_string();
                 let sub = if Some(user.id) == me {
                     self.custom_status_of(user.id).map(|custom| super::SubLine::Status { activity: None, more: 0, custom: Some(custom) })
@@ -92,6 +103,7 @@ impl RustCord {
                 }
                 let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                 let inner = rect.shrink2(vec2(8.0, 1.0));
+                let plate_slot = ui.painter().add(egui::Shape::Noop);
                 if resp.hovered() {
                     ui.painter().rect_filled(inner, 8.0, t.bg_hover);
                     self.profiles_wanted.borrow_mut().push((user.id, None));
@@ -117,8 +129,12 @@ impl RustCord {
                 let galley = painter.layout_no_wrap(name, font, color);
                 let name_w = galley.size().x;
                 painter.galley(pos2(av.right() + 12.0, y - galley.size().y / 2.0), galley, color);
+                if !dim {
+                    let shapes = super::nameplate_shapes(ui, inner, 8.0, user, super::Plate::MemberList, resp.hovered(), false, Some(av.right() + 12.0 + name_w));
+                    ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
+                }
                 // After the name, as Discord orders them: the server tag,
-                // then the APP tag and the owner's crown.
+                // then the APP tag, the owner's crown, and platform icons.
                 let mut x = av.right() + 12.0 + name_w;
                 if let Some((tag, badge)) = user.server_tag() {
                     x += 4.0 + super::paint_tag_chip(ui, &painter, x + 4.0, y, &tag, badge.as_deref(), &t);
@@ -131,6 +147,18 @@ impl RustCord {
                     painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), CROWN);
                     if ui.rect_contains_pointer(crown) {
                         resp.clone().on_hover_text("Group Owner");
+                    }
+                    x = crown.right();
+                }
+                if let Some(color_by_status) = platform_cfg {
+                    if let Some(p) = self.store.presences.get(&user.id) {
+                        super::paint_platform_indicators(ui, &painter, x + 5.0, y, &p.client_status, color_by_status, t.text_muted, &resp);
+                    } else if Some(user.id) == me && self.store.my_status != "offline" && self.store.my_status != "invisible" {
+                        let own = discord::model::ClientStatus {
+                            desktop: Some(self.store.my_status.clone()),
+                            ..Default::default()
+                        };
+                        super::paint_platform_indicators(ui, &painter, x + 5.0, y, &own, color_by_status, t.text_muted, &resp);
                     }
                 }
                 if let Some(sub) = &sub {

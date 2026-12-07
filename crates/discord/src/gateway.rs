@@ -223,9 +223,11 @@ fn capabilities(classic: bool) -> Option<u64> {
 /// `presence` is left out, as web's first IDENTIFY leaves it out: Discord
 /// then keeps the account's own status.
 fn identify(token: &str, presence: &Value, capabilities: Option<u64>) -> Value {
+    let mut props = crate::fingerprint::properties();
+    props["browser"] = json!("Discord Client");
     let mut d = json!({
         "token": token,
-        "properties": crate::fingerprint::properties(),
+        "properties": props,
         "compress": false,
     });
     if !presence.is_null() {
