@@ -2089,7 +2089,7 @@ fn paint_platform_icon(p: &egui::Painter, rect: Rect, kind: u8, color: Color32) 
             p.line_segment([pos2(c.x - r, c.y), pos2(c.x + r, c.y)], Stroke::new(1.0, color));
             p.line_segment([pos2(c.x, c.y - r), pos2(c.x, c.y + r)], Stroke::new(1.0, color));
             for sign in [-1.0_f32, 1.0_f32] {
-                let pts: Vec<Pos2> = (0..=6)
+                let pts: Vec<egui::Pos2> = (0..=6)
                     .map(|i| {
                         let a = std::f32::consts::FRAC_PI_2 * ((i as f32 / 3.0) - 1.0);
                         pos2(c.x + sign * 2.4 * a.cos(), c.y + r * a.sin())
