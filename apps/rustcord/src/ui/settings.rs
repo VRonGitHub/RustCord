@@ -1305,7 +1305,18 @@ impl RustCord {
                 ui.add_space(8.0);
                 let name = if edit.0.trim().is_empty() { me.username.clone() } else { edit.0.clone() };
                 ui.label(RichText::new(name).font(strong(20.0)).color(t.header_primary));
-                ui.label(RichText::new(&me.username).size(14.0).color(t.text_normal));
+                // "username • pronouns" on one row, as Discord's profile editor
+                // shows them (14 px, a 4 px dot 7 px from each), the pronouns as typed.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new(&me.username).size(14.0).color(t.header_primary));
+                    let pronouns = edit.1.trim();
+                    if !pronouns.is_empty() {
+                        let (d, _) = ui.allocate_exact_size(vec2(6.0, 18.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 2.0, t.text_normal);
+                        ui.label(RichText::new(pronouns).size(14.0).color(t.header_primary));
+                    }
+                });
             });
         });
         let original = (
