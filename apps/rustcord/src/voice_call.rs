@@ -198,6 +198,10 @@ pub struct VoicePrefs {
     pub stream_volumes: std::collections::HashMap<u64, f32>,
     /// People muted for you only (Discord's local "Mute").
     pub local_mutes: HashSet<u64>,
+    /// People whose soundboard sounds don't play for you ("Mute Soundboard").
+    pub local_soundboard_mutes: HashSet<u64>,
+    /// People whose camera is hidden on your screen ("Disable Video").
+    pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
@@ -238,6 +242,8 @@ impl Default for VoicePrefs {
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
             local_mutes: Default::default(),
+            local_soundboard_mutes: Default::default(),
+            disabled_videos: Default::default(),
             show_non_video: true,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
@@ -253,6 +259,18 @@ impl Default for VoicePrefs {
 }
 
 impl VoicePrefs {
+    /// "Reset Voice Settings": everything back to default but your choices about
+    /// particular people and sounds.
+    pub fn reset(&mut self) {
+        let old = std::mem::take(self);
+        self.user_volumes = old.user_volumes;
+        self.stream_volumes = old.stream_volumes;
+        self.local_mutes = old.local_mutes;
+        self.local_soundboard_mutes = old.local_soundboard_mutes;
+        self.disabled_videos = old.disabled_videos;
+        self.sound_uses = old.sound_uses;
+    }
+
     fn audio(&self) -> voice::AudioSettings {
         voice::AudioSettings {
             input_device: self.input_device.clone(),
@@ -431,6 +449,14 @@ impl VoiceUi {
 
     pub fn locally_muted(&self, user: Id) -> bool {
         self.prefs.local_mutes.contains(&user.0)
+    }
+
+    pub fn soundboard_muted(&self, user: Id) -> bool {
+        self.prefs.local_soundboard_mutes.contains(&user.0)
+    }
+
+    pub fn video_disabled(&self, user: Id) -> bool {
+        self.prefs.disabled_videos.contains(&user.0)
     }
 
     /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
@@ -712,6 +738,22 @@ impl RustCord {
             self.voice_ui.prefs.local_mutes.insert(user.0);
         }
         self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user) });
+        self.voice_ui.changed();
+    }
+
+    /// "Mute Soundboard": their sounds stop playing for you only.
+    pub fn toggle_soundboard_mute(&mut self, user: Id) {
+        if !self.voice_ui.prefs.local_soundboard_mutes.remove(&user.0) {
+            self.voice_ui.prefs.local_soundboard_mutes.insert(user.0);
+        }
+        self.voice_ui.changed();
+    }
+
+    /// "Disable Video": their camera is hidden on your screen only.
+    pub fn toggle_user_video(&mut self, user: Id) {
+        if !self.voice_ui.prefs.disabled_videos.remove(&user.0) {
+            self.voice_ui.prefs.disabled_videos.insert(user.0);
+        }
         self.voice_ui.changed();
     }
 
@@ -1413,6 +1455,20 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_person_choices_are_saved_and_survive_a_reset() {
+        let mut prefs = VoicePrefs { input_volume: 40.0, ..Default::default() };
+        prefs.local_soundboard_mutes.insert(2);
+        prefs.disabled_videos.insert(3);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<VoicePrefs>(&saved).unwrap(), prefs);
+        // A file from before these choices existed still loads.
+        assert!(serde_json::from_str::<VoicePrefs>("{}").unwrap().disabled_videos.is_empty());
+        prefs.reset();
+        assert_eq!(prefs.input_volume, 100.0);
+        assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
+    }
 
     #[test]
     fn endpoint_names_match_discords() {

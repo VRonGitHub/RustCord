@@ -334,7 +334,7 @@ impl RustCord {
                 tile.preview = own.clone();
             } else if in_this_call {
                 // Their camera.
-                tile.preview = self.camera.remote_texture(&ctx, tile.id.0);
+                tile.preview = self.camera_picture(&ctx, tile.id);
             }
             if let Some((_, frame)) = watched.iter().find(|(s, _)| *s == tile.id) {
                 tile.streaming = false;

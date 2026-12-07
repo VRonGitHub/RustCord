@@ -123,7 +123,7 @@ impl RustCord {
                     return;
                 }
                 let user = Id::from_value(&d["user_id"]);
-                if user.is_some_and(|u| self.voice_ui.locally_muted(u)) {
+                if user.is_some_and(|u| self.voice_ui.locally_muted(u) || self.voice_ui.soundboard_muted(u)) {
                     return;
                 }
                 let ours = user.is_some() && user == self.store.me_id();

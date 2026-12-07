@@ -59,6 +59,8 @@ pub enum Sub {
     OutputDevice,
     /// "Mute Channel" durations.
     MuteFor,
+    /// "Move To" voice channels.
+    MoveTo,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +93,9 @@ enum Act {
     WatchStream(Id),
     StopWatching(Id),
     LocalMute(Id),
+    SoundboardMute(Id),
+    DisableVideo(Id),
+    MoveTo(Id, Id),
     Profile(Id),
     Mention(Id),
     Message(Id),
@@ -390,6 +395,16 @@ impl RustCord {
             }
             _ => (None, (false, false, false)),
         };
+        let (soundboard_mute, video_disabled) = match kind {
+            VoiceMenuKind::User(uid, _) => (self.voice_ui.soundboard_muted(uid), self.voice_ui.video_disabled(uid)),
+            _ => (false, false),
+        };
+        // "Disable Video" is for someone in the call with you.
+        let with_you = matches!(kind, VoiceMenuKind::User(uid, channel) if in_call && call_channel == Some(channel) && self.store.voice.get(&channel).is_some_and(|users| users.contains(&uid)));
+        let move_rows: Vec<(Id, String)> = match kind {
+            VoiceMenuKind::User(_, channel) => crate::ui::moderation::move_targets(&self.store, channel).into_iter().map(|c| (c, self.store.channel_name(c))).collect(),
+            _ => Vec::new(),
+        };
         let stream_volume = match kind {
             VoiceMenuKind::User(uid, _) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
             _ => None,
@@ -593,6 +608,12 @@ impl RustCord {
                                 if check_row(ui, &t, "Mute", local_mute).clicked() {
                                     acts.push(Act::LocalMute(uid));
                                 }
+                                if check_row(ui, &t, "Mute Soundboard", soundboard_mute).clicked() {
+                                    acts.push(Act::SoundboardMute(uid));
+                                }
+                                if with_you && check_row(ui, &t, "Disable Video", video_disabled).clicked() {
+                                    acts.push(Act::DisableVideo(uid));
+                                }
                             } else {
                                 separator(ui, &t);
                                 if check_row(ui, &t, "Deafen", deaf).clicked() {
@@ -609,12 +630,24 @@ impl RustCord {
                             if can_deafen && check_row(ui, &t, "Server Deafen", flags.server_deaf).clicked() {
                                 acts.push(Act::ServerDeaf(uid, !flags.server_deaf));
                             }
+                            let mut on_move_to = false;
+                            if !move_rows.is_empty() {
+                                let r = item_row(ui, &t, None, "Move To", false);
+                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                on_move_to = r.hovered() || r.clicked();
+                                if on_move_to {
+                                    new_sub = Some((Sub::MoveTo, r.rect.top()));
+                                }
+                            }
                             if (can_move || is_me) && item_row(ui, &t, None, "Disconnect", true).clicked() {
                                 acts.push(Act::Disconnect(uid));
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
                                 acts.push(Act::CopyId(uid));
+                            }
+                            if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
+                                clear_sub = true;
                             }
                         }
                     }
@@ -637,7 +670,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // Wide enough for the longest device name (Discord's grows too).
@@ -665,6 +698,15 @@ impl RustCord {
                                 if item_row(ui, &t, None, label, false).clicked() {
                                     if let Some(ch) = ch {
                                         acts.push(Act::MuteChannel(ch, Some(secs)));
+                                    }
+                                }
+                            }
+                        }
+                        None if which == Sub::MoveTo => {
+                            if let VoiceMenuKind::User(uid, _) = kind {
+                                for (id, name) in &move_rows {
+                                    if crate::ui::moderation::channel_pick_row(ui, &t, name).clicked() {
+                                        acts.push(Act::MoveTo(uid, *id));
                                     }
                                 }
                             }
@@ -781,6 +823,14 @@ impl RustCord {
                     close = true;
                 }
                 Act::LocalMute(uid) => self.toggle_local_mute(uid),
+                Act::SoundboardMute(uid) => self.toggle_soundboard_mute(uid),
+                Act::DisableVideo(uid) => self.toggle_user_video(uid),
+                Act::MoveTo(uid, to) => {
+                    if let Some((Some(g), from)) = place {
+                        self.move_member(g, uid, from, to);
+                    }
+                    close = true;
+                }
                 Act::Profile(uid) => {
                     let gid = place_guild;
                     let user = if Some(uid) == me { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };

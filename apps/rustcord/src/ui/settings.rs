@@ -3501,12 +3501,7 @@ impl RustCord {
         let sure = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
         if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Critical) {
             if sure {
-                let old = std::mem::take(&mut self.voice_ui.prefs);
-                let p = &mut self.voice_ui.prefs;
-                p.user_volumes = old.user_volumes;
-                p.stream_volumes = old.stream_volumes;
-                p.local_mutes = old.local_mutes;
-                p.sound_uses = old.sound_uses;
+                self.voice_ui.prefs.reset();
                 self.voice_ui.changed();
                 self.prefs.muted_cues.clear();
                 self.save_prefs();
