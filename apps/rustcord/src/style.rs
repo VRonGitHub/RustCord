@@ -1000,9 +1000,23 @@ fn install_font_definitions(ctx: &egui::Context, theme: &ThemeFont) {
         // Symbols and other scripts, where each distribution keeps them
         // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
         &[
+            // General Latin, combining diacritical marks (U+0300–036F) and
+            // scripts gg sans lacks: Noto Sans first (Discord's own fallback,
+            // ahead of egui's Ubuntu-Light), then DejaVu Sans and Liberation
+            // Sans where Noto isn't installed.
+            ("noto-sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", true),
+            ("noto-sans-arch", "/usr/share/fonts/noto/NotoSans-Regular.ttf", true),
+            ("noto-sans-fedora", "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", true),
+            ("noto-sans-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", true),
+            ("noto-sans-fedora-vf-wdth", "/usr/share/fonts/google-noto-vf/NotoSans[wdth,wght].ttf", true),
             ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
             ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
             ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
+            ("liberation-sans", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", false),
+            ("liberation-sans-2", "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf", false),
+            ("liberation-sans-arch", "/usr/share/fonts/liberation/LiberationSans-Regular.ttf", false),
+            ("liberation-sans-fedora", "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf", false),
+            ("liberation-sans-fedora-fonts", "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf", false),
             ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
             ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
@@ -1670,6 +1684,74 @@ mod tests {
         };
         for (c, chrome) in [('\u{61f}', 0.0), ('\u{645}', 122.7), ('\u{2014}', 132.6), ('H', 148.7), ('1', 187.3), ('\u{5e2}', 234.5), ('\u{5e9}', 267.4)] {
             assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
+        }
+    }
+
+    /// Combining diacritical marks (including stacked Zalgo marks) are shaped
+    /// onto their base letter as one picture while each character keeps its
+    /// own glyph for cursor movement and copying, and extreme stacks never
+    /// overflow the font atlas.
+    #[test]
+    fn combining_marks_are_shaped() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let format = TextFormat { font_id: super::medium(16.0), ..Default::default() };
+        let layout = |text: &str| ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format.clone())));
+
+        // "o" + ring above + dot above: covered by rrsans itself on every OS.
+        let accented = "o\u{030a}\u{0307}";
+        let galley = layout(accented);
+        let glyphs = &galley.rows[0].glyphs;
+        assert_eq!(galley.rows[0].text(), accented);
+        assert_eq!(glyphs.len(), 3, "a glyph per character");
+        assert_eq!(glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 1, "base and marks in one picture");
+        let bare = layout("o");
+        assert!((galley.rows[0].rect.width() - bare.rows[0].rect.width()).abs() < 0.5, "marks don't widen the base letter");
+        assert!(glyphs[0].uv_rect.size.y > bare.rows[0].glyphs[0].uv_rect.size.y, "marks stack above the base letter");
+
+        // Pathological mark stack must not panic or overflow the atlas.
+        let extreme: String = std::iter::once('a').chain(std::iter::repeat_n('\u{0307}', 80)).collect();
+        let extreme_galley = layout(&extreme);
+        assert_eq!(extreme_galley.rows[0].glyphs.len(), 81);
+
+        // Full Zalgo channel name when a fallback covering U+0300–036F is present
+        // (Noto Sans / DejaVu Sans / Liberation Sans on Linux, Segoe UI on Windows).
+        let zalgo = "P\u{0314}\u{034b}\u{0334}u\u{0314}\u{0365}\u{031a}r\u{0305}\u{0304}\u{035e}g\u{035b}\u{0363}\u{0314}a\u{036d}\u{0346}\u{0335}t\u{036d}\u{0304}\u{0352}o\u{030a}\u{0307}rio";
+        let linux_fallback_installed = cfg!(target_os = "linux")
+            && [
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+                "/usr/share/fonts/google-noto-vf/NotoSans[wdth,wght].ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+            ]
+            .iter()
+            .any(|p| std::path::Path::new(p).exists());
+        if cfg!(windows) || linux_fallback_installed {
+            let missing: String = zalgo.chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&format.font_id, *c))).collect();
+            assert!(missing.is_empty(), "no font for combining marks: {missing:?}");
+            let galley = layout(zalgo);
+            let row = &galley.rows[0];
+            assert_eq!(row.text(), zalgo);
+            assert_eq!(row.glyphs.len(), zalgo.chars().count());
+            // 10 base letters ("Purgatorio"), each with its marks drawn as one picture.
+            assert_eq!(row.glyphs.iter().filter(|g| !g.uv_rect.is_nothing()).count(), 10);
+            let plain = layout("Purgatorio");
+            assert!(
+                (row.rect.width() - plain.rows[0].rect.width()).abs() < 15.0,
+                "zalgo width {} should be close to plain width {}",
+                row.rect.width(),
+                plain.rows[0].rect.width()
+            );
         }
     }
 }

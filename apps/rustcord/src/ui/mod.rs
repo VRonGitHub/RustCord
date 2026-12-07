@@ -1009,10 +1009,12 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
-/// (Discord's `text-overflow: ellipsis`). Emoji are never split.
+/// (Discord's `text-overflow: ellipsis`). Emoji and combining-mark clusters
+/// are never split.
 pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -> std::borrow::Cow<'a, str> {
     let chars: Vec<char> = text.chars().collect();
     let emoji_w = font.size * 1.15 + 2.0;
+    let is_mark = |c: char| matches!(c, '\u{0300}'..='\u{036F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}');
     // (end index in `chars`, width up to there)
     let mut ends: Vec<(usize, f32)> = Vec::with_capacity(chars.len());
     let (dots, total) = ui.fonts(|f| {
@@ -1029,6 +1031,10 @@ pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -
                     c => f.glyph_width(font, c),
                 };
                 i += 1;
+                while i < chars.len() && is_mark(chars[i]) {
+                    x += f.glyph_width(font, chars[i]);
+                    i += 1;
+                }
             }
             ends.push((i, x));
         }

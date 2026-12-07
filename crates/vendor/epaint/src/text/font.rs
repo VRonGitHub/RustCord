@@ -569,27 +569,42 @@ impl FontImpl {
         let uv_rect = match (sub_min, sub_max, min_y, max_y) {
             (Some(sub_min), Some(sub_max), Some(min_y), Some(max_y)) => {
                 // As in `allocate_glyph`: whole pixels, with room for the
-                // filter around the ink.
+                // filter around the ink. Cap vertical extent so pathological
+                // mark stacks cannot overflow the texture atlas.
                 let left = (sub_min - 2).div_euclid(3);
                 let right = (sub_max + 4 + 2).div_euclid(3);
                 let glyph_width = (right - left) as usize;
-                let glyph_height = (max_y - min_y) as usize;
+                let max_extent = (self.scale_in_pixels * 4.0).ceil().max(64.0) as i32;
+                let min_y = min_y.max(-max_extent);
+                let max_y = max_y.min(max_extent);
+                let glyph_height = (max_y - min_y).max(0) as usize;
+                let alloc_w = MARGIN_LEFT + 3 * glyph_width + MARGIN_RIGHT;
                 let glyph_pos = {
                     let atlas = &mut self.atlas.lock();
-                    let (pos, image) = atlas.allocate((MARGIN_LEFT + 3 * glyph_width + MARGIN_RIGHT, glyph_height));
+                    let atlas_w = atlas.size()[0];
+                    if glyph_height == 0 || alloc_w > atlas_w || glyph_height > atlas_w / 2 {
+                        return UvRect::default();
+                    }
+                    let (pos, image) = atlas.allocate((alloc_w, glyph_height));
                     let glyph_pos = (pos.0 + MARGIN_LEFT, pos.1);
                     // Overlapping strokes (a mark on its letter) cover as one
                     // shape would: combined as coverage first, then stored.
                     let sub_width = 3 * glyph_width;
                     let mut coverage = vec![0.0_f32; sub_width * glyph_height];
                     for (raster, dx, dy) in &rasters {
-                        let x0 = (raster.min_x + dx - 3 * left) as usize;
-                        let y0 = (raster.min_y + dy - min_y) as usize;
+                        let x0 = raster.min_x + dx - 3 * left;
+                        let y0 = raster.min_y + dy - min_y;
                         for y in 0..raster.height {
+                            let dst_y = y0 + y as i32;
+                            if dst_y < 0 || dst_y >= glyph_height as i32 {
+                                continue;
+                            }
+                            let dst_y = dst_y as usize;
                             for x in 0..raster.width {
                                 let v = raster.coverage[y * raster.width + x];
-                                if 0.0 < v && x0 + x < sub_width {
-                                    if let Some(c) = coverage.get_mut((y0 + y) * sub_width + x0 + x) {
+                                let dst_x = x0 + x as i32;
+                                if 0.0 < v && dst_x >= 0 && dst_x < sub_width as i32 {
+                                    if let Some(c) = coverage.get_mut(dst_y * sub_width + dst_x as usize) {
                                         *c = 1.0 - (1.0 - *c) * (1.0 - v);
                                     }
                                 }
@@ -698,6 +713,16 @@ impl Font {
     /// [`FontImpl::covers`]).
     pub(crate) fn font_impl_for(&self, c: char) -> Option<&FontImpl> {
         self.fonts.iter().find(|font| font.covers(c)).map(|font| &**font)
+    }
+
+    /// RustCord: the first font of the family that draws every character of
+    /// `text` (used to keep a base character and its combining marks in one
+    /// face so OpenType mark attachment can position them together).
+    pub(crate) fn font_impl_for_all(&self, text: &str) -> Option<&FontImpl> {
+        self.fonts
+            .iter()
+            .find(|font| text.chars().all(|c| font.covers(c)))
+            .map(|font| &**font)
     }
 
     /// All supported characters, and in which font they are available in.
