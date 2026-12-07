@@ -15,10 +15,17 @@
 //! (`has_client_mods`, `launch_signature`, its launch ID) and its telemetry
 //! (the analytics `client_heartbeat_session_id`, and `client_app_state`:
 //! whether the window is focused) are deliberately not imitated, and the
-//! connection itself (TLS and HTTP/2 as Windows makes them, not as Chrome
-//! does) is RustCord's own, so Discord can tell RustCord from its own client
-//! if it looks. Keep it that way: the values below are read from the live
-//! web client, never invented.
+//! connection itself (TLS as the system makes it, not as Chrome does) is
+//! RustCord's own, so Discord can tell RustCord from its own client if it
+//! looks. Keep it that way: the values below are read from the live web
+//! client, never invented.
+//!
+//! What a browser adds to every request on its own is sent too, because
+//! requests without it read as a script borrowing a browser's name: the
+//! client hints ([`client_hints`], which only restate the user agent's
+//! browser and version), the fetch metadata of a page calling its own API,
+//! and HTTP/2, which browsers use wherever the server offers it. Fresh logins
+//! were ended about a second after RustCord's first API request (#153).
 //!
 //! A stale identity stands out too: Discord ships a new web build every day
 //! or two, and a client still claiming last month's build is a custom one.
@@ -240,6 +247,38 @@ pub fn user_agent() -> String {
     }
 }
 
+/// The client hints Chrome attaches to every request (`Sec-CH-UA`,
+/// `-Mobile`, `-Platform`), for the version [`user_agent`] names. None on
+/// macOS, where RustCord says it is Safari, which sends none.
+pub fn client_hints() -> Option<[(&'static str, String); 3]> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    let platform = match std::env::consts::OS {
+        "windows" => "\"Windows\"",
+        _ => "\"Linux\"",
+    };
+    Some([("sec-ch-ua", chrome_brands(chrome_major())), ("sec-ch-ua-mobile", "?0".into()), ("sec-ch-ua-platform", platform.into())])
+}
+
+/// `Sec-CH-UA` for Chrome `major`, as Chromium builds it
+/// (components/embedder_support/user_agent_utils.cc): Chromium, Google Chrome
+/// and a made-up "GREASE" brand, whose name, version and place in the list
+/// all follow from the major version.
+fn chrome_brands(major: u32) -> String {
+    const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let seed = major as usize;
+    let grease = format!("\"Not{}A{}Brand\";v=\"{}\"", CHARS[seed % 11], CHARS[(seed + 1) % 11], VERSIONS[seed % 3]);
+    let order = ORDERS[seed % 6];
+    let mut brands = [String::new(), String::new(), String::new()];
+    brands[order[0]] = grease;
+    brands[order[1]] = format!("\"Chromium\";v=\"{major}\"");
+    brands[order[2]] = format!("\"Google Chrome\";v=\"{major}\"");
+    brands.join(", ")
+}
+
 /// Gateway `identify.d.properties`, and the decoded `X-Super-Properties`.
 pub fn properties() -> serde_json::Value {
     serde_json::json!({
@@ -398,5 +437,15 @@ mod tests {
         ] {
             assert_eq!(discord_locale_for(tag), want, "{tag}");
         }
+    }
+
+    #[test]
+    fn client_hint_brands_are_chromes() {
+        // What Chrome 120, 124 and 131 sent, and the GREASE brand Chromium 156
+        // names (read from the browser pane, 2026-12-07).
+        assert_eq!(chrome_brands(120), r#""Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120""#);
+        assert_eq!(chrome_brands(124), r#""Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99""#);
+        assert_eq!(chrome_brands(131), r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#);
+        assert_eq!(chrome_brands(156), r#""Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156""#);
     }
 }

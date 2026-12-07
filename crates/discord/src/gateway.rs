@@ -219,14 +219,18 @@ fn capabilities(classic: bool) -> Option<u64> {
 }
 
 /// IDENTIFY like Discord's web client: same properties as the REST
-/// X-Super-Properties, and its capabilities (see the module's table).
+/// X-Super-Properties, and its capabilities (see the module's table). A null
+/// `presence` is left out, as web's first IDENTIFY leaves it out: Discord
+/// then keeps the account's own status.
 fn identify(token: &str, presence: &Value, capabilities: Option<u64>) -> Value {
     let mut d = json!({
         "token": token,
         "properties": crate::fingerprint::properties(),
-        "presence": presence,
         "compress": false,
     });
+    if !presence.is_null() {
+        d["presence"] = presence.clone();
+    }
     if let Some(capabilities) = capabilities {
         d["capabilities"] = json!(capabilities);
         // Nothing is kept from an earlier session: everything comes in full.
@@ -763,6 +767,12 @@ mod tests {
         let without = identify("t", &presence, capabilities(true));
         assert!(without["d"].get("capabilities").is_none() && without["d"].get("client_state").is_none());
         assert_eq!(without["d"]["token"], "t");
+    }
+
+    #[test]
+    fn identify_without_a_presence_leaves_it_out() {
+        assert_eq!(identify("t", &json!({ "status": "idle" }), None)["d"]["presence"]["status"], "idle");
+        assert!(identify("t", &Value::Null, None)["d"].get("presence").is_none());
     }
 
     #[test]

@@ -848,27 +848,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     // Connect with the status you had last time (cached); the
                     // settings themselves come with READY. Without a cache
-                    // (first run), read them first, so an invisible account
-                    // never flashes online.
-                    let presence = match presence_cache::load() {
-                        Some(p) => p,
-                        None => match tokio::time::timeout(std::time::Duration::from_secs(6), http2.settings_proto()).await {
-                            Ok(Ok(s)) => {
-                                let p = gateway::presence_payload(&s.status, s.custom_status.as_ref());
-                                presence_cache::save(&p);
-                                em2.emit(Event::Settings(s));
-                                p
-                            }
-                            Ok(Err(e)) => {
-                                log::warn!("settings: couldn't read account settings: {e}");
-                                gateway::presence_payload("online", None)
-                            }
-                            Err(_) => {
-                                log::warn!("settings: timed out reading account settings");
-                                gateway::presence_payload("online", None)
-                            }
-                        },
-                    };
+                    // (first run), connect with none, as Discord web does when
+                    // it starts: Discord keeps the account's own status (an
+                    // invisible account stays invisible), and READY's settings
+                    // follow. Nothing is asked of the API before READY: web
+                    // doesn't, and a fresh login's first API request was where
+                    // Discord ended it (#153).
+                    let presence = presence_cache::load().unwrap_or(serde_json::Value::Null);
                     log::info!("gateway: connecting");
                     let sent = presence.clone();
                     let emit = move |e: GatewayEvent| {

@@ -396,9 +396,34 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     }
     put("x-debug-options", crate::fingerprint::DEBUG_OPTIONS.into());
     put("accept-language", crate::fingerprint::accept_language());
-    put("origin", "https://discord.com".into());
     put("referer", "https://discord.com/channels/@me".into());
+    // What the browser adds to a page's own API calls (the web client's are
+    // XMLHttpRequests from discord.com to discord.com).
+    for (name, value) in crate::fingerprint::client_hints().into_iter().flatten() {
+        put(name, value);
+    }
+    put("sec-fetch-dest", "empty".into());
+    put("sec-fetch-mode", "cors".into());
+    put("sec-fetch-site", "same-origin".into());
+    if !cfg!(target_os = "macos") {
+        put("priority", "u=1, i".into());
+    }
     h
+}
+
+/// Log, once per run, which HTTP version Discord's API answers over (HTTP/2
+/// when the connection offered it, as a browser's does).
+fn note_http_version(version: reqwest::Version) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::info!("http: Discord's API answers over {version:?}");
+    }
+}
+
+/// A browser names the page's origin on same-origin requests that change
+/// something, not on reads.
+fn sends_origin(method: &Method) -> bool {
+    *method != Method::GET && *method != Method::HEAD
 }
 
 impl Http {
@@ -480,6 +505,17 @@ impl Http {
         &self.plain
     }
 
+    /// A request to Discord's API, with the headers a browser adds for it.
+    fn discord_request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        let origin = sends_origin(&method);
+        let req = self.client.request(method, url);
+        if origin {
+            req.header("origin", "https://discord.com")
+        } else {
+            req
+        }
+    }
+
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         self.request_with(method, path, body, &[]).await
     }
@@ -502,7 +538,7 @@ impl Http {
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
-            let mut req = self.client.request(method.clone(), &url);
+            let mut req = self.discord_request(method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -535,6 +571,7 @@ impl Http {
                 }
             };
             let status = resp.status();
+            note_http_version(resp.version());
             ratelimit::update(&route, resp.headers());
 
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -603,7 +640,7 @@ impl Http {
             let (name, bytes, mime) = &file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
             let (token, live) = self.authorization()?;
-            let mut req = self.client.post(&url).multipart(form).timeout(Duration::from_secs(120));
+            let mut req = self.discord_request(Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -633,7 +670,7 @@ impl Http {
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
         let (token, live) = self.authorization()?;
-        let mut req = self.client.request(method.clone(), format!("{API_BASE}{path}"));
+        let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
         if let Some(token) = &token {
             req = req.header("Authorization", token);
         }
@@ -1211,6 +1248,26 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Requests carry what a browser adds to a page's own API calls, and the
+    /// origin only on writes.
+    #[test]
+    fn requests_carry_a_browsers_headers() {
+        let h = discord_headers();
+        let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).map(String::from);
+        assert_eq!(get("sec-fetch-site").as_deref(), Some("same-origin"));
+        assert_eq!(get("sec-fetch-mode").as_deref(), Some("cors"));
+        assert_eq!(get("sec-fetch-dest").as_deref(), Some("empty"));
+        assert!(get("origin").is_none());
+        if cfg!(windows) {
+            assert_eq!(get("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
+            assert_eq!(get("sec-ch-ua-mobile").as_deref(), Some("?0"));
+            assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Google Chrome\";v=\"")));
+            assert_eq!(get("priority").as_deref(), Some("u=1, i"));
+        }
+        assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));
+        assert!(!sends_origin(&Method::GET) && !sends_origin(&Method::HEAD));
+    }
 
     /// A token Discord replaced reaches the copies tasks already hold.
     #[test]

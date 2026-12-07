@@ -11,7 +11,9 @@ base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 log = "0.4"
 rand = "0.8"
-reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
+# native-tls-alpn: offer HTTP/2 when connecting, so Discord's API is spoken
+# over HTTP/2 as a browser speaks it (without it, only HTTP/1.1).
+reqwest = { version = "0.12", features = ["json", "multipart", "stream", "native-tls-alpn"] }
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
 serde = { version = "1", features = ["derive"] }
