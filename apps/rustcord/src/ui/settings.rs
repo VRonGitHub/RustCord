@@ -797,15 +797,16 @@ impl RustCord {
         // Clicking off the window (on the dimmed app) closes it.
         close |= !dialog && super::pressed_outside(ctx, modal);
         egui::Area::new(egui::Id::new("settings_window")).order(Order::Foreground).fixed_pos(modal.min).show(ctx, |ui| {
-            // (Not while one of its dropdowns is open: that list is a layer of
-            // its own, and raising the window every frame buried it.)
+            // (Not while a popup is open: egui's colour pickers are layers of
+            // their own, and raising the window every frame buried them.
+            // RustCord's dropdowns keep themselves above the window.)
             let me = ui.layer_id();
             if !ui.ctx().memory(|m| m.any_popup_open()) {
                 ui.ctx().move_to_top(me);
             } else {
-                // egui puts a list on top only the first time it's ever shown:
-                // opened again, it comes back where it was left, under this
-                // window. Lift whatever is showing below.
+                // egui puts a popup on top only the first time it's ever
+                // shown: opened again, it comes back where it was left, under
+                // this window. Lift whatever is showing below.
                 let below: Vec<egui::LayerId> = ui.ctx().memory(|m| {
                     let areas = m.areas();
                     m.layer_ids().take_while(|l| *l != me).filter(|l| l.order == Order::Foreground && l.id != egui::Id::new("settings_bg") && areas.is_visible(l)).collect()
