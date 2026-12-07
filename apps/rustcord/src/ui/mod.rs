@@ -304,6 +304,7 @@ impl RustCord {
         // Notices sit above the channel list and chat, right of the server list.
         let notice = self.voice_notice_shown();
         self.voice_notice_ui(ctx);
+        self.view_as_notice_ui(ctx);
         let start = std::time::Instant::now();
         // Like Discord's, the channel list's right edge drags (the whole
         // sidebar 264–432 wide); the width is remembered.

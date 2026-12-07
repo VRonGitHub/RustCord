@@ -216,6 +216,9 @@ pub struct Store {
     pub messages: HashMap<Id, ChannelMessages>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
+    /// "View Server As Role": (server, role) while previewing. Permissions
+    /// there are worked out as for someone holding only that role.
+    pub view_as: Option<(Id, Id)>,
     pub users: HashMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
@@ -404,6 +407,7 @@ impl Store {
         self.guilds.clear();
         self.channels.clear();
         self.my_roles.clear();
+        self.view_as = None;
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
 
@@ -809,13 +813,26 @@ impl Store {
 
     // ---- permissions ----------------------------------------------------
 
+    /// The role being previewed in this server, if any.
+    fn viewed_role(&self, gid: Id) -> Option<&Id> {
+        self.view_as.as_ref().filter(|(g, _)| *g == gid).map(|(_, r)| r)
+    }
+
+    /// The roles permissions are worked out from: yours, or the previewed one.
+    fn perm_roles(&self, gid: Id) -> Option<&[Id]> {
+        match self.viewed_role(gid) {
+            Some(r) => Some(std::slice::from_ref(r)),
+            None => self.my_roles.get(&gid).map(Vec::as_slice),
+        }
+    }
+
     /// Your server-wide permissions (all of them for the owner / admins).
     pub fn guild_perms(&self, gid: Id) -> u64 {
         let (Some(g), Some(me)) = (self.guilds.get(&gid), self.me_id()) else { return 0 };
-        if g.guild.owner_id == Some(me) {
+        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
             return u64::MAX;
         }
-        let mine = self.my_roles.get(&gid);
+        let mine = self.perm_roles(gid);
         let perms = g
             .guild
             .roles
@@ -908,10 +925,10 @@ impl Store {
     /// server, so callers scanning many channels compute it once.
     pub fn base_perms(&self, gid: Id) -> Option<u64> {
         let (g, me) = (self.guilds.get(&gid)?, self.me_id()?);
-        if g.guild.owner_id == Some(me) {
+        if g.guild.owner_id == Some(me) && self.viewed_role(gid).is_none() {
             return Some(u64::MAX);
         }
-        let my_roles = self.my_roles.get(&gid)?;
+        let my_roles = self.perm_roles(gid)?;
         let mut perms = 0;
         for r in &g.guild.roles {
             if r.id == gid || my_roles.contains(&r.id) {
@@ -931,7 +948,7 @@ impl Store {
         }
         let gid = ch.guild_id?;
         let me = self.me_id()?;
-        let my_roles = self.my_roles.get(&gid)?;
+        let my_roles = self.perm_roles(gid)?;
         // Threads follow their parent channel's overwrites.
         let ch = match ch.parent_id.filter(|_| channel_kind::is_thread(ch.kind)).and_then(|p| self.channels.get(&p)) {
             Some(parent) => parent,
@@ -954,7 +971,9 @@ impl Store {
         }
         perms &= !deny;
         perms |= allow;
-        if let Some(o) = ows.iter().find(|o| o.is_member() && o.id == me) {
+        // (A previewed role isn't you: your own overwrite doesn't count.)
+        let own = self.viewed_role(gid).is_none();
+        if let Some(o) = ows.iter().find(|o| own && o.is_member() && o.id == me) {
             perms &= !o.deny_bits();
             perms |= o.allow_bits();
         }
@@ -2242,6 +2261,35 @@ mod tests {
 
     /// Discord's crown rule: the owner has it unless a role with
     /// Administrator is displayed separately, even one nobody has.
+    #[test]
+    fn viewing_as_a_role_swaps_your_permissions_for_that_roles() {
+        let gid = Id(500);
+        let view = permissions::VIEW_CHANNEL;
+        let mut store = Store { me: Some(serde_json::from_value(json!({ "id": "7", "username": "me" })).unwrap()), ..Store::default() };
+        let guild = json!({ "id": "500", "name": "g", "owner_id": "7", "roles": [
+            { "id": "500", "name": "@everyone", "permissions": "0", "position": 0 },
+            { "id": "600", "name": "mods", "permissions": view.to_string(), "position": 1 },
+        ] });
+        store.guilds.insert(gid, GuildState { guild: serde_json::from_value(guild).unwrap(), channels: vec![] });
+        store.my_roles.insert(gid, vec![]);
+        // Your own member overwrite must not leak into the preview.
+        let ch: Channel = serde_json::from_value(json!({ "id": "20", "guild_id": "500", "type": 0, "permission_overwrites": [
+            { "id": "7", "type": 1, "allow": view.to_string(), "deny": "0" },
+        ] }))
+        .unwrap();
+
+        store.view_as = Some((gid, Id(500)));
+        assert_eq!(store.base_perms(gid), Some(0));
+        assert_eq!(store.guild_perms(gid), 0);
+        assert!(!store.can_view(&ch));
+
+        store.view_as = Some((gid, Id(600)));
+        assert!(store.can_view(&ch));
+
+        store.view_as = None;
+        assert_eq!(store.guild_perms(gid), u64::MAX);
+    }
+
     #[test]
     fn the_owner_loses_the_crown_to_a_hoisted_admin_role() {
         let crowned = |roles: serde_json::Value| {
