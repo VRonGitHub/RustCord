@@ -1885,6 +1885,20 @@ impl RustCord {
                 let at_bottom = viewport.bottom() >= ui.cursor().top() - origin - 2.0;
                 // For auto_ack: scrolled up, the channel isn't read yet (as in Discord).
                 ui.data_mut(|d| d.insert_temp(egui::Id::new(("chat_at_bottom", ch.0)), at_bottom));
+                // A message you just sent: down to it, wherever you'd scrolled (Discord
+                // does). For a second, since rows that were far out of view grow to
+                // their real height once they're laid out, after the first jump.
+                let sent = egui::Id::new(("sent_to_bottom", ch.0));
+                if let Some(until) = ui.data(|d| d.get_temp::<f64>(sent)) {
+                    if ui.input(|i| i.time) > until {
+                        ui.data_mut(|d| d.remove::<f64>(sent));
+                    } else {
+                        if !at_bottom {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
+                        ui.ctx().request_repaint();
+                    }
+                }
                 if let Some((_, msg, off, pages)) = restoring {
                     if let Some(target) = restore_to {
                         log::info!("nav: {ch} back at {msg} (view top {:.0} -> {target:.0})", viewport.top());
@@ -4027,6 +4041,17 @@ impl RustCord {
                         let job = composer_layout(ui, text, FontId::proportional(text_px()), text_color, wrap);
                         ui.fonts(|f| f.layout_job(job))
                     };
+                    // Typing or pasting with nothing else focused goes back into
+                    // the message box (even after clicking in the chat), as in
+                    // Discord; focused before the box reads this frame's input.
+                    if self.compose.blurred == Some(ch)
+                        && self.editing.is_none()
+                        && ui.memory(|m| m.focused().is_none())
+                        && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_))))
+                    {
+                        self.compose.blurred = None;
+                        ui.memory_mut(|m| m.request_focus(id));
+                    }
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -4240,7 +4265,10 @@ impl RustCord {
             self.submit_command(ch);
         } else if send {
             let text = draft.trim().to_string();
-            if self.compose.schedule.is_some_and(|(c, _)| c == ch) {
+            // Over Discord's limit the message isn't sent and stays in the box.
+            if let Some(over) = over_limit(&text, self.store.me.as_ref().and_then(|u| u.premium_type)) {
+                self.compose.too_long = Some(over);
+            } else if self.compose.schedule.is_some_and(|(c, _)| c == ch) {
                 if !text.is_empty() {
                     draft.clear();
                     self.send_scheduled(ch, text);
@@ -4312,7 +4340,8 @@ impl RustCord {
             || self.compose.schedule_dialog.is_some()
             || self.compose.expression.is_some()
             || self.emoji_picker.is_some()
-            || self.compose.new_thread.is_some();
+            || self.compose.new_thread.is_some()
+            || self.compose.too_long.is_some();
         if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -4848,9 +4877,80 @@ impl RustCord {
     }
 }
 
+/// (length, limit) when `text` is over Discord's message limit. Discord web
+/// allows 4,000 with Nitro (premium type 2; Classic and Basic don't get it)
+/// and 2,000 otherwise, and counts as JavaScript does: UTF-16 units, so an
+/// emoji outside the basic plane counts as 2.
+fn over_limit(text: &str, premium_type: Option<u8>) -> Option<(usize, usize)> {
+    let limit = if premium_type == Some(2) { 4000 } else { 2000 };
+    let len = text.encode_utf16().count();
+    (len > limit).then_some((len, limit))
+}
+
+impl RustCord {
+    /// Discord's "Your message is too long." alert (its en-US strings), shown
+    /// instead of sending. The same modal as "Accept friend request?" (398 px,
+    /// 20 px title 24 px in, 16/20 text under it, a 40 px close button), with
+    /// one "Okay" button across. Enter, Esc, ✕ or a click on the dim closes it.
+    /// (Discord web without Nitro offers Nitro here instead; RustCord shows
+    /// the same alert to everyone.)
+    pub fn message_too_long_ui(&mut self, ctx: &egui::Context) {
+        let Some((len, limit)) = self.compose.too_long else { return };
+        let t = self.theme.clone();
+        const W: f32 = 398.0;
+        let ok_id = egui::Id::new("too_long_ok");
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) || (ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)));
+        close |= super::guild_pages::modal_frame(ctx, &t, "too_long", W, |ui| {
+            let text = format!("Please make your message of {len} characters shorter. We\u{2019}ve set the limit at {limit} characters to be courteous to others.");
+            let mut job = egui::text::LayoutJob::single_section(
+                text,
+                egui::TextFormat { font_id: FontId::proportional(16.0), color: t.header_secondary, line_height: Some(20.0), ..Default::default() },
+            );
+            job.wrap.max_width = W - 48.0;
+            let body = ui.fonts(|f| f.layout_job(job));
+            let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
+            let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
+            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, "Your message is too long.", FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
+            let xr = ui.interact(x, egui::Id::new("too_long_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if xr.hovered() {
+                ui.painter().rect_filled(x, 8.0, t.bg_hover);
+            }
+            ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
+            ui.painter().galley(pos2(r.left() + 24.0, r.top() + 56.0), body, t.header_secondary);
+            let ok = Rect::from_min_size(pos2(r.left() + 24.0, r.bottom() - 24.0 - 40.0), vec2(W - 48.0, 40.0));
+            let okr = ui.interact(ok, ok_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let fill = if okr.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { Color32::from_rgb(0x58, 0x65, 0xf2) };
+            ui.painter().rect(ok, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+            ui.painter().text(ok.center(), Align2::CENTER_CENTER, "Okay", crate::style::medium(16.0), Color32::WHITE);
+            close |= xr.clicked() || okr.clicked();
+        });
+        if close {
+            ctx.memory_mut(|m| m.surrender_focus(ok_id));
+            self.compose.too_long = None;
+            // Back to the message box, which still holds the message.
+            self.compose.blurred = None;
+        } else {
+            ctx.memory_mut(|m| m.request_focus(ok_id));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_over_discords_limit_are_held_back() {
+        assert_eq!(over_limit(&"a".repeat(2000), None), None);
+        assert_eq!(over_limit(&"a".repeat(2001), None), Some((2001, 2000)));
+        // Only Nitro raises it; Classic (1) and Basic (3) keep 2,000.
+        assert_eq!(over_limit(&"a".repeat(4000), Some(2)), None);
+        assert_eq!(over_limit(&"a".repeat(2001), Some(1)), Some((2001, 2000)));
+        assert_eq!(over_limit(&"a".repeat(2001), Some(3)), Some((2001, 2000)));
+        // Counted as JavaScript counts: 1,001 emoji are 2,002 units.
+        assert_eq!(over_limit(&"😀".repeat(1001), None), Some((2002, 2000)));
+    }
 
     #[test]
     fn a_jump_from_the_bottom_keeps_the_target_in_view() {

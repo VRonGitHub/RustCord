@@ -119,8 +119,10 @@ pub struct ComposeTools {
     /// Put the cursor in the composer next frame.
     pub focus_composer: bool,
     /// You clicked away from this channel's message box: it stays without the
-    /// cursor until you click it again (or change channel).
+    /// cursor until you click it again, type, or change channel.
     pub blurred: Option<Id>,
+    /// Discord's "Your message is too long." alert: (the message's length, the limit).
+    pub too_long: Option<(usize, usize)>,
     /// The expression picker (GIFs / Stickers / Emoji tabs) over the composer.
     pub expression: Option<ExpressionPicker>,
     /// The composer's GIF, sticker and emoji buttons this frame: a click
