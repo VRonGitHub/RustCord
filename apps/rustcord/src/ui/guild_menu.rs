@@ -313,7 +313,7 @@ impl RustCord {
                 self.guild_dialog = Some(GuildDialog::Privacy { guild: g });
             }
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g, override_pick: false }),
-            GuildAct::PerServerProfile => self.open_per_server_profile(g),
+            GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
                     guild: g,
@@ -439,21 +439,11 @@ impl RustCord {
         self.save_guild_settings(g, patch);
     }
 
-    /// "Edit Per-server Profile": your nickname in this server (Discord opens
-    /// the per-server profile editor; RustCord's covers the nickname).
-    fn open_per_server_profile(&mut self, g: Id) {
-        let nick = self.store.me_id().and_then(|me| self.store.members.get(&(g, me))).and_then(|m| m.nick.clone()).unwrap_or_default();
-        if let Some(me) = self.store.me_id() {
-            self.want_profile(me, Some(g));
-        }
-        self.server_dialog = Some(crate::features::ServerDialog::Nickname { guild: g, nick, pronouns: None, bio: None });
-    }
-
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
         self.channel_menu_ui(ctx);
-        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
+        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {
                 Some(Err(e)) => self.toast(format!("{}: {e}", crate::i18n::tr(failure(tag))), true),
                 Some(Ok(v)) if tag == "gm:incident" => {
@@ -462,7 +452,6 @@ impl RustCord {
                     }
                 }
                 Some(Ok(_)) if tag == "gm:raid" => self.toast(crate::i18n::tr("Raid report submitted"), false),
-                Some(Ok(_)) if tag == "pp:save" => self.toast(crate::i18n::tr("Server profile saved."), false),
                 _ => {}
             }
         }
@@ -897,7 +886,6 @@ fn failure(tag: &str) -> &'static str {
         "gm:ack" => "Couldn't mark the server as read",
         "gm:privacy" => "Couldn't save the privacy setting",
         "gm:raid" => "Couldn't report the raid",
-        "pp:save" => "Couldn't save your server profile",
         _ => "Couldn't save the security actions",
     }
 }

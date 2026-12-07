@@ -631,7 +631,7 @@ const NAV: &[(&str, &[Page])] = &[
 ];
 
 /// A sidebar icon in a 20 px box centred on `c`.
-fn nav_icon(ui: &Ui, name: &str, c: egui::Pos2, color: Color32) {
+pub(super) fn nav_icon(ui: &Ui, name: &str, c: egui::Pos2, color: Color32) {
     match super::settings_icons::icon(name, color) {
         Some(src) => {
             egui::Image::new(src).paint_at(ui, Rect::from_center_size(c, vec2(20.0, 20.0)));
@@ -796,7 +796,9 @@ impl RustCord {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open;
+        // (So do the popups of Settings → Profiles.)
+        let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup;
         let mut close = !dialog && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         egui::Area::new(egui::Id::new("settings_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
@@ -1054,6 +1056,8 @@ impl RustCord {
         });
         // (Anything typed for an account change is forgotten.)
         self.account_edit = Default::default();
+        self.profile_editor.close_popup();
+        self.tag_picker = None;
     }
 
     /// Open another page of settings (a "Related Settings" card).
@@ -1062,7 +1066,7 @@ impl RustCord {
     }
 
     /// A row that only opens the matching page on discord.com.
-    fn open_discord(&mut self, ui: &Ui, what: &str) {
+    pub(super) fn open_discord(&mut self, ui: &Ui, what: &str) {
         let what = crate::i18n::tr(what);
         ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/channels/@me"));
         self.toast(crate::i18n::trf("Opened discord.com: {what} there.", &[("what", &what)]), false);
@@ -1267,135 +1271,6 @@ impl RustCord {
         if open_web {
             self.open_discord(ui, "your phone number is changed");
         }
-    }
-
-    fn profiles_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        heading(ui, t, "Profiles");
-        let Some(me) = self.store.me.clone() else {
-            ui.spinner();
-            return;
-        };
-        // The boxes start from your profile, so wait for it: boxes filled
-        // before it arrived stayed empty, and saving them erased your
-        // pronouns and bio.
-        let profile = match self.profiles.get(&(me.id, None)) {
-            Some(r) => r.as_ref().ok().cloned(),
-            None => {
-                self.want_profile(me.id, None);
-                ui.spinner();
-                return;
-            }
-        };
-        // Edit buffers live in egui memory until saved.
-        let id = egui::Id::new("settings_profile_edit");
-        let mut edit: (String, String, String) = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
-            (
-                me.global_name.clone().unwrap_or_default(),
-                profile.as_ref().and_then(|p| p.pronouns()).unwrap_or("").to_string(),
-                profile.as_ref().and_then(|p| p.bio()).unwrap_or("").to_string(),
-            )
-        });
-        ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(380.0);
-                let field = |ui: &mut Ui, label: &str, text: &mut String, multiline: bool, max: usize| {
-                    ui.label(RichText::new(crate::i18n::tr(label)).size(12.0).color(t.header_secondary));
-                    ui.add_space(4.0);
-                    Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-                        let w = ui.available_width();
-                        if multiline {
-                            ui.add(TextEdit::multiline(text).frame(false).desired_rows(4).desired_width(w).char_limit(max));
-                        } else {
-                            ui.add(TextEdit::singleline(text).frame(false).desired_width(w).char_limit(max));
-                        }
-                    });
-                    ui.add_space(14.0);
-                };
-                field(ui, "Display Name", &mut edit.0, false, 32);
-                field(ui, "Pronouns", &mut edit.1, false, 40);
-                field(ui, "About Me", &mut edit.2, true, 190);
-                ui.label(RichText::new(crate::i18n::tr("Avatar")).size(12.0).color(t.header_secondary));
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if primary_button(ui, t, "Change Avatar").clicked() {
-                        self.pick_avatar();
-                    }
-                });
-            });
-            ui.add_space(24.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new(crate::i18n::tr("Preview")).size(12.0).color(t.header_secondary));
-                ui.add_space(6.0);
-                let (r, _) = ui.allocate_exact_size(vec2(96.0, 96.0), Sense::hover());
-                paint_avatar(ui, r, Some(me.avatar_or_default(160)), me.display_name());
-                ui.add_space(8.0);
-                let name = if edit.0.trim().is_empty() { me.username.clone() } else { edit.0.clone() };
-                ui.label(RichText::new(name).font(strong(20.0)).color(t.header_primary));
-                // "username • pronouns" on one row, as Discord's profile editor
-                // shows them (14 px, a 4 px dot 7 px from each), the pronouns as typed.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new(&me.username).size(14.0).color(t.header_primary));
-                    let pronouns = edit.1.trim();
-                    if !pronouns.is_empty() {
-                        let (d, _) = ui.allocate_exact_size(vec2(6.0, 18.0), Sense::hover());
-                        ui.painter().circle_filled(d.center(), 2.0, t.text_normal);
-                        ui.label(RichText::new(pronouns).size(14.0).color(t.header_primary));
-                    }
-                });
-            });
-        });
-        let original = (
-            me.global_name.clone().unwrap_or_default(),
-            profile.as_ref().and_then(|p| p.pronouns()).unwrap_or("").to_string(),
-            profile.as_ref().and_then(|p| p.bio()).unwrap_or("").to_string(),
-        );
-        if edit != original {
-            ui.add_space(16.0);
-            Frame::none().fill(t.bg_tertiary).rounding(8.0).inner_margin(Margin::same(10.0)).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::i18n::tr("Careful — you have unsaved changes!")).size(15.0).color(t.header_primary));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let save = ui.add(Button::new(RichText::new(crate::i18n::tr("Save Changes")).size(14.0).color(Color32::WHITE)).fill(Color32::from_rgb(0x24, 0x80, 0x46)).rounding(8.0).min_size(vec2(0.0, 32.0)));
-                        if save.clicked() {
-                            if edit.0 != original.0 {
-                                let name = edit.0.trim();
-                                self.api("us:me-patch", reqwest::Method::PATCH, "/users/@me", Some(json!({ "global_name": if name.is_empty() { Value::Null } else { Value::String(name.to_string()) } })));
-                            }
-                            if edit.1 != original.1 || edit.2 != original.2 {
-                                self.api("us:profile-patch", reqwest::Method::PATCH, "/users/@me/profile", Some(json!({ "pronouns": edit.1, "bio": edit.2 })));
-                            }
-                        }
-                        if ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Reset")).size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            edit = original.clone();
-                        }
-                    });
-                });
-            });
-        }
-        for tag in ["us:me-patch", "us:profile-patch", "us:avatar"] {
-            match self.api_take(tag) {
-                Some(Ok(v)) => {
-                    if let Ok(u) = serde_json::from_value::<discord::model::User>(v.clone()) {
-                        if !u.username.is_empty() {
-                            self.store.me = Some(u);
-                        }
-                    }
-                    // Fetched again once Discord has it, not when Save is pressed
-                    // (an earlier answer would hold the old pronouns and bio).
-                    if tag == "us:profile-patch" {
-                        self.profiles.remove(&(me.id, None));
-                        self.profile_requested.remove(&(me.id, None));
-                    }
-                    self.toast(crate::i18n::tr("Profile saved."), false);
-                    ui.data_mut(|d| d.remove::<(String, String, String)>(id));
-                    return;
-                }
-                Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't save your profile: {e}", &[("e", &e)]), true),
-                None => {}
-            }
-        }
-        ui.data_mut(|d| d.insert_temp(id, edit));
     }
 
     /// The answer to an account change (see `account_editor`).
@@ -1621,22 +1496,6 @@ impl RustCord {
                 self.account_request(Some((ticket, kind, data)));
             }
         }
-    }
-
-    /// Pick a picture and make it your avatar.
-    fn pick_avatar(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp"]).pick_file() else { return };
-        let Ok(bytes) = std::fs::read(&path) else { return };
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
-        let mime = match ext.as_str() {
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            _ => "image/png",
-        };
-        use base64::Engine;
-        let data = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-        self.api("us:avatar", reqwest::Method::PATCH, "/users/@me", Some(json!({ "avatar": data })));
     }
 
     /// One of the two data consents (`usage_statistics`, `personalization`).

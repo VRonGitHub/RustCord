@@ -462,7 +462,7 @@ pub struct Nameplate {
     pub label: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct DisplayNameStyle {
     pub font_id: u32,
@@ -552,6 +552,9 @@ pub struct ProfileMember {
     pub joined_at: Option<String>,
     /// The display name style they set for this server (replaces their own there).
     pub display_name_styles: Option<DisplayNameStyle>,
+    /// Their picture and decoration for this server.
+    pub avatar: Option<String>,
+    pub avatar_decoration_data: Option<AvatarDecoration>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

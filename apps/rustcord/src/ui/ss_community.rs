@@ -461,7 +461,7 @@ fn rules_editor(ui: &mut Ui, t: &Theme, g: Id, d: &mut AccessDraft, new_rule: &m
 
 /// Discord's "Careful — you have unsaved changes!" bar, floating at the
 /// bottom of the page. Returns (Save Changes, Reset) clicks.
-fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
+pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
     let x = ui.max_rect().x_range();
     let bottom = ui.clip_rect().bottom();
     let bar = Rect::from_min_max(pos2(x.min - 10.0, bottom - 72.0), pos2(x.max + 10.0, bottom - 20.0));

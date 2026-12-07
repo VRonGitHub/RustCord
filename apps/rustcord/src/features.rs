@@ -28,6 +28,8 @@ pub enum PickerTarget {
     PollAnswer(usize),
     /// A field of a forum's Channel Settings (its server's emoji only).
     Settings { channel: Id, slot: EmojiSlot },
+    /// Into the bio on Settings → Profiles, at the caret.
+    ProfileBio,
 }
 
 /// Where a Channel Settings pick goes.
@@ -54,7 +56,7 @@ impl PickerTarget {
         match self {
             Self::React { channel, .. } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
-            Self::StatusReact { .. } => None,
+            Self::StatusReact { .. } | Self::ProfileBio => None,
         }
     }
 }
@@ -300,9 +302,6 @@ pub enum ServerDialog {
     /// `category`: making a category rather than a channel.
     /// `kind`: 0 text, 2 voice, 15 forum. `private`: hidden from @everyone.
     CreateChannel { guild: Id, parent: Option<Id>, name: String, kind: u8, private: bool, category: bool },
-    /// "Edit Per-server Profile": nickname, and with Nitro the server's own
-    /// pronouns and bio (`None` until your server profile has loaded).
-    Nickname { guild: Id, nick: String, pronouns: Option<String>, bio: Option<String> },
     LeaveServer { guild: Id },
     /// The channel menu's "Delete Channel" confirmation.
     DeleteChannel { channel: Id, category: bool },
@@ -915,6 +914,23 @@ impl RustCord {
                 }
                 self.emoji_picker = None;
                 return;
+            }
+            (PickerTarget::ProfileBio, _) => {
+                let text = match &picked {
+                    PickedEmoji::Unicode(e) => e.clone(),
+                    PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
+                };
+                let (ctx, id) = (self.ctx.clone(), crate::ui::profile_editor::bio_id());
+                let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                let bio = &mut self.profile_editor.draft.bio;
+                let len = bio.chars().count();
+                if len + text.chars().count() <= crate::ui::profile_editor::BIO_LIMIT {
+                    let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
+                    let byte = bio.char_indices().nth(at).map_or(bio.len(), |(b, _)| b);
+                    bio.insert_str(byte, &text);
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
+                    st.store(&ctx, id);
+                }
             }
             (PickerTarget::Insert { channel }, _) => {
                 // The composer draws <:name:id> tokens as the emoji image, like Discord.

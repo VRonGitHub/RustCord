@@ -25,6 +25,7 @@ mod popups;
 pub mod process_viewer;
 mod profile;
 pub use profile::ProfileMore;
+pub mod profile_editor;
 mod profile_effect;
 mod profile_theme;
 mod server;

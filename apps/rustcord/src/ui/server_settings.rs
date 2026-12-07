@@ -37,6 +37,7 @@ mod safety_pages;
 mod community_pages;
 #[path = "ss_forum.rs"]
 mod forum_settings;
+pub(super) use community_pages::save_bar as page_save_bar;
 use forum_settings::TagForm;
 use tag_page::{TagDraft, TagUi};
 
