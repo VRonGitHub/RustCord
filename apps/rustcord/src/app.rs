@@ -1185,6 +1185,9 @@ impl RustCord {
     pub fn restart(&mut self, ctx: &egui::Context) {
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
+            #[cfg(target_os = "linux")]
+            let mut cmd = crate::linux::desktop_command(exe);
+            #[cfg(not(target_os = "linux"))]
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args).env_remove("RUSTCORD_KEEP_OTHERS");
             match cmd.spawn() {
@@ -4332,7 +4335,16 @@ impl eframe::App for RustCord {
         let pending = ctx.output_mut(|o| o.open_url.take());
         if let Some(u) = pending {
             if self.allowed_link.take().is_some_and(|a| a == u.url) || self.link_trusted(&u.url) {
-                ctx.output_mut(|o| o.open_url = Some(u));
+                // On Linux RustCord starts the browser itself, so that it gets
+                // the desktop's environment rather than the X11 one RustCord's
+                // window runs with (see `linux::prefer_x11`).
+                #[cfg(target_os = "linux")]
+                let opened = crate::linux::open_url(&u.url);
+                #[cfg(not(target_os = "linux"))]
+                let opened = false;
+                if !opened {
+                    ctx.output_mut(|o| o.open_url = Some(u));
+                }
             } else {
                 self.ask_before_leaving(u.url);
                 ctx.request_repaint();

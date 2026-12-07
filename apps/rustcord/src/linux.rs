@@ -5,6 +5,7 @@
 //! RustCord runs as an X11 window (XWayland on a Wayland desktop), and GTK has
 //! to be started on the UI thread and given its events every frame.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
@@ -18,22 +19,51 @@ static GTK_READY: AtomicBool = AtomicBool::new(false);
 
 static FORCED_X11: AtomicBool = AtomicBool::new(false);
 
+/// The variables `prefer_x11` changed, with the values they had before (`None`:
+/// not set). The programs RustCord starts get these back: a browser opened
+/// from a link would otherwise inherit GDK_BACKEND=x11 and no WAYLAND_DISPLAY,
+/// and run under XWayland too.
+static DESKTOP_ENV: OnceLock<Vec<(&'static str, Option<OsString>)>> = OnceLock::new();
+
 /// First thing in `main`, before any other thread exists (changing the
 /// environment isn't safe once one does): winit and GTK pick Wayland when they
 /// can, and the child web views need X11.
 pub fn prefer_x11() {
+    let mut changed = Vec::new();
     // WebKitGTK's DMA-BUF renderer fails inside an X11 window on some setups
     // (NVIDIA under XWayland: GLXBadWindow as the login page opens, issue
     // #15); its older renderer draws the pages fine. A value the person set
     // themselves is kept.
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        changed.push(("WEBKIT_DISABLE_DMABUF_RENDERER", None));
     }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_some() {
+    if let (Some(wayland), Some(_)) = (std::env::var_os("WAYLAND_DISPLAY"), std::env::var_os("DISPLAY")) {
+        changed.push(("WAYLAND_DISPLAY", Some(wayland)));
+        changed.push(("GDK_BACKEND", std::env::var_os("GDK_BACKEND")));
         std::env::remove_var("WAYLAND_DISPLAY");
         std::env::set_var("GDK_BACKEND", "x11");
         FORCED_X11.store(true, Ordering::Relaxed);
     }
+    let _ = DESKTOP_ENV.set(changed);
+}
+
+/// A command for another program, or for a fresh RustCord, with the
+/// environment RustCord was started with instead of the X11 one `prefer_x11`
+/// made for its own window. (A fresh RustCord started with that one would find
+/// nothing to record, and its links would open under XWayland again.)
+pub fn desktop_command(program: impl AsRef<OsStr>) -> std::process::Command {
+    with_env(std::process::Command::new(program), DESKTOP_ENV.get().map(Vec::as_slice).unwrap_or_default())
+}
+
+fn with_env(mut cmd: std::process::Command, env: &[(&str, Option<OsString>)]) -> std::process::Command {
+    for (name, value) in env {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
+    }
+    cmd
 }
 
 /// Before the window exists, on the UI thread: start GTK. Without it (no
@@ -96,7 +126,19 @@ pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool) {
 
 /// Open a folder in the file manager.
 pub fn open_folder(dir: &std::path::Path) {
-    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    let _ = desktop_command("xdg-open").arg(dir).spawn();
+}
+
+/// Open a web link in the person's browser. `false` when xdg-open couldn't be
+/// started, so the caller can fall back to egui's opener.
+pub fn open_url(url: &str) -> bool {
+    match desktop_command("xdg-open").arg(url).spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            log::warn!("linux: xdg-open couldn't be started ({e})");
+            false
+        }
+    }
 }
 
 /// Another launch asked this RustCord to quit (see `replace_running`).
@@ -264,6 +306,29 @@ mod tests {
         answered.join().unwrap();
         // The new launch then takes the name.
         assert!(take(&name, Duration::from_secs(3)).is_ok());
+    }
+
+    #[test]
+    fn programs_rustcord_starts_get_the_desktop_environment_back() {
+        // What `prefer_x11` records on a Wayland desktop where the person had
+        // set GDK_BACKEND themselves but not WEBKIT_DISABLE_DMABUF_RENDERER.
+        let env = [
+            ("WEBKIT_DISABLE_DMABUF_RENDERER", None),
+            ("WAYLAND_DISPLAY", Some(OsString::from("wayland-1"))),
+            ("GDK_BACKEND", Some(OsString::from("wayland,x11"))),
+        ];
+        let cmd = with_env(std::process::Command::new("xdg-open"), &env);
+        let got: Vec<_> = cmd.get_envs().collect();
+        assert!(got.contains(&(OsStr::new("WAYLAND_DISPLAY"), Some(OsStr::new("wayland-1")))));
+        assert!(got.contains(&(OsStr::new("GDK_BACKEND"), Some(OsStr::new("wayland,x11")))));
+        // Set by RustCord, so taken away again.
+        assert!(got.contains(&(OsStr::new("WEBKIT_DISABLE_DMABUF_RENDERER"), None)));
+
+        // Unset before: removed rather than left as x11.
+        let cmd = with_env(std::process::Command::new("xdg-open"), &[("GDK_BACKEND", None)]);
+        let got: Vec<_> = cmd.get_envs().collect();
+        assert_eq!(got.len(), 1);
+        assert!(got.contains(&(OsStr::new("GDK_BACKEND"), None)));
     }
 
     #[test]
