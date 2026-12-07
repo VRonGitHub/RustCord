@@ -186,6 +186,12 @@ fn drag_began(ui: &Ui, resp: &Response) -> bool {
         })
 }
 
+/// A random id for a new server folder, in the range Discord's client uses.
+fn new_folder_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    u64::from(std::collections::hash_map::RandomState::new().build_hasher().finish() as u32)
+}
+
 /// Red "N" mention badge in a list row (Discord's: no ring).
 pub fn mention_badge(ui: &Ui, anchor: egui::Pos2, count: u32) {
     if count == 0 {
@@ -961,6 +967,12 @@ impl RustCord {
                 let upper = pos.y < r.top() + 20.0;
                 let mv = match drop {
                     RailDrop::Server(g) if g == dragged => None,
+                    // The middle of a server in no folder: the two make one.
+                    RailDrop::Server(g)
+                        if (10.0..=30.0).contains(&(pos.y - r.top())) && !self.store.folders.iter().any(|f| f.id.is_some() && f.guild_ids.contains(&g)) =>
+                    {
+                        Some(GuildMove::Combine(g, new_folder_id()))
+                    }
                     RailDrop::Server(g) => Some(if upper { GuildMove::Before(g) } else { GuildMove::After(g) }),
                     RailDrop::Folder(f) if pos.y < r.top() + 10.0 => Some(GuildMove::BeforeFolder(f)),
                     RailDrop::Folder(f) if pos.y > r.top() + 30.0 => Some(GuildMove::AfterFolder(f)),
@@ -988,7 +1000,7 @@ impl RustCord {
         if let Some((mark, Some(mv))) = target {
             let line = |y: f32| Rect::from_center_size(pos2(mark.center().x, y), vec2(40.0, 4.0));
             match mv {
-                GuildMove::Folder(_) => {
+                GuildMove::Folder(_) | GuildMove::Combine(..) => {
                     layer.rect_stroke(mark.expand(4.0), 16.0, Stroke::new(2.0_f32, t.accent));
                 }
                 GuildMove::Before(_) | GuildMove::BeforeFolder(_) => {
