@@ -520,6 +520,11 @@ impl Http {
         self.request_with(method, path, body, &[]).await
     }
 
+    /// A request Discord challenged, sent again with the solved captcha.
+    pub async fn request_solved(&self, method: Method, path: &str, body: Value, captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
+        self.request_with(method, path, Some(body), &captcha_headers(Some(captcha))).await
+    }
+
     /// `request` with extra headers (a solved captcha's answer).
     pub async fn request_with(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<Value> {
         self.send_json(method, path, body, extra, Duration::ZERO).await

@@ -328,6 +328,7 @@ impl RustCord {
             (Err(_), Some(challenge)) => {
                 log::info!("captcha: Discord wants one to add a server");
                 self.captcha = Some(crate::app::CaptchaPrompt {
+                    request: None,
                     msg: Default::default(),
                     friend: None,
                     friend_stranger: false,
