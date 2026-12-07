@@ -1258,8 +1258,17 @@ impl RustCord {
             ui.spinner();
             return;
         };
-        let profile = self.profiles.get(&(me.id, None)).and_then(|r| r.as_ref().ok()).cloned();
-        self.want_profile(me.id, None);
+        // The boxes start from your profile, so wait for it: boxes filled
+        // before it arrived stayed empty, and saving them erased your
+        // pronouns and bio.
+        let profile = match self.profiles.get(&(me.id, None)) {
+            Some(r) => r.as_ref().ok().cloned(),
+            None => {
+                self.want_profile(me.id, None);
+                ui.spinner();
+                return;
+            }
+        };
         // Edit buffers live in egui memory until saved.
         let id = egui::Id::new("settings_profile_edit");
         let mut edit: (String, String, String) = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| {
@@ -1339,8 +1348,6 @@ impl RustCord {
                             if edit.1 != original.1 || edit.2 != original.2 {
                                 self.api("us:profile-patch", reqwest::Method::PATCH, "/users/@me/profile", Some(json!({ "pronouns": edit.1, "bio": edit.2 })));
                             }
-                            self.profiles.remove(&(me.id, None));
-                            self.profile_requested.remove(&(me.id, None));
                         }
                         if ui.add(egui::Label::new(RichText::new("Reset").size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             edit = original.clone();
@@ -1356,6 +1363,12 @@ impl RustCord {
                         if !u.username.is_empty() {
                             self.store.me = Some(u);
                         }
+                    }
+                    // Fetched again once Discord has it, not when Save is pressed
+                    // (an earlier answer would hold the old pronouns and bio).
+                    if tag == "us:profile-patch" {
+                        self.profiles.remove(&(me.id, None));
+                        self.profile_requested.remove(&(me.id, None));
                     }
                     self.toast("Profile saved.", false);
                     ui.data_mut(|d| d.remove::<(String, String, String)>(id));
