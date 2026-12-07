@@ -2883,6 +2883,7 @@
   "Voice channels aren't supported in RustCord yet.": "Hlasové kanály zatím RustCord nepodporuje.",
   "Voice chimes": "Hlasové zvuky",
   "Voice disconnected: {r}": "Hlas odpojen: {r}",
+  "Voice message": "Hlasová zpráva",
   "Voice needs a real account (this is the demo).": "Hlas vyžaduje skutečný účet (toto je demo).",
   "Voice reconnecting: the stream stopped.": "Hlas se znovu připojuje: stream se zastavil.",
   "Voice server": "Hlasový server",

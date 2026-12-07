@@ -2899,6 +2899,7 @@
   "Voice channels aren't supported in RustCord yet.": "ช่องเสียงยังไม่รองรับใน RustCord",
   "Voice chimes": "เสียงแจ้งเตือนช่องเสียง",
   "Voice disconnected: {r}": "ตัดการเชื่อมต่อเสียง: {r}",
+  "Voice message": "ข้อความเสียง",
   "Voice needs a real account (this is the demo).": "เสียงต้องใช้บัญชีจริง (นี่คือเดโม)",
   "Voice reconnecting: the stream stopped.": "กำลังเชื่อมต่อเสียงอีกครั้ง: สตรีมหยุดแล้ว",
   "Voice server": "เซิร์ฟเวอร์เสียง",

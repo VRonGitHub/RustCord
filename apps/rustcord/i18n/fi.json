@@ -2894,6 +2894,7 @@
   "Voice channels aren't supported in RustCord yet.": "RustCord ei vielä tue puhekanavia.",
   "Voice chimes": "Puheluäänet",
   "Voice disconnected: {r}": "Puheyhteys katkesi: {r}",
+  "Voice message": "Ääniviesti",
   "Voice needs a real account (this is the demo).": "Puhe vaatii oikean tilin (tämä on demo).",
   "Voice reconnecting: the stream stopped.": "Puheyhteys muodostetaan uudelleen: striimi pysähtyi.",
   "Voice server": "Puhepalvelin",

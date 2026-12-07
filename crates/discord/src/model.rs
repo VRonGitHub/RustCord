@@ -1197,6 +1197,10 @@ pub struct Attachment {
     /// The picture's description (alt text), when its sender wrote one.
     #[serde(default)]
     pub description: Option<String>,
+    /// A voice message's length.
+    pub duration_secs: Option<f32>,
+    /// A voice message's loudness over time: up to 256 bytes, base64.
+    pub waveform: Option<String>,
 }
 
 impl Attachment {
@@ -1643,6 +1647,10 @@ impl Message {
             .unwrap_or_else(|| self.author.display_name())
     }
 
+    pub fn is_voice_message(&self) -> bool {
+        self.flags & (1 << 13) != 0
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -1790,6 +1798,19 @@ mod poll_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn a_voice_message_carries_its_length_and_waveform() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "flags": 8192,
+            "attachments": [{ "id": "1", "filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 4.5, "waveform": "AP8=" }]
+        }))
+        .unwrap();
+        assert!(m.is_voice_message());
+        assert_eq!(m.attachments[0].duration_secs, Some(4.5));
+        assert_eq!(m.attachments[0].waveform.as_deref(), Some("AP8="));
+        assert!(!Message::default().is_voice_message());
+    }
 
     #[test]
     fn activity_pictures_only_come_through_known_places() {

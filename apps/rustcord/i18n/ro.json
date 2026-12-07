@@ -2859,6 +2859,7 @@
   "Voice channels aren't supported in RustCord yet.": "Canalele de voce nu sunt încă acceptate în RustCord.",
   "Voice chimes": "Sunete de voce",
   "Voice disconnected: {r}": "Voce deconectată: {r}",
+  "Voice message": "Mesaj vocal",
   "Voice needs a real account (this is the demo).": "Vocea necesită un cont real (aceasta este demonstrația).",
   "Voice reconnecting: the stream stopped.": "Vocea se reconectează: stream-ul s-a oprit.",
   "Voice server": "Server de voce",

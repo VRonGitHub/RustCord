@@ -2888,6 +2888,7 @@
   "Voice channels aren't supported in RustCord yet.": "Kênh thoại chưa được hỗ trợ trong RustCord.",
   "Voice chimes": "Âm báo thoại",
   "Voice disconnected: {r}": "Đã ngắt kết nối thoại: {r}",
+  "Voice message": "Tin nhắn thoại",
   "Voice needs a real account (this is the demo).": "Thoại cần tài khoản thật (đây là bản demo).",
   "Voice reconnecting: the stream stopped.": "Đang kết nối lại thoại: luồng phát đã dừng.",
   "Voice server": "Máy chủ thoại",

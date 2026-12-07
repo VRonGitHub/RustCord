@@ -2890,6 +2890,7 @@
   "Voice channels aren't supported in RustCord yet.": "A hangcsatornák a RustCordban még nem támogatottak.",
   "Voice chimes": "Hanghangok",
   "Voice disconnected: {r}": "A hang megszakadt: {r}",
+  "Voice message": "Hangüzenet",
   "Voice needs a real account (this is the demo).": "A hanghoz valódi fiók kell (ez a demó).",
   "Voice reconnecting: the stream stopped.": "A hang újracsatlakozik: a közvetítés leállt.",
   "Voice server": "Hangszerver",

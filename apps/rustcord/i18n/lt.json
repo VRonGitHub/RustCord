@@ -2898,6 +2898,7 @@
   "Voice channels aren't supported in RustCord yet.": "Balso kanalai RustCord dar nepalaikomi.",
   "Voice chimes": "Balso garsai",
   "Voice disconnected: {r}": "Balsas atjungtas: {r}",
+  "Voice message": "Balso žinutė",
   "Voice needs a real account (this is the demo).": "Balsui reikia tikros paskyros (tai demonstracija).",
   "Voice reconnecting: the stream stopped.": "Balsas jungiasi iš naujo: transliacija sustojo.",
   "Voice server": "Balso serveris",

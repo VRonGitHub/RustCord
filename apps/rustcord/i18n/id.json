@@ -2803,6 +2803,7 @@
   "Voice channels aren't supported in RustCord yet.": "Saluran suara belum didukung di RustCord.",
   "Voice chimes": "Bunyi lonceng suara",
   "Voice disconnected: {r}": "Suara terputus: {r}",
+  "Voice message": "Pesan suara",
   "Voice needs a real account (this is the demo).": "Suara memerlukan akun sungguhan (ini demo).",
   "Voice reconnecting: the stream stopped.": "Suara menyambung ulang: stream berhenti.",
   "Voice server": "Server suara",

@@ -2904,6 +2904,7 @@
   "Voice channels aren't supported in RustCord yet.": "음성 채널은 RustCord에서 아직 지원되지 않아요.",
   "Voice chimes": "음성 알림음",
   "Voice disconnected: {r}": "음성 연결이 끊어졌어요: {r}",
+  "Voice message": "음성 메시지",
   "Voice needs a real account (this is the demo).": "음성 채널에는 실제 계정이 필요해요(지금은 데모예요).",
   "Voice reconnecting: the stream stopped.": "음성 채널에 다시 연결하는 중: 스트림이 중지되었어요.",
   "Voice server": "음성 서버",

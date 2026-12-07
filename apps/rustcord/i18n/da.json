@@ -2845,6 +2845,7 @@
   "Voice channels aren't supported in RustCord yet.": "Talekanaler understøttes ikke i RustCord endnu.",
   "Voice chimes": "Stemmelyde",
   "Voice disconnected: {r}": "Tale afbrudt: {r}",
+  "Voice message": "Talebesked",
   "Voice needs a real account (this is the demo).": "Tale kræver en rigtig konto (dette er demoen).",
   "Voice reconnecting: the stream stopped.": "Tale genopretter forbindelse: streamen stoppede.",
   "Voice server": "Taleserver",

@@ -2902,6 +2902,7 @@
   "Voice channels aren't supported in RustCord yet.": "वॉयस चैनल RustCord में अभी सपोर्ट नहीं हैं.",
   "Voice chimes": "वॉयस चाइम",
   "Voice disconnected: {r}": "वॉयस डिस्कनेक्ट हुआ: {r}",
+  "Voice message": "वॉइस मैसेज",
   "Voice needs a real account (this is the demo).": "वॉयस के लिए असली अकाउंट चाहिए (यह डेमो है).",
   "Voice reconnecting: the stream stopped.": "वॉयस दोबारा कनेक्ट हो रहा है: स्ट्रीम रुक गई.",
   "Voice server": "वॉयस सर्वर",

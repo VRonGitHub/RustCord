@@ -2866,6 +2866,7 @@
   "Voice channels aren't supported in RustCord yet.": "Glasovni kanali još nisu podržani u RustCordu.",
   "Voice chimes": "Glasovni zvukovi",
   "Voice disconnected: {r}": "Glas odspojen: {r}",
+  "Voice message": "Glasovna poruka",
   "Voice needs a real account (this is the demo).": "Glas treba pravi račun (ovo je demo).",
   "Voice reconnecting: the stream stopped.": "Glas se ponovno povezuje: stream je stao.",
   "Voice server": "Glasovni server",

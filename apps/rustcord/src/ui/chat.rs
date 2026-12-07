@@ -45,6 +45,8 @@ pub enum UiAction {
     OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect },
     AudioToggle(String),
     AudioSeek(String, f32),
+    /// Play a track that isn't playing yet from this far in.
+    AudioFrom(String, f32),
     AudioMute,
     /// Play / pause the inline video at this URL (starting it if needed).
     VideoToggle(String),
@@ -417,6 +419,9 @@ fn media_link(content: &str) -> bool {
 /// What a reply's quoted line says in place of text, like Discord: nothing
 /// to quote but a sticker or an attachment / media link.
 fn reply_placeholder(r: &Message) -> Option<&'static str> {
+    if r.is_voice_message() {
+        return Some(crate::i18n::tr("Voice message"));
+    }
     if !r.content.trim().is_empty() && !link_only_media(r) && !media_link(&r.content) {
         return None;
     }
@@ -1278,6 +1283,10 @@ impl RustCord {
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
             UiAction::AudioToggle(url) => self.audio_toggle(&url),
             UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
+            UiAction::AudioFrom(url, f) => {
+                self.audio.start_at = Some((url.clone(), f));
+                self.audio_toggle(&url);
+            }
             UiAction::AudioMute => self.audio.toggle_mute(),
             UiAction::VideoToggle(url) => match self.video_player.as_mut().filter(|p| p.url == url) {
                 Some(p) => p.toggle(),
@@ -2257,6 +2266,71 @@ impl RustCord {
             });
     }
 
+    /// Discord's voice message: a round play button, the waveform (click or
+    /// drag to seek), the time and mute.
+    fn voice_message_card(&self, ui: &mut Ui, a: &Attachment, waveform: &str, secs: f32, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        let st = self.audio.state(&a.url);
+        let width = (ui.available_width() - 2.0).min(340.0);
+        let (card, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+        ui.painter().rect(card, 8.0, if t.gradient.is_some() { t.bg_hover } else { t.bg_secondary }, Stroke::new(1.0_f32, t.border_subtle));
+
+        // Play / pause.
+        let play = Rect::from_center_size(pos2(card.left() + 24.0, card.center().y), vec2(32.0, 32.0));
+        let pr = ui.interact(play, egui::Id::new(("voice_play", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().circle_filled(play.center(), 16.0, if pr.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent });
+        if st.loading {
+            egui::Spinner::new().size(16.0).color(Color32::WHITE).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
+        } else {
+            let g = if st.playing { icon::PAUSE } else { icon::PLAY };
+            ui.painter().text(play.center(), Align2::CENTER_CENTER, g, icon_font(14.0), Color32::WHITE);
+        }
+        if pr.on_hover_text(if st.playing { crate::i18n::tr("Pause") } else { crate::i18n::tr("Play") }).clicked() {
+            actions.push(UiAction::AudioToggle(a.url.clone()));
+        }
+
+        // Mute.
+        let vol = Rect::from_center_size(pos2(card.right() - 20.0, card.center().y), vec2(28.0, 28.0));
+        let vr = ui.interact(vol, egui::Id::new(("voice_vol", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let g = if self.audio.muted { icon::MUTE } else { icon::SPEAK };
+        ui.painter().text(vol.center(), Align2::CENTER_CENTER, g, icon_font(16.0), if vr.hovered() { t.header_primary } else { t.interactive_normal });
+        if vr.on_hover_text(if self.audio.muted { crate::i18n::tr("Unmute") } else { crate::i18n::tr("Mute") }).clicked() {
+            actions.push(UiAction::AudioMute);
+        }
+
+        // Time: the length, or how far in once it has started.
+        let total = st.duration.unwrap_or_else(|| std::time::Duration::from_secs_f32(secs.max(0.0)));
+        let shown_time = if st.position.is_zero() { total } else { st.position };
+        let time_left = vol.left() - 44.0;
+        ui.painter().text(pos2(time_left, card.center().y), Align2::LEFT_CENTER, crate::audio::fmt_time(shown_time), egui::FontId::monospace(12.0), t.text_normal);
+
+        // Waveform: 2 px bars, 2 px apart.
+        let wave = Rect::from_min_max(pos2(play.right() + 10.0, card.center().y - 12.0), pos2(time_left - 8.0, card.center().y + 12.0));
+        if wave.width() < 20.0 {
+            return;
+        }
+        let sr = ui.interact(wave.expand2(vec2(0.0, 8.0)), egui::Id::new(("voice_seek", &a.url)), Sense::click_and_drag());
+        let at = |x: f32| ((x - wave.left()) / wave.width()).clamp(0.0, 1.0);
+        let played = match sr.interact_pointer_pos().filter(|_| sr.dragged()) {
+            Some(p) => at(p.x),
+            None if total.is_zero() => 0.0,
+            None => st.position.as_secs_f32() / total.as_secs_f32(),
+        };
+        for (i, level) in crate::audio::waveform_bars(waveform, (wave.width() / 4.0) as usize).into_iter().enumerate() {
+            let x = wave.left() + i as f32 * 4.0;
+            let bar = Rect::from_center_size(pos2(x + 1.0, wave.center().y), vec2(2.0, (level * wave.height()).max(2.0)));
+            let colour = if at(x + 1.0) <= played { t.accent } else { t.interactive_muted };
+            ui.painter().rect_filled(bar, 1.0, colour);
+        }
+        if sr.clicked() || sr.drag_stopped() {
+            if let Some(p) = sr.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())) {
+                // (A length only once this is the player's track.)
+                actions.push(if st.duration.is_some() { UiAction::AudioSeek(a.url.clone(), at(p.x)) } else { UiAction::AudioFrom(a.url.clone(), at(p.x)) });
+            }
+        }
+        sr.on_hover_cursor(CursorIcon::PointingHand);
+    }
+
     /// Image attachments (up to 550×350, like Discord), audio players and file cards.
     pub(super) fn attachments_ui(&self, ui: &mut Ui, attachments: &[Attachment], actions: &mut Vec<UiAction>) {
         let t = &self.theme;
@@ -2285,6 +2359,8 @@ impl RustCord {
                 let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
                 let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, w as u32, h as u32);
                 self.video_box(ui, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
+            } else if let (Some(waveform), Some(secs)) = (&a.waveform, a.duration_secs) {
+                self.voice_message_card(ui, a, waveform, secs, actions);
             } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
                 self.audio_card(ui, a, actions);
             } else if a.is_image() {

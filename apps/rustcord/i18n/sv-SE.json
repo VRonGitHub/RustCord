@@ -2869,6 +2869,7 @@
   "Voice channels aren't supported in RustCord yet.": "Röstkanaler stöds inte i RustCord än.",
   "Voice chimes": "Röstljud",
   "Voice disconnected: {r}": "Rösten kopplades från: {r}",
+  "Voice message": "Röstmeddelande",
   "Voice needs a real account (this is the demo).": "Röst kräver ett riktigt konto (det här är demon).",
   "Voice reconnecting: the stream stopped.": "Rösten återansluter: streamen stoppades.",
   "Voice server": "Röstserver",

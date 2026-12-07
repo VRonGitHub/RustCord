@@ -2902,6 +2902,7 @@
   "Voice channels aren't supported in RustCord yet.": "ボイスチャンネルは、RustCordではまだサポートされていません。",
   "Voice chimes": "ボイスの通知音",
   "Voice disconnected: {r}": "ボイスが切断されました: {r}",
+  "Voice message": "ボイスメッセージ",
   "Voice needs a real account (this is the demo).": "ボイスには実際のアカウントが必要です（これはデモです）。",
   "Voice reconnecting: the stream stopped.": "ボイスを再接続中: 配信が停止しました。",
   "Voice server": "ボイスサーバー",

@@ -2888,6 +2888,7 @@
   "Voice channels aren't supported in RustCord yet.": "Τα κανάλια ομιλίας δεν υποστηρίζονται ακόμη στο RustCord.",
   "Voice chimes": "Ήχοι φωνής",
   "Voice disconnected: {r}": "Η φωνή αποσυνδέθηκε: {r}",
+  "Voice message": "Φωνητικό μήνυμα",
   "Voice needs a real account (this is the demo).": "Η φωνή χρειάζεται πραγματικό λογαριασμό (αυτό είναι το demo).",
   "Voice reconnecting: the stream stopped.": "Επανασύνδεση φωνής: η ζωντανή ροή σταμάτησε.",
   "Voice server": "Διακομιστής φωνής",

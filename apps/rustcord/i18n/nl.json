@@ -2836,6 +2836,7 @@
   "Voice channels aren't supported in RustCord yet.": "Spraakkanalen worden nog niet ondersteund in RustCord.",
   "Voice chimes": "Spraaktonen",
   "Voice disconnected: {r}": "Spraakverbinding verbroken: {r}",
+  "Voice message": "Spraakbericht",
   "Voice needs a real account (this is the demo).": "Spraak heeft een echt account nodig (dit is de demo).",
   "Voice reconnecting: the stream stopped.": "Spraak maakt opnieuw verbinding: de stream is gestopt.",
   "Voice server": "Spraakserver",

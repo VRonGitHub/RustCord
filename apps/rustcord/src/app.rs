@@ -1969,7 +1969,13 @@ impl RustCord {
                 let ephemeral = msg.flags & (1 << 6) != 0;
                 // (Someone accepting your friend request: its text is your own note,
                 // so the alert says what happened instead.)
-                let text = if msg.kind == 67 { crate::i18n::tr("Accepted your friend request.").to_string() } else { msg.content.clone() };
+                let text = if msg.kind == 67 {
+                    crate::i18n::tr("Accepted your friend request.").to_string()
+                } else if msg.is_voice_message() {
+                    crate::i18n::tr("Voice message").to_string()
+                } else {
+                    msg.content.clone()
+                };
                 let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| msg.display_name().to_string()), text));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);

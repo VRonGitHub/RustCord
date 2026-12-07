@@ -53,6 +53,53 @@ fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
     })
 }
 
+/// An Ogg Opus file (voice messages) as a rodio source.
+struct OpusSource(voice::OggOpus);
+
+impl Iterator for OpusSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        self.0.next()
+    }
+}
+
+impl Source for OpusSource {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(self.0.channels()).expect("one or two channels")
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(48_000).expect("not zero")
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(self.0.duration())
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.0.seek(pos).map_err(|e| rodio::source::SeekError::Other(Arc::new(e)))
+    }
+}
+
+/// A voice message's `waveform` as `bars` heights from 0 to 1.
+pub fn waveform_bars(waveform: &str, bars: usize) -> Vec<f32> {
+    use base64::Engine;
+    let levels = base64::engine::general_purpose::STANDARD.decode(waveform).unwrap_or_default();
+    let n = levels.len();
+    (0..bars)
+        .map(|i| {
+            let from = i * n / bars;
+            let to = ((i + 1) * n / bars).max(from + 1);
+            levels.get(from..to).and_then(|l| l.iter().max()).map_or(0.0, |&l| f32::from(l) / 255.0)
+        })
+        .collect()
+}
+
 pub struct Playing {
     pub url: String,
     sink: Sink,
@@ -67,6 +114,8 @@ pub struct AudioPlayer {
     pub cache: HashMap<String, Arc<[u8]>>,
     /// URL RustCord is downloading in order to play it.
     pub waiting_for: Option<String>,
+    /// Where to begin a track whose waveform was clicked before it was playing.
+    pub start_at: Option<(String, f32)>,
     pub muted: bool,
     /// Discord's own sounds by their name in Discord's client ("user_join"…),
     /// downloaded from Discord once and kept in the cache folder.
@@ -243,12 +292,21 @@ impl AudioPlayer {
 
         let output = self.output.as_ref().expect("output initialised");
 
-        let decoder = decode(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
-        let duration = decoder.total_duration();
-
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(if self.muted { 0.0 } else { 1.0 });
-        sink.append(decoder);
+        let duration = match voice::OggOpus::open(&bytes) {
+            Some(opus) => {
+                let duration = opus.duration();
+                sink.append(OpusSource(opus));
+                Some(duration)
+            }
+            None => {
+                let decoder = decode(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
+                let duration = decoder.total_duration();
+                sink.append(decoder);
+                duration
+            }
+        };
         sink.play(); // force start - connect_new can leave it paused on first open
 
         self.current = Some(Playing {
@@ -256,6 +314,9 @@ impl AudioPlayer {
             sink,
             duration,
         });
+        if let Some((_, fraction)) = self.start_at.take().filter(|(u, _)| u == url) {
+            self.seek(url, fraction);
+        }
         Ok(())
     }
 
@@ -459,6 +520,16 @@ pub fn fmt_time(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waveform_is_drawn_with_as_many_bars_as_fit() {
+        // base64 of [0, 255, 51, 102]
+        assert_eq!(waveform_bars("AP8zZg==", 4), [0.0, 1.0, 0.2, 0.4]);
+        assert_eq!(waveform_bars("AP8zZg==", 2), [1.0, 0.4], "the loudest of each stretch");
+        assert_eq!(waveform_bars("AP8zZg==", 8), [0.0, 0.0, 1.0, 1.0, 0.2, 0.2, 0.4, 0.4]);
+        assert_eq!(waveform_bars("not base64!", 3), [0.0; 3]);
+        assert_eq!(waveform_bars("", 3), [0.0; 3]);
+    }
 
     #[test]
     fn every_sound_is_one_of_discords_files() {

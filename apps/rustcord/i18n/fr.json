@@ -2869,6 +2869,7 @@
   "Voice channels aren't supported in RustCord yet.": "Les salons vocaux ne sont pas encore pris en charge dans RustCord.",
   "Voice chimes": "Signaux vocaux",
   "Voice disconnected: {r}": "Vocal déconnecté : {r}",
+  "Voice message": "Message vocal",
   "Voice needs a real account (this is the demo).": "Le vocal nécessite un vrai compte (ceci est la démo).",
   "Voice reconnecting: the stream stopped.": "Reconnexion vocale : le stream s'est arrêté.",
   "Voice server": "Serveur vocal",

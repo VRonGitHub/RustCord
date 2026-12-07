@@ -2886,6 +2886,7 @@
   "Voice channels aren't supported in RustCord yet.": "Sesli kanallar RustCord'da henüz desteklenmiyor.",
   "Voice chimes": "Ses bildirimleri",
   "Voice disconnected: {r}": "Ses bağlantısı kesildi: {r}",
+  "Voice message": "Sesli mesaj",
   "Voice needs a real account (this is the demo).": "Ses için gerçek bir hesap gerekir (bu demo).",
   "Voice reconnecting: the stream stopped.": "Ses yeniden bağlanıyor: yayın durdu.",
   "Voice server": "Ses sunucusu",

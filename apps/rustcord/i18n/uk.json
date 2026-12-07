@@ -2904,6 +2904,7 @@
   "Voice channels aren't supported in RustCord yet.": "Голосові канали поки не підтримуються в RustCord.",
   "Voice chimes": "Голосові сигнали",
   "Voice disconnected: {r}": "Голосове з'єднання розірвано: {r}",
+  "Voice message": "Голосове повідомлення",
   "Voice needs a real account (this is the demo).": "Для голосу потрібен справжній обліковий запис (це демо).",
   "Voice reconnecting: the stream stopped.": "Голос перепідключається: трансляцію зупинено.",
   "Voice server": "Голосовий сервер",

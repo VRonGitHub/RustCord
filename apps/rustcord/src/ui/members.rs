@@ -824,7 +824,8 @@ impl RustCord {
                     self.render_markdown_sized(ui, m, &m.content, 16.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(14.0).color(t.text_muted));
+                    let label = if m.is_voice_message() { crate::i18n::tr("Voice message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
+                    ui.label(RichText::new(label).size(14.0).color(t.text_muted));
                 }
             });
         });
@@ -862,7 +863,8 @@ impl RustCord {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(12.0).color(t.text_muted));
+                    let label = if m.is_voice_message() { crate::i18n::tr("Voice message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
+                    ui.label(RichText::new(label).size(12.0).color(t.text_muted));
                 }
             });
         });

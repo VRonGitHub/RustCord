@@ -2902,6 +2902,7 @@
   "Voice channels aren't supported in RustCord yet.": "RustCord 尚不支援語音頻道。",
   "Voice chimes": "語音提示音",
   "Voice disconnected: {r}": "語音已中斷：{r}",
+  "Voice message": "語音訊息",
   "Voice needs a real account (this is the demo).": "語音需要真實帳號（此為示範）。",
   "Voice reconnecting: the stream stopped.": "語音正在重新連接：串流已停止。",
   "Voice server": "語音伺服器",
