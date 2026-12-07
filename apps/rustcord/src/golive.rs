@@ -1090,23 +1090,27 @@ impl RustCord {
                         });
                     });
                     ui.add_space(12.0);
-                    // Tabs.
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        for (windows, label) in [(false, "Screens"), (true, "Applications")] {
-                            let on = pk.windows_tab == windows;
-                            let g = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
-                            let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 12.0), Sense::click());
-                            if on || resp.hovered() {
-                                ui.painter().rect_filled(r, 8.0, overlay(if on { 0.16 } else { 0.08 }));
+                    // Tabs, unless there are no windows to list (Linux, where the desktop's
+                    // own picker offers them).
+                    let tabs = !matches!(&pk.sources, Some(Ok(list)) if !list.is_empty() && !list.iter().any(|s| s.is_window));
+                    if tabs {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for (windows, label) in [(false, "Screens"), (true, "Applications")] {
+                                let on = pk.windows_tab == windows;
+                                let g = ui.painter().layout_no_wrap(label.into(), FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::PLACEHOLDER);
+                                let (r, resp) = ui.allocate_exact_size(g.size() + vec2(24.0, 12.0), Sense::click());
+                                if on || resp.hovered() {
+                                    ui.painter().rect_filled(r, 8.0, overlay(if on { 0.16 } else { 0.08 }));
+                                }
+                                ui.painter().galley(r.min + vec2(12.0, 6.0), g, if on { t.header_primary } else { t.interactive_normal });
+                                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    pk.windows_tab = windows;
+                                }
                             }
-                            ui.painter().galley(r.min + vec2(12.0, 6.0), g, if on { t.header_primary } else { t.interactive_normal });
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                pk.windows_tab = windows;
-                            }
-                        }
-                    });
-                    ui.add_space(10.0);
+                        });
+                        ui.add_space(10.0);
+                    }
                     // Sources.
                     egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
                         None => {
@@ -1155,6 +1159,13 @@ impl RustCord {
                             });
                         }
                     });
+                    let system_picker = pk.selected.as_ref().is_some_and(|id| {
+                        pk.sources.as_ref().and_then(|s| s.as_ref().ok()).is_some_and(|list| list.iter().any(|s| &s.id == id && s.system_picker))
+                    });
+                    if system_picker {
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Your desktop asks which screen or window to share once you go live.").size(13.0).color(t.text_muted));
+                    }
                     ui.add_space(14.0);
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
                     ui.add_space(14.0);

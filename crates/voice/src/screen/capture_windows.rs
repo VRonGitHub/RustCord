@@ -150,7 +150,7 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
             monitor.width().ok().zip(monitor.height().ok())
         }
         SourceId::Window(id) => window_size(&find_window(id)?),
-        SourceId::Camera(_) => None,
+        SourceId::Camera(_) | SourceId::Portal | SourceId::X11Desktop => None,
     };
     size.filter(|&(width, height)| width > 0 && height > 0)
         .ok_or("Selected source dimensions are unavailable")
@@ -400,6 +400,7 @@ impl Capture {
                 start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Started::Graphics)
             }
             SourceId::Camera(_) => Err("A camera is not a screen source"),
+            SourceId::Portal | SourceId::X11Desktop => Err("That source can't be shared on Windows"),
         }?;
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
@@ -556,7 +557,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         SourceId::Window(id) => {
             start_item(find_window(id).ok()?, false, flags, &cancel).map(Started::Graphics)
         }
-        SourceId::Camera(_) => return None,
+        SourceId::Camera(_) | SourceId::Portal | SourceId::X11Desktop => return None,
     }
     .ok()?;
     let frame = frames.recv_timeout(Duration::from_millis(500)).ok();

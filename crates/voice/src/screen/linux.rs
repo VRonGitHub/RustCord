@@ -1,0 +1,846 @@
+// Adapted from Serein (https://github.com/ViceVerse-cz/Serein) at commit 5835bac, files
+// `crates/discord-voice/src/screen/linux.rs` and `crates/discord-voice/src/screen.rs`
+// (`sources`).
+// Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
+// modifications are under the same terms. See crates/voice/NOTICE.md.
+//
+// RustCord changes: runs as RustCord's share worker, so its preview (only while the
+// application shows it), statistics and log replace Serein's status label and diagnostics;
+// a native X11 session lists its monitors first and the whole desktop is sized from the root
+// window; a failed audio capture ends only the shared audio.
+//! Linux ownership: one portal session and one bounded media pipeline, no recorder.
+use super::{
+    AudioChunk, EncodedFrame, MAX_ENCODED_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH, NativeSource,
+    Shared, SourceId, audio_linux, encoder,
+    gstreamer::{self as capture, Capture, Gpu, Mode},
+    portal::{self, Portal},
+};
+use crate::video_receive::Publisher;
+use ::gstreamer as gst;
+use gst::prelude::*;
+use std::{
+    os::fd::AsRawFd,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
+
+/// How long a portal stream's new size must hold before the capture is re-fitted to it.
+const RESIZE_SETTLE: Duration = Duration::from_millis(500);
+/// A capture or encoder that shows nothing for this long gives way to the next one.
+const START_DEADLINE: Duration = Duration::from_secs(15);
+/// The preview branch closes once the application stopped asking for pictures this long ago.
+const PREVIEW_IDLE: Duration = Duration::from_secs(1);
+const MOVED: &str = "That screen moved or was disconnected. Choose it again";
+
+/// The portal is asked on every desktop; a native X11 session also lists its monitors, which
+/// are captured without one (and come first: X11 portals rarely share screens).
+pub(super) fn sources() -> Vec<NativeSource> {
+    let mut sources = if x11_session() {
+        x11_layout().map(x11_sources).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    sources.push(NativeSource {
+        id: SourceId::Portal,
+        name: "Screen or window".into(),
+    });
+    sources
+}
+
+/// A portal source's size is known only after the pick: until then, the largest share.
+pub(super) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
+    match id {
+        SourceId::Portal => Ok((MAX_SHARE_WIDTH, MAX_SHARE_HEIGHT)),
+        SourceId::X11Desktop if x11_session() => x11_layout()
+            .map(|layout| (layout.width, layout.height))
+            .ok_or(MOVED),
+        SourceId::Display(packed) if x11_session() => X11Region::unpack(packed)
+            .filter(|region| x11_layout().is_some_and(|layout| layout.contains(*region)))
+            .map(|region| (u32::from(region.width), u32::from(region.height)))
+            .ok_or(MOVED),
+        _ => Err("Choose what to share again"),
+    }
+}
+
+pub(super) fn x11_session() -> bool {
+    std::env::var_os("XDG_SESSION_TYPE").is_some_and(|value| value == "x11")
+        && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && std::env::var_os("DISPLAY").is_some_and(|value| !value.is_empty())
+}
+
+fn niri_desktop(desktop: &str) -> bool {
+    desktop
+        .split(':')
+        .any(|name| name.eq_ignore_ascii_case("niri"))
+}
+
+/// Niri 26.04 leaves SPA header PTS at zero, which GstBaseSrc preserves (plus
+/// its startup offset) even with do-timestamp=true. Both videorate branches then
+/// discard subsequent pictures. Timestamp at arrival, before either branch.
+/// Only buffer metadata is made writable; pixel memory remains shared.
+fn timestamp_niri_frames(source: &gst::Element) -> Result<(), &'static str> {
+    let weak = source.downgrade();
+    source
+        .static_pad("src")
+        .ok_or("Screen capture source has no output")?
+        .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+            if let Some(time) = weak
+                .upgrade()
+                .and_then(|source| source.current_running_time())
+                && let Some(gst::PadProbeData::Buffer(buffer)) = &mut info.data
+            {
+                let buffer = buffer.make_mut();
+                buffer.set_pts(time);
+                buffer.set_dts(time);
+            }
+            gst::PadProbeReturn::Ok
+        });
+    Ok(())
+}
+
+/// Pick the encoder family before the first portal stream is opened. A mode that cannot
+/// negotiate the portal's DMA-BUF formats leaves that stream without pictures, so every
+/// later mode on the same session is silent: the attempt order has to suit the GPU.
+fn gpu() -> Gpu {
+    let mut va = false;
+    let mut nvidia = false;
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Gpu::Other;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // `card0` is a device; `card0-DP-1` is a connector.
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let Ok(vendor) = std::fs::read_to_string(entry.path().join("device/vendor")) else {
+            continue;
+        };
+        match vendor.trim() {
+            // Intel and AMD expose VA-API through the compositor's render device.
+            "0x8086" | "0x1002" => va = true,
+            "0x10de" => nvidia = true,
+            _ => {}
+        }
+    }
+    if va {
+        Gpu::Va
+    } else if nvidia {
+        Gpu::Nvidia
+    } else {
+        Gpu::Other
+    }
+}
+
+/// Desktops whose screen frames can't go to the encoder as GPU buffers, so the copy-based
+/// mode goes first: xdg-desktop-portal-cosmic offers only DMA-BUF and stops a stream whose
+/// first attempt cannot negotiate it, and KDE Plasma on NVIDIA fails to negotiate DMA-BUF into
+/// GStreamer's OpenGL (PipeWire: "No space left on device" or "Invalid argument"), costing a
+/// quarter of a second on every share before the copy took over anyway.
+fn copy_first(gpu: Gpu, desktop: &str) -> bool {
+    let is = |name: &str| desktop.split(':').any(|v| v.eq_ignore_ascii_case(name));
+    is("COSMIC") || (gpu == Gpu::Nvidia && is("KDE"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct X11Region {
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl X11Region {
+    pub fn pack(self) -> u64 {
+        (u64::from(self.x) << 48)
+            | (u64::from(self.y) << 32)
+            | (u64::from(self.width) << 16)
+            | u64::from(self.height)
+    }
+
+    pub fn unpack(packed: u64) -> Option<Self> {
+        let region = Self {
+            x: (packed >> 48) as u16,
+            y: (packed >> 32) as u16,
+            width: (packed >> 16) as u16,
+            height: packed as u16,
+        };
+        (region.width > 0 && region.height > 0).then_some(region)
+    }
+}
+
+pub(super) struct X11Monitor {
+    pub name: String,
+    pub region: X11Region,
+}
+
+/// A native X11 session's monitors and the whole desktop's (root window's) size.
+pub(super) struct X11Layout {
+    pub monitors: Vec<X11Monitor>,
+    pub width: u32,
+    pub height: u32,
+}
+impl X11Layout {
+    fn contains(&self, region: X11Region) -> bool {
+        self.monitors.iter().any(|monitor| monitor.region == region)
+    }
+}
+
+/// Output names are short ("DP-1"); a longer one is cut rather than trusted.
+const MAX_OUTPUT_NAME: usize = 64;
+
+#[allow(unsafe_code)] // Narrow Xlib/XRandR query on a private, short-lived display connection.
+pub(super) fn x11_layout() -> Option<X11Layout> {
+    use x11_dl::{xlib::Xlib, xrandr::Xrandr};
+    let xlib = Xlib::open().ok()?;
+    let mut monitors = Vec::new();
+    // SAFETY: a private display connection, opened and closed here; every pointer XRandR
+    // returns is checked for null and freed with its matching function before closing.
+    let (width, height) = unsafe {
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if display.is_null() {
+            return None;
+        }
+        let screen = (xlib.XDefaultScreen)(display);
+        let size = (
+            u32::try_from((xlib.XDisplayWidth)(display, screen)).unwrap_or(0),
+            u32::try_from((xlib.XDisplayHeight)(display, screen)).unwrap_or(0),
+        );
+        if let Ok(xrandr) = Xrandr::open() {
+            let root = (xlib.XDefaultRootWindow)(display);
+            let mut count = 0;
+            let info = (xrandr.XRRGetMonitors)(display, root, 1, &mut count);
+            if !info.is_null() {
+                for monitor in std::slice::from_raw_parts(info, count.max(0) as usize) {
+                    let (Ok(x), Ok(y), Ok(width), Ok(height)) = (
+                        u16::try_from(monitor.x),
+                        u16::try_from(monitor.y),
+                        u16::try_from(monitor.width),
+                        u16::try_from(monitor.height),
+                    ) else {
+                        continue;
+                    };
+                    if width == 0 || height == 0 {
+                        continue;
+                    }
+                    let atom = (xlib.XGetAtomName)(display, monitor.name);
+                    let name = if atom.is_null() {
+                        String::new()
+                    } else {
+                        let name: String = std::ffi::CStr::from_ptr(atom)
+                            .to_string_lossy()
+                            .chars()
+                            .take(MAX_OUTPUT_NAME)
+                            .collect();
+                        (xlib.XFree)(atom.cast());
+                        name
+                    };
+                    monitors.push(X11Monitor {
+                        name,
+                        region: X11Region {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                    });
+                }
+                (xrandr.XRRFreeMonitors)(info);
+            }
+        }
+        (xlib.XCloseDisplay)(display);
+        size
+    };
+    order_monitors(&mut monitors);
+    (width >= 2 && height >= 2).then_some(X11Layout {
+        monitors,
+        width,
+        height,
+    })
+}
+
+/// Left to right, top to bottom; mirrored outputs are one screen.
+fn order_monitors(monitors: &mut Vec<X11Monitor>) {
+    monitors.sort_by(|a, b| {
+        let key = |m: &X11Monitor| (m.region.x, m.region.y, m.region.width, m.region.height);
+        (key(a), &a.name).cmp(&(key(b), &b.name))
+    });
+    monitors.dedup_by_key(|monitor| monitor.region);
+}
+
+/// Each monitor, then (with more than one) all of them together.
+fn x11_sources(layout: X11Layout) -> Vec<NativeSource> {
+    let mut sources: Vec<NativeSource> = layout
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(index, monitor)| {
+            let mut name = format!("Screen {}", index + 1);
+            if !monitor.name.is_empty() {
+                name.push_str(&format!(" · {}", monitor.name));
+            }
+            NativeSource {
+                id: SourceId::Display(monitor.region.pack()),
+                name,
+            }
+        })
+        .collect();
+    if sources.len() != 1 {
+        sources.push(NativeSource {
+            id: SourceId::X11Desktop,
+            name: if sources.is_empty() {
+                "Entire screen".into()
+            } else {
+                "All screens".into()
+            },
+        });
+    }
+    sources
+}
+
+fn x11_source(cursor: bool, region: Option<X11Region>) -> Result<gst::Element, &'static str> {
+    // winit initializes Xlib threading when opening the desktop's X11 connection,
+    // before this source is started by the capture worker.
+    let source = gst::ElementFactory::make("ximagesrc")
+        .property("show-pointer", cursor)
+        .property("use-damage", false)
+        .build()
+        .map_err(|_| "Sharing an X11 screen needs GStreamer's Good plugins (gst-plugins-good)")?;
+    if let Some(region) = region {
+        let (x, y) = (u32::from(region.x), u32::from(region.y));
+        source.set_property("startx", x);
+        source.set_property("starty", y);
+        source.set_property("endx", x + u32::from(region.width) - 1);
+        source.set_property("endy", y + u32::from(region.height) - 1);
+    }
+    Ok(source)
+}
+
+/// The portal's approved PipeWire node, through a fresh PipeWire connection.
+fn pipewire_source(
+    portal: &Portal,
+    remote: &zbus::zvariant::OwnedFd,
+) -> Result<gst::Element, &'static str> {
+    let source = gst::ElementFactory::make("pipewiresrc")
+        .build()
+        .map_err(|_| "Screen sharing needs GStreamer's PipeWire plugin (gst-plugin-pipewire or gstreamer1.0-pipewire)")?;
+    source.set_property("fd", remote.as_raw_fd());
+    if let Some(serial) = portal
+        .pipewire_serial
+        .filter(|_| source.find_property("target-object").is_some())
+    {
+        source.set_property("target-object", serial.to_string());
+    } else {
+        source.set_property("path", portal.node_id.to_string());
+    }
+    source.set_property("do-timestamp", true);
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| niri_desktop(&desktop)) {
+        timestamp_niri_frames(&source)?;
+    }
+    // Damage-driven desktops still need a fresh IDR when a viewer joins an idle screen.
+    source.set_property("keepalive-time", 1000i32);
+    source.set_property("min-buffers", 2i32);
+    source.set_property("max-buffers", 4i32);
+    Ok(source)
+}
+
+/// Capture, scale and encode until the share stops, the desktop ends it, or no encoder works.
+pub(super) fn run(
+    shared: &Shared,
+    send: &tokio::sync::mpsc::Sender<EncodedFrame>,
+    audio_send: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+) -> Result<(), &'static str> {
+    let Shared {
+        settings: bound,
+        stop,
+        ready,
+        keyframe,
+        bitrate,
+        audio_epoch,
+        preview,
+        preview_wanted,
+    } = shared;
+    let bound = *bound;
+    let x11 = x11_session();
+    let region = match bound.source {
+        SourceId::Display(packed) if x11 => X11Region::unpack(packed),
+        _ => None,
+    };
+    let direct = x11 && (bound.source == SourceId::X11Desktop || region.is_some());
+    if !direct && bound.source != SourceId::Portal {
+        return Err("Choose what to share again");
+    }
+    if region.is_some_and(|region| !x11_layout().is_some_and(|layout| layout.contains(region))) {
+        return Err(MOVED);
+    }
+    gst::init().map_err(|_| "Screen sharing needs GStreamer, which couldn't start")?;
+    // This runtime belongs to the share's worker thread, never the render thread.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Couldn't start screen capture")?;
+    runtime.block_on(async {
+        let mut portal = if direct {
+            None
+        } else {
+            Some(Portal::open(bound.cursor, stop).await?)
+        };
+        // The quality chose a bound before the pick; size the picture to the picked stream,
+        // never upscaling it. The portal's optional `size` is in compositor (logical)
+        // coordinates and xdg-desktop-portal-hyprland omits it, so it is only a first guess:
+        // the source's negotiated caps, in pixels, decide below.
+        let mut source_size = portal.as_ref().and_then(|portal| portal.size);
+        let mut settings = source_size.map_or(bound, |(width, height)| bound.fitted_to(width, height));
+        // Whether `source_size` came from the caps, so later changes are window resizes.
+        let mut measured = false;
+        let origin = Instant::now();
+        let mut publisher = Publisher::new(preview.clone());
+        let mut audio = match audio_send {
+            Some(send) => match audio_linux::Worker::start(send, stop.clone(), ready.clone(), audio_epoch.clone()) {
+                Ok(worker) => Some(worker),
+                Err(error) => {
+                    log::warn!("go live: sharing without audio: {error}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let result = async {
+            let gpu = gpu();
+            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+            let modes = Mode::order(gpu, copy_first(gpu, &desktop));
+            let mut mode_index = 0;
+            while let Some(&mode) = modes.get(mode_index) {
+                mode_index += 1;
+                if direct && mode.shares_gl_frames() {
+                    continue;
+                }
+                if stop.load(Ordering::Acquire) || send.is_closed() {
+                    return Ok(());
+                }
+                if portal.as_mut().is_some_and(Portal::is_closed) {
+                    return Err(portal::STOPPED);
+                }
+                // Each pipeline gets a fresh PipeWire connection within the approved session.
+                let mut remote = None;
+                let source = match &portal {
+                    Some(portal) => pipewire_source(portal, remote.insert(portal.open_remote(stop).await?))?,
+                    None => x11_source(settings.cursor, region)?,
+                };
+                let probe = source.clone();
+                // Weak: the pipeline must never keep the frame queue open after capture ends.
+                let capacity = send.downgrade();
+                let stats = preview.stats.clone();
+                keyframe.store(true, Ordering::Release);
+                let mut active_bitrate = bitrate.load(Ordering::Acquire).clamp(250_000, settings.bit_rate());
+                let Ok(pipeline) = Capture::new(
+                    settings,
+                    mode,
+                    active_bitrate,
+                    source,
+                    stop.clone(),
+                    ready.clone(),
+                    keyframe.clone(),
+                    move || {
+                        // Dropped before the encoder while the transport is behind, so the
+                        // encoder never references a picture the viewer did not get.
+                        let room = capacity.upgrade().is_some_and(|send| send.capacity() > 0);
+                        if !room {
+                            stats.dropped(1);
+                        }
+                        room
+                    },
+                ) else {
+                    log::info!("go live: {} is unavailable", mode.label());
+                    continue;
+                };
+                log::info!(
+                    "go live: capturing {}x{} at {} fps with {}",
+                    settings.width,
+                    settings.height,
+                    settings.fps,
+                    mode.label()
+                );
+                preview.stats.set_size(settings.width as usize, settings.height as usize);
+                let mut software = None;
+                let mut waiting_keyframe = true;
+                let mut first_frame = None;
+                let mut first_preview = Some(Instant::now());
+                let mut last_wanted = Instant::now();
+                let mut preview_open = true;
+                let mut resized: Option<((u32, u32), Instant)> = None;
+                loop {
+                    if stop.load(Ordering::Acquire) || send.is_closed() {
+                        return Ok(());
+                    }
+                    if portal.as_mut().is_some_and(Portal::is_closed) {
+                        return Err(portal::STOPPED);
+                    }
+                    // The audio is an extra, not the share itself: if its capture ends, the
+                    // video goes on.
+                    if let Some(Some(ended)) = audio.as_mut().map(audio_linux::Worker::result) {
+                        if let Err(error) = ended {
+                            log::warn!("go live: shared audio stopped: {error}");
+                        }
+                        audio = None;
+                    }
+                    // Checked before failure: an encoder that rejected the provisional bound
+                    // (e.g. 2160p over a 2048-pixel hardware limit) is retried at the picked
+                    // stream's size instead of being skipped for the next mode. Modes that apply
+                    // crops fit the shown window, known once a buffer arrives; a failure during
+                    // negotiation never delivers one, so it falls back to the stream's caps.
+                    // One failure snapshot decides both the retry size and the exit below.
+                    let failed = pipeline.failed();
+                    let negotiated = if direct {
+                        None
+                    } else if mode.applies_crop() {
+                        pipeline.visible_size().or_else(|| negotiated_size(&probe).filter(|_| failed))
+                    } else {
+                        negotiated_size(&probe)
+                    };
+                    if negotiated.is_some() && negotiated == source_size {
+                        measured = true;
+                    }
+                    if let Some(size) = negotiated.filter(|&size| Some(size) != source_size) {
+                        if resized.is_none_or(|(pending, _)| pending != size) {
+                            resized = Some((size, Instant::now()));
+                        }
+                        // The first measurement, or one from a failed pipeline, applies at once;
+                        // a resized window must settle so a drag does not restart the encoder on
+                        // every step.
+                        if !measured || failed || resized.is_some_and(|(_, at)| at.elapsed() >= RESIZE_SETTLE) {
+                            measured = true;
+                            source_size = Some(size);
+                            let fitted = bound.fitted_to(size.0, size.1);
+                            if (fitted.width, fitted.height) != (settings.width, settings.height) {
+                                // Reopen the same mode at the stream's size, with a fresh
+                                // PipeWire remote and the approved portal.
+                                settings = fitted;
+                                mode_index -= 1;
+                                break;
+                            }
+                        }
+                    } else {
+                        resized = None;
+                    }
+                    if failed {
+                        log::warn!("go live: {} failed", mode.label());
+                        break;
+                    }
+                    let target = bitrate.load(Ordering::Acquire).clamp(250_000, settings.bit_rate());
+                    // Let startup/recovery reach its deadline: changing targets must not
+                    // repeatedly restart a failing encoder before the fallback can run.
+                    if target != active_bitrate && !waiting_keyframe {
+                        if mode != Mode::Software && pipeline.set_bitrate(target) {
+                            active_bitrate = target;
+                        } else if super::software_rate_change(active_bitrate, target) {
+                            // Restarts cost an IDR, so only large moves apply. Older plugins
+                            // cannot change rate while playing: reopen the same mode with a
+                            // fresh PipeWire remote, keeping the approved portal.
+                            if mode != Mode::Software {
+                                mode_index -= 1;
+                                break;
+                            }
+                            software = None;
+                            waiting_keyframe = true;
+                            keyframe.store(true, Ordering::Release);
+                            active_bitrate = target;
+                        }
+                    }
+                    // The preview branch runs while the application shows it, and until the
+                    // first picture proves this capture works.
+                    let now = Instant::now();
+                    if preview_wanted.load(Ordering::Acquire) {
+                        last_wanted = now;
+                    }
+                    let open = first_preview.is_some() || now.duration_since(last_wanted) < PREVIEW_IDLE;
+                    if open != preview_open {
+                        preview_open = open;
+                        pipeline.set_preview_open(open);
+                    }
+                    if let Some(sample) = pipeline.preview.try_pull_sample(gst::ClockTime::ZERO) {
+                        first_preview = None;
+                        if preview_wanted.swap(false, Ordering::AcqRel) {
+                            let picture = capture::Preview::of(&sample, settings)?;
+                            let mut filled = Ok(());
+                            publisher.publish(picture.width, picture.height, |out| filled = picture.fill(out))?;
+                            filled?;
+                        }
+                    }
+                    if first_preview.is_some_and(|start| start.elapsed() > START_DEADLINE) {
+                        log::warn!("go live: {} showed no picture", mode.label());
+                        break;
+                    }
+                    let mut withheld = false;
+                    if !ready.load(Ordering::Acquire) {
+                        // Nobody is watching yet, or the call is re-securing: nothing is sent,
+                        // and the first picture sent afterwards is a keyframe.
+                        software = None;
+                        waiting_keyframe = true;
+                        first_frame = None;
+                        keyframe.store(true, Ordering::Release);
+                        let _ = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO);
+                    } else {
+                        let started = first_frame.get_or_insert_with(Instant::now);
+                        // While the transport is behind, leave the picture in the appsink rather
+                        // than pulling and discarding it. The sink then blocks upstream, so
+                        // pressure reaches the encoder instead of breaking its reference chain,
+                        // and this iteration still reaches the await below. Skipping the await
+                        // here would spin the worker and starve the portal on this runtime.
+                        let room = send.capacity() > 0;
+                        withheld = !room;
+                        if room && let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO) {
+                            let (data, is_keyframe) = if mode == Mode::Software {
+                                let encoder = match &mut software {
+                                    Some(encoder) => encoder,
+                                    None => software.insert(encoder(settings, active_bitrate)?),
+                                };
+                                let force = keyframe.swap(false, Ordering::AcqRel) || waiting_keyframe;
+                                capture::encode_i420(&sample, settings, encoder, force)?
+                            } else {
+                                let buffer = sample.buffer().ok_or("The screen encoder returned no picture")?;
+                                if buffer.size() > MAX_ENCODED_BYTES {
+                                    return Err("Encoded screen frame exceeds the sharing limit; choose a lower quality");
+                                }
+                                let map = buffer.map_readable().map_err(|_| "The screen encoder's picture couldn't be read")?;
+                                crate::video::validate_source(&map)?;
+                                (map.to_vec(), !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT))
+                            };
+                            if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
+                                let frame = EncodedFrame {
+                                    data,
+                                    keyframe: is_keyframe,
+                                    timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
+                                };
+                                if ready.load(Ordering::Acquire)
+                                    && !stop.load(Ordering::Acquire)
+                                    && send.try_send(frame).is_ok()
+                                {
+                                    if preview.stats.engine() != mode.engine() {
+                                        log::info!("go live: sending with {}", mode.label());
+                                        preview.stats.set_engine(mode.engine());
+                                    }
+                                    waiting_keyframe = false;
+                                    *started = Instant::now();
+                                } else {
+                                    preview.stats.dropped(1);
+                                    waiting_keyframe = true;
+                                    keyframe.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                        // Only startup has a frame deadline: an unchanged desktop can stop
+                        // producing frames.
+                        if waiting_keyframe && started.elapsed() > START_DEADLINE {
+                            log::warn!("go live: {} sent no keyframe", mode.label());
+                            break;
+                        }
+                    }
+                    if withheld {
+                        // Draining the transport does not notify the appsink. Wake on capacity,
+                        // retaining changed()'s 100 ms bound for cancellation and portal checks.
+                        tokio::select! {
+                            _ = send.reserve() => {},
+                            _ = pipeline.changed() => {},
+                        }
+                    } else {
+                        pipeline.changed().await;
+                    }
+                }
+                // Failed encoders advance through the bounded alternatives; size and rate
+                // changes retry the current one. The old pipeline always goes first.
+                drop(pipeline);
+                drop(remote);
+            }
+            Err("No screen encoder could start; check PipeWire, the screen-sharing portal and GStreamer's plugins")
+        }
+        .await;
+        ready.store(false, Ordering::Release);
+        if let Some(portal) = portal {
+            portal.close().await;
+        }
+        // Revoke the portal before waiting for a possibly blocked audio server.
+        drop(audio);
+        result
+    })
+}
+
+/// The pixel size a capture source negotiated, once its caps are set.
+fn negotiated_size(source: &gst::Element) -> Option<(u32, u32)> {
+    let caps = source.static_pad("src")?.current_caps()?;
+    let structure = caps.structure(0)?;
+    let width = u32::try_from(structure.get::<i32>("width").ok()?).ok()?;
+    let height = u32::try_from(structure.get::<i32>("height").ok()?).ok()?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(name: &str, x: u16, width: u16, height: u16) -> X11Monitor {
+        X11Monitor {
+            name: name.into(),
+            region: X11Region {
+                x,
+                y: 0,
+                width,
+                height,
+            },
+        }
+    }
+
+    #[test]
+    fn copy_based_encoding_goes_first_where_gpu_buffers_fail() {
+        assert!(copy_first(Gpu::Va, "COSMIC"));
+        assert!(copy_first(Gpu::Nvidia, "KDE"));
+        assert!(copy_first(Gpu::Nvidia, "kde:plasma"));
+        assert!(!copy_first(Gpu::Va, "KDE"));
+        assert!(!copy_first(Gpu::Nvidia, "ubuntu:GNOME"));
+        assert!(!copy_first(Gpu::Other, ""));
+        assert_eq!(
+            Mode::order(Gpu::Nvidia, copy_first(Gpu::Nvidia, "KDE"))[0],
+            Mode::NvidiaCopy
+        );
+    }
+
+    #[test]
+    fn mirrored_monitors_are_listed_once() {
+        let mut monitors = vec![
+            monitor("DP-1", 0, 1920, 1080),
+            monitor("DP-2", 0, 1280, 720),
+            monitor("HDMI-1", 0, 1920, 1080),
+        ];
+        order_monitors(&mut monitors);
+        let names: Vec<_> = monitors.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["DP-2", "DP-1"]);
+    }
+
+    #[test]
+    fn x11_offers_each_monitor_then_all_of_them() {
+        let layout = |monitors| X11Layout {
+            monitors,
+            width: 2560,
+            height: 1024,
+        };
+        let sources = x11_sources(layout(vec![
+            monitor("OUT-0", 0, 1280, 1024),
+            monitor("", 1280, 1280, 1024),
+        ]));
+        let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Screen 1 · OUT-0", "Screen 2", "All screens"]);
+        assert_eq!(
+            sources[1].id,
+            SourceId::Display(monitor("", 1280, 1280, 1024).region.pack())
+        );
+        assert_eq!(sources[2].id, SourceId::X11Desktop);
+        assert_eq!(
+            x11_sources(layout(vec![monitor("OUT-0", 0, 1280, 1024)])).len(),
+            1
+        );
+        assert_eq!(x11_sources(layout(Vec::new()))[0].id, SourceId::X11Desktop);
+        for region in [
+            monitor("", 0, 1280, 1024).region,
+            monitor("", 1280, 1280, 1024).region,
+        ] {
+            assert_eq!(X11Region::unpack(region.pack()), Some(region));
+            // A packed region is a valid, round-tripping source ID.
+            let id = SourceId::Display(region.pack());
+            assert_eq!(SourceId::parse(&id.encode()), Some(id));
+        }
+    }
+
+    #[test]
+    fn negotiated_size_reads_the_source_caps() {
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch(
+            "videotestsrc name=source num-buffers=2 ! video/x-raw,width=1366,height=768 ! fakesink",
+        )
+        .unwrap()
+        .downcast::<gst::Pipeline>()
+        .unwrap();
+        let source = pipeline.by_name("source").unwrap();
+        assert_eq!(negotiated_size(&source), None);
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let bus = pipeline.bus().unwrap();
+        let _ = bus.timed_pop_filtered(
+            gst::ClockTime::from_seconds(5),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
+        assert_eq!(negotiated_size(&source), Some((1366, 768)));
+        pipeline.set_state(gst::State::Null).unwrap();
+    }
+
+    /// Go Live on this desktop without Discord (run by hand in a desktop session, then pick
+    /// a screen in the dialog; play some sound to check the shared audio):
+    /// `cargo test -p voice --lib --release -- --ignored --nocapture linux_share`
+    /// Shares at 1080p60 as if a viewer were watching, decodes what would be sent, and reports
+    /// the encoder, size, rate and audio level.
+    #[test]
+    #[ignore]
+    fn linux_share_sends_decodable_video_and_audio() {
+        use crate::screen::{Settings, Worker, source_size};
+        use std::sync::{Arc, atomic::AtomicBool};
+        let id = sources().first().expect("a source").id;
+        let quality = crate::StreamQuality {
+            max_height: 1080,
+            fps: 60,
+        };
+        let settings = Settings::new(id, source_size(id).unwrap(), quality, true).unwrap();
+        let preview = crate::video_receive::Output::new(|| {});
+        let (_worker, mut video) =
+            Worker::start(settings, preview.clone(), Arc::new(AtomicBool::new(true))).unwrap();
+        // As when the stream is secure and someone watches.
+        video.ready.store(true, Ordering::Release);
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let (mut frames, mut keyframes, mut bytes, mut decoded, mut audio_chunks, mut peak) =
+            (0, 0, 0, None, 0, 0f32);
+        let mut first: Option<Instant> = None;
+        let deadline = Instant::now() + Duration::from_secs(200);
+        while first.is_none_or(|at| at.elapsed() < Duration::from_secs(5))
+            && Instant::now() < deadline
+        {
+            while let Some(chunk) = video.audio.as_mut().and_then(|audio| audio.try_recv().ok()) {
+                audio_chunks += 1;
+                peak = chunk
+                    .samples
+                    .iter()
+                    .fold(peak, |peak, sample| peak.max(sample.abs()));
+            }
+            match video.frames.try_recv() {
+                Ok(frame) => {
+                    first.get_or_insert_with(Instant::now);
+                    frames += 1;
+                    bytes += frame.data.len();
+                    keyframes += usize::from(frame.keyframe);
+                    let normalized = crate::video_sps::normalize(&frame.data).unwrap();
+                    if let Some(picture) = decoder.decode(&normalized).unwrap() {
+                        use openh264::formats::YUVSource;
+                        decoded = Some(picture.dimensions());
+                    }
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    panic!("the share ended: {:?}", video.failure.get())
+                }
+            }
+        }
+        let seconds = first.map_or(1.0, |at| at.elapsed().as_secs_f64());
+        let stats = preview.stats.snapshot();
+        eprintln!(
+            "{}: {}x{} as {}, {:.1} fps, {:.1} Mbit/s, {keyframes} keyframes; decoded {decoded:?}; audio {audio_chunks} chunks, peak {peak:.3}; preview {:?}",
+            stats.engine,
+            stats.width,
+            stats.height,
+            stats.codec,
+            frames as f64 / seconds,
+            bytes as f64 * 8.0 / seconds / 1e6,
+            preview.latest().map(|frame| (frame.width, frame.height)),
+        );
+        assert!(keyframes >= 1, "no keyframe was sent");
+        assert_eq!(decoded, Some((stats.width as usize, stats.height as usize)));
+    }
+}

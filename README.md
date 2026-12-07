@@ -51,14 +51,22 @@ administrator rights needed.
 `./install.sh --uninstall` removes it again.
 
 - Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
-  with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
-  `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
+  with WebKitGTK 4.1 for the login page and PulseAudio's client library (every desktop has it):
+  `sudo apt install libwebkit2gtk-4.1-0 libpulse0` on Ubuntu/Debian, `sudo dnf install
+  webkit2gtk4.1 pulseaudio-libs` on Fedora, `sudo pacman -S webkit2gtk-4.1 libpulse` on Arch.
 - Your login is kept in your desktop's keyring (GNOME Keyring or KDE Wallet). Some desktops,
   such as Lubuntu's, don't run one: `install.sh` says so, and without one RustCord asks you to
   log in at every start. `sudo apt install gnome-keyring libpam-gnome-keyring` and logging out
   and back in fixes that on Ubuntu/Debian.
-- Chat, voice calls and everything else work; Go Live screen sharing and the camera are
-  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- Chat, voice calls, Go Live and everything else work, except the camera for now. On a Wayland
+  desktop RustCord runs through XWayland.
+- Go Live asks your desktop which screen or window to share (its screen-sharing portal, with
+  PipeWire) and needs GStreamer's PipeWire plugin: `sudo apt install gstreamer1.0-pipewire` on
+  Ubuntu/Debian, `sudo dnf install pipewire-gstreamer` on Fedora, `sudo pacman -S
+  gst-plugin-pipewire` on Arch. It encodes on NVIDIA (NVENC) and Intel or AMD (VA-API) graphics
+  when GStreamer's plugins for them are installed (`gstreamer1.0-plugins-bad` on Ubuntu/Debian),
+  and on the processor otherwise. On an X11 desktop it can also share a whole screen directly,
+  with GStreamer's Good plugins.
 - RustCord has a notification-area icon, and closing the window leaves it running there, as
   Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
   and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.
@@ -187,12 +195,15 @@ than 1.92), Git and the development libraries:
 ```sh
 # Ubuntu 22.04+ / Debian 12+
 sudo apt install build-essential pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev libpulse-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 # Fedora
 sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm webkit2gtk4.1-devel gtk3-devel \
-  alsa-lib-devel dbus-devel openssl-devel libxdo-devel
+  alsa-lib-devel dbus-devel openssl-devel libxdo-devel pulseaudio-libs-devel \
+  gstreamer1-devel gstreamer1-plugins-base-devel
 # Arch
-sudo pacman -S --needed base-devel cmake nasm webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool
+sudo pacman -S --needed base-devel cmake nasm webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool \
+  libpulse gstreamer gst-plugins-base
 ```
 
 Then build it, and pack it if you like:
@@ -303,8 +314,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Camera video in calls
 - Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio
-  (Windows 10 version 2004 or newer); watch other people's streams, up to four at once, each
-  playing in its tile, or one on the stage with the call below it
+  (Windows 10 version 2004 or newer, or Linux with PulseAudio or PipeWire); watch other people's
+  streams, up to four at once, each playing in its tile, or one on the stage with the call below it
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
@@ -516,8 +527,8 @@ ever sees it.
 <summary><b>Does it run on macOS or Linux?</b></summary>
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
-Everything but Go Live screen sharing and the camera; on macOS also no video attachments,
-desktop notifications or spell checking yet. On macOS the camera can be tried as an
+Everything but the camera, and on macOS Go Live screen sharing; on macOS also no video
+attachments, desktop notifications or spell checking yet. On macOS the camera can be tried as an
 experiment (Settings → Experimental → Cameras on macOS).
 
 </details>

@@ -675,14 +675,18 @@ impl fmt::Debug for StreamConfig {
 /// A monitor or window that can be shared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenSource {
-    /// Opaque: `display:<handle>` or `window:<handle>`.
+    /// Opaque: `display:<handle>`, `window:<handle>`, or on Linux `portal` and `x11-desktop`.
     pub id: String,
     pub name: String,
     pub is_window: bool,
+    /// The desktop asks which screen or window to share once the stream starts (Linux's
+    /// screen-sharing portal), so the picker can't show it.
+    pub system_picker: bool,
 }
 
-/// Monitors first, then windows (blocking, a few ms; call it off the UI thread).
-/// Windows only; elsewhere this returns an error.
+/// Monitors first, then windows (blocking, a few ms; call it off the UI thread). On Linux,
+/// the desktop's own picker (and on a native X11 session also its monitors). Windows and
+/// Linux only; elsewhere this returns an error.
 pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
     let sources = screen::sources().map_err(String::from)?;
     Ok(sources
@@ -691,6 +695,7 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             id: source.id.encode(),
             name: source.name,
             is_window: matches!(source.id, screen::SourceId::Window(_)),
+            system_picker: source.id == screen::SourceId::Portal,
         })
         .collect())
 }
@@ -761,7 +766,8 @@ pub struct StreamStats {
     pub fps: f32,
     /// Receive / send video bitrate, kbit/s, ~1 s average.
     pub bitrate_kbps: u32,
-    /// "Media Foundation (hardware)", "Media Foundation", "OpenH264" — whatever is decoding/encoding.
+    /// "Media Foundation (hardware)", "Media Foundation", "NVENC (hardware)", "VA-API
+    /// (hardware)", "OpenH264" — whatever is decoding/encoding.
     pub engine: &'static str,
     /// Frames dropped / keyframes requested since start (diagnostics).
     pub dropped: u64,
@@ -864,8 +870,9 @@ impl StreamHandle {
         self.inner.preview.latest()
     }
     /// What is being sent: the encoded size, frames encoded and sent per second, the send
-    /// bitrate, the encoder ("Media Foundation (hardware)" or "OpenH264"), frames dropped
-    /// before sending and keyframes viewers requested. Zeros until capture starts.
+    /// bitrate, the encoder ("Media Foundation (hardware)", "NVENC (hardware)", "VA-API
+    /// (hardware)" or "OpenH264"), frames dropped before sending and keyframes viewers
+    /// requested. Zeros until capture starts.
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
     }
@@ -919,13 +926,16 @@ impl Drop for WatchHandle {
 }
 
 impl VoiceHandle {
-    /// Go Live: capture `source`, encode H.264 (Media Foundation hardware encoder, OpenH264
-    /// fallback) and send it on a second voice connection that shares this call's DAVE
-    /// identity. `with_audio` also sends what this computer plays, except RustCord itself
-    /// (process loopback: Windows build 20348+ leaves out RustCord's process tree, Windows 10
-    /// from version 2004 captures every other application and mixes them; on older Windows
-    /// the share continues without audio). `wake` is called (from any thread) when a new preview frame
-    /// is ready. Returns at once; failures arrive as `StreamEvent::Disconnected`.
+    /// Go Live: capture `source`, encode H.264 (Media Foundation hardware encoder on Windows,
+    /// NVENC or VA-API through GStreamer on Linux, OpenH264 as the fallback) and send it on a
+    /// second voice connection that shares this call's DAVE identity. `with_audio` also sends
+    /// what this computer plays, except RustCord itself (process loopback: Windows build
+    /// 20348+ leaves out RustCord's process tree, Windows 10 from version 2004 captures every
+    /// other application and mixes them; on older Windows the share continues without audio;
+    /// Linux captures every other application through PulseAudio or PipeWire and mixes them).
+    /// A Linux portal source opens the desktop's picker first. `wake` is called (from any
+    /// thread) when a new preview frame is ready. Returns at once; failures, a cancelled
+    /// picker included, arrive as `StreamEvent::Disconnected`.
     #[allow(clippy::too_many_arguments)] // The documented public API.
     pub fn start_stream(
         &self,
@@ -1347,6 +1357,7 @@ mod tests {
             id: "display:1".into(),
             name: "Display".into(),
             is_window: false,
+            system_picker: false,
         };
         for (endpoint, source) in [
             ("127.0.0.1:9", source.clone()),
@@ -1476,6 +1487,7 @@ mod tests {
             id: "window:1".into(),
             name: "gone".into(),
             is_window: true,
+            system_picker: false,
         };
         assert!(screen_thumbnail(&source, 160).is_none());
         let garbage = ScreenSource {

@@ -4,9 +4,10 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: screen capture on Windows only (macOS/Linux capture removed; other
-// platforms report that sharing is unsupported); cameras on Windows and, experimentally,
-// macOS; RustCord's quality presets and Discord-like bitrates; a
+// RustCord changes: screen capture on Windows and Linux (macOS capture removed; other
+// platforms report that sharing is unsupported; Linux capture is in `screen/*_linux.rs`,
+// adapted from a later Serein); cameras on Windows and, experimentally, macOS; RustCord's
+// quality presets and Discord-like bitrates; a
 // downscaled (1280 wide), demand-driven preview instead of a full-size one; raw frame
 // buffers recycled between capture and encoder; 5 s keyframe interval; statistics.
 // Pacing, keyframe handling, bitrate adaptation and the encoder fallback follow Serein.
@@ -20,6 +21,9 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 
+#[cfg(target_os = "linux")]
+#[path = "screen/audio_linux.rs"]
+mod audio_linux;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_windows.rs"]
 pub(crate) mod camera;
@@ -35,9 +39,18 @@ mod capture;
 #[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
+#[cfg(target_os = "linux")]
+#[path = "screen/gstreamer_linux.rs"]
+mod gstreamer;
 #[cfg(target_os = "windows")]
 #[path = "video_encode_windows.rs"]
 mod hardware;
+#[cfg(target_os = "linux")]
+#[path = "screen/linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+#[path = "screen/portal_linux.rs"]
+mod portal;
 
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
 pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
@@ -61,6 +74,11 @@ pub(crate) enum SourceId {
     Window(u64),
     /// RustCord: a webcam (see `screen/camera_windows.rs` and `screen/camera_macos.rs`).
     Camera(u64),
+    /// Linux: the desktop's screen-sharing portal asks which screen or window once the
+    /// share starts, so the picture is sized after that pick ([`Settings::fitted_to`]).
+    Portal,
+    /// Every monitor of a native X11 session, captured without a portal.
+    X11Desktop,
 }
 impl SourceId {
     pub fn encode(self) -> String {
@@ -68,9 +86,16 @@ impl SourceId {
             Self::Display(id) => format!("display:{id}"),
             Self::Window(id) => format!("window:{id}"),
             Self::Camera(id) => format!("camera:{id}"),
+            Self::Portal => "portal".into(),
+            Self::X11Desktop => "x11-desktop".into(),
         }
     }
     pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "portal" => return Some(Self::Portal),
+            "x11-desktop" => return Some(Self::X11Desktop),
+            _ => {}
+        }
         let (kind, id) = text.split_once(':')?;
         let id = id.parse().ok().filter(|id| *id != 0)?;
         match kind {
@@ -94,7 +119,7 @@ pub(crate) fn camera_id(link: &str) -> u64 {
 }
 
 /// One shareable monitor or window as the platform reports it.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) struct NativeSource {
     pub id: SourceId,
     pub name: String,
@@ -156,6 +181,40 @@ impl Settings {
             return Err("Screen sharing is unavailable for these settings");
         }
         Ok(settings)
+    }
+
+    /// Settings chosen before the source was known (a portal pick) narrowed to the source's
+    /// `width`x`height`: a source inside the current size keeps its own (even) size, a larger
+    /// one is scaled down onto one edge at its own aspect ratio. Never upscaled, and never
+    /// larger than the current size, which the stream already announced to Discord.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn fitted_to(self, width: u32, height: u32) -> Self {
+        /// OpenH264, the software fallback, refuses shorter edges.
+        const MIN_EDGE: u64 = 16;
+        if width == 0 || height == 0 {
+            return self;
+        }
+        let (bound_width, bound_height) = (u64::from(self.width), u64::from(self.height));
+        let (width, height) = (u64::from(width), u64::from(height));
+        let (fitted_width, fitted_height) = if width <= bound_width && height <= bound_height {
+            (width, height)
+        } else {
+            // The scaled edge rounds to the nearest even pixel.
+            let scaled =
+                |edge: u64, to: u64, from: u64| ((edge * to + from) / (2 * from) * 2).max(MIN_EDGE);
+            if width * bound_height >= height * bound_width {
+                (bound_width, scaled(height, bound_width, width))
+            } else {
+                (scaled(width, bound_height, height), bound_height)
+            }
+        };
+        let even = |value: u64| u32::try_from(value & !1).unwrap_or(0);
+        let fitted = Self {
+            width: even(fitted_width),
+            height: even(fitted_height),
+            ..self
+        };
+        if fitted.valid() { fitted } else { self }
     }
 
     pub fn valid(self) -> bool {
@@ -244,12 +303,15 @@ pub(crate) struct Video {
     pub stats: Arc<Counters>,
 }
 
-/// Monitors first, then windows.
+/// Monitors first, then windows. On Linux, the desktop's own picker (and on a native X11
+/// session also its monitors).
 pub(crate) fn sources() -> Result<Vec<NativeSource>, &'static str> {
     #[cfg(target_os = "windows")]
     return capture::sources();
-    #[cfg(not(target_os = "windows"))]
-    Err("Screen sharing is available on Windows only")
+    #[cfg(target_os = "linux")]
+    return Ok(linux::sources());
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    Err("Screen sharing is available on Windows and Linux only")
 }
 
 /// One still of a source, at most `max_width` wide, as RGBA.
@@ -275,14 +337,17 @@ pub(crate) fn thumbnail(id: SourceId, max_width: usize) -> Option<(usize, usize,
     }
 }
 
-/// The source's current native size.
+/// The source's current native size. A portal pick isn't made yet: its size is the largest
+/// share, which the quality narrows and the pick narrows again ([`Settings::fitted_to`]).
 pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
     #[cfg(target_os = "windows")]
     return capture::source_size(id);
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    return linux::source_size(id);
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = id;
-        Err("Screen sharing is available on Windows only")
+        Err("Screen sharing is available on Windows and Linux only")
     }
 }
 
@@ -300,9 +365,11 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        // macOS: cameras only (experimental), no screens.
+        // macOS: cameras only (experimental), no screens. Linux: screens only.
+        let camera = matches!(settings.source, SourceId::Camera(_));
         let supported = cfg!(target_os = "windows")
-            || (cfg!(target_os = "macos") && matches!(settings.source, SourceId::Camera(_)));
+            || (cfg!(target_os = "linux") && !camera)
+            || (cfg!(target_os = "macos") && camera);
         if !settings.valid() || !supported {
             return Err("Screen sharing is unavailable for these settings or this platform");
         }
@@ -381,7 +448,10 @@ impl Drop for Worker {
 }
 
 /// The worker thread's view of the share.
-#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 struct Shared {
     settings: Settings,
     stop: Arc<AtomicBool>,
@@ -393,13 +463,23 @@ struct Shared {
     preview_wanted: Arc<AtomicBool>,
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 fn encode_loop(
     _shared: &Shared,
     _send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
 ) -> Result<(), &'static str> {
-    Err("Screen sharing is available on Windows only")
+    Err("Screen sharing is available on Windows and Linux only")
+}
+
+/// Linux captures, scales and (on the GPU where it can) encodes in one GStreamer pipeline.
+#[cfg(target_os = "linux")]
+fn encode_loop(
+    shared: &Shared,
+    send: &tokio::sync::mpsc::Sender<EncodedFrame>,
+    audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+) -> Result<(), &'static str> {
+    linux::run(shared, send, audio)
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1040,12 +1120,55 @@ mod tests {
 
     #[test]
     fn source_ids_round_trip_and_reject_garbage() {
-        for id in [SourceId::Display(42), SourceId::Window(u64::MAX)] {
+        for id in [
+            SourceId::Display(42),
+            SourceId::Window(u64::MAX),
+            SourceId::Portal,
+            SourceId::X11Desktop,
+        ] {
             assert_eq!(SourceId::parse(&id.encode()), Some(id));
         }
-        for bad in ["", "display", "display:", "display:0", "window:x", "tab:3"] {
+        for bad in [
+            "",
+            "display",
+            "display:",
+            "display:0",
+            "window:x",
+            "tab:3",
+            "portal:1",
+            "Portal",
+        ] {
             assert_eq!(SourceId::parse(bad), None, "{bad}");
         }
+    }
+
+    /// A portal source is sized after the pick: inside the bound the quality chose (and the
+    /// stream announced), at the picked source's aspect ratio, never upscaled.
+    #[test]
+    fn a_portal_pick_is_fitted_inside_the_announced_size() {
+        let bound = |max_height| {
+            Settings::new(
+                SourceId::Portal,
+                (3840, 2160),
+                quality(max_height, 60),
+                false,
+            )
+            .unwrap()
+        };
+        assert_eq!((bound(720).width, bound(720).height), (1280, 720));
+        assert_eq!((bound(0).width, bound(0).height), (3840, 2160));
+        let size = |settings: Settings| (settings.width, settings.height, settings.fps);
+        // A larger monitor is scaled down onto the bound.
+        assert_eq!(size(bound(1080).fitted_to(2560, 1440)), (1920, 1080, 60));
+        // A smaller window keeps its own (even) size.
+        assert_eq!(size(bound(1080).fitted_to(1001, 701)), (1000, 700, 60));
+        // Ultrawide and portrait sources keep their shape inside the bound.
+        assert_eq!(size(bound(1080).fitted_to(3440, 1440)), (1920, 804, 60));
+        assert_eq!(size(bound(720).fitted_to(1440, 2560)), (406, 720, 60));
+        // A sliver keeps an edge the encoder accepts; an unknown size changes nothing.
+        assert_eq!(size(bound(720).fitted_to(4000, 2)), (1280, 16, 60));
+        assert_eq!(size(bound(720).fitted_to(0, 1080)), (1280, 720, 60));
+        assert!(bound(720).fitted_to(4000, 2).valid());
     }
 
     #[test]
