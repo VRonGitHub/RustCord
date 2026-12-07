@@ -103,12 +103,38 @@ pub struct Watching {
     pub viewers: Vec<Id>,
 }
 
+/// The channel list's "Streaming Now" card.
+#[derive(Clone, Copy)]
+pub struct StreamCard {
+    pub streamer: Id,
+    pub channel: Id,
+    /// Where the card opens.
+    pub at: egui::Pos2,
+    /// The streamer's row in the channel list.
+    pub row: Rect,
+    /// When (egui time) the row or the card was last hovered.
+    pub seen: f64,
+    /// Where the card was drawn last.
+    pub shown: Option<Rect>,
+}
+
+impl StreamCard {
+    /// The pointer is on the card or on the way to it from the row (as tall as both).
+    fn holds(&self, card: Rect, pointer: Option<egui::Pos2>) -> bool {
+        let row = self.row;
+        let between = Rect::from_min_max(pos2(row.right(), row.top().min(card.top())), pos2(card.left(), row.bottom().max(card.bottom())));
+        pointer.is_some_and(|p| card.contains(p) || between.contains(p))
+    }
+}
+
+/// How long the "Streaming Now" card stays once the pointer is off both its row and the card.
+const CARD_GRACE: f64 = 0.3;
+
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
-    /// The channel list's "Streaming Now" card: (streamer, voice channel,
-    /// where, last frame the row or the card was hovered).
-    pub card: Option<(Id, Id, egui::Pos2, u64)>,
+    /// The channel list's "Streaming Now" card.
+    pub card: Option<StreamCard>,
     /// Stream preview pictures by stream key: (asked at, picture URL).
     pub previews: HashMap<String, (Instant, Option<String>)>,
     /// Watch this person once the call you're joining is up.
@@ -903,11 +929,19 @@ impl RustCord {
 
     /// The channel list's "Streaming Now" card for a hovered streamer: the
     /// stream's picture, what they're doing, and Watch Stream. Stays while the
-    /// pointer is on the row or the card.
+    /// pointer is on the row, the card or the way between them, and for a moment
+    /// after it leaves them, so the pointer can reach the card.
     pub fn stream_card_ui(&mut self, ctx: &egui::Context) {
-        let Some((streamer, channel, at, seen)) = self.golive_ui.card else { return };
-        let frame = ctx.cumulative_pass_nr();
-        if frame > seen + 2 {
+        let Some(mut card) = self.golive_ui.card else { return };
+        let StreamCard { streamer, channel, at, .. } = card;
+        let now = ctx.input(|i| i.time);
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        // Checked before closing: a pointer resting on the card makes no new frames, so the
+        // next one may come long after the last.
+        if card.shown.is_some_and(|shown| card.holds(shown, pointer)) {
+            card.seen = now;
+        }
+        if now - card.seen > CARD_GRACE {
             self.golive_ui.card = None;
             return;
         }
@@ -985,11 +1019,15 @@ impl RustCord {
                     watch |= b.clicked();
                 });
         });
-        if area.response.hovered() || ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.response.rect.contains(p)) {
-            if let Some(c) = self.golive_ui.card.as_mut() {
-                c.3 = frame;
-            }
+        let shown = area.response.rect;
+        card.shown = Some(shown);
+        if area.response.hovered() || card.holds(shown, pointer) {
+            card.seen = now;
+        } else {
+            // Nothing else may repaint once the pointer stops: close on time.
+            ctx.request_repaint_after(Duration::from_secs_f64((card.seen + CARD_GRACE - now).max(0.0) + 0.01));
         }
+        self.golive_ui.card = Some(card);
         if watch {
             self.golive_ui.card = None;
             self.watch_from_list(streamer, channel);

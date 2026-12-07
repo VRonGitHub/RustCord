@@ -1463,7 +1463,7 @@ impl RustCord {
         let mut toggle = None;
         let mut voice_profile: Option<(discord::model::User, egui::Pos2)> = None;
         let mut voice_menu: Option<(Id, Id, egui::Pos2)> = None;
-        let mut stream_hover: Option<(Id, Id, egui::Pos2)> = None;
+        let mut stream_hover: Option<(Id, Id, egui::Pos2, Rect)> = None;
         let mut watch_stream: Option<(Id, Id)> = None;
         let mut join_voice: Option<Id> = None;
         let mut channel_menu: Option<(Id, egui::Pos2)> = None;
@@ -1682,7 +1682,7 @@ impl RustCord {
                             let fg = if vresp.hovered() { t.interactive_hover } else { t.channel_default };
                             super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
                             if flags.streaming && vresp.hovered() {
-                                stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0)));
+                                stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
                             }
                             if vresp.secondary_clicked() {
                                 voice_menu = Some((uid, *id, vresp.interact_pointer_pos().unwrap_or(row.center())));
@@ -1708,12 +1708,15 @@ impl RustCord {
         if let Some((uid, channel, at)) = voice_menu {
             self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
-        if let Some((uid, ch, at)) = stream_hover {
-            let frame = self.ctx.cumulative_pass_nr();
+        if let Some((uid, channel, at, row)) = stream_hover {
+            let seen = self.ctx.input(|i| i.time);
             // A newly hovered streamer moves the card; the same one just keeps it.
             match self.golive_ui.card.as_mut() {
-                Some(c) if c.0 == uid => c.3 = frame,
-                _ => self.golive_ui.card = Some((uid, ch, at, frame)),
+                Some(c) if c.streamer == uid => {
+                    c.seen = seen;
+                    c.row = row;
+                }
+                _ => self.golive_ui.card = Some(crate::golive::StreamCard { streamer: uid, channel, at, row, seen, shown: None }),
             }
         }
         if let Some((uid, ch)) = watch_stream {
