@@ -1143,7 +1143,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 em.emit(Event::Registry(crate::registry::Answer { now, users: users.into_iter().map(|id| (id, row(id))).collect() }));
             }
             Command::SpotifyPlay { .. } => em.emit(Event::Error("Listen Along needs a real account (this is the demo).".into())),
-            Command::SendFriendRequest(name) => em.emit(Event::FriendRequest(Ok(name))),
+            Command::SendFriendRequest { name, .. } => em.emit(Event::FriendRequest(Ok(name))),
             Command::FetchGuildProfile(guild) => {
                 let (name, tag) = if guild.0 == G_VEN { ("Vencord-ish", "VEN") } else { ("Rust Lounge", "RUST") };
                 let result = discord::model::GuildProfile::deserialize(&json!({

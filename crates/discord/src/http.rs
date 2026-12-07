@@ -882,10 +882,14 @@ impl Http {
             .collect())
     }
 
-    /// Friend request by username (the Add Friend box).
-    pub async fn send_friend_request(&self, username: &str) -> Result<()> {
+    /// Friend request by username (the Add Friend box), with the answer to a
+    /// captcha Discord demanded for it: the same request again with the
+    /// answer's headers, as Discord's client retries any captcha-challenged one.
+    pub async fn send_friend_request(&self, username: &str, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<()> {
         let body = json!({ "username": username, "discriminator": null });
-        self.request_with(Method::POST, "/users/@me/relationships", Some(body), &[context_header("Add Friend")]).await?;
+        let mut extra = vec![context_header("Add Friend")];
+        extra.extend(captcha_headers(captcha));
+        self.request_with(Method::POST, "/users/@me/relationships", Some(body), &extra).await?;
         Ok(())
     }
 

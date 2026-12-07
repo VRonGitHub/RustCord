@@ -996,7 +996,7 @@ impl RustCord {
         });
         let name = self.add_friend_input.trim().to_string();
         if send && !name.is_empty() {
-            self.backend.send(crate::backend::Command::SendFriendRequest(name));
+            self.backend.send(crate::backend::Command::SendFriendRequest { name, captcha: None });
         }
     }
 
