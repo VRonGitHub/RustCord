@@ -171,7 +171,7 @@ impl RustCord {
         self.group_invite = Some(GroupInvite { channel: Some(channel), search: String::new(), picked: Vec::new(), opened: self.ctx.cumulative_pass_nr() });
     }
 
-    /// The "+" next to "Direct Messages": Discord's "Select Friends" dialog,
+    /// The "+" next to "Direct Messages": Discord's "New Message" dialog,
     /// which opens a DM with one friend or starts a group with several.
     pub fn open_create_dm(&mut self) {
         self.group_invite = Some(GroupInvite { channel: None, search: String::new(), picked: Vec::new(), opened: self.ctx.cumulative_pass_nr() });
@@ -215,6 +215,12 @@ impl RustCord {
     /// 100 × 40 Add button, a 12/16 hint, then the friends in 48 px rows
     /// (32 px avatar, name over username, a 20 px check box on the right).
     /// Discord's invite-link footer is left out: opening it creates a link.
+    ///
+    /// From the "+" of the Direct Messages list it is Discord's "New Message"
+    /// (measured 2026-12-07): "Group DMs can have up to 10 members." under the
+    /// title, a 42 px search field across the dialog holding a 30 px chip per
+    /// person picked, up to 500 px of friends, then Cancel and Create Message
+    /// (211 × 40, 8 apart) 24 px from the bottom.
     pub fn group_invite_ui(&mut self, ctx: &egui::Context) {
         self.group_invite_results();
         let Some(dialog) = self.group_invite.as_ref() else { return };
@@ -241,6 +247,21 @@ impl RustCord {
         }
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut add = false;
+        let fresh = channel.is_none();
+        // The people picked so far, for the new message's chips.
+        let chips: Vec<(Id, String, Option<String>)> = if fresh {
+            dialog
+                .picked
+                .iter()
+                .filter_map(|id| {
+                    let user = self.store.users.get(id).cloned().or_else(|| self.store.relationships.get(id).and_then(|r| r.user.clone()))?;
+                    let name = self.store.friend_nickname(*id).map(String::from).unwrap_or_else(|| user.display_name().to_string());
+                    Some((*id, name, Some(super::avatar_uri(&user, 32, false))))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let dialog = self.group_invite.as_mut().expect("checked above");
         let picked_now = dialog.picked.len();
         let left_to_add = room.saturating_sub(picked_now);
@@ -248,7 +269,7 @@ impl RustCord {
             let (head, _) = ui.allocate_exact_size(vec2(DIALOG_W, 24.0 + 24.0 + 8.0 + 20.0), Sense::hover());
             let left = head.left() + 24.0;
             let title = match (&channel, is_group) {
-                (None, _) => "Select Friends",
+                (None, _) => "New Message",
                 (Some(_), true) => "Invite to Group DM",
                 (Some(_), false) => "Add Friends to DM",
             };
@@ -261,19 +282,65 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
             let room_line = match left_to_add {
+                _ if fresh => "Group DMs can have up to 10 members.".to_string(),
                 0 => "This group has reached its limit of 10 members.".to_string(),
                 1 => "You can add 1 more person.".to_string(),
                 n => format!("You can add {n} more people."),
             };
             ui.painter().text(pos2(left, head.bottom() - 10.0), Align2::LEFT_CENTER, room_line, FontId::proportional(16.0), t.header_secondary);
 
-            // Search field and Add.
+            // Search field and Add (a new message: the field across, with the
+            // picks as chips at its start, wrapping onto more lines).
             ui.add_space(24.0);
-            let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 40.0), Sense::hover());
+            let chip_w: Vec<f32> = chips.iter().map(|(_, name, _)| ui.painter().layout_no_wrap(name.clone(), FontId::proportional(14.0), t.text_normal).size().x.min(160.0) + 52.0).collect();
+            let full_w = DIALOG_W - 48.0;
+            let mut places = Vec::with_capacity(chips.len());
+            let (mut x, mut line) = (5.0, 0.0);
+            for w in &chip_w {
+                if x > 5.0 && x + w > full_w - 5.0 {
+                    (x, line) = (5.0, line + 1.0);
+                }
+                places.push(vec2(x, 6.0 + line * 34.0));
+                x += w + 4.0;
+            }
+            // The search box goes after the last chip, or under them when too narrow.
+            if x > 5.0 && full_w - 5.0 - x < 80.0 {
+                (x, line) = (5.0, line + 1.0);
+            }
+            let height = if fresh { 42.0 + line * 34.0 } else { 40.0 };
+            let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, height), Sense::hover());
             let button = Rect::from_min_size(pos2(row.right() - 24.0 - 100.0, row.top()), vec2(100.0, 40.0));
-            let field = Rect::from_min_max(pos2(left, row.top()), pos2(button.left() - 8.0, row.bottom()));
+            let field = Rect::from_min_max(pos2(left, row.top()), pos2(if fresh { row.right() - 24.0 } else { button.left() - 8.0 }, row.bottom()));
             let focused = ui.memory(|m| m.has_focus(search_id));
             ui.painter().rect(field, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if focused { t.text_link } else { rgba(151, 151, 159, 61) }));
+            let mut unpick = None;
+            for ((id, name, avatar), (at, w)) in chips.iter().zip(places.iter().zip(&chip_w)) {
+                // Discord's tag: 4 px corners, a 12 px avatar 9 px in, the
+                // 14 px name 4 px after it, then an 18 px remove button.
+                let chip = Rect::from_min_size(field.min + *at, vec2(*w, 30.0));
+                ui.painter().rect_filled(chip, 4.0, rgba(151, 151, 159, 31));
+                let av = Rect::from_min_size(pos2(chip.left() + 9.0, chip.center().y - 6.0), vec2(12.0, 12.0));
+                paint_avatar(ui, av, avatar.clone(), name);
+                let text = Rect::from_min_max(pos2(av.right() + 4.0, chip.top()), pos2(chip.right() - 27.0, chip.bottom()));
+                ui.painter_at(text).text(pos2(text.left(), chip.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), rgba(220, 220, 223, 255));
+                let remove = Rect::from_min_size(pos2(chip.right() - 23.0, chip.center().y - 9.0), vec2(18.0, 18.0));
+                let rr = ui.interact(remove, egui::Id::new(("group_invite_unpick", id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if rr.hovered() {
+                    ui.painter().rect_filled(remove, 4.0, overlay(0.12));
+                }
+                ui.painter().text(remove.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(9.0), if rr.hovered() { t.interactive_hover } else { t.interactive_normal });
+                if rr.clicked() {
+                    unpick = Some(*id);
+                }
+            }
+            // Backspace in an empty search box takes the last one back.
+            if fresh && focused && dialog.search.is_empty() && ui.input(|i| i.key_pressed(Key::Backspace)) {
+                unpick = chips.last().map(|(id, _, _)| *id);
+            }
+            if let Some(id) = unpick {
+                dialog.picked.retain(|p| *p != id);
+            }
+            let field = if fresh { Rect::from_min_max(field.min + vec2(x - 10.0, line * 34.0), pos2(field.right(), field.top() + 42.0 + line * 34.0)) } else { field };
             let edit = TextEdit::singleline(&mut dialog.search)
                 .id(search_id)
                 .frame(false)
@@ -284,23 +351,26 @@ impl RustCord {
                 .vertical_align(egui::Align::Center);
             let resp = ui.put(field.shrink2(vec2(10.0, 1.0)), edit);
             let enabled = !dialog.picked.is_empty() && !creating;
-            let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
-            let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
-            ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-            let label = match (&channel, is_group) {
-                (None, _) => "Create DM",
-                (Some(_), true) => "Add",
-                (Some(_), false) => "Create",
+            // The main button: beside the search box, or the new message's Create Message at the bottom.
+            let main_button = |ui: &mut Ui, button: Rect, label: &str| -> bool {
+                let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
+                let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
+                ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, label, medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
+                enabled && br.on_hover_cursor(CursorIcon::PointingHand).clicked()
             };
-            ui.painter().text(button.center(), Align2::CENTER_CENTER, label, medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
-            add |= enabled && (br.on_hover_cursor(CursorIcon::PointingHand).clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))));
-            ui.add_space(6.0);
+            if !fresh {
+                add |= main_button(ui, button, if is_group { "Add" } else { "Create" });
+            }
+            add |= enabled && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(if fresh { 4.0 } else { 6.0 });
             let (hint, _) = ui.allocate_exact_size(vec2(DIALOG_W, 16.0), Sense::hover());
             ui.painter().text(pos2(left, hint.center().y), Align2::LEFT_CENTER, "Add friends to group DMs.", FontId::proportional(12.0), t.header_secondary);
             ui.add_space(12.0);
 
             // The friends.
-            ScrollArea::vertical().id_salt("group_invite_list").max_height(340.0).min_scrolled_height(340.0_f32.min(48.0 * candidates.len().max(1) as f32)).show(ui, |ui| {
+            let list_h = if fresh { 488.0 } else { 340.0 };
+            ScrollArea::vertical().id_salt("group_invite_list").max_height(list_h).min_scrolled_height(list_h.min(48.0 * candidates.len().max(1) as f32)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if candidates.is_empty() {
                     let (r, _) = ui.allocate_exact_size(vec2(DIALOG_W, 48.0), Sense::hover());
@@ -343,7 +413,21 @@ impl RustCord {
                     }
                 }
             });
-            ui.add_space(16.0);
+            if fresh {
+                // Cancel and Create Message, side by side.
+                ui.add_space(24.0);
+                let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 40.0), Sense::hover());
+                let w = (DIALOG_W - 48.0 - 8.0) / 2.0;
+                let cancel = Rect::from_min_size(pos2(left, row.top()), vec2(w, 40.0));
+                let cr = ui.interact(cancel, egui::Id::new("group_invite_cancel"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect(cancel, 8.0, if cr.hovered() { rgba(151, 151, 159, 51) } else { rgba(151, 151, 159, 31) }, Stroke::new(1.0_f32, rgba(151, 151, 159, 41)));
+                ui.painter().text(cancel.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), t.text_normal);
+                close |= cr.clicked();
+                add |= main_button(ui, Rect::from_min_size(pos2(cancel.right() + 8.0, row.top()), vec2(w, 40.0)), "Create Message");
+                ui.add_space(24.0);
+            } else {
+                ui.add_space(16.0);
+            }
         });
 
         if add {
