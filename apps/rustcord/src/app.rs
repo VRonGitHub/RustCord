@@ -86,6 +86,16 @@ pub struct EditState {
 /// Stand-in "server" ID for the Favourites server (no real guild has it).
 pub const FAVORITES: Id = Id(1);
 
+/// Where the system keeps saved logins (the `keyring` crate's store), as the
+/// log names it.
+const CREDENTIAL_STORE: &str = if cfg!(windows) {
+    "Windows Credential Manager"
+} else if cfg!(target_os = "macos") {
+    "the macOS Keychain"
+} else {
+    "the desktop's keyring (Secret Service)"
+};
+
 /// Why a plain-http theme isn't loaded: anyone on the network could swap it.
 const THEME_HTTPS_ONLY: &str = "Themes load over https:// only (a plain http:// link could be changed on its way to you).";
 
@@ -883,15 +893,16 @@ impl RustCord {
     // ---- login ----------------------------------------------------------
 
     /// Start a session with a token Discord handed over (the login page, or a
-    /// password change): it is kept in Windows Credential Manager for next
-    /// time, and its account becomes the active one.
+    /// password change): it is kept in the system's credential store
+    /// ([`CREDENTIAL_STORE`]) for next time, and its account becomes the
+    /// active one.
     pub fn login_with_token(&mut self, token: String) {
         let account = crate::accounts::token_user(&token);
         // (The demo account has no login of its own.)
         if !self.demo {
             match account {
                 Some(id) => {
-                    log::info!("login: saving session to Windows Credential Manager");
+                    log::info!("login: saving session to {CREDENTIAL_STORE}");
                     self.keep_login(id, &token);
                 }
                 // Kept once READY says whose it is.
