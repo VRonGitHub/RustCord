@@ -371,7 +371,27 @@ fn invalidate_stream(video: &mut Option<crate::screen::Video>, audio: &mut Optio
     }
 }
 
+/// The encoder for a share's system audio, when it has any.
+fn share_encoder(video: Option<&crate::screen::Video>) -> Result<Option<StreamAudio>, &'static str> {
+    if video.is_none_or(|video| video.audio.is_none()) {
+        return Ok(None);
+    }
+    let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
+        .map_err(|_| "Stream audio encoder initialization failed")?;
+    encoder
+        .set_bitrate(Bitrate::Bits(128_000))
+        .map_err(|_| "Stream audio bitrate configuration failed")?;
+    Ok(Some(StreamAudio {
+        encoder,
+        pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
+        speaking: false,
+        last_tick: Instant::now(),
+    }))
+}
+
 /// Send your screen (`video`) or watch a stream (`sink`, `audio`) until stopped or failed.
+/// A capture arriving on `shares` (a new source or quality) replaces `video` and is announced
+/// on the same connection.
 ///
 /// `credentials.server` is the stream RTC server ID. Discord has not documented the
 /// stream MLS group mapping; the `rtc_server_id - 1` mapping is implementation evidence only.
@@ -385,6 +405,7 @@ pub(crate) async fn run_stream(
     emit: impl Fn(StreamStatus),
     url: String,
     allow_loopback: bool,
+    mut shares: Option<tokio::sync::mpsc::UnboundedReceiver<crate::screen::Video>>,
 ) -> Result<(), &'static str> {
     // Statistics: what RustCord receives (watching) or sends (streaming).
     let stats = sink
@@ -409,29 +430,14 @@ pub(crate) async fn run_stream(
     let mut watch = VideoWatch::new();
     let mut receive_tick = Instant::now();
     // Shared system audio: 20 ms stereo Opus frames on the stream's own audio SSRC.
-    let mut share_audio = match video.as_ref().and_then(|video| video.audio.as_ref()) {
-        Some(_) => {
-            let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
-                .map_err(|_| "Stream audio encoder initialization failed")?;
-            encoder
-                .set_bitrate(Bitrate::Bits(128_000))
-                .map_err(|_| "Stream audio bitrate configuration failed")?;
-            Some(StreamAudio {
-                encoder,
-                pending: Vec::with_capacity(STREAM_AUDIO_PENDING),
-                speaking: false,
-                last_tick: Instant::now(),
-            })
-        }
-        None => None,
-    };
+    let mut share_audio = share_encoder(video.as_ref())?;
     // Audio has its own RTP sequence space; the video SSRC keeps `sequence`.
     let mut audio_encoded = [0u8; 1275];
     getrandom::fill(&mut audio_encoded[..2]).map_err(|_| "Stream random initialization failed")?;
     let mut audio_sequence = u16::from_be_bytes([audio_encoded[0], audio_encoded[1]]);
     let mut audio_timestamp = 0u32;
     let group = dave_group(credentials.server)?;
-    let _ready = video
+    let mut _ready = video
         .as_ref()
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
@@ -494,7 +500,16 @@ pub(crate) async fn run_stream(
     let mut packet = [0u8; MAX_PACKET + 1];
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut replacement: Option<crate::screen::Video> = None;
     loop {
+        if let Some(next) = replacement.take() {
+            share_audio = share_encoder(Some(&next))?;
+            rate = crate::video::Rate::new(next.settings.bit_rate(), Instant::now());
+            _ready = Some(StreamReady::new(next.ready.clone()));
+            video = Some(next);
+            // Announced again once secure, which also asks the encoder for a keyframe.
+            announced = false;
+        }
         // A transition must discard the rest of an access unit encrypted with the old
         // epoch before any further packet is sent, including between paced batches.
         if !announced
@@ -772,6 +787,11 @@ pub(crate) async fn run_stream(
                 }
             }, if outgoing.is_empty() => {
                 let Some(frame) = frame else {
+                    // A replaced capture ends only after its replacement was queued.
+                    replacement = shares.as_mut().and_then(|shares| shares.try_recv().ok());
+                    if replacement.is_some() {
+                        continue;
+                    }
                     // Capture ended; its reason was recorded before the queue closed.
                     let failure = video.as_ref().and_then(|video| video.failure.get().copied());
                     return Err(failure.unwrap_or("Screen capture stopped"));
@@ -797,6 +817,15 @@ pub(crate) async fn run_stream(
                 outgoing_keyframe = frame.keyframe;
                 stats.frame();
             }
+            next = async {
+                match shares.as_mut() {
+                    Some(shares) => shares.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => match next {
+                Some(next) => replacement = Some(next),
+                None => shares = None,
+            },
             result = async {
                 match &udp {
                     Some(socket) => socket.recv(&mut packet).await,

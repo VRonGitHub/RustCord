@@ -832,6 +832,8 @@ struct StreamInner {
     worker: Mutex<Option<screen::Worker>>,
     preview: video_receive::VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    /// Replacement captures for the running connection.
+    shares: tokio::sync::mpsc::UnboundedSender<screen::Video>,
 }
 impl StreamInner {
     fn stop_worker(&self) {
@@ -849,6 +851,37 @@ impl StreamHandle {
     pub fn stop(&self) {
         self.inner.stopper.stop();
         self.inner.stop_worker();
+    }
+    /// Change what is being shared, or its quality, without ending the stream: a new capture
+    /// takes over on the same connection. On an error the old one carries on.
+    pub fn reconfigure(
+        &self,
+        source: &ScreenSource,
+        quality: StreamQuality,
+        with_audio: bool,
+    ) -> Result<(), &'static str> {
+        let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
+        let settings = screen::Settings::new(id, screen::source_size(id)?, quality, with_audio)?;
+        let mut slot = self
+            .inner
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            return Err("Screen sharing is not running");
+        }
+        let (worker, video) = screen::Worker::start(
+            settings,
+            self.inner.preview.clone(),
+            self.inner.preview_wanted.clone(),
+        )?;
+        // Queued before the old worker stops, so the connection does not take that for the end.
+        self.inner
+            .shares
+            .send(video)
+            .map_err(|_| "Screen sharing is not running")?;
+        *slot = Some(worker);
+        Ok(())
     }
     /// The latest captured frame, downscaled to at most 1280 wide (cheap: a shared picture).
     /// Previews are rendered only while this is being read, at most 15 per second.
@@ -934,7 +967,9 @@ impl VoiceHandle {
         let (stopper, mut stop) = Stopper::new();
         let preview = video_receive::Output::new(wake);
         let preview_wanted = Arc::new(AtomicBool::new(true));
+        let (shares, replacements) = tokio::sync::mpsc::unbounded_channel();
         let inner = Arc::new(StreamInner {
+            shares,
             stopper,
             worker: Mutex::new(None),
             preview: preview.clone(),
@@ -982,6 +1017,7 @@ impl VoiceHandle {
                         move |status| forward_stream(status, &emitter, &connected),
                         url,
                         false,
+                        Some(replacements),
                     )
                     .await
                 })
@@ -1067,6 +1103,7 @@ impl VoiceHandle {
                         move |status| forward_stream(status, &emitter, &connected),
                         url,
                         false,
+                        None,
                     )
                     .await
                 })

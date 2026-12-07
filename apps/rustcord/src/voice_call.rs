@@ -204,6 +204,8 @@ pub struct VoicePrefs {
     pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// No "Stream Info" card over a watched stream.
+    pub hide_stream_info: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -245,6 +247,7 @@ impl Default for VoicePrefs {
             local_soundboard_mutes: Default::default(),
             disabled_videos: Default::default(),
             show_non_video: true,
+            hide_stream_info: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
@@ -265,6 +268,7 @@ impl VoicePrefs {
         let old = std::mem::take(self);
         self.user_volumes = old.user_volumes;
         self.stream_volumes = old.stream_volumes;
+        self.hide_stream_info = old.hide_stream_info;
         self.local_mutes = old.local_mutes;
         self.local_soundboard_mutes = old.local_soundboard_mutes;
         self.disabled_videos = old.disabled_videos;

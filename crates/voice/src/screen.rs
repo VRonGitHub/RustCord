@@ -404,7 +404,9 @@ fn encode_loop(
     if stop.load(Ordering::Acquire) || send.is_closed() {
         return Ok(());
     }
-    let origin = Instant::now();
+    // One origin for every capture, so a replaced share's RTP timestamps carry on.
+    static ORIGIN: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    let origin = *ORIGIN;
     let (raw_send, raw) = mpsc::sync_channel(1);
     let (recycle_send, recycle) = mpsc::sync_channel::<Vec<u8>>(2);
     let capture_stop = Arc::new(AtomicBool::new(false));

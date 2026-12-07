@@ -210,6 +210,11 @@ pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 
 impl RustCord {
     // ---- your stream ------------------------------------------------------------
 
+    /// Your stream is up, so what it shows and its quality can be changed.
+    pub fn can_change_stream(&self) -> bool {
+        self.go_live.as_ref().is_some_and(|g| g.connected && g.handle.is_some())
+    }
+
     /// The call you're in can be shared from (connected, not already live).
     pub fn can_go_live(&self) -> bool {
         self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
@@ -225,10 +230,13 @@ impl RustCord {
         self.store.guilds.get(&guild)?.guild.premium_tier
     }
 
+    /// The "Screen Share" picker: to go live, or while live (preset to what you share) to
+    /// change it.
     pub fn open_share_picker(&mut self) {
-        if !self.can_go_live() {
+        if !self.can_go_live() && !self.can_change_stream() {
             return;
         }
+        let current = self.go_live.as_ref().map(|g| (g.source.id.clone(), g.quality, g.audio));
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
         // Listing windows and grabbing a still of each takes a moment: off the UI thread.
@@ -251,14 +259,14 @@ impl RustCord {
             rx,
             thumbs: HashMap::new(),
             windows_tab: false,
-            selected: None,
+            selected: current.as_ref().map(|c| c.0.clone()),
             // Discord's defaults: 1080p60 with the Nitro that allows it, 720p30 without.
-            quality: if stream_quality_allowed(self.premium_type(), None, 1080, 60) {
+            quality: current.as_ref().map(|c| c.1).unwrap_or(if stream_quality_allowed(self.premium_type(), None, 1080, 60) {
                 voice::StreamQuality { max_height: 1080, fps: 60 }
             } else {
                 voice::StreamQuality { max_height: 720, fps: 30 }
-            },
-            audio: true,
+            }),
+            audio: current.as_ref().is_none_or(|c| c.2),
             opened: self.ctx.cumulative_pass_nr(),
         });
     }
@@ -288,6 +296,18 @@ impl RustCord {
             preview: None,
             preview_seq: 0,
         });
+    }
+
+    /// A new source or quality for the stream that is running; Discord isn't asked for a
+    /// new one.
+    fn change_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        let Some(g) = self.go_live.as_mut() else { return };
+        let Some(h) = g.handle.clone() else { return };
+        log::info!("go live: changing {}", g.key);
+        match h.reconfigure(&source, quality, audio) {
+            Ok(()) => (g.source, g.quality, g.audio) = (source, quality, audio),
+            Err(e) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
+        }
     }
 
     pub fn stop_go_live(&mut self) {
@@ -736,8 +756,8 @@ impl RustCord {
             }
         }
         let bold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
-        // Stream Info, top-left, while the pointer is on it.
-        if hovered && tex.is_some() && !small {
+        // Stream Info, top-left, while the pointer is on it (unless turned off in the stream's menu).
+        if hovered && tex.is_some() && !small && !self.voice_ui.prefs.hide_stream_info {
             let rows = [
                 ("Video Codec:", if stats.codec.is_empty() { "H264".to_string() } else { stats.codec.to_string() }),
                 ("Resolution:", if stats.width > 0 { format!("{} x {}", stats.width, stats.height) } else { format!("{} x {}", size.0, size.1) }),
@@ -1044,9 +1064,8 @@ impl RustCord {
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
                 PickerMsg::Sources(s) => {
-                    // Start on Screens; preselect the first one.
                     if let Ok(list) = &s {
-                        pk.selected = list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone());
+                        (pk.selected, pk.windows_tab) = picker_selection(list, pk.selected.as_deref());
                     }
                     pk.sources = Some(s);
                 }
@@ -1231,10 +1250,23 @@ impl RustCord {
         }
         if let Some((s, q, a)) = go {
             self.share_picker = None;
-            self.start_go_live(s, q, a);
+            if self.go_live.is_some() {
+                self.change_go_live(s, q, a);
+            } else {
+                self.start_go_live(s, q, a);
+            }
         } else if close {
             self.share_picker = None;
         }
+    }
+}
+
+/// What the picker starts on, and whether that's under Applications: what you're sharing
+/// when it's still there, else the first screen.
+fn picker_selection(list: &[voice::ScreenSource], current: Option<&str>) -> (Option<String>, bool) {
+    match list.iter().find(|s| Some(s.id.as_str()) == current) {
+        Some(s) => (Some(s.id.clone()), s.is_window),
+        None => (list.iter().find(|s| !s.is_window).or(list.first()).map(|s| s.id.clone()), false),
     }
 }
 
@@ -1310,6 +1342,17 @@ mod tests {
         assert!(!allowed(0, Some(3), 0, 15), "Source needs Nitro whatever the boosts");
         assert!(allowed(1, None, 1440, 60) && allowed(1, None, 720, 60) && !allowed(1, None, 0, 60));
         assert!(allowed(2, None, 0, 60) && allowed(2, None, 1080, 60));
+    }
+
+    #[test]
+    fn the_picker_starts_on_what_you_share() {
+        let source = |id: &str, is_window| voice::ScreenSource { id: id.into(), name: id.into(), is_window };
+        let list = [source("display:1", false), source("display:2", false), source("window:3", true)];
+        assert_eq!(picker_selection(&list, None), (Some("display:1".into()), false));
+        assert_eq!(picker_selection(&list, Some("display:2")), (Some("display:2".into()), false));
+        assert_eq!(picker_selection(&list, Some("window:3")), (Some("window:3".into()), true));
+        assert_eq!(picker_selection(&list, Some("window:9")), (Some("display:1".into()), false), "a window that closed");
+        assert_eq!(picker_selection(&list[2..], None), (Some("window:3".into()), false), "the Screens tab stays first");
     }
 
     #[test]

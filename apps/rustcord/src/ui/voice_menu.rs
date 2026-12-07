@@ -87,6 +87,8 @@ enum Act {
     Settings,
     Invite,
     ShowNonVideo,
+    StreamSettings,
+    StreamInfo,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamFullscreen(Id),
@@ -376,6 +378,8 @@ impl RustCord {
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
         let show_non_video = self.voice_ui.prefs.show_non_video;
+        let stream_info = !self.voice_ui.prefs.hide_stream_info;
+        let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
         let can_invite = call_channel
             .and_then(|c| self.store.channels.get(&c))
@@ -539,6 +543,9 @@ impl RustCord {
                                 }
                                 separator(ui, &t);
                             }
+                            if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
+                                acts.push(Act::StreamSettings);
+                            }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
                             }
@@ -554,6 +561,9 @@ impl RustCord {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
                             separator(ui, &t);
+                            if check_row(ui, &t, "Show Stream Info", stream_info).clicked() {
+                                acts.push(Act::StreamInfo);
+                            }
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
                             }
@@ -616,6 +626,9 @@ impl RustCord {
                                 }
                             } else {
                                 separator(ui, &t);
+                                if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
+                                    acts.push(Act::StreamSettings);
+                                }
                                 if check_row(ui, &t, "Deafen", deaf).clicked() {
                                     acts.push(Act::ToggleDeafen);
                                 }
@@ -801,6 +814,14 @@ impl RustCord {
                         self.open_invite(c);
                     }
                     close = true;
+                }
+                Act::StreamSettings => {
+                    self.open_share_picker();
+                    close = true;
+                }
+                Act::StreamInfo => {
+                    self.voice_ui.prefs.hide_stream_info = !self.voice_ui.prefs.hide_stream_info;
+                    self.voice_ui.changed();
                 }
                 Act::ShowNonVideo => {
                     self.voice_ui.prefs.show_non_video = !self.voice_ui.prefs.show_non_video;
