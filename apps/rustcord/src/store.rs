@@ -247,9 +247,13 @@ pub struct Store {
     pub folders: Vec<Folder>,
     /// Pinned DMs and the Favourites server (account settings).
     pub favorites: discord::settings_proto::Favorites,
-    /// Your own status and custom status.
+    /// Your own status as others see it (it turns "idle" while you're away)
+    /// and custom status.
     pub my_status: String,
     pub my_custom: Option<CustomStatus>,
+    /// The status picked in your settings ("" until they arrive): what a
+    /// change of custom status keeps.
+    pub chosen_status: String,
     /// Your own activities (see `own_activities`): Discord sends no presence
     /// updates about yourself, only your sessions.
     pub my_activities: Vec<Activity>,
@@ -387,6 +391,7 @@ impl Store {
         self.me = User::deserialize(&d["user"]).ok();
         if let Some(locale) = d["user"]["locale"].as_str() {
             discord::http::set_account_locale(locale);
+            crate::i18n::set_locale(locale);
         }
         self.session_id = d["session_id"].as_str().map(str::to_string);
         let me = self.me_id();
@@ -984,7 +989,7 @@ impl Store {
         }
         let names: Vec<&str> = c.recipients.iter().map(name).collect();
         if names.is_empty() {
-            "Unnamed".into()
+            crate::i18n::tr("Unnamed").into()
         } else {
             names.join(", ")
         }
@@ -1969,7 +1974,7 @@ impl Store {
             .or_else(|| v["member"]["user"]["username"].as_str())
             .map(String::from)
             .or_else(|| self.users.get(&user).map(|u| u.display_name().to_string()))
-            .unwrap_or_else(|| "Someone".into());
+            .unwrap_or_else(|| crate::i18n::tr("Someone").into());
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
         list.push(Typist { user, name, since: Instant::now() });

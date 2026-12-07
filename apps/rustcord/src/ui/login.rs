@@ -14,7 +14,7 @@ impl RustCord {
             let mut area = ui.max_rect();
             // Adding an account: a bar that says so, whose × goes back to the running one.
             let adding = self.adding_account && self.login.notice.is_none();
-            let notice = self.login.notice.clone().or_else(|| adding.then(|| "Log in to add an account".to_string()));
+            let notice = self.login.notice.clone().or_else(|| adding.then(|| crate::i18n::tr("Log in to add an account").to_string()));
             if let Some(text) = notice {
                 // (A long notice wraps, and the bar grows to fit it.)
                 let galley = ui.painter().layout(text, crate::style::medium(14.0), Color32::WHITE, (area.width() - 2.0 * NOTICE).max(100.0));
@@ -44,11 +44,11 @@ impl RustCord {
                     let rect = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 140.0));
                     ui.allocate_new_ui(UiBuilder::new().max_rect(rect), |ui| {
                         ui.vertical_centered(|ui| {
-                            ui.label(crate::style::bold("Couldn't open the login page").size(20.0).color(t.header_primary));
+                            ui.label(crate::style::bold(crate::i18n::tr("Couldn't open the login page")).size(20.0).color(t.header_primary));
                             ui.add_space(8.0);
                             ui.label(RichText::new(err).size(14.0).color(t.header_secondary));
                             ui.add_space(16.0);
-                            let retry = Button::new(RichText::new("Try Again").font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).min_size(vec2(120.0, 38.0));
+                            let retry = Button::new(RichText::new(crate::i18n::tr("Try Again")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).min_size(vec2(120.0, 38.0));
                             if ui.add(retry).clicked() {
                                 self.login.open_error = None;
                             }

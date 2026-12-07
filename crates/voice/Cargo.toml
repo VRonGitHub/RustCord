@@ -90,6 +90,18 @@ windows-future = "=0.2.1"
 # Windows Graphics Capture (monitors and windows), as in Serein.
 windows-capture = "=2.0.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Experimental cameras on macOS (AVFoundation). objc2, objc2-foundation, block2 and
+# dispatch2 are already in the macOS graph (cpal, the window crates); the AVFoundation,
+# Core Media and Core Video bindings are new, without build scripts.
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSDictionary", "NSEnumerator", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSValue"] }
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "dispatch2", "objc2-core-media", "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureVideoDataOutput", "AVMediaFormat"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-video", "CMSampleBuffer", "CMFormatDescription"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
+
 [dev-dependencies]
 # RustCord drives `connect` from a multi-threaded runtime; the API tests do the same.
 tokio = { version = "1.50", features = ["rt-multi-thread", "io-util"] }

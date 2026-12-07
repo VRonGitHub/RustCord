@@ -48,7 +48,8 @@ RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/settings.rs` (au
 preferences, device list, mic test), `src/stream_mix.rs` (watched-stream audio in the call
 mix), `src/stats.rs` (Go Live statistics), `src/health.rs` (call health counters),
 `src/agc.rs` (microphone gain), `src/echo.rs` (echo cancellation), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
-(soundboard decoding), `src/screen/camera_windows.rs` (camera capture) and
+(soundboard decoding), `src/screen/camera_windows.rs` (camera capture),
+`src/screen/camera_macos.rs` (experimental camera capture on macOS) and
 `src/screen/cursor_windows.rs` (the pointer in captured frames).
 
 `vendor/hpke-rs/src/serein_sha3.rs` is also compiled into this crate (`src/lib.rs` includes
@@ -123,6 +124,9 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
 | windows-core, windows-future (Windows only) | 0.61.2, 0.2.1 | MIT OR Apache-2.0 |
 | openh264 (Go Live decoding and encoder fallback, as in Serein) | 0.9.8 | BSD-2-Clause (Ralf Biedert); openh264-sys2 0.9.8 compiles Cisco's bundled OpenH264 sources, BSD-2-Clause (Copyright (c) 2013, Cisco Systems); its SIMD helpers wide 1.7.1 and safe_arch 1.2.0 are Zlib OR Apache-2.0 OR MIT; build-time nasm-rs 0.3.2 is MIT OR Apache-2.0 (assembly is used only when `nasm` is installed) |
+| objc2, objc2-foundation, block2 (cameras on macOS; already in the macOS graph through cpal and the window crates) | 0.6.5, 0.3.2, 0.6.2 | MIT |
+| dispatch2 (cameras on macOS; already in the macOS graph through the window crates) | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
+| objc2-av-foundation, objc2-core-media, objc2-core-video (cameras on macOS) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | windows-capture (Go Live screen capture, Windows only) | 2.0.1 | MIT (NiiightmareXD); pulls windows 0.62.2, windows-future 0.3.2, parking_lot, rayon and thiserror, all MIT OR Apache-2.0 |
 | rayon (Go Live picture conversion; already pulled by windows-capture and openmls) | 1.12.0 | MIT OR Apache-2.0 |
 | socket2 (Go Live UDP buffer sizes; already pulled by tokio) | 0.6.5 | MIT OR Apache-2.0 |

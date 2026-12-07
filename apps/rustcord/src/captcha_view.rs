@@ -186,7 +186,7 @@ impl CaptchaView {
             })
             .with_bounds(bounds(rect, pixels_per_point))
             .build_as_child(parent)
-            .map_err(|e| format!("Couldn't open the captcha: {e}"))?;
+            .map_err(|e| crate::i18n::trf("Couldn't open the captcha: {e}", &[("e", &e)]))?;
         Ok(Self { view, answers, service: challenge.service })
     }
 
@@ -194,7 +194,7 @@ impl CaptchaView {
     /// widget could not load.
     pub fn answer(&self) -> Option<Result<String, String>> {
         let answer = self.answers.try_recv().ok()?;
-        Some(if answer == "!blocked" { Err(format!("{}'s script could not be loaded", self.service.name())) } else { Ok(answer) })
+        Some(if answer == "!blocked" { Err(crate::i18n::trf("{service}'s script could not be loaded", &[("service", &self.service.name())])) } else { Ok(answer) })
     }
 
     pub fn set_bounds(&self, rect: egui::Rect, pixels_per_point: f32) {

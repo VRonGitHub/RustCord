@@ -10,6 +10,7 @@
 //! Members page's search results or, once per member, `GET …/members/{id}`.
 
 use crate::app::RustCord;
+use crate::i18n::{tr, trf};
 use crate::style::{bold, icon, icon_font, medium, overlay, Theme};
 use discord::model::{permissions, Id, User};
 use eframe::egui::{
@@ -164,7 +165,7 @@ impl Rows<'_> {
 
     fn check(&mut self, ui: &mut Ui, label: &str, on: bool, pick: Pick) {
         self.begin(ui);
-        let r = check_row(ui, self.t, None, label, on, true);
+        let r = check_row(ui, self.t, None, tr(label), on, true);
         self.other_hovered |= r.hovered();
         if r.clicked() {
             self.pick = Some(pick);
@@ -218,7 +219,7 @@ fn bold_font(size: f32) -> FontId {
 /// Discord's modal button: 38 px, 8 px corners, bold label.
 fn button(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Response {
     let fg = if kind == Btn::Secondary { t.header_primary } else { Color32::WHITE };
-    let galley = ui.painter().layout_no_wrap(text.to_string(), bold_font(14.0), fg);
+    let galley = ui.painter().layout_no_wrap(tr(text).to_string(), bold_font(14.0), fg);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 32.0).max(96.0), 38.0), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && resp.hovered();
     let fill = match kind {
@@ -238,7 +239,7 @@ fn button(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Respo
 
 /// A form label above a field ("Reason for Kick").
 fn label(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(RichText::new(text).font(medium(15.0)).color(t.header_primary));
+    ui.label(RichText::new(tr(text)).font(medium(15.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
 
@@ -252,7 +253,7 @@ fn text_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str,
         .inner_margin(Margin::symmetric(12.0, 10.0))
         .show(ui, |ui| {
             let edit = if rows > 1 { TextEdit::multiline(text).desired_rows(rows) } else { TextEdit::singleline(text) };
-            ui.add(edit.id(id).frame(false).hint_text(hint).char_limit(limit).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal))
+            ui.add(edit.id(id).frame(false).hint_text(tr(hint)).char_limit(limit).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal))
         })
         .inner
 }
@@ -264,7 +265,7 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], sel
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for &(value, text) in choices {
             let on = value == selected;
-            let galley = ui.painter().layout_no_wrap(text.to_string(), medium(14.0), t.header_primary);
+            let galley = ui.painter().layout_no_wrap(tr(text).to_string(), medium(14.0), t.header_primary);
             let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 24.0, 32.0), Sense::click());
             let fill = if on {
                 super::voice_menu::BLURPLE
@@ -297,7 +298,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> bool {
     } else {
         ui.painter().circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
     }
-    ui.painter().text(pos2(r.left() + 34.0, c.y), Align2::LEFT_CENTER, text, FontId::proportional(15.0), if on { t.header_primary } else { t.text_normal });
+    ui.painter().text(pos2(r.left() + 34.0, c.y), Align2::LEFT_CENTER, tr(text), FontId::proportional(15.0), if on { t.header_primary } else { t.text_normal });
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
@@ -332,7 +333,7 @@ fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool),
                 ui.spacing_mut().item_spacing.y = 0.0;
                 Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 24.0, bottom: 8.0 }).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.add(Label::new(bold(title).size(20.0).color(t.header_primary)).wrap());
+                    ui.add(Label::new(bold(tr(title)).size(20.0).color(t.header_primary)).wrap());
                     ui.add_space(16.0);
                     body(ui);
                 });
@@ -444,7 +445,7 @@ impl RustCord {
                 }
                 let nick = v["nick"].clone();
                 self.mod_edit_search(guild, user, |m| m["nick"] = nick);
-                self.toast("Nickname changed", false);
+                self.toast(tr("Nickname changed"), false);
             }
             Op::Role { guild, user, role, add } => {
                 self.mod_edit_search(guild, user, |m| {
@@ -462,18 +463,18 @@ impl RustCord {
                 };
                 let iso = until.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.to_rfc3339());
                 self.mod_edit_search(guild, user, |m| m["communication_disabled_until"] = json!(iso));
-                let text = if until.is_some() { format!("{name} timed out") } else { format!("Removed timeout from {name}") };
+                let text = if until.is_some() { trf("{name} timed out", &[("name", &name)]) } else { trf("Removed timeout from {name}", &[("name", &name)]) };
                 self.toast(text, false);
             }
             Op::Kick { guild, user, name } => {
                 self.mod_drop_from_search(guild, user);
-                self.toast(format!("Kicked {name}"), false);
+                self.toast(trf("Kicked {name}", &[("name", &name)]), false);
             }
             Op::Ban { guild, user, name } => {
                 self.mod_drop_from_search(guild, user);
                 // Bans page: fetched again when it next shows.
                 self.api_results.remove(&format!("ss:bans:{guild}"));
-                self.toast(format!("Banned {name}"), false);
+                self.toast(trf("Banned {name}", &[("name", &name)]), false);
             }
             Op::Quiet(_) => {}
             Op::PruneCount { guild, days } => {
@@ -486,7 +487,7 @@ impl RustCord {
             Op::Prune { guild, count } => {
                 // The Members page searches again.
                 self.api_results.remove(&member_search_tag(guild));
-                self.toast(format!("Pruned {count} member{}", if count == 1 { "" } else { "s" }), false);
+                self.toast(trf(if count == 1 { "Pruned {count} member" } else { "Pruned {count} members" }, &[("count", &count)]), false);
             }
         }
     }
@@ -527,7 +528,7 @@ impl RustCord {
             }
             Op::Prune { .. } => "prune members",
         };
-        self.toast(format!("Couldn't {what}: {e}"), true);
+        self.toast(trf("Couldn't {what}: {e}", &[("what", &tr(what)), ("e", &e)]), true);
     }
 
     /// Take a member object's roles, nickname and timeout.
@@ -722,17 +723,17 @@ impl RustCord {
                 rows.group();
                 if can_timeout {
                     if timed_out {
-                        rows.item(ui, None, &format!("Remove timeout from {name}"), true, Pick::RemoveTimeout);
+                        rows.item(ui, None, &trf("Remove timeout from {name}", &[("name", &name)]), true, Pick::RemoveTimeout);
                     } else {
-                        rows.item(ui, None, &format!("Timeout {name}"), true, Pick::Timeout);
+                        rows.item(ui, None, &trf("Timeout {name}", &[("name", &name)]), true, Pick::Timeout);
                     }
                 }
                 if has(KICK_MEMBERS) && outranks {
-                    rows.item(ui, None, &format!("Kick {name}"), true, Pick::Kick);
+                    rows.item(ui, None, &trf("Kick {name}", &[("name", &name)]), true, Pick::Kick);
                 }
                 // Discord: bot accounts can be kicked but not banned.
                 if has(BAN_MEMBERS) && outranks && !user.bot {
-                    rows.item(ui, None, &format!("Ban {name}"), true, Pick::Ban);
+                    rows.item(ui, None, &trf("Ban {name}", &[("name", &name)]), true, Pick::Ban);
                 }
                 rows.group();
                 rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
@@ -890,7 +891,7 @@ impl RustCord {
                     }
                     enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.add_space(8.0);
-                    let reset = ui.add(Label::new(RichText::new("Reset Nickname").size(14.0).color(t.text_link)).sense(Sense::click()));
+                    let reset = ui.add(Label::new(RichText::new(tr("Reset Nickname")).size(14.0).color(t.text_link)).sense(Sense::click()));
                     if reset.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         nick.clear();
                     }
@@ -907,8 +908,8 @@ impl RustCord {
             Dialog::Timeout { guild, user, secs, reason } => {
                 let (g, uid) = (*guild, user.id);
                 let name = user.display_name().to_string();
-                let a = modal(ctx, &t, &format!("Timeout {name}"), ("Timeout", Btn::Danger, true), |ui| {
-                    let text = "Members in timeout can't send messages, react or join voice and Stage channels until it ends.";
+                let a = modal(ctx, &t, &trf("Timeout {name}", &[("name", &name)]), ("Timeout", Btn::Danger, true), |ui| {
+                    let text = tr("Members in timeout can't send messages, react or join voice and Stage channels until it ends.");
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
                     ui.add_space(20.0);
                     label(ui, &t, "Duration");
@@ -930,8 +931,8 @@ impl RustCord {
             Dialog::Kick { guild, user, reason } => {
                 let (g, uid) = (*guild, user.id);
                 let name = user.display_name().to_string();
-                let a = modal(ctx, &t, &format!("Kick {name} from Server"), ("Kick", Btn::Danger, true), |ui| {
-                    let text = format!("Are you sure you want to kick {name} from the server? They will be able to re-join again with a new invite.");
+                let a = modal(ctx, &t, &trf("Kick {name} from Server", &[("name", &name)]), ("Kick", Btn::Danger, true), |ui| {
+                    let text = trf("Are you sure you want to kick {name} from the server? They will be able to re-join again with a new invite.", &[("name", &name)]);
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
                     ui.add_space(20.0);
                     label(ui, &t, "Reason for Kick");
@@ -945,7 +946,7 @@ impl RustCord {
             Dialog::Ban { guild, user, reason, other, history, history_open, error } => {
                 let (g, uid) = (*guild, user.id);
                 let mut field: Option<Rect> = None;
-                let a = modal(ctx, &t, &format!("Ban @{}?", user.username), ("Ban", Btn::Danger, true), |ui| {
+                let a = modal(ctx, &t, &trf("Ban @{name}?", &[("name", &user.username)]), ("Ban", Btn::Danger, true), |ui| {
                     label(ui, &t, "Reason for Ban");
                     for (i, text) in BAN_REASONS.iter().enumerate() {
                         if radio_row(ui, &t, text, *reason == Some(i)) {
@@ -962,7 +963,7 @@ impl RustCord {
                     }
                     if *error {
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Ban reason must be provided").size(13.0).color(t.danger));
+                        ui.label(RichText::new(tr("Ban reason must be provided")).size(13.0).color(t.danger));
                     }
                     ui.add_space(20.0);
                     label(ui, &t, "Delete Message History");
@@ -970,7 +971,7 @@ impl RustCord {
                     let current = BAN_HISTORY.iter().find(|(s, _)| s == history).map_or("", |(_, l)| *l);
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
                     ui.painter().rect(r, 8.0, t.input_bg, Stroke::new(1.0_f32, if *history_open { t.text_link } else { overlay(0.2) }));
-                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, current, FontId::proportional(15.0), t.text_normal);
+                    ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, tr(current), FontId::proportional(15.0), t.text_normal);
                     let chevron = if *history_open { super::voice_menu::CHEVRON_UP } else { icon::CHEVRON_DOWN };
                     ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::CENTER_CENTER, chevron, icon_font(12.0), t.interactive_normal);
                     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1028,14 +1029,17 @@ impl RustCord {
                         recount = Some((g, d));
                     }
                     ui.add_space(20.0);
-                    let plural = |n: u64| if n == 1 { "" } else { "s" };
                     let text = match count {
-                        None => "Counting members…".to_string(),
-                        Some(Err(e)) => format!("Couldn't count them: {e}"),
-                        Some(Ok(n)) => format!(
-                            "{n} member{} not seen for {days} day{} and without a role will be kicked. They can join again with a new invite.",
-                            plural(*n),
-                            plural(u64::from(*days)),
+                        None => tr("Counting members…").to_string(),
+                        Some(Err(e)) => trf("Couldn't count them: {e}", &[("e", &*e)]),
+                        Some(Ok(n)) => trf(
+                            match (*n == 1, *days == 1) {
+                                (true, true) => "{n} member not seen for {days} day and without a role will be kicked. They can join again with a new invite.",
+                                (true, false) => "{n} member not seen for {days} days and without a role will be kicked. They can join again with a new invite.",
+                                (false, true) => "{n} members not seen for {days} day and without a role will be kicked. They can join again with a new invite.",
+                                (false, false) => "{n} members not seen for {days} days and without a role will be kicked. They can join again with a new invite.",
+                            },
+                            &[("n", &*n), ("days", &*days)],
                         ),
                     };
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());

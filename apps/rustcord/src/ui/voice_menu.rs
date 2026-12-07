@@ -134,6 +134,7 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
 
 /// "Input Device / Default ›": a two-line row that opens a submenu.
 fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::Response {
+    let (label, sub) = (crate::i18n::tr(label), crate::i18n::tr(sub));
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered() || open);
     if open && !resp.hovered() {
@@ -148,6 +149,7 @@ fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::
 
 /// A one-line row, with an optional icon on the left (Discord's "⚙ Voice Settings").
 fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = if danger {
         if resp.hovered() {
@@ -170,6 +172,7 @@ fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bo
 
 /// A row with Discord's checkbox on the right.
 fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), fg);
@@ -185,6 +188,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
 
 /// A row with Discord's radio on the right.
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
@@ -208,13 +212,14 @@ fn separator(ui: &mut Ui, t: &Theme) {
 /// "Input Volume": label over Discord's slider (4 px bar, blurple fill, white
 /// 16 px grabber, the value in a bubble while hovered). Returns (changed, let go).
 pub fn slider_row(ui: &mut Ui, t: &Theme, id: egui::Id, label: &str, value: &mut f32, max: f32) -> (bool, bool) {
+    let label = crate::i18n::tr(label);
     slider_row_fmt(ui, t, id, label, value, max, |v| format!("{v:.0}%"))
 }
 
 /// [`slider_row`] with its own text for the bubble (decibels, say).
 pub fn slider_row_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, label: &str, value: &mut f32, max: f32, text: impl Fn(f32) -> String) -> (bool, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, label, label_font(), t.text_normal);
+    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr(label), label_font(), t.text_normal);
     let track = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 30.0), pos2(row.right() - 8.0, row.top() + 54.0));
     paint_slider_fmt(ui, t, id, track, value, max, text)
 }
@@ -262,7 +267,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
 /// Ticks below the input sensitivity are dimmer: that part is not sent.
 fn level_row(ui: &mut Ui, t: &Theme, level_db: f32, threshold_db: f32) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, "Input Level", label_font(), t.text_normal);
+    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr("Input Level"), label_font(), t.text_normal);
     let meter = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 34.0), pos2(row.right() - 8.0, row.top() + 50.0));
     // -70 dBFS (silence) to 0 (full scale).
     let frac = ((level_db + 70.0) / 70.0).clamp(0.0, 1.0);
@@ -316,7 +321,7 @@ impl RustCord {
     fn device_subtitle(&self, input: bool) -> String {
         let id = if input { &self.voice_ui.prefs.input_device } else { &self.voice_ui.prefs.output_device };
         if id.is_none() {
-            "Default".into()
+            crate::i18n::tr("Default").into()
         } else {
             self.voice_ui.device_label(input)
         }
@@ -330,7 +335,7 @@ impl RustCord {
     /// Draw the open voice menu (every frame, after the panels that anchor it).
     pub fn voice_menu_ui(&mut self, ctx: &egui::Context) {
         match self.api_take("voice-mod") {
-            Some(Err(e)) => self.toast(format!("Couldn't do that: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't do that: {e}", &[("e", &e)]), true),
             Some(Ok(_)) | None => {}
         }
         let Some(menu) = self.voice_ui.menu else { return };
@@ -427,7 +432,7 @@ impl RustCord {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
-                    let profile = if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" };
+                    let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
                     match kind {
                         VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
                             sub(ui, Sub::InputDevice, "Input Device", &in_sub);
@@ -496,7 +501,7 @@ impl RustCord {
                             }
                             if kind != VoiceMenuKind::Output {
                                 let r = check_row(ui, &t, "Listen to Microphone", listen)
-                                    .on_hover_text("Hear your own microphone while you're in a call.");
+                                    .on_hover_text(crate::i18n::tr("Hear your own microphone while you're in a call."));
                                 if r.hovered() {
                                     clear_sub = true;
                                 }
@@ -645,13 +650,13 @@ impl RustCord {
                     match &choices {
                         Some(list) => {
                             for c in list {
-                                let label = if c.id.is_none() { "Default" } else { c.label.as_str() };
+                                let label = if c.id.is_none() { crate::i18n::tr("Default") } else { c.label.as_str() };
                                 if radio_row(ui, &t, label, c.selected).clicked() {
                                     acts.push(Act::PickDevice { input: which == Sub::InputDevice, id: c.id.clone(), name: c.name.clone() });
                                 }
                             }
                             if loading {
-                                ui.label(egui::RichText::new("  Looking for devices…").size(13.0).color(t.text_muted));
+                                ui.label(egui::RichText::new(crate::i18n::tr("  Looking for devices…")).size(13.0).color(t.text_muted));
                             }
                         }
                         None if which == Sub::MuteFor => {
@@ -667,13 +672,13 @@ impl RustCord {
                         None => {
                             for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
                                 let r = radio_row(ui, &t, title, !custom && iso == on);
-                                let r = r.on_hover_text(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." });
+                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." }));
                                 if r.clicked() {
                                     acts.push(Act::Isolation(on));
                                 }
                             }
                             // As in Discord's menu and the settings page: the switches you set yourself.
-                            if radio_row(ui, &t, "Custom", custom).on_hover_text("Your own processing switches (Settings → Voice & Video).").clicked() {
+                            if radio_row(ui, &t, "Custom", custom).on_hover_text(crate::i18n::tr("Your own processing switches (Settings → Voice & Video).")).clicked() {
                                 acts.push(Act::CustomProfile);
                             }
                         }

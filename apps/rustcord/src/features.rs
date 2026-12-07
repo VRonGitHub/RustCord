@@ -544,11 +544,13 @@ pub struct Experiments {
     /// Send your emoji use to Discord (Frequently Used, as in Discord's apps).
     #[serde(default)]
     pub emoji_sync: bool,
+    /// Cameras on macOS (AVFoundation), not yet tried on a real Mac.
+    pub macos_cameras: bool,
 }
 
 impl Default for Experiments {
     fn default() -> Self {
-        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false }
+        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false }
     }
 }
 
@@ -776,6 +778,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::ROLE_COLORS.store(prefs.role_colors, Relaxed);
     crate::ui::NAME_STYLES.store(prefs.name_styles, Relaxed);
     discord::reqlog::set_enabled(prefs.experiments.request_log);
+    voice::set_macos_cameras(prefs.experiments.macos_cameras);
     crate::ui::COMPACT.store(prefs.compact_chat, Relaxed);
     crate::ui::DENSITY.store(prefs.ui_density.min(2), Relaxed);
     crate::ui::COMPACT_AVATARS.store(prefs.compact_avatars, Relaxed);
@@ -899,7 +902,7 @@ impl RustCord {
                     let guild = self.store.channels.get(channel).and_then(|c| c.guild_id);
                     let own = guild.and_then(|g| self.store.guilds.get(&g)).is_some_and(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id)));
                     if !own {
-                        self.toast("Only this server's emoji can be used here.", true);
+                        self.toast(crate::i18n::tr("Only this server's emoji can be used here."), true);
                         return;
                     }
                 }
@@ -1047,12 +1050,12 @@ impl RustCord {
         // would be refused with "Missing Permissions" once sent).
         let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
         if perms.is_some_and(|p| p & discord::model::permissions::ATTACH_FILES == 0) {
-            self.toast("You don't have permission to attach files", true);
+            self.toast(crate::i18n::tr("You don't have permission to attach files"), true);
             return;
         }
         let list = self.uploads.entry(channel).or_default();
         if list.len() >= MAX_UPLOADS {
-            self.toast("You can upload up to 10 files at once.", true);
+            self.toast(crate::i18n::tr("You can upload up to 10 files at once."), true);
             return;
         }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1093,14 +1096,14 @@ impl RustCord {
             };
             match read {
                 Ok((size, data)) => self.add_upload(channel, name, data, size),
-                Err(e) => self.toast(format!("Couldn't read {name}: {e}"), true),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]), true),
             }
         }
     }
 
     /// Native file dialog (the composer's "+" button).
     pub fn pick_files(&mut self, channel: Id) {
-        if let Some(paths) = rfd::FileDialog::new().set_title("Upload a file").pick_files() {
+        if let Some(paths) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_files() {
             self.add_upload_paths(channel, paths);
         }
     }
@@ -1164,14 +1167,14 @@ impl RustCord {
                 self.backend.send(Command::Send(note));
             }
         }
-        self.toast(format!("Forwarded to {}", self.destination_name(target)), false);
+        self.toast(crate::i18n::trf("Forwarded to {name}", &[("name", &self.destination_name(target))]), false);
     }
 
     pub fn destination_name(&self, channel: Id) -> String {
         match self.store.channels.get(&channel) {
             Some(c) if c.guild_id.is_some() => format!("#{}", crate::store::Store::channel_label(c)),
             Some(c) => self.store.label(c),
-            None => "channel".into(),
+            None => crate::i18n::tr("channel").into(),
         }
     }
 
@@ -1249,8 +1252,16 @@ impl RustCord {
     /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom status.
     pub fn set_status(&mut self, status: &str, custom: Option<discord::settings_proto::CustomStatus>) {
         self.store.my_status = status.to_string();
+        self.store.chosen_status = status.to_string();
         self.store.my_custom = custom.clone();
-        self.backend.send(Command::SetStatus { status: status.to_string(), custom });
+        let emoji = self.status_emoji(custom.as_ref());
+        self.backend.send(Command::SetStatus { status: status.to_string(), custom, emoji });
+    }
+
+    /// A custom status's emoji as your presence carries it (looked up in your servers).
+    pub fn status_emoji(&self, custom: Option<&discord::settings_proto::CustomStatus>) -> serde_json::Value {
+        let Some(cs) = custom else { return serde_json::Value::Null };
+        crate::presence::status_emoji(cs, |id| self.store.guilds.values().flat_map(|g| &g.guild.emojis).find(|e| e.id == Some(id)).cloned())
     }
 
     /// Resting the pointer on a channel / DM for a moment starts loading its
@@ -1379,7 +1390,7 @@ impl RustCord {
             return;
         }
         if self.relationship_busy.len() == 3 {
-            self.toast("Sending friend requests one at a time, so Discord doesn't flag your account.", false);
+            self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
         }
         self.backend.send(Command::Relationship { user, add, location });
     }
@@ -1392,7 +1403,7 @@ impl RustCord {
     pub fn copy_link(&mut self, channel: Id, msg: Id) {
         if let Some(m) = self.store.message(channel, msg) {
             self.ctx.copy_text(m.link());
-            self.toast("Message link copied.", false);
+            self.toast(crate::i18n::tr("Message link copied."), false);
         }
     }
 
@@ -1400,7 +1411,7 @@ impl RustCord {
     pub fn speak(&mut self, channel: Id, msg: Id) {
         let Some(m) = self.store.message(channel, msg) else { return };
         let who = self.store.nick_in(None, Some(channel), m.author.id).unwrap_or_else(|| m.display_name().to_string());
-        let text = format!("{who} said {}", m.content);
+        let text = crate::i18n::trf("{who} said {text}", &[("who", &who), ("text", &m.content)]);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -1418,7 +1429,7 @@ impl RustCord {
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
             if let Err(e) = spawned {
-                self.toast(format!("Couldn't start text-to-speech: {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't start text-to-speech: {e}", &[("e", &e)]), true);
             }
         }
         // speech-dispatcher, which most desktops have. Its rate runs -100..100.
@@ -1426,7 +1437,7 @@ impl RustCord {
         {
             let rate = (self.prefs.tts_rate.clamp(-10, 10) * 10).to_string();
             if let Err(e) = std::process::Command::new("spd-say").args(["-r", &rate, "--", &text]).spawn() {
-                self.toast(format!("Couldn't start text-to-speech (spd-say): {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't start text-to-speech (spd-say): {e}", &[("e", &e)]), true);
             }
         }
         // macOS's own voice. The rate is in words a minute (about 175 by
@@ -1435,13 +1446,13 @@ impl RustCord {
         {
             let words_per_minute = (175.0 * 3f32.powf(self.prefs.tts_rate.clamp(-10, 10) as f32 / 10.0)).round().to_string();
             if let Err(e) = std::process::Command::new("say").args(["-r", &words_per_minute, "--", &text]).spawn() {
-                self.toast(format!("Couldn't start text-to-speech (say): {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't start text-to-speech (say): {e}", &[("e", &e)]), true);
             }
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = text;
-            self.toast("Speak Message isn't available on this system yet.", false);
+            self.toast(crate::i18n::tr("Speak Message isn't available on this system yet."), false);
         }
     }
 

@@ -550,7 +550,7 @@ pub fn log_url(url: &str) -> &str {
 /// Forget every picture kept on disk (logging out: they belong to the account
 /// that left). The folder itself stays, the running loader writes into it.
 pub fn clear_disk() {
-    let Some(dir) = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join(DISK_DIR)) else { return };
+    let Some(dir) = crate::paths::cache_dir().map(|d| d.join(DISK_DIR)) else { return };
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let _ = std::fs::remove_file(e.path());
@@ -629,7 +629,7 @@ impl NetImages {
             .redirect(discord::http::https_only_redirects())
             .build()
             .expect("image client");
-        let root = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().to_path_buf());
+        let root = crate::paths::cache_dir();
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
             let old = root.map(|r| r.join("img-v1"));

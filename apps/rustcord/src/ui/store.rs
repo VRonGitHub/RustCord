@@ -47,7 +47,7 @@ fn hgradient_rrect(painter: &egui::Painter, rect: Rect, r: f32, left: Color32, r
 fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str, fill: Color32, hover: Color32, fg: Color32) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, strong(14.0), fg);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -72,7 +72,7 @@ fn page_header(ui: &mut Ui, t: &Theme, id: &str, glyph: &str, title: &str, add: 
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new(glyph).font(icon_font(20.0)).color(t.text_muted));
-                ui.label(RichText::new(title).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
                 add(ui);
             });
         });
@@ -87,7 +87,7 @@ fn orbs_chip(ui: &mut Ui, t: &Theme, orbs: Option<u64>) {
         ui.painter().rect(r, 8.0, overlay(0.08), Stroke::new(1.0_f32, overlay(0.2)));
         paint_orb(ui, pos2(r.left() + 17.0, r.center().y), 8.0);
         ui.painter().galley(pos2(r.left() + 31.0, r.center().y - g.size().y / 2.0), g, t.header_primary);
-        resp.on_hover_text("Your Orbs");
+        resp.on_hover_text(crate::i18n::tr("Your Orbs"));
     });
 }
 
@@ -98,14 +98,14 @@ fn loading_or_error<T>(ui: &mut Ui, t: &Theme, state: &Option<Result<T, String>>
             ui.vertical_centered(|ui| {
                 ui.spinner();
                 ui.add_space(8.0);
-                ui.label(RichText::new(format!("Loading {what}…")).size(14.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::trf("Loading {what}…", &[("what", &crate::i18n::tr(what))])).size(14.0).color(t.text_muted));
             });
             true
         }
         Some(Err(e)) => {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(format!("Couldn't load {what}.")).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::trf("Couldn't load {what}.", &[("what", &crate::i18n::tr(what))])).font(strong(16.0)).color(t.header_primary));
                 ui.add_space(4.0);
                 ui.label(RichText::new(e).size(13.0).color(t.text_muted));
             });
@@ -221,10 +221,10 @@ impl RustCord {
             Frame::none().fill(t.bg_secondary).rounding(12.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(16.0)).show(ui, |ui| {
                 ui.set_width(w);
                 ui.horizontal(|ui| {
-                    let heading = if plain { title.to_uppercase() } else { format!("{} QUEST", title.to_uppercase()) };
+                    let heading = if plain { title.to_uppercase() } else { crate::i18n::trf("{title} QUEST", &[("title", &title.to_uppercase())]) };
                     ui.label(RichText::new(heading).font(strong(13.0)).color(BRAND_TEXT));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(if plain { "Close" } else { "Close (progress so far is kept)" }).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
                         }
                     });
@@ -244,7 +244,7 @@ impl RustCord {
                     (None, None) => {
                         ui.put(Rect::from_center_size(rect.center(), vec2(32.0, 32.0)), egui::Spinner::new().size(32.0));
                         if loading {
-                            ui.painter().text(rect.center() + vec2(0.0, 36.0), Align2::CENTER_CENTER, "Loading the video…", FontId::proportional(14.0), t.text_muted);
+                            ui.painter().text(rect.center() + vec2(0.0, 36.0), Align2::CENTER_CENTER, crate::i18n::tr("Loading the video…"), FontId::proportional(14.0), t.text_muted);
                         }
                     }
                 }
@@ -257,13 +257,13 @@ impl RustCord {
                 ui.add_space(8.0);
                 let mmss = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
                 let line = if plain {
-                    format!("{} / {}  ·  Picture only, no sound yet", mmss(position.min(target)), mmss(target))
+                    crate::i18n::trf("{watched} / {needed}  ·  Picture only, no sound yet", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
                 } else if completed {
-                    "Quest complete! Claim your reward from the Quests page.".to_string()
+                    crate::i18n::tr("Quest complete! Claim your reward from the Quests page.").to_string()
                 } else if finished {
-                    "The video ended before the quest's time; play it again to finish.".to_string()
+                    crate::i18n::tr("The video ended before the quest's time; play it again to finish.").to_string()
                 } else {
-                    format!("Watched {} of {}  ·  Picture only, no sound yet", mmss(position.min(target)), mmss(target))
+                    crate::i18n::trf("Watched {watched} of {needed}  ·  Picture only, no sound yet", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
                 };
                 ui.label(RichText::new(line).size(14.0).color(if completed { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.text_muted }));
             });
@@ -274,12 +274,12 @@ impl RustCord {
         if let Some(at) = report {
             self.api("qv:progress", reqwest::Method::POST, format!("/quests/{quest}/video-progress"), Some(serde_json::json!({ "timestamp": at })));
             if at >= target {
-                self.toast("Video quest complete! Claim the reward from Quests.", false);
+                self.toast(crate::i18n::tr("Video quest complete! Claim the reward from Quests."), false);
                 self.backend.send(Command::FetchQuests);
             }
         }
         if let Some(Err(e)) = self.api_take("qv:progress") {
-            self.toast(format!("Discord didn't count that watch time: {e}"), true);
+            self.toast(crate::i18n::trf("Discord didn't count that watch time: {e}", &[("e", &e)]), true);
         }
         if finished && !completed && !plain {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -311,7 +311,7 @@ impl RustCord {
             ui.add_space(16.0);
             for (label, on) in [("All Quests", false), ("Claimed Quests", true)] {
                 let selected = claimed_tab == on;
-                let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(16.0), Color32::PLACEHOLDER);
+                let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).into(), FontId::proportional(16.0), Color32::PLACEHOLDER);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 8.0, 48.0), Sense::click());
                 let fg = if selected || resp.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().galley(pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0), g, fg);
@@ -328,7 +328,7 @@ impl RustCord {
 
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(24.0, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.quests, "Quests") {
-                if matches!(self.quests, Some(Err(_))) && ui.button("Try again").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if matches!(self.quests, Some(Err(_))) && ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     action = Some(StoreAction::Retry(StorePage::Quests));
                 }
                 return;
@@ -356,14 +356,14 @@ impl RustCord {
                     }
                     ui.add_space(28.0);
                 }
-                let title = if claimed_tab { format!("Claimed Quests – {}", quests.len()) } else { "Available Quests".to_string() };
+                let title = if claimed_tab { crate::i18n::trf("Claimed Quests – {count}", &[("count", &quests.len())]) } else { crate::i18n::tr("Available Quests").to_string() };
                 ui.label(RichText::new(title).font(strong(20.0)).color(t.header_primary));
                 ui.add_space(16.0);
                 if quests.is_empty() {
                     ui.add_space(30.0);
                     ui.vertical_centered(|ui| {
                         let msg = if claimed_tab { "Quests you claim will show up here." } else { "No quests right now. Check back soon!" };
-                        ui.label(RichText::new(msg).size(15.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr(msg)).size(15.0).color(t.text_muted));
                     });
                     return;
                 }
@@ -399,7 +399,7 @@ impl RustCord {
         let nitro = self.has_nitro();
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(24.0, 0.0))).show_inside(ui, |ui| {
             if loading_or_error(ui, &t, &self.shop, "the Shop") {
-                if matches!(self.shop, Some(Err(_))) && ui.button("Try again").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if matches!(self.shop, Some(Err(_))) && ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     action = Some(StoreAction::Retry(StorePage::Shop));
                 }
                 return;
@@ -423,7 +423,7 @@ impl RustCord {
                             egui::Image::new(logo.as_str()).maintain_aspect_ratio(true).fit_to_exact_size(lr.size()).paint_at(ui, lr);
                         }
                     }
-                    if resp.on_hover_text("Open this collection on discord.com").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if resp.on_hover_text(crate::i18n::tr("Open this collection on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         action = Some(StoreAction::Open(format!("https://discord.com/shop#itemSkuId={}", cat.sku_id)));
                     }
                     ui.add_space(16.0);
@@ -454,7 +454,7 @@ impl RustCord {
                 }
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
-                    let all = egui::Button::new(RichText::new("Browse the whole Shop on discord.com").font(strong(14.0)).color(t.header_primary))
+                    let all = egui::Button::new(RichText::new(crate::i18n::tr("Browse the whole Shop on discord.com")).font(strong(14.0)).color(t.header_primary))
                         .fill(overlay(0.12))
                         .rounding(8.0)
                         .min_size(vec2(0.0, 38.0));
@@ -475,11 +475,11 @@ impl RustCord {
         let mut action = None;
         page_header(ui, &t, "nitro_header", icon::NITRO, "Nitro", |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let gift = egui::Button::new(RichText::new("Gift Nitro").font(strong(14.0)).color(t.header_primary))
+                let gift = egui::Button::new(RichText::new(crate::i18n::tr("Gift Nitro")).font(strong(14.0)).color(t.header_primary))
                     .fill(overlay(0.12))
                     .rounding(8.0)
                     .min_size(vec2(0.0, 32.0));
-                if ui.add(gift).on_hover_text("Opens on discord.com").clicked() {
+                if ui.add(gift).on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked() {
                     action = Some(StoreAction::Open("https://discord.com/nitro".into()));
                 }
             });
@@ -495,7 +495,7 @@ impl RustCord {
                     12..=17 => "GOOD AFTERNOON,",
                     _ => "GOOD EVENING,",
                 };
-                ui.label(RichText::new(greeting).font(strong(34.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(greeting)).font(strong(34.0)).color(t.header_primary));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
@@ -515,8 +515,8 @@ impl RustCord {
                         ui.spinner();
                     }
                     Some(Err(e)) => {
-                        ui.label(RichText::new(format!("Couldn't load your subscription: {e}")).size(14.0).color(t.text_muted));
-                        if ui.button("Try again").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ui.label(RichText::new(crate::i18n::trf("Couldn't load your subscription: {e}", &[("e", e)])).size(14.0).color(t.text_muted));
+                        if ui.button(crate::i18n::tr("Try again")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             action = Some(StoreAction::Retry(StorePage::Nitro));
                         }
                     }
@@ -528,7 +528,7 @@ impl RustCord {
                     }
                 }
                 ui.add_space(32.0);
-                ui.label(RichText::new("YOUR NITRO PERKS").font(strong(22.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr("YOUR NITRO PERKS")).font(strong(22.0)).color(t.header_primary));
                 ui.add_space(14.0);
                 let perks: [(&str, &str, &str); 8] = [
                     ("\u{E76E}", "Custom Emoji Anywhere", "Use custom and animated emoji in every server and DM."),
@@ -552,8 +552,8 @@ impl RustCord {
                             let c = pos2(r.left() + 34.0, r.top() + 34.0);
                             ui.painter().circle_filled(c, 18.0, NITRO_PINK.gamma_multiply(0.18));
                             ui.painter().text(c, Align2::CENTER_CENTER, *glyph, icon_font(17.0), NITRO_PINK);
-                            ui.painter().text(pos2(r.left() + 16.0, r.top() + 72.0), Align2::LEFT_CENTER, *title, strong(15.0), t.header_primary);
-                            let g = ui.painter().layout(text.to_string(), FontId::proportional(13.0), t.text_muted, r.width() - 32.0);
+                            ui.painter().text(pos2(r.left() + 16.0, r.top() + 72.0), Align2::LEFT_CENTER, crate::i18n::tr(title), strong(15.0), t.header_primary);
+                            let g = ui.painter().layout(crate::i18n::tr(text).to_string(), FontId::proportional(13.0), t.text_muted, r.width() - 32.0);
                             ui.painter().galley(pos2(r.left() + 16.0, r.top() + 86.0), g, t.text_muted);
                         }
                     });
@@ -562,7 +562,7 @@ impl RustCord {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     for (label, page) in [("Spend Orbs in the Shop", StorePage::Shop), ("Earn Orbs with Quests", StorePage::Quests)] {
-                        let b = egui::Button::new(RichText::new(label).font(strong(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 38.0));
+                        let b = egui::Button::new(RichText::new(crate::i18n::tr(label)).font(strong(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 38.0));
                         if ui.add(b).clicked() {
                             action = Some(StoreAction::Page(page));
                         }
@@ -601,24 +601,24 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
             ui.painter().text(pos2(x, rect.top() + 32.0), Align2::LEFT_CENTER, plan, strong(22.0), Color32::WHITE);
             let end = s.current_period_end.as_deref().and_then(parse_time).map(|d| d.format("%-d %B %Y").to_string());
             let line = match (s.canceled_at.is_some() || s.status == 3, end) {
-                (true, Some(d)) => format!("Ends on {d}"),
-                (false, Some(d)) => format!("Renews on {d}"),
-                _ => "Active".into(),
+                (true, Some(d)) => crate::i18n::trf("Ends on {date}", &[("date", &d)]),
+                (false, Some(d)) => crate::i18n::trf("Renews on {date}", &[("date", &d)]),
+                _ => crate::i18n::tr("Active").into(),
             };
             ui.painter().text(pos2(x, rect.top() + 62.0), Align2::LEFT_CENTER, line, FontId::proportional(15.0), crate::style::rgba(255, 255, 255, 230));
             if let Some(since) = s.created_at.as_deref().and_then(parse_time) {
-                ui.painter().text(pos2(x, rect.top() + 86.0), Align2::LEFT_CENTER, format!("Subscriber since {}", since.format("%B %Y")), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 190));
+                ui.painter().text(pos2(x, rect.top() + 86.0), Align2::LEFT_CENTER, crate::i18n::trf("Subscriber since {date}", &[("date", &since.format("%B %Y"))]), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 190));
             }
             let br = Rect::from_min_size(pos2(rect.right() - 24.0 - 190.0, rect.center().y - 20.0), vec2(190.0, 40.0));
-            if button_at(ui, br, egui::Id::new("nitro_manage"), "Manage Subscription", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text("Opens on discord.com").clicked() {
+            if button_at(ui, br, egui::Id::new("nitro_manage"), "Manage Subscription", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked() {
                 action = Some(StoreAction::Open("https://discord.com/settings/subscriptions".into()));
             }
         }
         None => {
-            ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, "Unleash more fun with Nitro", strong(22.0), Color32::WHITE);
-            ui.painter().text(pos2(x, rect.top() + 72.0), Align2::LEFT_CENTER, "Bigger uploads, custom emoji everywhere, HD streaming and more.", FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 230));
+            ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, crate::i18n::tr("Unleash more fun with Nitro"), strong(22.0), Color32::WHITE);
+            ui.painter().text(pos2(x, rect.top() + 72.0), Align2::LEFT_CENTER, crate::i18n::tr("Bigger uploads, custom emoji everywhere, HD streaming and more."), FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 230));
             let br = Rect::from_min_size(pos2(rect.right() - 24.0 - 140.0, rect.center().y - 20.0), vec2(140.0, 40.0));
-            if button_at(ui, br, egui::Id::new("nitro_get"), "Get Nitro", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text("Opens on discord.com").clicked() {
+            if button_at(ui, br, egui::Id::new("nitro_get"), "Get Nitro", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked() {
                 action = Some(StoreAction::Open("https://discord.com/nitro".into()));
             }
         }
@@ -637,9 +637,9 @@ fn orbs_banner(ui: &mut Ui) -> Option<StoreAction> {
         paint_orb(ui, pos2(rect.left() + rect.width() * dx, rect.top() + rect.height() * dy), r);
     }
     let x = rect.left() + 28.0;
-    ui.painter().text(pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, "INTRODUCING", strong(30.0), Color32::WHITE);
+    ui.painter().text(pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, crate::i18n::tr("INTRODUCING"), strong(30.0), Color32::WHITE);
     ui.painter().text(pos2(x, rect.top() + 84.0), Align2::LEFT_CENTER, "DISCORD ORBS", strong(30.0), Color32::WHITE);
-    ui.painter().text(pos2(x, rect.top() + 116.0), Align2::LEFT_CENTER, "Reward Your Play. Earn through Quests. Spend in the Shop.", FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 220));
+    ui.painter().text(pos2(x, rect.top() + 116.0), Align2::LEFT_CENTER, crate::i18n::tr("Reward Your Play. Earn through Quests. Spend in the Shop."), FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 220));
     let br = Rect::from_min_size(pos2(x, rect.top() + 136.0), vec2(150.0, 36.0));
     if button_at(ui, br, egui::Id::new("orbs_shop"), "Explore Orbs Shop", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x1e, 0x1f, 0x22)).clicked() {
         action = Some(StoreAction::Page(StorePage::Shop));
@@ -681,18 +681,18 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let small = FontId::proportional(12.0);
     let publisher = &q.config.messages.game_publisher;
     if !publisher.is_empty() {
-        ui.painter().text(pos2(hero.left() + 14.0, hero.bottom() - 14.0), Align2::LEFT_CENTER, format!("Promoted by: {publisher}"), small.clone(), crate::style::rgba(255, 255, 255, 220));
+        ui.painter().text(pos2(hero.left() + 14.0, hero.bottom() - 14.0), Align2::LEFT_CENTER, crate::i18n::trf("Promoted by: {publisher}", &[("publisher", publisher)]), small.clone(), crate::style::rgba(255, 255, 255, 220));
     }
     if let Some(end) = parse_time(&q.config.expires_at) {
         let left = end - now;
-        let text = if left.num_hours() < 48 && left.num_hours() >= 0 { format!("Ends in {}h", left.num_hours().max(1)) } else { format!("Ends {}", end.format("%d/%m")) };
+        let text = if left.num_hours() < 48 && left.num_hours() >= 0 { crate::i18n::trf("Ends in {hours}h", &[("hours", &left.num_hours().max(1))]) } else { crate::i18n::trf("Ends {date}", &[("date", &end.format("%d/%m"))]) };
         ui.painter().text(pos2(hero.right() - 14.0, hero.bottom() - 14.0), Align2::RIGHT_CENTER, text, small.clone(), crate::style::rgba(255, 255, 255, 220));
     }
 
     // Body.
     let x = rect.left() + 16.0;
     let mut y = hero.bottom() + 18.0;
-    let name = format!("{} QUEST", q.config.messages.quest_name.trim().to_uppercase());
+    let name = crate::i18n::trf("{name} QUEST", &[("name", &q.config.messages.quest_name.trim().to_uppercase())]);
     let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, hero.bottom()), pos2(rect.right() - 16.0, rect.bottom())));
     clip.text(pos2(x, y), Align2::LEFT_CENTER, name, strong(12.0), BRAND_TEXT);
     y += 16.0;
@@ -718,11 +718,11 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     // Orbs: Nitro members get the boosted amount (Discord's "x1.2").
     let boosted = reward.filter(|r| r.kind == 4 && nitro).and_then(|r| r.premium_orb_quantity.filter(|p| Some(*p) != r.orb_quantity));
     let reward_name = match reward {
-        Some(r) if r.kind == 4 => boosted.or(r.orb_quantity).map_or_else(|| r.messages.name.clone(), |n| format!("{n} Orbs")),
+        Some(r) if r.kind == 4 => boosted.or(r.orb_quantity).map_or_else(|| r.messages.name.clone(), |n| crate::i18n::trf("{n} Orbs", &[("n", &n)])),
         Some(r) => r.messages.name.clone(),
         None => String::new(),
     };
-    let title = ui.painter().layout(format!("Claim {reward_name}"), strong(16.0), t.header_primary, text_w);
+    let title = ui.painter().layout(crate::i18n::trf("Claim {reward}", &[("reward", &reward_name)]), strong(16.0), t.header_primary, text_w);
     let title_h = title.size().y.min(42.0);
     let title_w = title.size().x;
     ui.painter().with_clip_rect(Rect::from_min_size(pos2(tx, y), vec2(text_w, 42.0))).galley(pos2(tx, y), title, t.header_primary);
@@ -736,7 +736,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         }
     }
     let reward_text = match (reward, boosted) {
-        (Some(r), Some(n)) if r.kind == 4 => format!("{n} Orbs"),
+        (Some(r), Some(n)) if r.kind == 4 => crate::i18n::trf("{n} Orbs", &[("n", &n)]),
         (Some(r), _) => r.messages.name_with_article.clone(),
         _ => String::new(),
     };
@@ -750,11 +750,11 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         let track = Rect::from_min_max(pos2(x, by - 20.0), pos2(rect.right() - 16.0, by - 14.0));
         ui.painter().rect_filled(track, 3.0, overlay(0.2));
         ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.bottom())), 3.0, BRAND);
-        let label = if q.completed() { "Completed!".to_string() } else { format!("{}% complete", (frac * 100.0).round()) };
+        let label = if q.completed() { crate::i18n::tr("Completed!").to_string() } else { crate::i18n::trf("{percent}% complete", &[("percent", &(frac * 100.0).round())]) };
         ui.painter().text(pos2(x, by - 30.0), Align2::LEFT_CENTER, label, strong(12.0), t.header_primary);
     }
     if q.mobile_only() && !q.enrolled() {
-        ui.painter().text(pos2(rect.right() - 16.0, by - 14.0), Align2::RIGHT_CENTER, "Complete on mobile", small, t.text_muted);
+        ui.painter().text(pos2(rect.right() - 16.0, by - 14.0), Align2::RIGHT_CENTER, crate::i18n::tr("Complete on mobile"), small, t.text_muted);
     }
 
     // Buttons.
@@ -764,7 +764,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let quest_page = format!("https://discord.com/quests/{}", q.id);
     let cta_label = q.config.cta_config.as_ref().and_then(|c| c.button_label.clone()).unwrap_or_else(|| if q.is_video() { "Learn More".into() } else { "Play Now".into() });
     let cta_link = q.config.cta_config.as_ref().and_then(|c| c.link.clone()).or_else(|| q.config.application.link.clone()).unwrap_or_else(|| quest_page.clone());
-    if button_at(ui, left, egui::Id::new(("quest_cta", q.id.0)), &cta_label, overlay(0.16), overlay(0.24), t.header_primary).on_hover_text("Opens in your browser").clicked() {
+    if button_at(ui, left, egui::Id::new(("quest_cta", q.id.0)), &cta_label, overlay(0.16), overlay(0.24), t.header_primary).on_hover_text(crate::i18n::tr("Opens in your browser")).clicked() {
         action = Some(StoreAction::Open(cta_link));
     }
     // Video quests play right here (accepting them first if needed).
@@ -782,9 +782,9 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     };
     let b = button_at(ui, right, egui::Id::new(("quest_main", q.id.0)), label, fill, hover, Color32::WHITE);
     let b = match label {
-        "Claim Reward" => b.on_hover_text("Claiming opens on discord.com"),
-        "Watch Video" if !q.enrolled() => b.on_hover_text("Accepts the quest and plays the video here"),
-        "Quest Accepted" => b.on_hover_text("Progress counts while you play with Discord's desktop app running"),
+        "Claim Reward" => b.on_hover_text(crate::i18n::tr("Claiming opens on discord.com")),
+        "Watch Video" if !q.enrolled() => b.on_hover_text(crate::i18n::tr("Accepts the quest and plays the video here")),
+        "Quest Accepted" => b.on_hover_text(crate::i18n::tr("Progress counts while you play with Discord's desktop app running")),
         _ => b,
     };
     if b.clicked() {
@@ -803,10 +803,10 @@ fn quest_text(q: &Quest, reward: &str) -> String {
     let game = &q.config.messages.game_title;
     let minutes = |t: &discord::commerce::QuestTask| t.target.div_ceil(60).max(1);
     match q.task() {
-        Some(t) if t.kind.starts_with("WATCH_VIDEO") => format!("Watch the video to win {reward}!"),
-        Some(t) if t.kind.starts_with("PLAY") => format!("Play {game} for {} minutes and win {reward}.", minutes(t)),
-        Some(t) if t.kind.starts_with("STREAM") => format!("Stream {game} to a friend for {} minutes and win {reward}.", minutes(t)),
-        _ => format!("Complete the quest in {game} and win {reward}."),
+        Some(t) if t.kind.starts_with("WATCH_VIDEO") => crate::i18n::trf("Watch the video to win {reward}!", &[("reward", &reward)]),
+        Some(t) if t.kind.starts_with("PLAY") => crate::i18n::trf("Play {game} for {minutes} minutes and win {reward}.", &[("game", game), ("minutes", &minutes(t)), ("reward", &reward)]),
+        Some(t) if t.kind.starts_with("STREAM") => crate::i18n::trf("Stream {game} to a friend for {minutes} minutes and win {reward}.", &[("game", game), ("minutes", &minutes(t)), ("reward", &reward)]),
+        _ => crate::i18n::trf("Complete the quest in {game} and win {reward}.", &[("game", game), ("reward", &reward)]),
     }
 }
 
@@ -856,7 +856,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
         (_, 3) => "Profile Frame",
         _ => "Collectible",
     };
-    clip.text(pos2(x, stage.bottom() + 38.0), Align2::LEFT_CENTER, label, FontId::proportional(12.0), t.text_muted);
+    clip.text(pos2(x, stage.bottom() + 38.0), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(12.0), t.text_muted);
     // Price: with Nitro you pay the member price; show both.
     let price_y = stage.bottom() + 62.0;
     match (p.regular_price(), p.nitro_price()) {
@@ -868,7 +868,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
         (Some(reg), member) => {
             let r = clip.text(pos2(x, price_y), Align2::LEFT_CENTER, reg.display(), strong(14.0), t.header_primary);
             if let Some(m) = member {
-                clip.text(pos2(r.right() + 8.0, price_y), Align2::LEFT_CENTER, format!("{} with Nitro", m.display()), FontId::proportional(12.0), NITRO_PINK);
+                clip.text(pos2(r.right() + 8.0, price_y), Align2::LEFT_CENTER, crate::i18n::trf("{price} with Nitro", &[("price", &m.display())]), FontId::proportional(12.0), NITRO_PINK);
             }
         }
         _ => {}

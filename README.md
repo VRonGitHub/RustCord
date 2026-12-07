@@ -74,8 +74,9 @@ RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 o
 - After an update macOS may ask whether RustCord can use its saved login in your Keychain:
   **Always Allow**. It asks for the microphone in your first call.
 - Chat, voice calls, Rich Presence and the unread badge on the Dock icon work; Go Live screen
-  sharing, the camera, video attachments, desktop notifications and spell checking are
-  Windows-only for now.
+  sharing, video attachments, desktop notifications and spell checking are Windows-only for
+  now. The camera is experimental on macOS: turn it on in **Settings → Experimental → Cameras
+  on macOS** (macOS asks for camera access the first time).
 - New on macOS, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
   Check your download with `shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256`.
 
@@ -458,7 +459,8 @@ ever sees it.
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
 Everything but Go Live screen sharing and the camera; on macOS also no video attachments,
-desktop notifications or spell checking yet.
+desktop notifications or spell checking yet. On macOS the camera can be tried as an
+experiment (Settings → Experimental → Cameras on macOS).
 
 </details>
 

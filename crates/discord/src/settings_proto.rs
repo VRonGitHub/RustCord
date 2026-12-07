@@ -37,6 +37,8 @@ pub struct CustomStatus {
     pub emoji_id: Option<Id>,
     pub emoji_name: Option<String>,
     pub expires_at_ms: Option<u64>,
+    /// Field 6, a label Discord sets on some statuses (presence carries it).
+    pub label: Option<String>,
 }
 
 /// One entry of the account's favourites (field 15): a pinned DM / group DM,
@@ -87,6 +89,13 @@ pub struct UserSettings {
 }
 
 impl UserSettings {
+    /// Notifications → "Push Notification Inactive Timeout" (voice_and_video
+    /// field 6), in seconds: after this long unused, Discord marks the session
+    /// afk and pushes to your phone. 60 when unset, as in Discord web.
+    pub fn afk_timeout(&self) -> u32 {
+        self.raw.uint(&[5, 6]).map_or(60, |s| u32::try_from(s).unwrap_or(u32::MAX))
+    }
+
     /// For tests / demo data (no raw status bytes to preserve). The server list is
     /// stored raw as well, so it can be rearranged.
     pub fn new(folders: Vec<Folder>, status: &str, custom_status: Option<CustomStatus>) -> Self {
@@ -285,6 +294,7 @@ fn decode_custom_status(bytes: &[u8]) -> Result<CustomStatus, DecodeError> {
             2 => cs.emoji_id = Some(Id(f.fixed64()?)).filter(|id| id.0 != 0),
             3 => cs.emoji_name = Some(String::from_utf8_lossy(f.message()?).into_owned()).filter(|s| !s.is_empty()),
             4 => cs.expires_at_ms = Some(f.fixed64()?).filter(|v| *v != 0),
+            6 => cs.label = Some(string_value(f.message()?)?),
             _ => {}
         }
     }

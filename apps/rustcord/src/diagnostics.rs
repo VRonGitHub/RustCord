@@ -79,10 +79,10 @@ pub fn set_debug(on: bool) {
 /// hook and the Windows crash handler.
 pub fn init() {
     STARTED.get_or_init(std::time::Instant::now);
-    let dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().to_path_buf());
-    // A side-by-side test instance (`RUSTCORD_KEEP_OTHERS`) keeps its own file, so it never
-    // wipes or blocks the log of the RustCord being used. If the usual file cannot be
-    // replaced (left behind by another account or a sandbox), a second name is used.
+    let dir = crate::paths::config_dir();
+    // A side-by-side test window (`RUSTCORD_KEEP_OTHERS`) logs to `rustcord-test.log` in its
+    // own config folder (see `paths`). If the usual file cannot be replaced (left behind by
+    // another account or a sandbox), a second name is used.
     let names: &[&str] =
         if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() { &["rustcord-test.log"] } else { &["rustcord.log", "rustcord-2.log"] };
     let file = dir.and_then(|d| {
@@ -118,6 +118,10 @@ pub fn init() {
         .format_timestamp_millis()
         .init();
     log::info!("RustCord {} starting (pid {})", env!("CARGO_PKG_VERSION"), std::process::id());
+    if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
+        let folder = crate::paths::config_dir().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()));
+        log::info!("test window: settings kept apart from the RustCord in use, in {}", folder.as_deref().unwrap_or("no folder"));
+    }
 
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

@@ -93,7 +93,7 @@ fn tag_pill(ui: &mut Ui, t: &Theme, tag: &ForumTag) -> Response {
 fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str, size: f32, enabled: bool) -> bool {
     let font = FontId::proportional(16.0);
     let color = if enabled { t.header_primary } else { t.text_muted };
-    let text = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let text = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), font, color);
     let (r, resp) = ui.allocate_exact_size(vec2(size + 12.0 + text.size().x, size.max(text.size().y)), if enabled { Sense::click() } else { Sense::hover() });
     let fade = if enabled { 1.0 } else { 0.5 };
     let b = Rect::from_min_size(pos2(r.left(), r.center().y - size / 2.0), vec2(size, size));
@@ -118,7 +118,7 @@ fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str, size: f32, enabl
 /// description beneath.
 fn vis_radio(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: bool) -> bool {
     let w = ui.available_width();
-    let desc_g = ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.text_muted, w - 32.0);
+    let desc_g = ui.painter().layout(crate::i18n::tr(desc).to_string(), FontId::proportional(14.0), t.text_muted, w - 32.0);
     let (r, resp) = ui.allocate_exact_size(vec2(w, 25.0 + desc_g.size().y), Sense::click());
     let c = pos2(r.left() + 10.0, r.top() + 11.0);
     if on {
@@ -127,7 +127,7 @@ fn vis_radio(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: bool) -> bool 
     } else {
         ui.painter().circle(c, 9.0, Color32::from_black_alpha(20), Stroke::new(1.5_f32, overlay(if resp.hovered() { 0.9 } else { 0.64 })));
     }
-    ui.painter().text(pos2(r.left() + 32.0, c.y), Align2::LEFT_CENTER, label, FontId::proportional(16.0), t.header_primary);
+    ui.painter().text(pos2(r.left() + 32.0, c.y), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(16.0), t.header_primary);
     ui.painter().galley(pos2(r.left() + 32.0, r.top() + 25.0), desc_g, t.text_muted);
     ui.add_space(16.0);
     resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
@@ -135,23 +135,23 @@ fn vis_radio(ui: &mut Ui, t: &Theme, label: &str, desc: &str, on: bool) -> bool 
 
 /// A labelled dropdown over `choices`; `other` names a value not among them.
 pub(super) fn choice<V: PartialEq + Copy>(ui: &mut Ui, salt: &str, value: &mut V, choices: &[(V, &str)], other: impl Fn(V) -> String) {
-    let shown = choices.iter().find(|(v, _)| v == value).map_or_else(|| other(*value), |(_, l)| l.to_string());
+    let shown = choices.iter().find(|(v, _)| v == value).map_or_else(|| other(*value), |(_, l)| crate::i18n::tr(l).to_string());
     crate::ui::select::Select::from_id_salt(salt).width(ui.available_width()).height(320.0).selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in choices {
-            crate::ui::select::option_value(ui, value, *v, *l);
+            crate::ui::select::option_value(ui, value, *v, crate::i18n::tr(l));
         }
     });
 }
 
 /// A smaller heading inside a section ("Posts", "Messages").
 fn sub_label(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(RichText::new(text).size(16.0).color(t.header_primary));
+    ui.label(RichText::new(crate::i18n::tr(text)).size(16.0).color(t.header_primary));
     ui.add_space(8.0);
 }
 
 fn small_help(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(text).size(12.0).color(t.text_muted));
+    ui.label(RichText::new(crate::i18n::tr(text)).size(12.0).color(t.text_muted));
 }
 
 /// Wraps the guidelines' selection in Markdown `marker`s (a quote marks
@@ -364,7 +364,7 @@ impl RustCord {
                 x += 14.0;
             }
             let r = Rect::from_min_size(pos2(x, bar.top()), vec2(32.0, 32.0));
-            let resp = ui.interact(r, egui::Id::new(("ss_fmt", i)), Sense::click()).on_hover_text(f.tip()).on_hover_cursor(CursorIcon::PointingHand);
+            let resp = ui.interact(r, egui::Id::new(("ss_fmt", i)), Sense::click()).on_hover_text(crate::i18n::tr(f.tip())).on_hover_cursor(CursorIcon::PointingHand);
             if resp.hovered() {
                 ui.painter().rect_filled(r.shrink(2.0), 4.0, overlay(0.16));
             }
@@ -391,7 +391,7 @@ impl RustCord {
                     TextEdit::multiline(&mut d.topic)
                         .id(egui::Id::new(GUIDELINES_ID))
                         .frame(false)
-                        .hint_text(RichText::new("Let everyone know how to use this channel!").color(t.text_muted))
+                        .hint_text(RichText::new(crate::i18n::tr("Let everyone know how to use this channel!")).color(t.text_muted))
                         .char_limit(limit)
                         .desired_rows(6)
                         .desired_width(w - 32.0)
@@ -417,7 +417,7 @@ impl RustCord {
             }
             if ch.available_tags.len() < MAX_TAGS {
                 let (r, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-                let resp = resp.on_hover_text("Create Tag").on_hover_cursor(CursorIcon::PointingHand);
+                let resp = resp.on_hover_text(crate::i18n::tr("Create Tag")).on_hover_cursor(CursorIcon::PointingHand);
                 let fill = if resp.hovered() { darken(t.accent, 0.82) } else { t.accent };
                 ui.painter().circle_filled(r.center(), 15.0, fill);
                 super::super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), icon::ADD, Color32::WHITE);
@@ -558,7 +558,7 @@ impl RustCord {
                     // Title and ×.
                     let (row, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
                     let heading = if form.id.is_some() { "Edit Tag" } else { "Create Tag" };
-                    ui.painter().text(row.left_center(), Align2::LEFT_CENTER, heading, bold_font(20.0), t.header_primary);
+                    ui.painter().text(row.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(heading), bold_font(20.0), t.header_primary);
                     let x = Rect::from_center_size(pos2(row.right() - 4.0, row.center().y - 1.0), vec2(36.0, 36.0));
                     let xr = ui.interact(x, egui::Id::new("ss_tag_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     if xr.hovered() {
@@ -568,7 +568,7 @@ impl RustCord {
                     close |= xr.clicked();
                     ui.add_space(7.0);
                     ui.add(Label::new(
-                        RichText::new("Create a tag to help people organize their posts into subcategories. Maximum 20 characters.").size(16.0).color(t.text_muted),
+                        RichText::new(crate::i18n::tr("Create a tag to help people organize their posts into subcategories. Maximum 20 characters.")).size(16.0).color(t.text_muted),
                     ));
                     ui.add_space(21.0);
 
@@ -611,7 +611,7 @@ impl RustCord {
                             .margin(vec2(0.0, 0.0))
                             .font(FontId::proportional(16.0))
                             .text_color(t.header_primary)
-                            .hint_text(RichText::new("Relationships, Advice, Art, Gear, Health, Recipes").color(t.text_muted)),
+                            .hint_text(RichText::new(crate::i18n::tr("Relationships, Advice, Art, Gear, Health, Recipes")).color(t.text_muted)),
                     );
                     if !form.name.is_empty() {
                         let cb = Rect::from_min_size(pos2(field.right() - 4.0 - 29.0, field.top() + 3.5), vec2(29.0, 29.0));
@@ -648,7 +648,7 @@ impl RustCord {
                         };
                         let fade = if enabled { 1.0 } else { 0.5 };
                         ui.painter().rect(r, 8.0, fill.gamma_multiply(fade), Stroke::new(1.0_f32, edge));
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, crate::style::medium(16.0), text.gamma_multiply(fade));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), crate::style::medium(16.0), text.gamma_multiply(fade));
                         if enabled {
                             resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
                         } else {
@@ -656,7 +656,7 @@ impl RustCord {
                         }
                     };
                     if let Some(id) = form.id {
-                        let label_w = ui.painter().layout_no_wrap("Remove Tag".into(), crate::style::medium(16.0), t.header_primary).size().x;
+                        let label_w = ui.painter().layout_no_wrap(crate::i18n::tr("Remove Tag").into(), crate::style::medium(16.0), t.header_primary).size().x;
                         let rr = Rect::from_min_size(row.min, vec2(label_w + 28.0, 36.0));
                         if button(ui, rr, "remove", "Remove Tag", false, t.controls.critical_text, !busy) {
                             acts.push(Act::DeleteForumTag(id));
@@ -706,7 +706,7 @@ pub(super) fn content_visibility(ui: &mut Ui, t: &Theme, d: &mut ChanDraft) {
 /// How long new threads (posts) stay in the channel list.
 pub(super) fn hide_after(ui: &mut Ui, t: &Theme, d: &mut ChanDraft, posts: bool) {
     section(ui, t, "HIDE AFTER INACTIVITY");
-    choice(ui, "ss_archive_after", &mut d.archive_after, ARCHIVE_CHOICES, |m| format!("{m} minutes"));
+    choice(ui, "ss_archive_after", &mut d.archive_after, ARCHIVE_CHOICES, |m| crate::i18n::trf("{m} minutes", &[("m", &m)]));
     small_help(
         ui,
         t,

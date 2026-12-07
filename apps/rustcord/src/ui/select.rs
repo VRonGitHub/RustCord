@@ -231,7 +231,7 @@ pub fn option_value<V: PartialEq>(ui: &mut Ui, current: &mut V, value: V, text: 
 pub fn note(ui: &mut Ui, text: &str) {
     let t = theme(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    ui.painter().text(pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(14.0), t.text_muted);
+    ui.painter().text(pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::i18n::tr(text), FontId::proportional(14.0), t.text_muted);
 }
 
 #[cfg(test)]

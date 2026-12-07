@@ -25,8 +25,8 @@ impl RustCord {
         let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
         let role_name = |id: &str| -> String {
             match id {
-                "online" => "Online".into(),
-                "offline" => "Offline".into(),
+                "online" => crate::i18n::tr("Online").into(),
+                "offline" => crate::i18n::tr("Offline").into(),
                 other => roles.iter().find(|r| r.id.to_string() == other).map(|r| r.name.clone()).unwrap_or_else(|| other.into()),
             }
         };
@@ -162,7 +162,7 @@ impl RustCord {
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
                             painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), super::group_dm::CROWN);
                             if ui.rect_contains_pointer(crown) {
-                                resp.clone().on_hover_text("Server Owner");
+                                resp.clone().on_hover_text(crate::i18n::tr("Server Owner"));
                             }
                             x = crown.right();
                         }
@@ -171,7 +171,7 @@ impl RustCord {
                             painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), BOOST_PINK);
                             if ui.rect_contains_pointer(gem) {
                                 let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
-                                resp.clone().on_hover_text(format!("Server boosting since {date}"));
+                                resp.clone().on_hover_text(crate::i18n::trf("Server boosting since {date}", &[("date", &date)]));
                             }
                             x = gem.right();
                         }
@@ -256,9 +256,9 @@ impl RustCord {
                         Frame::none().inner_margin(Margin::symmetric(16.0, 12.0)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(icon::THREADS).font(icon_font(16.0)).color(t.interactive_normal));
-                                ui.label(bold("Threads").size(16.0).color(t.header_primary));
+                                ui.label(bold(crate::i18n::tr("Threads")).size(16.0).color(t.header_primary));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let b = egui::Button::new(bold("Create").size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(64.0, 28.0));
+                                    let b = egui::Button::new(bold(crate::i18n::tr("Create")).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(64.0, 28.0));
                                     create = ui.add(b).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                 });
                             });
@@ -270,9 +270,9 @@ impl RustCord {
                                 if threads.is_empty() {
                                     ui.add_space(24.0);
                                     ui.vertical_centered(|ui| {
-                                        ui.label(bold("There are no active threads.").size(16.0).color(t.header_primary));
+                                        ui.label(bold(crate::i18n::tr("There are no active threads.")).size(16.0).color(t.header_primary));
                                         ui.add_space(4.0);
-                                        ui.label(RichText::new("Stay focused on a conversation with a thread: a temporary text channel.").size(14.0).color(t.text_muted));
+                                        ui.label(RichText::new(crate::i18n::tr("Stay focused on a conversation with a thread: a temporary text channel.")).size(14.0).color(t.text_muted));
                                     });
                                     ui.add_space(24.0);
                                     return;
@@ -371,7 +371,7 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
                                 super::paint_icon(ui.painter(), r, icon::PIN, t.interactive_normal);
-                                ui.label(bold("Pinned Messages").size(20.0).color(t.header_primary));
+                                ui.label(bold(crate::i18n::tr("Pinned Messages")).size(20.0).color(t.header_primary));
                             });
                         });
                         match &result {
@@ -408,7 +408,7 @@ impl RustCord {
                                                 right = r.left() - 4.0;
                                             }
                                             let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
-                                            if card_button(ui, &t, r, ("pin_jump", m.id.0), Some("Jump")) {
+                                            if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
                                                 jump = Some((m.channel_id, m.id));
                                             }
                                         }
@@ -511,20 +511,20 @@ impl RustCord {
                 ui.label(RichText::new(s).size(16.0).color(t.text_muted));
             };
             ui.label(RichText::new(self.author_name(m)).font(self.author_font(m, crate::style::medium(16.0))).color(self.name_color(m)));
-            plain(ui, " pinned ");
+            plain(ui, crate::i18n::tr(" pinned "));
             match m.message_reference.as_ref().and_then(|r| r.message_id) {
                 Some(pinned) => {
-                    if notice_link(ui, t, egui::Id::new(("pin_notice_msg", m.id.0)), "a message") {
+                    if notice_link(ui, t, egui::Id::new(("pin_notice_msg", m.id.0)), crate::i18n::tr("a message")) {
                         actions.push(UiAction::JumpTo { channel: m.channel_id, msg: pinned });
                     }
                 }
                 // (Nothing to jump to.)
                 None => {
-                    ui.label(RichText::new("a message").font(crate::style::medium(16.0)).color(t.header_primary));
+                    ui.label(RichText::new(crate::i18n::tr("a message")).font(crate::style::medium(16.0)).color(t.header_primary));
                 }
             }
-            plain(ui, " to this channel. See all ");
-            if notice_link(ui, t, egui::Id::new(("pin_notice_all", m.id.0)), "pinned messages") {
+            plain(ui, crate::i18n::tr(" to this channel. See all "));
+            if notice_link(ui, t, egui::Id::new(("pin_notice_all", m.id.0)), crate::i18n::tr("pinned messages")) {
                 actions.push(UiAction::OpenPins(m.channel_id));
             }
             plain(ui, ".");
@@ -542,19 +542,19 @@ impl RustCord {
         let m = &pc.message;
         let place = match self.store.channels.get(&m.channel_id) {
             Some(c) if c.guild_id.is_some() => format!("#{}", Store::channel_label(c)),
-            _ => "this conversation".into(),
+            _ => crate::i18n::tr("this conversation").into(),
         };
         let (title, subtitle, ok_label, ok_fill) = if pc.delete {
             ("Delete Message", "Are you sure you want to delete this message?".to_string(), "Delete", Color32::from_rgb(210, 45, 57))
         } else if pc.pin {
             (
-                "Pin It. Pin It Good.",
-                format!("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?"),
-                "Oh yeah. Pin it",
+                crate::i18n::tr("Pin It. Pin It Good."),
+                crate::i18n::trf("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?", &[("place", &place)]),
+                crate::i18n::tr("Oh yeah. Pin it"),
                 Color32::from_rgb(0x58, 0x65, 0xf2),
             )
         } else {
-            ("Unpin Message", "You sure you want to remove this pinned message?".to_string(), "Remove it please!", Color32::from_rgb(210, 45, 57))
+            (crate::i18n::tr("Unpin Message"), crate::i18n::tr("You sure you want to remove this pinned message?").to_string(), crate::i18n::tr("Remove it please!"), Color32::from_rgb(210, 45, 57))
         };
         const W: f32 = 480.0;
         // The confirm button holds the keyboard focus: Enter presses it, and
@@ -620,7 +620,7 @@ impl RustCord {
                             let (r, resp) = ui.allocate_exact_size(size, Sense::click());
                             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             ui.painter().rect_filled(r, 8.0, crate::style::overlay(if resp.hovered() { 0.2 } else { 0.12 }));
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Cancel", crate::style::medium(16.0), t.header_primary);
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), crate::style::medium(16.0), t.header_primary);
                             cancel |= resp.clicked();
                             let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                             let resp = ui.interact(r, ok_id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -690,7 +690,7 @@ impl RustCord {
                         // The tab strip: Mentions is the one RustCord has.
                         let tab_font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
                         let tab = Rect::from_min_size(pos2(head.left() + 16.0, head.bottom() - 20.0), vec2(105.6, 20.0));
-                        p.text(pos2(tab.center().x, tab.top() + 7.0), Align2::CENTER_CENTER, "Mentions", tab_font, brand);
+                        p.text(pos2(tab.center().x, tab.top() + 7.0), Align2::CENTER_CENTER, crate::i18n::tr("Mentions"), tab_font, brand);
                         p.rect_filled(Rect::from_min_max(pos2(tab.left(), tab.bottom() - 2.0), tab.right_bottom()), egui::Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 }, brand);
                         p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                         ScrollArea::vertical().max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -709,9 +709,9 @@ impl RustCord {
                                     Some(Ok(list)) if list.is_empty() => {
                                         ui.add_space(24.0);
                                         ui.vertical_centered(|ui| {
-                                            ui.label(bold("Nobody's mentioned you yet.").size(16.0).color(t.header_primary));
+                                            ui.label(bold(crate::i18n::tr("Nobody's mentioned you yet.")).size(16.0).color(t.header_primary));
                                             ui.add_space(4.0);
-                                            ui.label(RichText::new("When someone @mentions you, it'll show up here.").size(14.0).color(t.text_muted));
+                                            ui.label(RichText::new(crate::i18n::tr("When someone @mentions you, it'll show up here.")).size(14.0).color(t.text_muted));
                                         });
                                         ui.add_space(40.0);
                                     }
@@ -758,8 +758,8 @@ impl RustCord {
         let (title, sub) = match (ch, guild) {
             (Some(c), Some(g)) => (Store::channel_label(c), Some(g.guild.name.clone())),
             (Some(c), None) => (self.store.label(c), None),
-            (None, Some(g)) => ("Unknown channel".to_string(), Some(g.guild.name.clone())),
-            (None, None) => ("Unknown channel".to_string(), None),
+            (None, Some(g)) => (crate::i18n::tr("Unknown channel").to_string(), Some(g.guild.name.clone())),
+            (None, None) => (crate::i18n::tr("Unknown channel").to_string(), None),
         };
         let icon_url = guild.and_then(|g| g.guild.icon_url(64)).or_else(|| ch.and_then(|c| c.recipients.first()).map(|u| u.avatar_or_default(64)));
         let in_guild = ch.is_some_and(|c| c.guild_id.is_some());
@@ -800,7 +800,7 @@ impl RustCord {
                 ui.add_space(12.0);
             });
         let r = card.response.rect;
-        let hit = ui.interact(r, egui::Id::new(("inbox_hit", first.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Jump");
+        let hit = ui.interact(r, egui::Id::new(("inbox_hit", first.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Jump"));
         hit.clicked() && ch.is_some()
     }
 
@@ -824,7 +824,7 @@ impl RustCord {
                     self.render_markdown_sized(ui, m, &m.content, 16.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(format!("{} attachment(s)", m.attachments.len())).size(14.0).color(t.text_muted));
+                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(14.0).color(t.text_muted));
                 }
             });
         });
@@ -862,7 +862,7 @@ impl RustCord {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
                 if !m.attachments.is_empty() {
-                    ui.label(RichText::new(format!("{} attachment(s)", m.attachments.len())).size(12.0).color(t.text_muted));
+                    ui.label(RichText::new(crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())])).size(12.0).color(t.text_muted));
                 }
             });
         });
@@ -878,17 +878,17 @@ impl RustCord {
         Frame::none().inner_margin(Margin::symmetric(16.0, 10.0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let label = match &result {
-                    Some(Ok((total, _))) => format!("{total} Results"),
-                    Some(Err(_)) => "Search failed".into(),
-                    None => "Searching…".into(),
+                    Some(Ok((total, _))) => crate::i18n::trf("{total} Results", &[("total", &total)]),
+                    Some(Err(_)) => crate::i18n::tr("Search failed").into(),
+                    None => crate::i18n::tr("Searching…").into(),
                 };
                 ui.label(bold(label).size(16.0).color(t.header_primary));
-                ui.label(RichText::new(format!("for \"{query}\"")).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::trf("for \"{query}\"", &[("query", &query)])).color(t.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                     let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
-                    close = b.on_hover_text("Close").clicked();
+                    close = b.on_hover_text(crate::i18n::tr("Close")).clicked();
                 });
             });
         });
@@ -905,7 +905,7 @@ impl RustCord {
                         ui.colored_label(t.danger, e);
                     }
                     Some(Ok((_, hits))) if hits.is_empty() => {
-                        ui.label(RichText::new("No results. Try a different search.").color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("No results. Try a different search.")).color(t.text_muted));
                     }
                     Some(Ok((_, hits))) => {
                         for m in hits {
@@ -945,7 +945,7 @@ fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::has
         return false;
     }
     let font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-    let galley = ui.painter().layout_no_wrap("Jump".into(), font, t.text_normal);
+    let galley = ui.painter().layout_no_wrap(crate::i18n::tr("Jump").into(), font, t.text_normal);
     let r = Rect::from_min_size(pos2(card.right() - galley.size().x - 20.0, card.top() + 6.0), vec2(galley.size().x + 12.0, 22.0));
     let resp = ui.interact(r, egui::Id::new(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect(r, 4.0, if resp.hovered() { t.bg_selected } else { t.bg_tertiary }, Stroke::new(1.0_f32, t.border_subtle));
@@ -985,7 +985,7 @@ fn card_button(ui: &mut Ui, t: &crate::style::Theme, r: Rect, id: impl std::hash
         }
         None => {
             super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon::CLOSE, t.header_primary);
-            resp.on_hover_text("Unpin").clicked()
+            resp.on_hover_text(crate::i18n::tr("Unpin")).clicked()
         }
     }
 }
@@ -1026,17 +1026,17 @@ fn pins_empty(ui: &mut Ui, t: &crate::style::Theme, in_dm: bool) {
     ui.painter().circle_filled(r.center(), 56.0, crate::style::overlay(0.08));
     super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(64.0, 64.0)), icon::PIN, t.interactive_muted);
     ui.add_space(20.0);
-    centred_text(ui, "This channel doesn't have any\npinned messages... yet.", crate::style::medium(16.0), t.text_normal, 20.0, PINS_W - 32.0);
+    centred_text(ui, crate::i18n::tr("This channel doesn't have any\npinned messages... yet."), crate::style::medium(16.0), t.text_normal, 20.0, PINS_W - 32.0);
     ui.add_space(32.0);
     let strip = ui.painter().add(egui::Shape::Noop);
     let top = ui.cursor().top();
     ui.add_space(26.0);
     let semibold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-    centred_text(ui, "Protip:", semibold, Color32::from_rgb(69, 196, 107), 18.0, PINS_W - 32.0);
+    centred_text(ui, crate::i18n::tr("Protip:"), semibold, Color32::from_rgb(69, 196, 107), 18.0, PINS_W - 32.0);
     let tip = if in_dm {
-        "Anyone in this conversation can pin a message from its context menu."
+        crate::i18n::tr("Anyone in this conversation can pin a message from its context menu.")
     } else {
-        "Users with the ‘Pin Messages’ permission can pin a message from its context menu."
+        crate::i18n::tr("Users with the ‘Pin Messages’ permission can pin a message from its context menu.")
     };
     centred_text(ui, tip, FontId::proportional(14.0), t.text_normal, 16.0, PINS_W - 32.0);
     ui.add_space(26.0);
