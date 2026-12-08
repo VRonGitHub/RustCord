@@ -176,18 +176,30 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
 
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
+fn offline(e: reqwest::Error) -> String {
+    crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)])
+}
+
 async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
-    let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
-    let release: serde_json::Value = client
+    let release: serde_json::Value = match client
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .send()
         .await
-        .and_then(|r| r.error_for_status())
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)?;
+    {
+        Ok(response) if response.status().is_success() => response.json().await.map_err(offline)?,
+        // GitHub's unauthenticated API quota (60/hour per IP) is easily spent
+        // behind shared NATs. The public release page resolves the same tag
+        // without going through the API.
+        Ok(response)
+            if response.status() == reqwest::StatusCode::FORBIDDEN
+                || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS =>
+        {
+            latest_via_page(client).await?
+        }
+        Ok(response) => return Err(offline(response.error_for_status().unwrap_err())),
+        Err(e) => return Err(offline(e)),
+    };
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
         return Ok(None);
@@ -262,6 +274,45 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     }
 }
 
+/// The latest release, resolved from the public release page's redirect
+/// (`/releases/latest` → `/releases/tag/vX.Y.Z`) instead of the REST API, so
+/// an exhausted unauthenticated quota cannot break the update check. The
+/// installer URLs are the canonical download paths for that tag; they are
+/// verified against their published SHA-256 like the API path.
+async fn latest_via_page(client: &reqwest::Client) -> Result<serde_json::Value, String> {
+    let response = client
+        .get(format!("{RELEASES_PAGE}/latest"))
+        .send()
+        .await
+        .map_err(offline)?;
+    if !response.status().is_success() {
+        return Err(offline(response.error_for_status().unwrap_err()));
+    }
+    let tag = tag_from_path(response.url().path()).ok_or_else(|| {
+        crate::i18n::tr("GitHub's release page had no version in it").to_string()
+    })?;
+    let version = tag.trim_start_matches('v');
+    let asset = |file: &str| {
+        serde_json::json!({
+            "name": file,
+            "browser_download_url": format!("{DOWNLOADS}v{version}/{file}"),
+            "size": 0,
+        })
+    };
+    let exe = format!("RustCordSetup-{version}.exe");
+    Ok(serde_json::json!({
+        "tag_name": tag,
+        "assets": [asset(&exe), asset(&format!("{exe}.sha256"))],
+    }))
+}
+
+/// The release tag in a `/releases/tag/v1.2.3` path.
+fn tag_from_path(path: &str) -> Option<&str> {
+    let segments: Vec<&str> = path.split('/').collect();
+    let at = segments.iter().position(|s| *s == "tag")?;
+    segments.get(at + 1).filter(|s| !s.is_empty()).copied()
+}
+
 /// Is version `a` newer than `b`? ("0.10.0" is newer than "0.9.2".)
 fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
@@ -312,7 +363,7 @@ fn set_enabled(_on: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+    use super::{newer, tag_from_path};
 
     #[test]
     fn versions_compare_by_number() {
@@ -322,5 +373,15 @@ mod tests {
         assert!(!newer("0.4.38", "0.4.38"));
         assert!(!newer("0.4.38", "0.4.39"));
         assert!(!newer("0.4", "0.4.0"));
+    }
+
+    #[test]
+    fn tag_comes_from_the_release_page_path() {
+        assert_eq!(
+            tag_from_path("/VRonGitHub/RustCord/releases/tag/v0.4.47"),
+            Some("v0.4.47")
+        );
+        assert_eq!(tag_from_path("/VRonGitHub/RustCord/releases/latest"), None);
+        assert_eq!(tag_from_path("/"), None);
     }
 }
