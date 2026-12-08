@@ -2790,7 +2790,8 @@ impl RustCord {
                             ui.set_width(308.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
-                                ui.add_space(44.0);
+                                let (rect, _) = ui.allocate_exact_size(vec2(44.0, 36.0), Sense::hover());
+                                super::store::paint_orb(ui, rect.center(), 16.0);
                                 ui.label(RichText::new(group_thousands(n)).font(FontId::new(32.0, egui::FontFamily::Name(crate::style::STRONG.into()))).color(t.header_primary));
                             });
                             ui.add_space(16.0);

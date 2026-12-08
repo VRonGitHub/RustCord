@@ -52,7 +52,7 @@ fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str, fill: Color32, 
 }
 
 /// Discord's Orb: a little faceted gem.
-fn paint_orb(ui: &Ui, center: egui::Pos2, r: f32) {
+pub(crate) fn paint_orb(ui: &Ui, center: egui::Pos2, r: f32) {
     let p = ui.painter();
     p.circle_filled(center, r, Color32::from_rgb(0x8f, 0x96, 0xff));
     p.circle_filled(center - vec2(r * 0.15, r * 0.15), r * 0.72, Color32::from_rgb(0xb7, 0xbc, 0xff));
