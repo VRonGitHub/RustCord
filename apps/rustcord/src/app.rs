@@ -3210,7 +3210,11 @@ impl RustCord {
         self.scroll_marks.borrow_mut().remove(&channel);
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
-        let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
+        let mut nonce = Id::from_timestamp_ms(now_ms()).0 | n;
+        if let Some(last) = self.store.messages.get(&channel).and_then(|cm| cm.list.last()) {
+            nonce = nonce.max(last.id.0 + 1);
+        }
+        let nonce = Id(nonce);
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let content = self.expand_shortcodes(&content, channel);
         let content = self.resolve_mentions(&content, channel);
