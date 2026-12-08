@@ -3,7 +3,9 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: RustCord's request and session tokens.
+// RustCord changes: RustCord's request and session tokens; the session is shared (`&self`),
+// so the pick can be made before going live and kept through every capture of the share,
+// with its `Closed` signal handed to the thread that keeps the session.
 //! Session-only screen selection through the desktop portal; never enumerates other apps.
 
 use std::{
@@ -28,7 +30,7 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 const UNAVAILABLE: &str =
     "Screen sharing on Linux needs the desktop's screen-sharing portal (xdg-desktop-portal)";
 const INVALID: &str = "The screen-sharing portal returned an invalid response";
-const CANCELLED: &str = "Screen sharing was cancelled";
+pub(super) const CANCELLED: &str = "Screen sharing was cancelled";
 pub(super) const STOPPED: &str = "The desktop stopped screen sharing";
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const PICKER_TIMEOUT: Duration = Duration::from_secs(180);
@@ -40,8 +42,8 @@ pub(super) struct Portal {
     connection: Connection,
     owner: String,
     session: OwnedObjectPath,
-    closed: MessageStream,
-    closed_seen: bool,
+    /// The desktop ended the session (its `Closed` signal, seen by [`Portal::watch`]).
+    ended: AtomicBool,
     pub(super) node_id: u32,
     pub(super) pipewire_serial: Option<u64>,
     /// The picked stream's size in compositor (logical) coordinates, when the backend
@@ -49,8 +51,14 @@ pub(super) struct Portal {
     pub(super) size: Option<(u32, u32)>,
 }
 
+/// The session's `Closed` signal: the desktop ended the share.
+pub(super) struct Closed(MessageStream);
+
 impl Portal {
-    pub(super) async fn open(cursor: bool, stop: &AtomicBool) -> Result<Self, &'static str> {
+    pub(super) async fn open(
+        cursor: bool,
+        stop: &AtomicBool,
+    ) -> Result<(Self, Closed), &'static str> {
         if stop.load(Ordering::Acquire) {
             return Err(CANCELLED);
         }
@@ -76,7 +84,7 @@ impl Portal {
         connection: &Connection,
         cursor: bool,
         stop: &AtomicBool,
-    ) -> Result<Self, &'static str> {
+    ) -> Result<(Self, Closed), &'static str> {
         let initial_proxy = proxy(connection, DESTINATION, DESKTOP, SCREENCAST).await?;
         let types: u32 = wait(
             initial_proxy.get_property("AvailableSourceTypes"),
@@ -118,7 +126,7 @@ impl Portal {
             "/org/freedesktop/portal/desktop/session/{sender}/rustcord"
         ))
         .map_err(|_| INVALID)?;
-        let closed = signals(
+        let mut closed = signals(
             connection,
             &owner,
             session.as_str(),
@@ -195,25 +203,24 @@ impl Portal {
             .map_err(|_| INVALID)?;
         let size = streams[0].1.get("size").and_then(stream_size);
         drop(portal);
-        let mut result = Self {
+        if connection.closed().now_or_never().is_some() || closed.next().now_or_never().is_some() {
+            return Err(STOPPED);
+        }
+        let result = Self {
             connection: connection.clone(),
             owner,
             session,
-            closed,
-            closed_seen: false,
+            ended: AtomicBool::new(false),
             node_id,
             pipewire_serial,
             size,
         };
-        if result.is_closed() {
-            return Err(STOPPED);
-        }
-        Ok(result)
+        Ok((result, Closed(closed)))
     }
 
     /// Each pipeline needs a fresh PipeWire connection, within the same approved session.
     pub(super) async fn open_remote(&self, stop: &AtomicBool) -> Result<OwnedFd, &'static str> {
-        if self.closed_seen || self.connection.closed().now_or_never().is_some() {
+        if self.is_closed() {
             return Err(STOPPED);
         }
         let portal = proxy(&self.connection, &self.owner, DESKTOP, SCREENCAST).await?;
@@ -231,13 +238,17 @@ impl Portal {
         message.body().deserialize().map_err(|_| INVALID)
     }
 
-    pub(super) fn is_closed(&mut self) -> bool {
-        self.closed_seen |= self.connection.closed().now_or_never().is_some()
-            || self.closed.next().now_or_never().is_some();
-        self.closed_seen
+    pub(super) fn is_closed(&self) -> bool {
+        self.ended.load(Ordering::Acquire) || self.connection.closed().now_or_never().is_some()
     }
 
-    pub(super) async fn close(self) {
+    /// Wait for the desktop to end the share (or the connection to drop), and remember it.
+    pub(super) async fn watch(&self, closed: &mut Closed) {
+        let _ = closed.0.next().await;
+        self.ended.store(true, Ordering::Release);
+    }
+
+    pub(super) async fn close(&self) {
         close_object(
             &self.connection,
             &self.owner,
@@ -245,7 +256,7 @@ impl Portal {
             SESSION,
         )
         .await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), self.connection.close()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.connection.clone().close()).await;
     }
 }
 

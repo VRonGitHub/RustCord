@@ -569,7 +569,14 @@ impl RustCord {
         let (fill, hover, tip) = if live {
             (crate::golive::LIVE_RED, crate::golive::LIVE_RED.lerp_to_gamma(Color32::BLACK, 0.15), "Stop Streaming")
         } else {
-            (Color32::TRANSPARENT, overlay(0.16), if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" })
+            let tip = if can_share {
+                "Share Your Screen"
+            } else if self.golive_ui.picking.is_some() {
+                "Waiting for your desktop's screen picker…"
+            } else {
+                "Share Your Screen (once you're connected)"
+            };
+            (Color32::TRANSPARENT, overlay(0.16), tip)
         };
         let sr = square_button(ui, slot(1), egui::Id::new("call_share"), fill, hover, crate::golive::SCREEN, if can_share { Color32::WHITE } else { t.text_muted }, tip);
         if sr.clicked() {

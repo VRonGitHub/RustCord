@@ -147,6 +147,25 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// Go Live waits for the desktop's own screen picker.
+    pub picking: Option<Picking>,
+}
+
+/// Go Live while the desktop's screen picker is open (Linux): Discord hears of the stream
+/// only once something is chosen, so cancelling the picker leaves nothing behind. Dropping
+/// this closes the picker.
+pub struct Picking {
+    channel: Id,
+    quality: voice::StreamQuality,
+    audio: bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<Result<Option<voice::ScreenSource>, String>>,
+}
+
+impl Drop for Picking {
+    fn drop(&mut self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// What happened to one stream on the stage this frame.
@@ -210,9 +229,9 @@ pub fn paint_live(p: &egui::Painter, left_center: egui::Pos2, size: f32) -> f32 
 impl RustCord {
     // ---- your stream ------------------------------------------------------------
 
-    /// The call you're in can be shared from (connected, not already live).
+    /// The call you're in can be shared from (connected, not already live or choosing).
     pub fn can_go_live(&self) -> bool {
-        self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none()
+        self.voice.as_ref().is_some_and(|v| v.connected) && self.go_live.is_none() && self.golive_ui.picking.is_none()
     }
 
     fn premium_type(&self) -> u8 {
@@ -263,8 +282,55 @@ impl RustCord {
         });
     }
 
-    /// Op 18: ask Discord for a stream in the call you're in.
+    /// Go Live with `source`. Where the desktop picks the screen or window itself, its
+    /// picker comes first, as in Discord: the stream starts once something is chosen.
     fn start_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        let Some(channel) = self.voice.as_ref().filter(|v| v.connected).map(|v| v.channel) else {
+            self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
+            return;
+        };
+        if !source.system_picker {
+            self.create_stream(source, quality, audio);
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ctx, stop) = (self.ctx.clone(), cancel.clone());
+        // The picker waits for you: off the UI thread.
+        let picker = std::thread::Builder::new().name("rustcord-share-pick".into()).spawn(move || {
+            let _ = tx.send(source.pick(stop));
+            ctx.request_repaint();
+        });
+        if picker.is_err() {
+            self.toast(crate::i18n::tr("Couldn't open your desktop's screen picker."), true);
+            return;
+        }
+        log::info!("go live: waiting for the desktop's picker");
+        self.golive_ui.picking = Some(Picking { channel, quality, audio, cancel, rx });
+    }
+
+    /// The desktop's picker answered: go live with what was chosen, if you're still in
+    /// that call.
+    fn picked(&mut self) {
+        let Some(answer) = self.golive_ui.picking.as_ref().and_then(|p| match p.rx.try_recv() {
+            Ok(answer) => Some(answer),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Ok(None)),
+        }) else {
+            return;
+        };
+        let Some(p) = self.golive_ui.picking.take() else { return };
+        match answer {
+            Ok(Some(source)) if self.voice.as_ref().is_some_and(|v| v.connected && v.channel == p.channel) => {
+                self.create_stream(source, p.quality, p.audio);
+            }
+            Ok(_) => log::info!("go live: nothing was picked"),
+            Err(e) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
+        }
+    }
+
+    /// Op 18: ask Discord for a stream in the call you're in.
+    fn create_stream(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
@@ -399,6 +465,7 @@ impl RustCord {
         self.stop_go_live();
         self.stop_watching();
         self.share_picker = None;
+        self.golive_ui.picking = None;
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -575,6 +642,11 @@ impl RustCord {
 
     /// Setup timeouts and new video frames; cheap, every frame.
     pub fn streams_tick(&mut self) {
+        // The desktop's picker closes when you leave or change calls; else it may have answered.
+        if self.golive_ui.picking.as_ref().is_some_and(|p| self.voice.as_ref().is_none_or(|v| v.channel != p.channel)) {
+            self.golive_ui.picking = None;
+        }
+        self.picked();
         let now = Instant::now();
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
@@ -1164,7 +1236,7 @@ impl RustCord {
                     });
                     if system_picker {
                         ui.add_space(8.0);
-                        ui.label(RichText::new("Your desktop asks which screen or window to share once you go live.").size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("Your desktop asks which screen or window to share when you click Go Live.")).size(13.0).color(t.text_muted));
                     }
                     ui.add_space(14.0);
                     ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));

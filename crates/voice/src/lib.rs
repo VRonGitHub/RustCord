@@ -600,7 +600,7 @@ impl Camera {
             settings.cursor = false;
             let preview = video_receive::Output::new(wake);
             let preview_wanted = Arc::new(AtomicBool::new(true));
-            let (worker, video) = screen::Worker::start(settings, preview.clone(), preview_wanted.clone())?;
+            let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, video: Mutex::new(Some(video)) })
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -679,9 +679,38 @@ pub struct ScreenSource {
     pub id: String,
     pub name: String,
     pub is_window: bool,
-    /// The desktop asks which screen or window to share once the stream starts (Linux's
-    /// screen-sharing portal), so the picker can't show it.
+    /// The desktop itself asks which screen or window to share (Linux's screen-sharing
+    /// portal), so the picker can't show it: see [`ScreenSource::pick`].
     pub system_picker: bool,
+    /// What the desktop's picker approved, for as long as a clone of this source lives.
+    picked: Option<screen::Pick>,
+}
+
+impl ScreenSource {
+    /// For a `system_picker` source, ask the desktop now which screen or window to share,
+    /// and return that choice: Go Live captures it without asking again, reconnections
+    /// included, and the desktop's share stays approved until the last clone of the returned
+    /// source is dropped. Any other source comes back as it is. `Ok(None)` when the person
+    /// cancelled, or `cancel` was set (which closes the desktop's dialog). Blocking until the
+    /// person chooses, at most 3 minutes: call it off the UI thread.
+    pub fn pick(&self, cancel: Arc<AtomicBool>) -> Result<Option<ScreenSource>, String> {
+        if !self.system_picker || self.picked.is_some() {
+            return Ok(Some(self.clone()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let pick = screen::Pick::open(true, cancel)?;
+            Ok(pick.map(|pick| ScreenSource {
+                picked: Some(pick),
+                ..self.clone()
+            }))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = cancel;
+            Err("The desktop's screen picker is available on Linux only".into())
+        }
+    }
 }
 
 /// Monitors first, then windows (blocking, a few ms; call it off the UI thread). On Linux,
@@ -696,6 +725,7 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             name: source.name,
             is_window: matches!(source.id, screen::SourceId::Window(_)),
             system_picker: source.id == screen::SourceId::Portal,
+            picked: None,
         })
         .collect())
 }
@@ -933,9 +963,10 @@ impl VoiceHandle {
     /// 20348+ leaves out RustCord's process tree, Windows 10 from version 2004 captures every
     /// other application and mixes them; on older Windows the share continues without audio;
     /// Linux captures every other application through PulseAudio or PipeWire and mixes them).
-    /// A Linux portal source opens the desktop's picker first. `wake` is called (from any
-    /// thread) when a new preview frame is ready. Returns at once; failures, a cancelled
-    /// picker included, arrive as `StreamEvent::Disconnected`.
+    /// A Linux portal source captures what [`ScreenSource::pick`] approved, or opens the
+    /// desktop's picker first if it wasn't picked. `wake` is called (from any thread) when a
+    /// new preview frame is ready. Returns at once; failures, a cancelled picker included,
+    /// arrive as `StreamEvent::Disconnected`.
     #[allow(clippy::too_many_arguments)] // The documented public API.
     pub fn start_stream(
         &self,
@@ -967,7 +998,7 @@ impl VoiceHandle {
                 let (worker, video) = tokio::task::spawn_blocking(move || {
                     let size = screen::source_size(id)?;
                     let settings = screen::Settings::new(id, size, quality, with_audio)?;
-                    screen::Worker::start(settings, preview, preview_wanted)
+                    screen::Worker::start(settings, source.picked, preview, preview_wanted)
                 })
                 .await
                 .map_err(|_| "Screen capture worker could not start")??;
@@ -1358,6 +1389,7 @@ mod tests {
             name: "Display".into(),
             is_window: false,
             system_picker: false,
+            picked: None,
         };
         for (endpoint, source) in [
             ("127.0.0.1:9", source.clone()),
@@ -1482,12 +1514,37 @@ mod tests {
     }
 
     #[test]
+    fn only_the_desktops_own_picker_is_asked() {
+        let display = ScreenSource {
+            id: "display:1".into(),
+            name: "Display".into(),
+            is_window: false,
+            system_picker: false,
+            picked: None,
+        };
+        let cancelled = || Arc::new(AtomicBool::new(true));
+        assert_eq!(display.pick(cancelled()), Ok(Some(display.clone())));
+        #[cfg(target_os = "linux")]
+        {
+            let portal = ScreenSource {
+                id: "portal".into(),
+                name: "Screen or window".into(),
+                system_picker: true,
+                ..display
+            };
+            // Cancelled before the desktop was asked: nothing opens, nothing is picked.
+            assert_eq!(portal.pick(cancelled()), Ok(None));
+        }
+    }
+
+    #[test]
     fn unknown_sources_have_no_thumbnail() {
         let source = ScreenSource {
             id: "window:1".into(),
             name: "gone".into(),
             is_window: true,
             system_picker: false,
+            picked: None,
         };
         assert!(screen_thumbnail(&source, 160).is_none());
         let garbage = ScreenSource {

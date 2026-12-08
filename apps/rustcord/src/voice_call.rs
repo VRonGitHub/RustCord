@@ -1246,7 +1246,15 @@ impl RustCord {
         ui.painter().rect_stroke(share, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         let fg = if live { Color32::WHITE } else if can_share { t.header_primary } else { t.text_muted };
         ui.painter().text(share.center(), Align2::CENTER_CENTER, crate::golive::SCREEN, icon_font(18.0), fg);
-        let tip = if live { "Stop Streaming" } else if can_share { "Share Your Screen" } else { "Share Your Screen (once you're connected)" };
+        let tip = if live {
+            "Stop Streaming"
+        } else if can_share {
+            "Share Your Screen"
+        } else if self.golive_ui.picking.is_some() {
+            "Waiting for your desktop's screen picker…"
+        } else {
+            "Share Your Screen (once you're connected)"
+        };
         let share_clicked = sr.on_hover_text(crate::i18n::tr(tip)).clicked();
         let sb = Rect::from_min_size(pos2(share.right() + 8.0, row.top()), vec2(w, 32.0));
         let br = ui.interact(sb, egui::Id::new("voice_panel_soundboard"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

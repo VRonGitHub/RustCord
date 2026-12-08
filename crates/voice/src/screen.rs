@@ -52,6 +52,15 @@ mod linux;
 #[path = "screen/portal_linux.rs"]
 mod portal;
 
+/// The desktop's own choice of screen or window, approved before going live (Linux's
+/// screen-sharing portal).
+#[cfg(target_os = "linux")]
+pub(crate) use linux::Pick;
+/// Only Linux's portal picks outside RustCord.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {}
+
 pub(crate) const MAX_RAW_BYTES: usize = 3840 * 2160 * 4;
 pub(crate) const MAX_ENCODED_BYTES: usize = 2 * 1024 * 1024;
 /// Widest local preview handed to the application: sharp on a large tile, yet a quarter of
@@ -358,10 +367,12 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    /// Start capturing. Previews go to `preview` (whose wake tells the application), one
-    /// each time `preview_wanted` is set, at most every 66 ms.
+    /// Start capturing. A portal source captures `pick`, or asks the desktop when there is
+    /// none. Previews go to `preview` (whose wake tells the application), one each time
+    /// `preview_wanted` is set, at most every 66 ms.
     pub fn start(
         settings: Settings,
+        pick: Option<Pick>,
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
@@ -391,6 +402,7 @@ impl Worker {
         };
         let shared = Shared {
             settings,
+            pick,
             stop: stop.clone(),
             ready: ready.clone(),
             keyframe: keyframe.clone(),
@@ -454,6 +466,9 @@ impl Drop for Worker {
 )]
 struct Shared {
     settings: Settings,
+    /// Linux: the portal pick to capture.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pick: Option<Pick>,
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
     keyframe: Arc<AtomicBool>,
@@ -492,6 +507,7 @@ fn encode_loop(
     use std::time::{Duration, Instant};
     let Shared {
         settings,
+        pick: _,
         stop,
         ready,
         keyframe,

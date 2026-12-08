@@ -7,7 +7,8 @@
 // RustCord changes: runs as RustCord's share worker, so its preview (only while the
 // application shows it), statistics and log replace Serein's status label and diagnostics;
 // a native X11 session lists its monitors first and the whole desktop is sized from the root
-// window; a failed audio capture ends only the shared audio.
+// window; a failed audio capture ends only the shared audio; the portal pick is made before
+// going live (`Pick`), kept by a thread of its own and shared by every capture of the share.
 //! Linux ownership: one portal session and one bounded media pipeline, no recorder.
 use super::{
     AudioChunk, EncodedFrame, MAX_ENCODED_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH, NativeSource,
@@ -20,7 +21,10 @@ use ::gstreamer as gst;
 use gst::prelude::*;
 use std::{
     os::fd::AsRawFd,
-    sync::atomic::Ordering,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -46,6 +50,93 @@ pub(super) fn sources() -> Vec<NativeSource> {
     });
     sources
 }
+
+/// A screen or window the desktop's portal approved. A thread of its own keeps the session
+/// (and notices the desktop ending it) until the last clone is dropped, so every capture of
+/// one share, reconnections included, uses the one pick.
+#[derive(Clone)]
+pub(crate) struct Pick(Arc<Picked>);
+
+struct Picked {
+    portal: Arc<Portal>,
+    /// Dropped with the last clone: the keeping thread then closes the session.
+    _release: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Pick {
+    /// Open the desktop's picker and wait for the choice (blocking, up to the picker's
+    /// timeout). `Ok(None)` when it was cancelled, in the dialog or through `cancel`.
+    pub(crate) fn open(
+        cursor: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Option<Self>, &'static str> {
+        const UNSTARTED: &str = "Couldn't open the desktop's screen picker";
+        let (answer, answered) = std::sync::mpsc::sync_channel(1);
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        std::thread::Builder::new()
+            .name("rustcord-portal".into())
+            .spawn(move || {
+                // The session's D-Bus connection is driven by this runtime until it is closed.
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(_) => {
+                        let _ = answer.send(Err(UNSTARTED));
+                        return;
+                    }
+                };
+                runtime.block_on(async move {
+                    let (portal, mut closed) = match Portal::open(cursor, &cancel).await {
+                        Ok(opened) => opened,
+                        Err(error) => {
+                            let _ = answer.send(Err(error));
+                            return;
+                        }
+                    };
+                    let portal = Arc::new(portal);
+                    if answer.send(Ok(portal.clone())).is_ok() {
+                        tokio::select! {
+                            () = portal.watch(&mut closed) => {}
+                            _ = released => {}
+                        }
+                    }
+                    portal.close().await;
+                });
+            })
+            .map_err(|_| UNSTARTED)?;
+        match answered.recv() {
+            Ok(Ok(portal)) => Ok(Some(Self(Arc::new(Picked {
+                portal,
+                _release: release,
+            })))),
+            Ok(Err(portal::CANCELLED)) => Ok(None),
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(UNSTARTED),
+        }
+    }
+
+    fn portal(&self) -> &Portal {
+        &self.0.portal
+    }
+}
+
+impl std::fmt::Debug for Pick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pick")
+            .field("node_id", &self.portal().node_id)
+            .finish()
+    }
+}
+
+/// The same pick (not merely the same screen).
+impl PartialEq for Pick {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Pick {}
 
 /// A portal source's size is known only after the pick: until then, the largest share.
 pub(super) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
@@ -353,6 +444,7 @@ pub(super) fn run(
 ) -> Result<(), &'static str> {
     let Shared {
         settings: bound,
+        pick,
         stop,
         ready,
         keyframe,
@@ -375,22 +467,24 @@ pub(super) fn run(
         return Err(MOVED);
     }
     gst::init().map_err(|_| "Screen sharing needs GStreamer, which couldn't start")?;
+    // The desktop's choice, made before going live; or asked for now.
+    let pick = match pick {
+        _ if direct => None,
+        Some(pick) => Some(pick.clone()),
+        None => Some(Pick::open(bound.cursor, stop.clone())?.ok_or(portal::CANCELLED)?),
+    };
     // This runtime belongs to the share's worker thread, never the render thread.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "Couldn't start screen capture")?;
-    runtime.block_on(async {
-        let mut portal = if direct {
-            None
-        } else {
-            Some(Portal::open(bound.cursor, stop).await?)
-        };
+    runtime.block_on(async move {
+        let portal = pick.as_ref().map(Pick::portal);
         // The quality chose a bound before the pick; size the picture to the picked stream,
         // never upscaling it. The portal's optional `size` is in compositor (logical)
         // coordinates and xdg-desktop-portal-hyprland omits it, so it is only a first guess:
         // the source's negotiated caps, in pixels, decide below.
-        let mut source_size = portal.as_ref().and_then(|portal| portal.size);
+        let mut source_size = portal.and_then(|portal| portal.size);
         let mut settings = source_size.map_or(bound, |(width, height)| bound.fitted_to(width, height));
         // Whether `source_size` came from the caps, so later changes are window resizes.
         let mut measured = false;
@@ -419,12 +513,12 @@ pub(super) fn run(
                 if stop.load(Ordering::Acquire) || send.is_closed() {
                     return Ok(());
                 }
-                if portal.as_mut().is_some_and(Portal::is_closed) {
+                if portal.is_some_and(Portal::is_closed) {
                     return Err(portal::STOPPED);
                 }
                 // Each pipeline gets a fresh PipeWire connection within the approved session.
                 let mut remote = None;
-                let source = match &portal {
+                let source = match portal {
                     Some(portal) => pipewire_source(portal, remote.insert(portal.open_remote(stop).await?))?,
                     None => x11_source(settings.cursor, region)?,
                 };
@@ -474,7 +568,7 @@ pub(super) fn run(
                     if stop.load(Ordering::Acquire) || send.is_closed() {
                         return Ok(());
                     }
-                    if portal.as_mut().is_some_and(Portal::is_closed) {
+                    if portal.is_some_and(Portal::is_closed) {
                         return Err(portal::STOPPED);
                     }
                     // The audio is an extra, not the share itself: if its capture ends, the
@@ -657,10 +751,10 @@ pub(super) fn run(
         }
         .await;
         ready.store(false, Ordering::Release);
-        if let Some(portal) = portal {
-            portal.close().await;
-        }
-        // Revoke the portal before waiting for a possibly blocked audio server.
+        // Release the pick (the session ends with its last holder: the application's source,
+        // or this capture if it asked the desktop itself) before waiting for a possibly
+        // blocked audio server.
+        drop(pick);
         drop(audio);
         result
     })
@@ -781,7 +875,6 @@ mod tests {
     #[ignore]
     fn linux_share_sends_decodable_video_and_audio() {
         use crate::screen::{Settings, Worker, source_size};
-        use std::sync::{Arc, atomic::AtomicBool};
         let id = sources().first().expect("a source").id;
         let quality = crate::StreamQuality {
             max_height: 1080,
@@ -789,8 +882,13 @@ mod tests {
         };
         let settings = Settings::new(id, source_size(id).unwrap(), quality, true).unwrap();
         let preview = crate::video_receive::Output::new(|| {});
-        let (_worker, mut video) =
-            Worker::start(settings, preview.clone(), Arc::new(AtomicBool::new(true))).unwrap();
+        let (_worker, mut video) = Worker::start(
+            settings,
+            None,
+            preview.clone(),
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
         // As when the stream is secure and someone watches.
         video.ready.store(true, Ordering::Release);
         let mut decoder = openh264::decoder::Decoder::new().unwrap();
