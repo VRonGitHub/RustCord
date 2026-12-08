@@ -1099,7 +1099,18 @@ struct Fallback {
 fn fallback_fonts(language: Option<Cjk>) -> Vec<Fallback> {
     let mut fonts: Vec<Fallback> = SYSTEM_FALLBACKS
         .iter()
-        .map(|&(key, path, primary)| Fallback { key, path, primary, face: key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) })
+        .map(|&(key, path, primary)| Fallback {
+            key,
+            path,
+            primary,
+            face: if key.starts_with("noto-cjk") {
+                Some(Cjk::noto_face(language))
+            } else if key == "yu-gothic" && language == Some(Cjk::Japanese) {
+                Some("Yu Gothic UI")
+            } else {
+                None
+            },
+        })
         .collect();
     if let Some(language) = language {
         let is_cjk = |f: &Fallback| Cjk::of_font(f.key).is_some();
