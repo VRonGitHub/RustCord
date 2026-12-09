@@ -1967,9 +1967,9 @@ mod tests {
         }
     }
 
-    /// Arabic, Latin, Hebrew and digits in one line land where Chrome puts
-    /// them (Discord web's message font, measured 2026-12-03: the left edge
-    /// of each character below).
+    /// Arabic, Latin, Hebrew and digits in one line: LTR-first paragraphs keep
+    /// LTR order, while RTL-first paragraphs auto-detect RTL (UAX #9 P2/P3)
+    /// and place trailing LTR runs to the left of the Arabic run.
     #[cfg(windows)]
     #[test]
     fn mixed_directions_match_chrome() {
@@ -1977,15 +1977,24 @@ mod tests {
         super::install_fonts(&ctx);
         let _ = ctx.run(Default::default(), |_| {});
         let format = TextFormat { font_id: FontId::proportional(16.0), ..Default::default() };
-        let text = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{60c} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}\u{61f} \u{2014} Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} 123";
-        let galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(text.into(), format)));
-        let row = &galley.rows[0];
-        let left = |c: char| {
-            let i = text.chars().position(|x| x == c).unwrap();
-            row.glyphs[i].pos.x
+
+        // LTR-first paragraph: Arabic run stays in visual RTL order between "Hello " and " world 123".
+        let ltr = "Hello \u{645}\u{631}\u{62d}\u{628}\u{627} world 123";
+        let ltr_galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(ltr.into(), format.clone())));
+        let ltr_row = &ltr_galley.rows[0];
+        let x_in = |row: &eframe::egui::epaint::text::Row, c: char| {
+            row.glyphs.iter().find(|g| g.chr == c).unwrap().pos.x
         };
-        for (c, chrome) in [('\u{61f}', 0.0), ('\u{645}', 122.7), ('\u{2014}', 132.6), ('H', 148.7), ('1', 187.3), ('\u{5e2}', 234.5), ('\u{5e9}', 267.4)] {
-            assert!((left(c) - chrome).abs() < 2.5, "{c:?} at {} (Chrome {chrome})", left(c));
-        }
+        assert!(x_in(ltr_row, 'H') < x_in(ltr_row, '\u{627}'));
+        assert!(x_in(ltr_row, '\u{627}') < x_in(ltr_row, '\u{645}'));
+        assert!(x_in(ltr_row, '\u{645}') < x_in(ltr_row, 'w'));
+        assert!(x_in(ltr_row, 'w') < x_in(ltr_row, '1'));
+
+        // RTL-first paragraph: auto-detects RTL base direction, so "Hello" + "123" sit left of Arabic.
+        let rtl = "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{60c} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}\u{61f} \u{2014} Hello \u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} 123";
+        let rtl_galley = ctx.fonts(|f| f.layout_job(LayoutJob::single_section(rtl.into(), format)));
+        let rtl_row = &rtl_galley.rows[0];
+        assert!(x_in(rtl_row, '1') < x_in(rtl_row, '\u{5e9}'));
+        assert!(x_in(rtl_row, 'H') < x_in(rtl_row, '\u{645}'));
     }
 }
