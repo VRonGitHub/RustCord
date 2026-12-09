@@ -259,15 +259,16 @@ fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
-/// Paint visible selection highlights on RTL/BiDi rows where egui's LTR-assumed min/max X is inverted.
-fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
+/// Paint visible selection highlights behind RTL/BiDi rows where egui's LTR-assumed min/max X is inverted.
+fn paint_rtl_selection(ui: &Ui, bg: egui::layers::ShapeIdx, out: &egui::text_edit::TextEditOutput) {
     let Some(r) = out.state.cursor.char_range() else { return };
     let (sel_min, sel_max) = (r.primary.index.min(r.secondary.index), r.primary.index.max(r.secondary.index));
     if sel_min == sel_max {
         return;
     }
     let fill = ui.visuals().selection.bg_fill;
-    let painter = ui.painter().with_clip_rect(out.response.rect.intersect(ui.clip_rect()));
+    let clip = out.response.rect.intersect(ui.clip_rect());
+    let mut shapes = Vec::new();
     let mut row_start = 0usize;
     for row in &out.galley.rows {
         let len = row.glyphs.len();
@@ -287,12 +288,17 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
                     let rect = Rect::from_min_max(
                         pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
                         pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
-                    );
-                    painter.rect_filled(rect, 0.0, fill);
+                    ).intersect(clip);
+                    if rect.is_positive() {
+                        shapes.push(Shape::rect_filled(rect, 0.0, fill));
+                    }
                 }
             }
         }
         row_start = row_end + usize::from(row.ends_with_newline);
+    }
+    if !shapes.is_empty() {
+        ui.painter().set(bg, Shape::Vec(shapes));
     }
 }
 
@@ -4160,6 +4166,7 @@ impl RustCord {
                         self.compose.blurred = None;
                         ui.memory_mut(|m| m.request_focus(id));
                     }
+                    let rtl_sel_bg = ui.painter().add(Shape::Noop);
                     let mut out = TextEdit::multiline(&mut draft)
                         .id(id)
                         .frame(false)
@@ -4174,7 +4181,7 @@ impl RustCord {
                         out.state.cursor.set_char_range(Some(range));
                         out.state.clone().store(ui.ctx(), id);
                     }
-                    paint_rtl_selection(ui, &out);
+                    paint_rtl_selection(ui, rtl_sel_bg, &out);
                     // The caret never rests inside an emoji: an arrow key steps
                     // over it, a click lands on its nearer side.
                     if let Some(r) = out.state.cursor.char_range() {
