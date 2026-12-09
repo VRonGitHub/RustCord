@@ -266,7 +266,7 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
     if sel_min == sel_max {
         return;
     }
-    let fill = ui.visuals().selection.bg_fill.gamma_multiply(0.38);
+    let fill = ui.visuals().selection.bg_fill;
     let painter = ui.painter().with_clip_rect(out.response.rect.intersect(ui.clip_rect()));
     let mut row_start = 0usize;
     for row in &out.galley.rows {
@@ -275,7 +275,8 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
         if row.glyphs.iter().any(|g| g.is_rtl()) && sel_max > row_start && sel_min < row_end {
             let a = sel_min.saturating_sub(row_start).min(len);
             let b = (sel_max - row_start).min(len);
-            if a < b {
+            // Skip rows where egui's LTR check (`x_offset(a) < x_offset(b)`) already drew the highlight.
+            if a < b && row.x_offset(a) >= row.x_offset(b) {
                 // `row.glyphs` is in visual order; for pure-RTL rows, logical `[a..b]` still spans the right visual bounds.
                 let (mut x0, mut x1) = (f32::INFINITY, f32::NEG_INFINITY);
                 for g in &row.glyphs[a..b] {
@@ -287,7 +288,7 @@ fn paint_rtl_selection(ui: &Ui, out: &egui::text_edit::TextEditOutput) {
                         pos2(out.galley_pos.x + x0, out.galley_pos.y + row.rect.min.y),
                         pos2(out.galley_pos.x + x1, out.galley_pos.y + row.rect.max.y),
                     );
-                    painter.rect_filled(rect, 2.0, fill);
+                    painter.rect_filled(rect, 0.0, fill);
                 }
             }
         }
