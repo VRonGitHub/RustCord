@@ -273,7 +273,8 @@ fn paint_rtl_selection(ui: &Ui, bg: egui::layers::ShapeIdx, out: &egui::text_edi
     for row in &out.galley.rows {
         let len = row.glyphs.len();
         let row_end = row_start + len;
-        if row.glyphs.iter().any(|g| g.is_rtl()) && sel_max > row_start && sel_min < row_end {
+        let is_middle_row = sel_min < row_start && sel_max > row_end;
+        if !is_middle_row && row.glyphs.iter().any(|g| g.is_rtl()) && sel_max > row_start && sel_min < row_end {
             let a = sel_min.saturating_sub(row_start).min(len);
             let b = (sel_max - row_start).min(len);
             // Skip rows where egui's LTR check (`x_offset(a) < x_offset(b)`) already drew the highlight.
