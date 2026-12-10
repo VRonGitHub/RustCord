@@ -191,12 +191,12 @@ than 1.98), Git and the development libraries:
 ```sh
 # Ubuntu 22.04+ / Debian 12+
 sudo apt install build-essential pkg-config cmake nasm clang libclang-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
+  libasound2-dev libdbus-1-dev libxdo-dev
 # Fedora
 sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm clang-devel webkit2gtk4.1-devel gtk3-devel \
-  alsa-lib-devel dbus-devel openssl-devel libxdo-devel
+  alsa-lib-devel dbus-devel libxdo-devel
 # Arch
-sudo pacman -S --needed base-devel cmake nasm clang webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool
+sudo pacman -S --needed base-devel cmake nasm clang webkit2gtk-4.1 gtk3 alsa-lib dbus xdotool
 ```
 
 Then build it, and pack it if you like:

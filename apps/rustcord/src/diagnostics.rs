@@ -105,7 +105,7 @@ pub fn init() {
     // The network libraries never log below info, whatever RUST_LOG says: at
     // trace they write whole frames and requests, and the gateway's IDENTIFY
     // and RESUME carry the login token.
-    for module in ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2", "rustls", "native_tls"] {
+    for module in ["tungstenite", "tokio_tungstenite", "hyper", "hyper_util", "reqwest", "h2", "rustls", "wreq", "http2"] {
         builder.filter_module(module, log::LevelFilter::Info);
     }
     // D-Bus on Linux (the keyring, accessibility) logs every socket read at info,
