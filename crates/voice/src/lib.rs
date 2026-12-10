@@ -82,7 +82,7 @@ use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
-pub use ogg_opus::decode_ogg_opus;
+pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,

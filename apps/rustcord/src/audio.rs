@@ -1,7 +1,8 @@
 //! Inline audio attachment player (one track at a time, like Discord), and Discord's own
 //! sounds: the call cues (mute, deafen, join, leave…) and the message sound.
 
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, Source};
+use rodio::source::SeekError;
+use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, SampleRate, Source};
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -51,6 +52,74 @@ fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
             format!("{e} (also tried hints: {last_err})")
         }
     })
+}
+
+/// A file ready to play. Ogg Opus (Discord's voice messages and some soundboard
+/// sounds) goes through the calls' libopus, as rodio has no Opus; everything
+/// else through rodio.
+fn open(bytes: Arc<[u8]>) -> Result<Box<dyn Source + Send>, String> {
+    match voice::OggOpus::new(&bytes) {
+        Some(stream) => Ok(Box::new(OpusSource::new(stream))),
+        None => decode(bytes).map(|d| Box::new(d) as Box<dyn Source + Send>),
+    }
+}
+
+/// An Ogg Opus file, decoded a packet at a time as it plays.
+struct OpusSource {
+    stream: voice::OggOpus,
+    channels: ChannelCount,
+    /// The decoded packet being played, and the next sample of it.
+    samples: Vec<f32>,
+    at: usize,
+}
+
+impl OpusSource {
+    fn new(stream: voice::OggOpus) -> Self {
+        let channels = ChannelCount::new(stream.channels()).expect("Ogg Opus has one or two channels");
+        Self { stream, channels, samples: Vec::new(), at: 0 }
+    }
+}
+
+impl Iterator for OpusSource {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.at == self.samples.len() {
+            self.at = 0;
+            if !self.stream.decode_next(&mut self.samples) {
+                return None;
+            }
+        }
+        self.at += 1;
+        Some(self.samples[self.at - 1])
+    }
+}
+
+impl Source for OpusSource {
+    /// One span to the end: the channels and rate never change.
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        const RATE: SampleRate = SampleRate::new(voice::OPUS_RATE).expect("48 kHz");
+        RATE
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        Some(self.stream.duration())
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.stream.seek(pos);
+        self.samples.clear();
+        self.at = 0;
+        Ok(())
+    }
 }
 
 pub struct Playing {
@@ -243,12 +312,12 @@ impl AudioPlayer {
 
         let output = self.output.as_ref().expect("output initialised");
 
-        let decoder = decode(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
-        let duration = decoder.total_duration();
+        let source = open(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
+        let duration = source.total_duration();
 
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(if self.muted { 0.0 } else { 1.0 });
-        sink.append(decoder);
+        sink.append(source);
         sink.play(); // force start - connect_new can leave it paused on first open
 
         self.current = Some(Playing {
@@ -345,28 +414,17 @@ impl AudioPlayer {
             }
         }
         let Some(output) = self.output.as_ref() else { return };
-        let bytes_for_opus = bytes.clone();
-        match decode(bytes) {
-            Ok(decoder) => {
+        match open(bytes.clone()) {
+            Ok(source) => {
                 let sink = Sink::connect_new(output.mixer());
                 sink.set_volume(volume.clamp(0.0, 2.0));
-                sink.append(decoder);
+                sink.append(source);
                 sink.detach();
             }
-            // Ogg Opus (rodio has no Opus): decode it with the calls' libopus.
-            Err(e) => match voice::decode_ogg_opus(&bytes_for_opus) {
-                Some((channels, pcm)) => {
-                    let (Some(ch), Some(rate)) = (std::num::NonZero::new(channels), std::num::NonZero::new(48_000)) else { return };
-                    let sink = Sink::connect_new(output.mixer());
-                    sink.set_volume(volume.clamp(0.0, 2.0));
-                    sink.append(rodio::buffer::SamplesBuffer::new(ch, rate, pcm));
-                    sink.detach();
-                }
-                None => {
-                    let magic: String = bytes_for_opus.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
-                    log::warn!("soundboard: can't decode the sound ({} bytes, starts {magic:?}): {e}", bytes_for_opus.len());
-                }
-            },
+            Err(e) => {
+                let magic: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
+                log::warn!("soundboard: can't decode the sound ({} bytes, starts {magic:?}): {e}", bytes.len());
+            }
         }
     }
 
