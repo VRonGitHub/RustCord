@@ -717,6 +717,8 @@ impl RustCord {
                     store.guilds.get(&g).map(|gs| (gs.guild.icon_url(icon_px), gs.guild.name.clone())).unwrap_or((None, String::new()))
                 };
                 let in_voice = self.store.guilds_in_voice();
+                let mentions_of = self.store.mentions_by_guild();
+                let guild_mentions = |g: &Id| mentions_of.get(g).copied().unwrap_or(0);
                 // Where the next row goes. A row out of view isn't drawn (see
                 // `rail_row_shown`), so its picture, name, unread dot and voice
                 // mark aren't looked up; its mentions are, for the "NEW" pill.
@@ -733,7 +735,7 @@ impl RustCord {
                         for g in ids {
                             let shown = next_row(ui);
                             let (url, gname) = if shown { icon_for(&self.store, *g) } else { (None, String::new()) };
-                            let mentions = self.store.guild_mentions(*g);
+                            let mentions = guild_mentions(g);
                             let r = server_icon(
                                 ui,
                                 &t,
@@ -791,7 +793,7 @@ impl RustCord {
                         for g in ids {
                             let shown = next_row(ui);
                             let (url, gname) = if shown { icon_for(&self.store, *g) } else { (None, String::new()) };
-                            let mentions = self.store.guild_mentions(*g);
+                            let mentions = guild_mentions(g);
                             let r = server_icon(
                                 ui,
                                 &t,
@@ -830,7 +832,7 @@ impl RustCord {
                     } else {
                         let shown = next_row(ui);
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
-                        let mentions: u32 = ids.iter().map(|g| self.store.guild_mentions(*g)).sum();
+                        let mentions: u32 = ids.iter().map(guild_mentions).sum();
                         let icons: Vec<_> = if shown { ids.iter().map(|g| icon_for(&self.store, *g)).collect() } else { Vec::new() };
                         let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions);
                         if mentions > 0 {

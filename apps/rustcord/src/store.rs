@@ -1247,6 +1247,29 @@ impl Store {
         }
     }
 
+    /// Each server's red number for the rail (drawn every frame), counted as
+    /// [`Self::guild_mentions`] counts it, but from the few channels that have
+    /// mentions rather than by looking up each of every server's channels
+    /// (thousands of lookups a frame on a big account). Counts what a server
+    /// lists among its channels, like `guild_channel_ids`.
+    pub fn mentions_by_guild(&self) -> HashMap<Id, u32> {
+        let mut out = HashMap::new();
+        let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
+        for (ch, _) in self.read_states.iter().filter(|(_, rs)| rs.mentions > 0) {
+            let Some(c) = self.channels.get(ch) else { continue };
+            let Some(gid) = c.guild_id else { continue };
+            if !self.guilds.get(&gid).is_some_and(|g| g.channels.contains(ch)) {
+                continue;
+            }
+            let base = *bases.entry(gid).or_insert_with(|| self.base_perms(gid));
+            let n = self.countable_mentions(c, base);
+            if n > 0 {
+                *out.entry(gid).or_default() += n;
+            }
+        }
+        out
+    }
+
     /// Mark a channel read locally. Returns the message to ack, if it changed.
     pub fn mark_read(&mut self, ch: Id) -> Option<Id> {
         let last = self.channels.get(&ch)?.last_message_id?;

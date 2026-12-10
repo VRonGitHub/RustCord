@@ -3681,6 +3681,8 @@ pub struct Perf {
     frames: u32,
     since: Option<Instant>,
     pub parts: Vec<(&'static str, f64)>,
+    /// The painter's counts (frames, draw calls, vertices) at the last log line.
+    painted: [u64; 3],
 }
 
 impl Perf {
@@ -3726,9 +3728,21 @@ impl Perf {
                 .collect();
             let textures: usize = loaders.texture.lock().iter().map(|l| l.byte_size()).sum();
             let atlas = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+            // Frames that reached the screen, and what each sent to the GPU.
+            let painted = {
+                use std::sync::atomic::Ordering::Relaxed;
+                let c = &eframe::egui_glow::painter::PAINTED;
+                [c.frames.load(Relaxed), c.draws.load(Relaxed), c.vertices.load(Relaxed)]
+            };
+            let [frames, draws, vertices] = std::array::from_fn(|i| painted[i].saturating_sub(self.painted[i]));
+            self.painted = painted;
+            let per = |x: u64| x as f64 / frames.max(1) as f64;
             log::info!(
-                "perf: {:.1} fps; per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
+                "perf: {:.1} fps ({:.1} painted, {:.0} draws, {:.0} vertices each); per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
                 n / since.elapsed().as_secs_f64(),
+                frames as f64 / since.elapsed().as_secs_f64(),
+                per(draws),
+                per(vertices),
                 parts.join(", "),
                 mb(bytes),
                 mb(images),
@@ -3934,12 +3948,41 @@ fn dev_action(action: DevAction) {
     }
 }
 
-fn dev_input(raw: &mut egui::RawInput) {
+/// Pointer moves and wheel notches from a `sweep` / `wheel` dev-input line,
+/// waiting for the next frame.
+static DEV_SYNTH: std::sync::Mutex<Vec<egui::Event>> = std::sync::Mutex::new(Vec::new());
+
+/// Feeds `events(i)` in `hz` times a second for `secs` seconds from a thread,
+/// each batch waking a frame the way a real mouse's events do (for CPU
+/// measurements: the frame rate follows the input, up to the display's).
+fn dev_synth(ctx: &egui::Context, hz: f32, secs: f32, events: impl Fn(u32) -> Vec<egui::Event> + Send + 'static) {
+    let ctx = ctx.clone();
+    let hz = hz.clamp(1.0, 2000.0);
+    std::thread::spawn(move || {
+        let step = Duration::from_secs_f32(1.0 / hz);
+        let start = Instant::now();
+        for i in 0..(hz * secs.max(0.0)) as u32 {
+            if let Ok(mut q) = DEV_SYNTH.lock() {
+                q.extend(events(i));
+            }
+            ctx.request_repaint();
+            // Paced against the start, so a late wake-up doesn't stretch the run.
+            if let Some(wait) = (start + step * (i + 1)).checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+    });
+}
+
+fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     use std::sync::Mutex;
     static QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PRESSED: Mutex<Option<egui::Pos2>> = Mutex::new(None);
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_none() {
         return;
+    }
+    if let Ok(mut q) = DEV_SYNTH.lock() {
+        raw.events.append(&mut q);
     }
     let path = std::env::temp_dir().join("rustcord-dev-input.txt");
     let Ok(mut q) = QUEUE.lock() else { return };
@@ -4018,6 +4061,24 @@ fn dev_input(raw: &mut egui::RawInput) {
         ("scroll", [x, y, dy, ..]) => {
             raw.events.push(egui::Event::PointerMoved(egui::pos2(*x, *y)));
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, *dy), modifiers });
+        }
+        // `sweep x1 y1 x2 y2 hz secs`: the pointer goes back and forth between
+        // two points (one way in 1.5 s), moving `hz` times a second.
+        ("sweep", [x1, y1, x2, y2, hz, secs, ..]) => {
+            let (from, to, hz) = (egui::pos2(*x1, *y1), egui::pos2(*x2, *y2), *hz);
+            dev_synth(ctx, hz, *secs, move |i| {
+                let phase = (i as f32 / hz / 1.5) % 2.0;
+                vec![egui::Event::PointerMoved(from.lerp(to, if phase < 1.0 { phase } else { 2.0 - phase }))]
+            });
+        }
+        // `wheel x y hz secs`: over (x, y), the wheel turns `hz` notches a
+        // second, six up then six down (staying within what is loaded).
+        ("wheel", [x, y, hz, secs, ..]) => {
+            let at = egui::pos2(*x, *y);
+            dev_synth(ctx, *hz, *secs, move |i| {
+                let dy = if (i / 6) % 2 == 0 { 1.0 } else { -1.0 };
+                vec![egui::Event::PointerMoved(at), egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, dy), modifiers: egui::Modifiers::NONE }]
+            });
         }
         ("key", _) => {
             // `key Enter`, or with Ctrl/Cmd: `key ctrl+K` / `key cmd+K`.
@@ -4179,7 +4240,7 @@ impl RustCord {
 }
 
 impl eframe::App for RustCord {
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Minimized or in the tray, the window is a 160 x 28 sliver: lay out
         // at the size it had instead, so nothing gets squeezed (or dropped
         // and loaded again when it comes back).
@@ -4196,7 +4257,7 @@ impl eframe::App for RustCord {
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_some() {
             raw.focused = true;
         }
-        dev_input(raw);
+        dev_input(ctx, raw);
         self.autoscroll.filter(raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
     }
 
