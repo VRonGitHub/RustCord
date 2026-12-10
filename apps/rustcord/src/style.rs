@@ -1190,9 +1190,24 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
     // Symbols and other scripts, where each distribution keeps them
     // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
     &[
+        // Math letters ("𝐑𝐮𝐥𝐞𝐬", "𝒲ℯ𝓁𝒸ℴ𝓂ℯ"), which servers put in channel and
+        // member names: Noto Sans Math, for those alone (see `math_letters`)
+        // and before the others, so a name's letters all come from one font.
+        // DejaVu Sans has two of its styles and most of the letters kept
+        // among the Letterlike Symbols (ℯ ℴ), so asked first it mixed fonts
+        // within a word; nothing else here has the rest (#286).
+        ("noto-math", "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-arch", "/usr/share/fonts/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-fedora", "/usr/share/fonts/google-noto/NotoSansMath-Regular.ttf", true),
         ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
         ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
         ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
+        // Noto Sans: Fedora's text font, which installs no DejaVu (small
+        // capitals like "ᴡᴇʟᴄᴏᴍᴇ" were boxes there, #286), and what DejaVu
+        // lacks elsewhere.
+        ("noto-sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-arch", "/usr/share/fonts/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", false),
         // Chinese, Japanese and Korean: one collection with a face for each
         // language's forms; the interface language's is used (see `Cjk`).
         ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
@@ -1272,6 +1287,9 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
         }
         if Cjk::of_font(key).is_some() || key.starts_with("noto-cjk") {
             data = centred_without_line_gap(data);
+        }
+        if key.starts_with("noto-math") {
+            data = data.only(math_letters);
         }
         fonts.font_data.insert(key.to_string(), data);
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
@@ -1433,10 +1451,11 @@ fn hebrew_or_arabic(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
 }
 
-/// Mathematical Alphanumeric Symbols (bold, italic, script… letters).
-#[cfg(target_os = "macos")]
+/// Mathematical Alphanumeric Symbols (bold, italic, script… letters), and
+/// the letters of those styles Unicode had encoded before among the
+/// Letterlike Symbols, which fill the block's holes (script ℯ, double-struck ℝ).
 fn math_letters(c: char) -> bool {
-    matches!(c as u32, 0x1D400..=0x1D7FF)
+    matches!(c as u32, 0x1D400..=0x1D7FF) || "ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".contains(c)
 }
 
 pub const BOLD: &str = "bold";
@@ -1907,6 +1926,32 @@ mod tests {
         let Some(noto) = installed else { return };
         for language in Cjk::ALL {
             assert!(super::face_named(&noto.font, Cjk::noto_face(Some(language))).is_some(), "{language:?}");
+        }
+    }
+
+    /// The letters of "fancy text" names (𝐑𝐮𝐥𝐞𝐬, 𝒲ℯ𝓁𝒸ℴ𝓂ℯ, 𝕎𝕖𝕝𝕔𝕠𝕞𝕖) are math
+    /// letters, those kept among the Letterlike Symbols too; other symbols
+    /// and small capitals are not (#286).
+    #[test]
+    fn fancy_letters_are_math_letters() {
+        assert!("𝐑𝐮𝐥𝐞𝐬𝒲𝓁𝒸𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎𝟘𝟿".chars().all(super::math_letters));
+        assert!("ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".chars().all(super::math_letters));
+        assert!(!"Rules ™ ℃ № ℹ ᴡᴇʟᴄᴏᴍᴇ ・ ✦".chars().any(super::math_letters));
+    }
+
+    /// Noto Sans Math is asked before the other fallbacks (DejaVu Sans has
+    /// some math letters) and, where installed, has every letter of a fancy
+    /// name, so the name is drawn in one font (#286).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noto_sans_math_draws_fancy_names() {
+        let first: Vec<&str> = super::SYSTEM_FALLBACKS.iter().take_while(|(_, _, primary)| *primary).map(|(key, ..)| *key).collect();
+        assert_eq!(first, ["noto-math", "noto-math-arch", "noto-math-fedora"]);
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-math")).find_map(|(_, path, _)| super::font_file(path));
+        let Some(math) = installed else { return };
+        let face = ttf_parser::Face::parse(&math.font, 0).unwrap();
+        for c in "𝐑𝐮𝐥𝐞𝐬𝒲ℯ𝓁𝒸ℴ𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎".chars() {
+            assert!(face.glyph_index(c).is_some(), "{c}");
         }
     }
 
