@@ -445,6 +445,10 @@ pub struct RustCord {
     pub rpc_activities: std::collections::BTreeMap<u64, (String, serde_json::Value)>,
     /// What RustCord last put in your presence, so it's only re-sent when it changes.
     pub rpc_sent: Option<Vec<(String, serde_json::Value)>>,
+    /// When games' activities last went out (see `sync_rpc_presence`), and when a
+    /// change held back by that limit is due.
+    pub rpc_sends: std::collections::VecDeque<Instant>,
+    pub rpc_due: Option<Instant>,
     /// When Spotify was last looked at (for "Listening to Spotify").
     pub spotify_at: Option<Instant>,
     /// The gateway session is new: what Spotify plays must be sent even if unchanged.
@@ -796,6 +800,8 @@ impl RustCord {
             soundboard: Default::default(),
             rpc_activities: Default::default(),
             rpc_sent: None,
+            rpc_sends: Default::default(),
+            rpc_due: None,
             spotify_at: None,
             spotify_fresh: false,
             registry: HashMap::new(),
@@ -4305,6 +4311,7 @@ impl eframe::App for RustCord {
         self.last_call_tick();
         self.camera_tick();
         self.spotify_tick();
+        self.rpc_tick();
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.registry_tick();

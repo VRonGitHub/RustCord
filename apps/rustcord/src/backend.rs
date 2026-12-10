@@ -778,10 +778,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let spotify_token: std::sync::Arc<std::sync::Mutex<Option<(Option<String>, std::time::Instant)>>> = Default::default();
     let spotify_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    /// How many games' names are looked up (see `Command::RpcActivities`).
+    const MAX_RPC_APPS: usize = 32;
     let rpc_names: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Default::default();
     let rpc_assets: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> = Default::default();
     // Each application's uploaded pictures (asset key → ID), looked up once.
     let rpc_asset_ids: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::HashMap<String, String>>>> = Default::default();
+    // Picture URLs Discord didn't take as external assets: not asked for again
+    // (a game repeating them would otherwise repeat the request each update).
+    let rpc_assets_failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
     {
         let (user, em) = (rpc_user.clone(), em.clone());
         tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e))));
@@ -1131,14 +1136,17 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let gen = rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 let (http, presence) = (http.clone(), presence.clone());
                 let (gen_now, names, assets) = (rpc_gen.clone(), rpc_names.clone(), rpc_assets.clone());
-                let asset_ids = rpc_asset_ids.clone();
+                let (asset_ids, failed) = (rpc_asset_ids.clone(), rpc_assets_failed.clone());
                 tokio::spawn(async move {
                     let mut out = Vec::new();
                     for (client_id, activity) in &list {
-                        // The application's name ("Playing <name>"), looked up once.
-                        let known = names.lock().ok().and_then(|n| n.get(client_id).cloned());
+                        // The application's name ("Playing <name>"), looked up once,
+                        // for a few dozen applications at most (any program on the
+                        // PC can connect, each with an ID of its choosing).
+                        let (known, full) = names.lock().map(|n| (n.get(client_id).cloned(), n.len() >= MAX_RPC_APPS)).unwrap_or((None, true));
                         let name = match known {
                             Some(n) => n,
+                            None if full => "a game".to_string(),
                             None => {
                                 let n = http
                                     .request(reqwest::Method::GET, &format!("/oauth2/applications/{client_id}/rpc"), None)
@@ -1153,17 +1161,21 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             }
                         };
                         // Image URLs become Discord "external assets" (mp:external/…).
-                        let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| assets.lock().map(|a| !a.contains_key(u)).unwrap_or(true)).collect();
+                        let asked = |u: &String| assets.lock().map(|a| a.contains_key(u)).unwrap_or(true) || failed.lock().map(|f| f.contains(u)).unwrap_or(true);
+                        let wanted: Vec<String> = crate::rpc::image_urls(activity).into_iter().filter(|u| !asked(u)).collect();
                         if !wanted.is_empty() {
                             let body = serde_json::json!({ "urls": wanted });
-                            if let Ok(v) = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await {
-                                if let Ok(mut a) = assets.lock() {
-                                    for item in v.as_array().into_iter().flatten() {
-                                        if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
-                                            a.insert(url.to_string(), format!("mp:{path}"));
-                                        }
+                            let answer = http.request(reqwest::Method::POST, &format!("/applications/{client_id}/external-assets"), Some(body)).await;
+                            if let (Ok(v), Ok(mut a)) = (&answer, assets.lock()) {
+                                for item in v.as_array().into_iter().flatten() {
+                                    if let (Some(url), Some(path)) = (item["url"].as_str(), item["external_asset_path"].as_str()) {
+                                        a.insert(url.to_string(), format!("mp:{path}"));
                                     }
                                 }
+                            }
+                            let resolved = assets.lock().map(|a| a.clone()).unwrap_or_default();
+                            if let Ok(mut f) = failed.lock() {
+                                f.extend(wanted.into_iter().filter(|u| !resolved.contains_key(u)));
                             }
                         }
                         let mut map = assets.lock().map(|a| a.clone()).unwrap_or_default();
@@ -1183,6 +1195,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                     }
                                     Err(e) => {
                                         log::warn!("rpc: couldn't list application {client_id}'s assets: {e:#}");
+                                        // (Not asked again: none, from now on.)
+                                        if let Ok(mut m) = asset_ids.lock() {
+                                            m.insert(client_id.clone(), Default::default());
+                                        }
                                         Default::default()
                                     }
                                 },
