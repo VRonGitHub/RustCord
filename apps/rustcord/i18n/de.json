@@ -2408,6 +2408,7 @@
   "Sort: {sort}": "Sortieren: {sort}",
   "Sound Name*": "Sound-Name*",
   "Sound Volume": "Sound-Lautstärke",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Ton, der leiser als {db} dB ist, wird nicht gesendet und zeigt dich nicht als sprechend an. Erhöhe den Wert, wenn dein Mikrofon deine Kopfhörer oder Raumgeräusche aufnimmt.",
   "Soundboard Slots": "Soundboard-Plätze",
   "Soundboard Volume": "Soundboard-Lautstärke",
   "Sounds": "Töne",

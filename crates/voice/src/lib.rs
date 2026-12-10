@@ -86,7 +86,7 @@ pub use ogg_opus::decode_ogg_opus;
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_push_to_talk, set_video_hardware_acceleration,
+    set_audio_settings, set_macos_cameras, set_push_to_talk, set_video_hardware_acceleration,
 };
 
 /// The browser user agent voice sockets open with (the app's, set once at
@@ -508,17 +508,21 @@ pub struct CameraDevice {
 }
 
 /// Connected cameras (blocking, tens of milliseconds; call it off the UI thread).
-/// Windows only; elsewhere the list is empty.
+/// Windows, and macOS once [`set_macos_cameras`] turns them on; elsewhere the list is
+/// empty.
 pub fn cameras() -> Vec<CameraDevice> {
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     {
+        if !settings::cameras_enabled() {
+            return Vec::new();
+        }
         screen::camera::devices()
             .unwrap_or_default()
             .into_iter()
             .map(|device| CameraDevice { id: screen::SourceId::Camera(device.id).encode(), name: device.name })
             .collect()
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     Vec::new()
 }
 
@@ -583,8 +587,11 @@ impl Camera {
     /// Blocking (opening a camera takes up to a second): call it off the UI thread.
     /// `wake` is called (from any thread) when a new preview picture is ready.
     pub fn open(device: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Camera, String> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
+            if !settings::cameras_enabled() {
+                return Err("Cameras on macOS are experimental and turned off".into());
+            }
             let source = screen::SourceId::parse(device).ok_or("Unknown camera")?;
             let screen::SourceId::Camera(id) = source else { return Err("Unknown camera".into()) };
             let size = screen::camera::size(id, (1280, 720))?;
@@ -596,10 +603,10 @@ impl Camera {
             let (worker, video) = screen::Worker::start(settings, preview.clone(), preview_wanted.clone())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, video: Mutex::new(Some(video)) })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         {
             let _ = (device, wake);
-            Err("Cameras are available on Windows only".into())
+            Err("Cameras are available on Windows and macOS only".into())
         }
     }
     /// The latest picture (cheap: a shared picture), at most 15 new ones per second and

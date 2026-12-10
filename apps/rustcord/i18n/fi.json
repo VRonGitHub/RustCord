@@ -2442,6 +2442,7 @@
   "Sort: {sort}": "Lajittelu: {sort}",
   "Sound Name*": "Äänen nimi*",
   "Sound Volume": "Äänen äänenvoimakkuus",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Hiljaisempaa ääntä kuin {db} dB ei lähetetä, eikä se näytä sinua puhumassa. Nosta arvoa, jos mikrofonisi poimii kuulokkeesi tai huoneen melun.",
   "Soundboard": "Äänipankki",
   "Soundboard Slots": "Äänipankin paikat",
   "Soundboard Volume": "Äänipankin äänenvoimakkuus",

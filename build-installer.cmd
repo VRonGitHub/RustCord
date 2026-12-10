@@ -20,6 +20,15 @@ rem registry-url.local (a file that stays on this PC). Neither: no registry.
 if not defined RUSTCORD_REGISTRY_URL if exist registry-url.local set /p RUSTCORD_REGISTRY_URL=<registry-url.local
 if defined RUSTCORD_REGISTRY_URL (echo Registry: built in) else (echo Registry: none)
 
+rem NASM gives OpenH264 (the video codec for Go Live and cameras) its fast
+rem assembly. Its installer doesn't add it to PATH: take it from its default
+rem folder then. (OpenH264 isn't rebuilt by itself when NASM turns up: after
+rem installing NASM, `cargo clean --release -p openh264-sys2` once.)
+if not defined NASM if exist "%ProgramFiles%\NASM\nasm.exe" set "NASM=%ProgramFiles%\NASM\nasm.exe"
+set "HAVE_NASM="
+if defined NASM (set "HAVE_NASM=1") else (where nasm >nul 2>nul && set "HAVE_NASM=1")
+if defined HAVE_NASM (echo NASM: found) else (echo NASM: none, OpenH264 is built from plain C)
+
 cargo build --release %REMAP% -p rustcord || exit /b 1
 cargo build --release %REMAP% -p rustcord-setup || exit /b 1
 

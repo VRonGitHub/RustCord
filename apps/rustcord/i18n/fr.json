@@ -2424,6 +2424,7 @@
   "Sort: {sort}": "Trier : {sort}",
   "Sound Name*": "Nom du son*",
   "Sound Volume": "Volume du son",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Un son plus faible que {db} dB n'est pas envoyé et ne t'affiche pas comme en train de parler. Augmente-le si ton micro capte ton casque ou le bruit de la pièce.",
   "Soundboard Slots": "Emplacements de Soundboard",
   "Soundboard Volume": "Volume du Soundboard",
   "Sounds": "Sons",

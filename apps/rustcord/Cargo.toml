@@ -4,6 +4,7 @@ description = "RustCord: a native Discord client written in Rust, with the Renco
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 discord = { path = "../../crates/discord" }

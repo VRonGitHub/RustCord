@@ -2448,6 +2448,7 @@
   "Sort: {sort}": "並べ替え: {sort}",
   "Sound Name*": "サウンド名*",
   "Sound Volume": "音量",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "{db} dBより小さい音は送信されず、話し中としても表示されません。マイクがヘッドホンの音や部屋の雑音を拾う場合は上げてください。",
   "Soundboard": "サウンドボード",
   "Soundboard Slots": "サウンドボードスロット",
   "Soundboard Volume": "サウンドボードの音量",

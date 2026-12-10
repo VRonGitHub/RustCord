@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 
 /// The latest published (not draft, not pre-release) release.
 const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
+/// The public page that redirects to the latest release's tag: read when the
+/// API's allowance (60 an hour per address without a login) is used up (#275).
+const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/latest";
 /// Where installers are downloaded from (nothing else is run).
 const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
@@ -174,20 +177,28 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     }
 }
 
+/// The release a `/releases/tag/<tag>` page is for, with its installer and
+/// checksum where releases keep them (the installer is still checked
+/// against that checksum).
+fn release_at(page: &str) -> Option<serde_json::Value> {
+    let tag = page.strip_prefix(RELEASES_PAGE)?.strip_prefix("/tag/")?.split(['?', '#']).next().filter(|t| !t.is_empty() && !t.contains('/'))?;
+    let setup = format!("RustCordSetup-{}.exe", tag.trim_start_matches('v'));
+    let asset = |name: String| serde_json::json!({ "name": name, "browser_download_url": format!("{DOWNLOADS}{tag}/{name}"), "size": 0 });
+    Some(serde_json::json!({ "tag_name": tag, "assets": [asset(format!("{setup}.sha256")), asset(setup)] }))
+}
+
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
 async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
     let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
-    let release: serde_json::Value = client
-        .get(LATEST)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)?;
+    let answer = client.get(LATEST).header("Accept", "application/vnd.github+json").send().await.map_err(offline)?;
+    let release: serde_json::Value = if matches!(answer.status().as_u16(), 403 | 429) {
+        log::info!("updater: GitHub's API allowance is used up, reading the release page instead");
+        let page = client.get(LATEST_PAGE).send().await.and_then(|r| r.error_for_status()).map_err(offline)?;
+        release_at(page.url().as_str()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?
+    } else {
+        answer.error_for_status().map_err(offline)?.json().await.map_err(offline)?
+    };
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
         return Ok(None);
@@ -312,7 +323,19 @@ fn set_enabled(_on: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+
+    #[test]
+    fn the_release_page_names_the_latest_release() {
+        let r = release_at("https://github.com/VRonGitHub/RustCord/releases/tag/v0.4.48").unwrap();
+        assert_eq!(r["tag_name"], "v0.4.48");
+        let urls: Vec<&str> = r["assets"].as_array().unwrap().iter().filter_map(|a| a["browser_download_url"].as_str()).collect();
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe"));
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe.sha256"));
+        // (Not redirected: no tag, no release.)
+        assert!(release_at("https://github.com/VRonGitHub/RustCord/releases/latest").is_none());
+        assert!(release_at("https://example.com/releases/tag/v9").is_none());
+    }
+    use super::{newer, release_at};
 
     #[test]
     fn versions_compare_by_number() {

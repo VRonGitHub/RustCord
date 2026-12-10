@@ -121,7 +121,7 @@ impl EmbedView {
         let served = html.clone();
         // Its own profile folder: players keep their cookies (a Spotify or
         // YouTube sign-in) apart from everything else.
-        let dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join("embed-player"));
+        let dir = crate::paths::cache_dir().map(|d| d.join("embed-player"));
         let mut context = Box::new(WebContext::new(dir));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("rustcord".into(), move |_, _| {

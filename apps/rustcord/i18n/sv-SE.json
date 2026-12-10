@@ -2426,6 +2426,7 @@
   "Sort: {sort}": "Sortera: {sort}",
   "Sound Name*": "Ljudnamn*",
   "Sound Volume": "Ljudvolym",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Ljud som är svagare än {db} dB skickas inte och visar dig inte som talande. Höj det om mikrofonen tar upp dina hörlurar eller ljud i rummet.",
   "Soundboard": "Ljudskärm",
   "Soundboard Slots": "Ljudskärmsplatser",
   "Soundboard Volume": "Ljudskärmsvolym",

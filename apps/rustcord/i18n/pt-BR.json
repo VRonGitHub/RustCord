@@ -2432,6 +2432,7 @@
   "Sort: {sort}": "Ordenar: {sort}",
   "Sound Name*": "Nome do som*",
   "Sound Volume": "Volume do som",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Sons abaixo de {db} dB não são enviados e não mostram você falando. Aumente se o seu microfone captar seus fones de ouvido ou o barulho do ambiente.",
   "Soundboard": "Painel de efeitos sonoros",
   "Soundboard Slots": "Espaços de efeitos sonoros",
   "Soundboard Volume": "Volume dos efeitos sonoros",

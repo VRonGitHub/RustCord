@@ -2448,6 +2448,7 @@
   "Sort: {sort}": "排序：{sort}",
   "Sound Name*": "音效名稱*",
   "Sound Volume": "音效音量",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "低於 {db} dB 的聲音不會傳送，也不會顯示你正在說話。如果麥克風收到耳機聲音或房間噪音，請調高此值。",
   "Soundboard": "音效板",
   "Soundboard Slots": "音效板空位",
   "Soundboard Volume": "音效板音量",

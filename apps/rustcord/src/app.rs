@@ -601,8 +601,7 @@ impl RustCord {
         style::use_system_scroll_speed(&cc.egui_ctx);
         crate::spellcheck::install(&cc.egui_ctx);
 
-        let config_dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord")
-            .map(|d| d.config_dir().to_path_buf());
+        let config_dir = crate::paths::config_dir();
         let rencord = Rencord::load(config_dir.as_ref().map(|d| d.join("rencord.json")));
         let frequent = crate::features::load_frequent(config_dir.as_deref());
         let blocked_notice = !config_dir.as_ref().is_some_and(|d| d.join("blocked-notice-dismissed").exists());
@@ -1178,8 +1177,8 @@ impl RustCord {
                     for ended in self.logout_everywhere() {
                         let _ = ended.recv_timeout(deadline.saturating_duration_since(Instant::now()));
                     }
-                    if let Some(d) = directories::ProjectDirs::from("dev", "RustCord", "RustCord") {
-                        if let Ok(entries) = std::fs::read_dir(d.config_dir()) {
+                    if let Some(d) = crate::paths::config_dir() {
+                        if let Ok(entries) = std::fs::read_dir(d) {
                             for e in entries.flatten() {
                                 let p = e.path();
                                 if p.file_name().and_then(|n| n.to_str()) == Some("rustcord.log") {
@@ -1188,7 +1187,9 @@ impl RustCord {
                                 crate::cache::remove_tree(&p);
                             }
                         }
-                        crate::cache::remove_tree(d.cache_dir());
+                    }
+                    if let Some(cache) = crate::paths::cache_dir() {
+                        crate::cache::remove_tree(&cache);
                     }
                     log::info!("tray: reset RustCord (settings and cache cleared)");
                     self.restart(ctx);
@@ -1199,7 +1200,8 @@ impl RustCord {
 
     /// Start a fresh RustCord and close this one (the new one takes over).
     /// An installed copy starts the installed program: after an update, the
-    /// new version.
+    /// new version. A test window's stays a test window (`RUSTCORD_KEEP_OTHERS`
+    /// is passed on): it leaves the other RustCords and their settings alone.
     pub fn restart(&mut self, ctx: &egui::Context) {
         if let Some(exe) = self.updater.as_ref().map(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1207,7 +1209,7 @@ impl RustCord {
             let mut cmd = crate::linux::desktop_command(exe);
             #[cfg(not(target_os = "linux"))]
             let mut cmd = std::process::Command::new(exe);
-            cmd.args(args).env_remove("RUSTCORD_KEEP_OTHERS");
+            cmd.args(args);
             match cmd.spawn() {
                 Ok(_) => log::info!("tray: restarting"),
                 Err(e) => log::warn!("tray: couldn't restart: {e}"),
@@ -1726,6 +1728,12 @@ impl RustCord {
                 log::info!("settings: {} folders, status {}", s.folders.len(), s.status);
                 self.apply_account_settings(s, true);
             }
+            // Cleared from the account's settings, as Discord web does when it runs out.
+            Event::CustomStatusExpired => {
+                log::info!("status: custom status ran out; clearing it");
+                let status = if self.store.chosen_status.is_empty() { "online".to_string() } else { self.store.chosen_status.clone() };
+                self.set_status(&status, None);
+            }
             Event::Profile { user, guild, result } => {
                 if Some(user) == self.store.me_id() {
                     if let Ok(p) = &result {
@@ -1994,6 +2002,12 @@ impl RustCord {
                         let mut raw = if d["partial"].as_bool() == Some(false) { Default::default() } else { self.account_proto.clone() };
                         raw.merge(&newer);
                         if let Ok(all) = discord::settings_proto::decode_wire(&raw.to_wire()) {
+                            // Your presence follows the status settings, as web's does.
+                            let emoji = self.status_emoji(all.custom_status.as_ref());
+                            let ps = crate::presence::Settings { status: all.status.clone(), custom: all.custom_status.clone(), emoji, afk_timeout: Some(all.afk_timeout()) };
+                            self.backend.send(crate::backend::Command::PresenceSettings(ps));
+                            self.store.chosen_status = all.status.clone();
+                            self.store.my_custom = all.custom_status.clone();
                             self.apply_account_settings(all, false);
                         }
                     }
@@ -2182,6 +2196,8 @@ impl RustCord {
 
     pub fn select_channel(&mut self, channel: Option<Id>) {
         if self.current_channel != channel {
+            // (Switching channels is using Discord, for being away.)
+            crate::presence::active();
             // Back where you were in that chat, if you'd scrolled up in it.
             self.scroll_restore.set(channel.and_then(|c| self.scroll_marks.borrow().get(&c).map(|&(m, o)| (c, m, o, 0))));
             if let Some((c, m, o, _)) = self.scroll_restore.get() {
@@ -2596,6 +2612,7 @@ impl RustCord {
                     "settings-themes" => SettingsTab::Themes,
                     "settings-process" => SettingsTab::ProcessViewer,
                     "settings-experimental" => SettingsTab::Experimental,
+                    "settings-language" => SettingsTab::Language,
                     _ => SettingsTab::Account,
                 };
                 return;
@@ -3034,6 +3051,7 @@ impl RustCord {
 
     /// Ask Discord for this channel's member list (and typing events).
     pub fn subscribe_members(&mut self, channel: Id) {
+        let channel = self.store.member_list_channel(channel);
         let Some(guild) = self.store.channels.get(&channel).and_then(|c| c.guild_id) else { return };
         let windows = *self.member_windows.entry(channel).or_insert(1);
         self.backend.send(Command::SubscribeMembers { guild, channel, windows });
@@ -3233,8 +3251,11 @@ impl RustCord {
             .as_ref()
             .and_then(|r| self.store.message(channel, r.msg).cloned())
             .map(Box::new);
+        // (Below what's shown even with the PC's clock behind Discord's, #273:
+        // the echo and failures find it by its nonce, not this id.)
+        let after = self.store.messages.get(&channel).and_then(|cm| cm.list.last()).map_or(nonce, |m| Id(m.id.0 + 1));
         let local = Message {
-            id: nonce,
+            id: nonce.max(after),
             channel_id: channel,
             guild_id,
             author: me,
@@ -3280,6 +3301,7 @@ impl RustCord {
 
     /// Add your reaction if you haven't reacted with this emoji, else remove it.
     pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        let emoji = as_discord_spells(emoji);
         let Some(m) = self.store.message(channel, msg) else { return };
         let mine = m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji));
         if !mine {
@@ -3448,6 +3470,7 @@ impl RustCord {
         self.store.folders = s.folders;
         self.store.favorites = s.favorites;
         if with_status {
+            self.store.chosen_status = s.status.clone();
             self.store.my_status = s.status;
             self.store.my_custom = s.custom_status;
         }
@@ -4303,6 +4326,8 @@ impl eframe::App for RustCord {
         self.leaving_ui(ctx);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
+        // Discord's locale arrived (READY) or was changed: its CJK fonts first.
+        crate::style::fonts_follow_language(ctx);
         // Everything floating is drawn: ease in what just opened, out what closed.
         crate::ui::motion::end_frame(ctx);
         self.autoscroll.after_ui(ctx);
@@ -4338,6 +4363,7 @@ impl eframe::App for RustCord {
             }
         }
         self.trim_memory(ctx);
+        ctx.input(|i| crate::presence::note(&i.events));
         {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
             let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
@@ -4396,4 +4422,16 @@ impl eframe::App for RustCord {
         }
         self.perf.frame_done(ctx);
     }
+}
+
+/// A Unicode reaction as Discord spells it: the picker's thumbs up (with
+/// U+FE0F) is an Unknown Emoji to its reactions endpoint (#278).
+pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
+    if emoji.id.is_none() {
+        if let Some(name) = emoji.name.as_mut() {
+            let q = crate::emoji::qualified(name).into_owned();
+            *name = q;
+        }
+    }
+    emoji
 }

@@ -2444,6 +2444,7 @@
   "Sort: {sort}": "Rikiuoti: {sort}",
   "Sound Name*": "Garso pavadinimas*",
   "Sound Volume": "Garso garsumas",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Tylesnis nei {db} dB garsas nesiunčiamas ir nerodo, kad kalbi. Padidink, jei mikrofonas pagauna ausinių garsą ar kambario triukšmą.",
   "Soundboard": "Garsų grotuvas",
   "Soundboard Slots": "Garsų grotuvo vietos",
   "Soundboard Volume": "Garsų grotuvo garsas",

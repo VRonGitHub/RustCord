@@ -20,7 +20,7 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 [![Release](https://img.shields.io/github/v/release/VRonGitHub/RustCord?label=release&color=5865F2)](https://github.com/VRonGitHub/RustCord/releases)
 [![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
 [![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
-![Rust](https://img.shields.io/badge/rust-1.88%2B-dea584?logo=rust)
+![Rust](https://img.shields.io/badge/rust-1.92%2B-dea584?logo=rust)
 ![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
@@ -74,8 +74,9 @@ RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 o
 - After an update macOS may ask whether RustCord can use its saved login in your Keychain:
   **Always Allow**. It asks for the microphone in your first call.
 - Chat, voice calls, Rich Presence and the unread badge on the Dock icon work; Go Live screen
-  sharing, the camera, video attachments, desktop notifications and spell checking are
-  Windows-only for now.
+  sharing, video attachments, desktop notifications and spell checking are Windows-only for
+  now. The camera is experimental on macOS: turn it on in **Settings → Experimental → Cameras
+  on macOS** (macOS asks for camera access the first time).
 - New on macOS, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
   Check your download with `shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256`.
 
@@ -130,17 +131,36 @@ shows what RustCord uses, live.
 <a id="quick-start"></a>
 ## 🛠️ Quick Start (build from source)
 
-RustCord builds on Windows with the MSVC toolchain.
+RustCord builds on Windows with Rust 1.92 or newer and the MSVC toolchain (Rust's default there).
 
-**1. Install the tools** (once):
+**1. Install the tools** (once), in PowerShell:
 
-- [Rust](https://rustup.rs), stable 1.88 or newer. Already have it? Run `rustup update`.
+```powershell
+winget install -e --id Rustlang.Rustup
+winget install -e --id Git.Git
+winget install -e --id Kitware.CMake
+winget install -e --id Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+- [Rust](https://rustup.rs). Already have it? Run `rustup update`.
+- [Git](https://git-scm.com), to get the code.
+- [CMake](https://cmake.org), which builds Opus, the voice codec. The copy that comes with the
+  Build Tools isn't enough: the build only finds the one in a full Visual Studio.
 - The [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
-  with the "Desktop development with C++" workload (Rust needs them to link, and they compile
-  Opus and OpenH264).
-- [Git](https://git-scm.com).
-- Optional: NASM (`winget install NASM.NASM`), so screen-share video decoding gets its fast
-  assembly; without it OpenH264 uses plain C.
+  with the "Desktop development with C++" workload: Rust links with them, and they compile Opus
+  and OpenH264. Visual Studio with that workload works too.
+
+Then open a new terminal, so it finds them. `cargo --version` and `cmake --version` should both
+answer.
+
+Optional: NASM gives OpenH264, the software video codec for Go Live and cameras, its fast
+assembly; without it OpenH264 is built from plain C. NASM's installer doesn't add it to PATH, so
+the second line does:
+
+```powershell
+winget install -e --id NASM.NASM
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:ProgramFiles\NASM", "User")
+```
 
 **2. Get the code and run it:**
 
@@ -151,8 +171,9 @@ cargo run --release -- --demo   # demo with simulated servers, no account needed
 cargo run --release             # log in with your Discord account
 ```
 
-The first build takes a few minutes; later ones only rebuild what changed. The program ends up
-in `target\release\rustcord.exe`, which you can run directly from then on.
+The first build compiles about 490 crates: 7 minutes on a 6-core Intel i5-8400, and about 2 GB
+in `target`. Later ones only rebuild what changed. The program ends up in
+`target\release\rustcord.exe`, which you can run directly from then on.
 
 **3. Optional: build the installer.** `build-installer.cmd` builds everything in release mode and
 writes `dist\RustCordSetup-<version>.exe` with its `.sha256`.
@@ -160,29 +181,42 @@ writes `dist\RustCordSetup-<version>.exe` with its `.sha256`.
 <details>
 <summary><b>Building on Linux</b></summary>
 
-Install Rust, Git and the development libraries, then build and pack it:
+Install Rust with [rustup](https://rustup.rs) (distributions' own Rust packages are often older
+than 1.92), Git and the development libraries:
 
 ```sh
-# Ubuntu / Debian
+# Ubuntu 22.04+ / Debian 12+
 sudo apt install build-essential pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev \
   libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
-cargo build --release -p rustcord     # the program: target/release/rustcord
+# Fedora
+sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm webkit2gtk4.1-devel gtk3-devel \
+  alsa-lib-devel dbus-devel openssl-devel libxdo-devel
+# Arch
+sudo pacman -S --needed base-devel cmake nasm webkit2gtk-4.1 gtk3 alsa-lib dbus openssl xdotool
+```
+
+Then build it, and pack it if you like:
+
+```sh
+cargo run --release -- --demo         # try it straight away
+cargo build --release                 # the program: target/release/rustcord
 sh packaging/linux/package.sh         # dist/RustCord-<version>-linux-x86_64.tar.gz
 ```
 
-`.github/workflows/linux.yml` is the exact recipe GitHub uses for the releases.
+`.github/workflows/linux.yml` is the exact recipe GitHub uses for the releases, on Ubuntu 22.04.
 
 </details>
 
 <details>
 <summary><b>Building on macOS</b></summary>
 
-Install Rust, Git and the Xcode Command Line Tools (`xcode-select --install`), plus CMake
-(`brew install cmake`), then build it:
+Install Rust with [rustup](https://rustup.rs), Git and the Xcode Command Line Tools
+(`xcode-select --install`), plus CMake (`brew install cmake`; on an Intel Mac optionally
+`brew install nasm` too, for OpenH264's fast assembly), then build it:
 
 ```sh
-cargo build --release -p rustcord     # the program: target/release/rustcord
-cargo run --release -p rustcord -- --demo   # or try it straight away
+cargo run --release -- --demo         # try it straight away
+cargo build --release                 # the program: target/release/rustcord
 ```
 
 `packaging/macos/package.sh` turns an Apple Silicon and an Intel build into
@@ -194,13 +228,38 @@ GitHub uses for the releases, and starts the app on a Mac to check it.
 <details>
 <summary><b>Good to know</b></summary>
 
-- `cargo test --workspace` runs about 330 unit tests.
+- `cargo test --workspace` runs about 500 unit tests.
+- `cargo run` and `cargo build` at the root are about RustCord itself; the Windows installer is
+  built only by `build-installer.cmd` (or `-p rustcord-setup`).
 - A build from source has no RustCord badge registry unless you give it one: set
   `RUSTCORD_REGISTRY_URL` to its address before building (`server/README.md` explains how to run
   your own). Everything else works the same.
 - Debug builds (`cargo run` without `--release`) work but are slower, and they enable the
   developer switches (`RUSTCORD_DEV_*`, `RUSTCORD_DUMP_*`); release builds compile those out
   unless you pass `--features dev-hooks`.
+
+</details>
+
+<a id="build-problems"></a>
+<details>
+<summary><b>If the build fails</b></summary>
+
+- **"is `cmake` not installed?"**: CMake is missing, or the terminal was open before it was
+  installed. Install it (step 1) and open a new terminal.
+- **"linker `link.exe` not found"**: the Build Tools are missing the "Desktop development with
+  C++" workload. Add it in the Visual Studio Installer (**Modify**).
+- **A package "requires rustc 1.92"** (or newer): your Rust is older. Run `rustup update`.
+- **Windows, with a `-gnu` toolchain** (`rustup show` lists `x86_64-pc-windows-gnu`): RustCord is
+  built with MSVC. `rustup default stable-msvc` switches to it.
+- **Linux, "The system library `…` required by crate `…` was not found"**: one of the development
+  libraries above is missing; the message names it (`webkit2gtk-4.1`, `gtk+-3.0`, `alsa`…).
+- **NASM installed after a first build**: OpenH264 isn't rebuilt by itself. Run
+  `cargo clean --release -p openh264-sys2` once.
+- **Out of disk space**: the build fills `target` (about 2 GB for a release build; debug builds and tests add their own). `cargo clean`
+  empties it.
+
+Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?template=bug_report.yml)
+(area "Building from source") with the end of the build's output.
 
 </details>
 
@@ -458,7 +517,8 @@ ever sees it.
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
 Everything but Go Live screen sharing and the camera; on macOS also no video attachments,
-desktop notifications or spell checking yet.
+desktop notifications or spell checking yet. On macOS the camera can be tried as an
+experiment (Settings → Experimental → Cameras on macOS).
 
 </details>
 

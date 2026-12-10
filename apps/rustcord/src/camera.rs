@@ -156,6 +156,13 @@ impl RustCord {
         self.camera.devices_rx = Some(rx);
     }
 
+    /// Forget the camera list, so it is listed again when next shown (cameras on macOS
+    /// were turned on or off).
+    pub fn forget_camera_devices(&mut self) {
+        self.camera.devices = None;
+        self.camera.devices_rx = None;
+    }
+
     pub fn camera_listing(&self) -> bool {
         self.camera.devices.is_none()
     }

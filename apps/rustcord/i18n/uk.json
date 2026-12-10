@@ -2449,6 +2449,7 @@
   "Sort: {sort}": "Сортування: {sort}",
   "Sound Name*": "Назва звуку*",
   "Sound Volume": "Гучність звука",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Звук, тихіший за {db} дБ, не надсилається і не показує, що ви говорите. Збільште значення, якщо мікрофон вловлює звук навушників або шум у кімнаті.",
   "Soundboard": "Звукова панель",
   "Soundboard Slots": "Слоти звукової панелі",
   "Soundboard Volume": "Гучність звукової панелі",

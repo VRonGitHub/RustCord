@@ -2449,6 +2449,7 @@
   "Sort: {sort}": "정렬: {sort}",
   "Sound Name*": "소리 이름*",
   "Sound Volume": "사운드 음량",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "{db} dB보다 작은 소리는 전송되지 않고 말하는 중으로도 표시되지 않아요. 마이크에 헤드폰 소리나 방 안 소음이 들어가면 값을 높이세요.",
   "Soundboard": "사운드보드",
   "Soundboard Slots": "사운드보드 슬롯",
   "Soundboard Volume": "사운드보드 음량",

@@ -29,6 +29,8 @@ mod video_player;
 mod net_images;
 mod lottie;
 mod palette;
+mod paths;
+mod presence;
 mod shortcodes;
 mod spellcheck;
 mod highlight;
@@ -104,7 +106,7 @@ fn main() -> eframe::Result<()> {
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).
     #[cfg(not(target_os = "macos"))]
-    let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(accounts::config_dir().as_deref()));
+    let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };

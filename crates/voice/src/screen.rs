@@ -4,8 +4,9 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: Windows only (macOS/Linux capture removed; other platforms report that
-// sharing is unsupported); RustCord's quality presets and Discord-like bitrates; a
+// RustCord changes: screen capture on Windows only (macOS/Linux capture removed; other
+// platforms report that sharing is unsupported); cameras on Windows and, experimentally,
+// macOS; RustCord's quality presets and Discord-like bitrates; a
 // downscaled (1280 wide), demand-driven preview instead of a full-size one; raw frame
 // buffers recycled between capture and encoder; 5 s keyframe interval; statistics.
 // Pacing, keyframe handling, bitrate adaptation and the encoder fallback follow Serein.
@@ -20,15 +21,18 @@ use std::sync::{
 };
 
 #[cfg(target_os = "windows")]
-#[path = "screen/capture_windows.rs"]
-mod capture;
-#[cfg(target_os = "windows")]
 #[path = "screen/camera_windows.rs"]
+pub(crate) mod camera;
+#[cfg(target_os = "macos")]
+#[path = "screen/camera_macos.rs"]
 pub(crate) mod camera;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_dshow_windows.rs"]
 mod camera_dshow;
-#[cfg(any(test, target_os = "windows"))]
+#[cfg(target_os = "windows")]
+#[path = "screen/capture_windows.rs"]
+mod capture;
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 #[path = "screen/convert.rs"]
 mod convert;
 #[cfg(target_os = "windows")]
@@ -55,7 +59,7 @@ pub(crate) const MAX_SHARE_HEIGHT: u32 = 2160;
 pub(crate) enum SourceId {
     Display(u64),
     Window(u64),
-    /// RustCord: a webcam (see `screen/camera_windows.rs`).
+    /// RustCord: a webcam (see `screen/camera_windows.rs` and `screen/camera_macos.rs`).
     Camera(u64),
 }
 impl SourceId {
@@ -76,6 +80,17 @@ impl SourceId {
             _ => None,
         }
     }
+}
+
+/// A camera's id from the system's stable name for it (FNV-1a; never zero, which is "no
+/// source").
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn camera_id(link: &str) -> u64 {
+    link.bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+        .max(1)
 }
 
 /// One shareable monitor or window as the platform reports it.
@@ -144,8 +159,10 @@ impl Settings {
     }
 
     pub fn valid(self) -> bool {
-        !matches!(self.source, SourceId::Display(0) | SourceId::Window(0) | SourceId::Camera(0))
-            && self.width >= 2
+        !matches!(
+            self.source,
+            SourceId::Display(0) | SourceId::Window(0) | SourceId::Camera(0)
+        ) && self.width >= 2
             && self.height >= 2
             && self.width <= MAX_SHARE_WIDTH
             && self.height <= MAX_SHARE_HEIGHT
@@ -171,13 +188,13 @@ impl Settings {
         let base = if pixels <= first_pixels {
             (first_rate * pixels / first_pixels).max(1_000_000)
         } else {
-            POINTS
-                .windows(2)
-                .find(|pair| pixels <= pair[1].0)
-                .map_or(POINTS[POINTS.len() - 1].1, |pair| {
+            POINTS.windows(2).find(|pair| pixels <= pair[1].0).map_or(
+                POINTS[POINTS.len() - 1].1,
+                |pair| {
                     let ((low, low_rate), (high, high_rate)) = (pair[0], pair[1]);
                     low_rate + (high_rate - low_rate) * (pixels - low) / (high - low)
-                })
+                },
+            )
         };
         let scaled = match self.fps {
             0..=15 => base * 7 / 10,
@@ -283,7 +300,10 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        if !settings.valid() || !cfg!(target_os = "windows") {
+        // macOS: cameras only (experimental), no screens.
+        let supported = cfg!(target_os = "windows")
+            || (cfg!(target_os = "macos") && matches!(settings.source, SourceId::Camera(_)));
+        if !settings.valid() || !supported {
             return Err("Screen sharing is unavailable for these settings or this platform");
         }
         let stop = Arc::new(AtomicBool::new(false));
@@ -361,7 +381,7 @@ impl Drop for Worker {
 }
 
 /// The worker thread's view of the share.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))]
 struct Shared {
     settings: Settings,
     stop: Arc<AtomicBool>,
@@ -373,7 +393,7 @@ struct Shared {
     preview_wanted: Arc<AtomicBool>,
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn encode_loop(
     _shared: &Shared,
     _send: &tokio::sync::mpsc::Sender<EncodedFrame>,
@@ -382,7 +402,7 @@ fn encode_loop(
     Err("Screen sharing is available on Windows only")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn encode_loop(
     shared: &Shared,
     send: &tokio::sync::mpsc::Sender<EncodedFrame>,
@@ -409,38 +429,38 @@ fn encode_loop(
     let (recycle_send, recycle) = mpsc::sync_channel::<Vec<u8>>(2);
     let capture_stop = Arc::new(AtomicBool::new(false));
     let raw_pending = Arc::new(AtomicBool::new(false));
-    // (Kept alive for the loop: dropping either stops its capture.)
-    let (_camera, _native) = match settings.source {
-        SourceId::Camera(id) => (
-            Some(camera::Camera::start(
-                id,
-                (settings.width, settings.height),
-                camera::Outputs {
-                    frames: raw_send,
-                    recycle,
-                    stop: capture_stop.clone(),
-                    pending: raw_pending.clone(),
-                    cancel: stop.clone(),
-                },
-            )?),
-            None,
-        ),
-        _ => (
-            None,
-            Some(capture::Capture::start(
-                settings,
-                capture::Outputs {
-                    frames: raw_send,
-                    recycle,
-                    audio,
-                    stop: capture_stop.clone(),
-                    ready: ready.clone(),
-                    audio_epoch: audio_epoch.clone(),
-                    pending: raw_pending.clone(),
-                    cancel: stop.clone(),
-                },
-            )?),
-        ),
+    // Kept alive for the loop: dropping it stops capture.
+    let _capture: Box<dyn std::any::Any> = match settings.source {
+        SourceId::Camera(id) => Box::new(camera::Camera::start(
+            id,
+            (settings.width, settings.height),
+            camera::Outputs {
+                frames: raw_send,
+                recycle,
+                stop: capture_stop.clone(),
+                pending: raw_pending.clone(),
+                cancel: stop.clone(),
+            },
+        )?),
+        #[cfg(target_os = "windows")]
+        _ => Box::new(capture::Capture::start(
+            settings,
+            capture::Outputs {
+                frames: raw_send,
+                recycle,
+                audio,
+                stop: capture_stop.clone(),
+                ready: ready.clone(),
+                audio_epoch: audio_epoch.clone(),
+                pending: raw_pending.clone(),
+                cancel: stop.clone(),
+            },
+        )?),
+        #[cfg(not(target_os = "windows"))]
+        _ => {
+            let _ = (audio, audio_epoch);
+            return Err("Screen sharing is available on Windows only");
+        }
     };
     let mut encoding: Option<ScreenEncoder> = None;
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
@@ -703,26 +723,91 @@ impl ScreenEncoder {
             self.software = Some(encoder(self.settings, self.bitrate)?);
             software_force = true;
         }
-        self.i420.resize(width * height * 3 / 2, 0);
-        convert::bgra_to_yuv420(
-            frame,
-            width,
-            height,
-            convert::Chroma::Planar,
-            &mut self.i420,
-        )?;
-        let (y, chroma) = self.i420.split_at(width * height);
-        let (u, v) = chroma.split_at(width * height / 4);
-        encode_yuv(
+        encode_bgra(
             self.software.as_mut().expect("software screen encoder"),
-            &openh264::formats::YUVSlices::new(
-                (y, u, v),
-                (width, height),
-                (width, width / 2, width / 2),
-            ),
+            &mut self.i420,
+            frame,
+            (width, height),
             software_force,
         )
     }
+}
+
+/// macOS (cameras only, experimental): OpenH264, without a hardware encoder yet.
+#[cfg(target_os = "macos")]
+struct ScreenEncoder {
+    software: openh264::encoder::Encoder,
+    /// Reused I420 picture.
+    i420: Vec<u8>,
+    settings: Settings,
+    bitrate: u32,
+}
+
+#[cfg(target_os = "macos")]
+impl ScreenEncoder {
+    fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
+        Ok(Self {
+            software: encoder(settings, bitrate)?,
+            i420: Vec::new(),
+            settings,
+            bitrate,
+        })
+    }
+
+    /// As on Windows without a hardware encoder: a restart (and a keyframe) only for
+    /// large moves.
+    fn set_bitrate(&mut self, bitrate: u32) -> Result<bool, &'static str> {
+        if !software_rate_change(self.bitrate, bitrate) {
+            return Ok(false);
+        }
+        self.software = encoder(self.settings, bitrate)?;
+        self.bitrate = bitrate;
+        Ok(true)
+    }
+
+    fn engine(&self) -> Engine {
+        Engine::OpenH264
+    }
+
+    fn encode(
+        &mut self,
+        frame: &RawFrame,
+        force_keyframe: bool,
+    ) -> Result<(Vec<u8>, bool), &'static str> {
+        let size = (self.settings.width as usize, self.settings.height as usize);
+        encode_bgra(
+            &mut self.software,
+            &mut self.i420,
+            frame,
+            size,
+            force_keyframe,
+        )
+    }
+}
+
+/// Scale `frame` into a reused I420 picture of `width` x `height` and encode it with
+/// OpenH264.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn encode_bgra(
+    encoder: &mut openh264::encoder::Encoder,
+    i420: &mut Vec<u8>,
+    frame: &RawFrame,
+    (width, height): (usize, usize),
+    force_keyframe: bool,
+) -> Result<(Vec<u8>, bool), &'static str> {
+    i420.resize(width * height * 3 / 2, 0);
+    convert::bgra_to_yuv420(frame, width, height, convert::Chroma::Planar, i420)?;
+    let (y, chroma) = i420.split_at(width * height);
+    let (u, v) = chroma.split_at(width * height / 4);
+    encode_yuv(
+        encoder,
+        &openh264::formats::YUVSlices::new(
+            (y, u, v),
+            (width, height),
+            (width, width / 2, width / 2),
+        ),
+        force_keyframe,
+    )
 }
 
 /// Whether a software encoder should restart for a new transport target.
@@ -911,9 +996,15 @@ mod tests {
         assert_eq!(full.bit_rate(), 10_500_000);
         // Discord-like targets across the presets, 1440p included.
         let qhd = Settings::new(source, (2560, 1440), quality(1440, 60), false).unwrap();
-        assert_eq!((qhd.width, qhd.height, qhd.bit_rate()), (2560, 1440, 15_000_000));
+        assert_eq!(
+            (qhd.width, qhd.height, qhd.bit_rate()),
+            (2560, 1440, 15_000_000)
+        );
         let qhd30 = Settings::new(source, (3840, 2160), quality(1440, 30), false).unwrap();
-        assert_eq!((qhd30.width, qhd30.height, qhd30.bit_rate()), (2560, 1440, 10_000_000));
+        assert_eq!(
+            (qhd30.width, qhd30.height, qhd30.bit_rate()),
+            (2560, 1440, 10_000_000)
+        );
         for (size, fps, expected) in [
             ((1920, 1080), 30, 7_000_000),
             ((1280, 720), 60, 6_000_000),
@@ -995,12 +1086,27 @@ mod tests {
     #[test]
     fn a_portrait_or_ultrawide_screen_is_shared() {
         // A 3840x1100 display turned to portrait: taller than 4K, yet fewer pixels.
-        let tall = RawFrame { width: 1100, height: 3840, stride: 1100 * 4, data: vec![0; 1100 * 3840 * 4] };
+        let tall = RawFrame {
+            width: 1100,
+            height: 3840,
+            stride: 1100 * 4,
+            data: vec![0; 1100 * 3840 * 4],
+        };
         assert!(validate_frame(&tall).is_ok());
-        let wide = RawFrame { width: 5120, height: 1440, stride: 5120 * 4, data: vec![0; 5120 * 1440 * 4] };
+        let wide = RawFrame {
+            width: 5120,
+            height: 1440,
+            stride: 5120 * 4,
+            data: vec![0; 5120 * 1440 * 4],
+        };
         assert!(validate_frame(&wide).is_ok());
         // More pixels than 4K stays refused.
-        let big = RawFrame { width: 5120, height: 2160, stride: 5120 * 4, data: vec![0; 5120 * 2160 * 4] };
+        let big = RawFrame {
+            width: 5120,
+            height: 2160,
+            stride: 5120 * 4,
+            data: vec![0; 5120 * 2160 * 4],
+        };
         assert!(validate_frame(&big).is_err());
         let source = SourceId::Display(1);
         let portrait = Settings::new(source, (1100, 3840), quality(1080, 30), false).unwrap();
@@ -1137,6 +1243,33 @@ mod tests {
         assert!(!encoder.encode(&frame, true).unwrap().0.is_empty() || encoder.hardware.is_some());
     }
 
+    /// OpenH264 from a BGRA picture (the fallback on Windows, the only encoder on macOS):
+    /// scaled into the stream's size, a keyframe on request, decodable by viewers.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn software_encoder_scales_bgra_into_the_stream_size() {
+        let settings =
+            Settings::new(SourceId::Camera(1), (1920, 1080), quality(720, 30), false).unwrap();
+        let mut software = encoder(settings, settings.bit_rate()).unwrap();
+        let frame = RawFrame {
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+            data: (0..1920 * 1080 * 4)
+                .map(|index| (index % 251) as u8)
+                .collect(),
+        };
+        let size = (settings.width as usize, settings.height as usize);
+        let (encoded, keyframe) =
+            encode_bgra(&mut software, &mut Vec::new(), &frame, size, true).unwrap();
+        assert!(keyframe && !encoded.is_empty());
+        let normalized = crate::video_sps::normalize(&encoded).unwrap();
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let picture = decoder.decode(&normalized).unwrap().unwrap();
+        use openh264::formats::YUVSource;
+        assert_eq!(picture.dimensions(), (1280, 720));
+    }
+
     /// Synthetic 1440p screen content: a scrolling page of glyph-like 1-px detail, a
     /// playing "video" tile and a moving window, so both intra and inter coding work hard.
     #[cfg(target_os = "windows")]
@@ -1175,9 +1308,14 @@ mod tests {
                         (((x + y) as u32 + t * 2) % 256) as u8,
                     ];
                 }
-                if (window.0..window.0 + 600).contains(&x) && (window.1..window.1 + 340).contains(&y)
+                if (window.0..window.0 + 600).contains(&x)
+                    && (window.1..window.1 + 340).contains(&y)
                 {
-                    bgr = if y < window.1 + 30 { [200, 120, 40] } else { [250, 250, 250] };
+                    bgr = if y < window.1 + 30 {
+                        [200, 120, 40]
+                    } else {
+                        [250, 250, 250]
+                    };
                 }
                 *pixel = [bgr[0], bgr[1], bgr[2], 255];
             }
@@ -1192,18 +1330,25 @@ mod tests {
         out: &mut [u8],
     ) {
         let crate::video_rgba::Chroma::Planar {
-            u, v, u_stride, v_stride,
+            u,
+            v,
+            u_stride,
+            v_stride,
         } = &planes.chroma
         else {
             panic!("OpenH264 pictures are I420");
         };
         let (source_width, source_height) = (planes.width, planes.height);
-        let columns: Vec<usize> =
-            (0..width).map(|x| (x * source_width / width).min(source_width - 1)).collect();
+        let columns: Vec<usize> = (0..width)
+            .map(|x| (x * source_width / width).min(source_width - 1))
+            .collect();
         for (row, line) in out.chunks_exact_mut(width * 4).take(height).enumerate() {
             let sy = (row * source_height / height).min(source_height - 1);
             let sy2 = (sy + 1).min(source_height - 1);
-            let (top, bottom) = (&planes.y[sy * planes.y_stride..], &planes.y[sy2 * planes.y_stride..]);
+            let (top, bottom) = (
+                &planes.y[sy * planes.y_stride..],
+                &planes.y[sy2 * planes.y_stride..],
+            );
             let (u_row, v_row) = (&u[(sy / 2) * u_stride..], &v[(sy / 2) * v_stride..]);
             for (pixel, &sx) in line.chunks_exact_mut(4).zip(columns.iter()) {
                 let sx2 = (sx + 1).min(source_width - 1);
@@ -1258,8 +1403,14 @@ mod tests {
         for index in 0..FRAMES {
             draw_screen(&mut frame.data, width, height, index);
             let started = Instant::now();
-            convert::bgra_to_yuv420(&frame, width, height, convert::Chroma::Interleaved, &mut nv12)
-                .unwrap();
+            convert::bgra_to_yuv420(
+                &frame,
+                width,
+                height,
+                convert::Chroma::Interleaved,
+                &mut nv12,
+            )
+            .unwrap();
             nv12_time += started.elapsed();
             let started = Instant::now();
             downscale_bgra(&frame, preview_width, preview_height, &mut preview).unwrap();
@@ -1284,8 +1435,7 @@ mod tests {
         assert!(stream[0].1, "the first picture is a keyframe");
 
         type Deliver<'a> = dyn FnMut(&Planes<'_>) -> Result<(), &'static str> + 'a;
-        type Decode<'a> =
-            dyn FnMut(&[u8], bool, &mut Deliver<'_>) -> Result<(), &'static str> + 'a;
+        type Decode<'a> = dyn FnMut(&[u8], bool, &mut Deliver<'_>) -> Result<(), &'static str> + 'a;
         /// Decode the whole stream; conversion runs inside the decoder's callback. Returns
         /// the last picture's full-size RGBA for a cross-decoder comparison.
         fn run(

@@ -2790,7 +2790,10 @@ impl RustCord {
                             ui.set_width(308.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
-                                ui.add_space(44.0);
+                                // The orb before the balance (#246: only its space was there).
+                                let (orb, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                super::paint_icon(ui.painter(), orb, icon::ORBS, t.header_primary);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(group_thousands(n)).font(FontId::new(32.0, egui::FontFamily::Name(crate::style::STRONG.into()))).color(t.header_primary));
                             });
                             ui.add_space(16.0);
@@ -2994,7 +2997,8 @@ impl RustCord {
             });
         // Clicking off the dialog closes it, unless a new status is typed in.
         cancel |= unchanged && super::pressed_outside(ctx, area.response.rect);
-        let st = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
+        // (The status picked, not "idle" for being away.)
+        let st = if self.store.chosen_status.is_empty() { "online".to_string() } else { self.store.chosen_status.clone() };
         if save {
             let now = self.store.my_custom.clone();
             let text = text.trim().to_string();
@@ -3004,6 +3008,7 @@ impl RustCord {
                 emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
                 emoji_id: now.as_ref().and_then(|c| c.emoji_id),
                 expires_at_ms: None,
+                label: None,
             });
             self.set_status(&st, cs);
         } else if clear {

@@ -296,7 +296,7 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     fn path() -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().join("voice.json"))
+        crate::paths::config_dir().map(|d| d.join("voice.json"))
     }
 
     /// Saved preferences, applied to the voice engine at once.
@@ -727,6 +727,8 @@ impl RustCord {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
+        // (Picking a voice channel is using Discord, for being away.)
+        crate::presence::active();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
@@ -786,6 +788,8 @@ impl RustCord {
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             return;
         }
+        // (Leaving one is too.)
+        crate::presence::active();
         log::info!("voice: leaving channel {}", v.channel);
         self.voice_cue(crate::audio::Cue::Leave);
         self.backend.send(Command::VoiceDisconnect);
@@ -1059,6 +1063,10 @@ impl RustCord {
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {
+                // (Talking in a call is using Discord, for being away.)
+                if speaking && self.store.me_id().is_some_and(|me| me.0 == user_id) {
+                    crate::presence::active();
+                }
                 if speaking {
                     v.speaking.insert(user_id);
                 } else {

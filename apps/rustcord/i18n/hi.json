@@ -2448,6 +2448,7 @@
   "Sort: {sort}": "क्रम: {sort}",
   "Sound Name*": "साउंड का नाम*",
   "Sound Volume": "साउंड वॉल्यूम",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "{db} dB से धीमी आवाज़ नहीं भेजी जाती और आपको बोलते हुए नहीं दिखाती. अगर आपका माइक्रोफ़ोन आपके हेडफ़ोन या कमरे का शोर पकड़ता है, तो इसे बढ़ाएँ.",
   "Soundboard": "साउंडबोर्ड",
   "Soundboard Slots": "साउंडबोर्ड स्लॉट्स",
   "Soundboard Volume": "साउंडबोर्ड वॉल्यूम",

@@ -2436,6 +2436,7 @@
   "Sort: {sort}": "Sırala: {sort}",
   "Sound Name*": "Ses Adı*",
   "Sound Volume": "Ses Seviyesi",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "{db} dB'den sessiz sesler gönderilmez ve seni konuşuyor olarak göstermez. Mikrofonun kulaklığının sesini veya oda gürültüsünü alıyorsa değeri yükselt.",
   "Soundboard": "Ses Paneli",
   "Soundboard Slots": "Ses Paneli Yuvası",
   "Soundboard Volume": "Ses Paneli Ses Seviyesi",

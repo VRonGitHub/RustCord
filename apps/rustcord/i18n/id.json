@@ -2370,6 +2370,7 @@
   "Sort: {sort}": "Urutan: {sort}",
   "Sound Name*": "Nama Suara*",
   "Sound Volume": "Volume Suara",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Suara yang lebih pelan dari {db} dB tidak dikirim dan tidak menampilkanmu sedang berbicara. Naikkan jika mikrofonmu menangkap suara headphone atau kebisingan ruangan.",
   "Soundboard Slots": "Slot Soundboard",
   "Soundboard Volume": "Volume Soundboard",
   "Sounds": "Suara",

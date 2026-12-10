@@ -2395,6 +2395,7 @@
   "Sort: {sort}": "Sorteren: {sort}",
   "Sound Name*": "Geluidsnaam*",
   "Sound Volume": "Geluidsvolume",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Geluid zachter dan {db} dB wordt niet verzonden en laat je niet als sprekend zien. Verhoog het als je microfoon je koptelefoon of omgevingsgeluid oppikt.",
   "Soundboard Slots": "Soundboardvakken",
   "Soundboard Volume": "Soundboardvolume",
   "Sounds": "Geluiden",

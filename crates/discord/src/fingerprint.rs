@@ -52,8 +52,8 @@ const CHROME_MAJOR: u32 = 156;
 /// Safari version advertised on macOS.
 const SAFARI_VERSION: &str = "18.5";
 /// Build number of the official web client when no newer one has been
-/// looked up (the stable web client's on 2026-12-04).
-pub const CLIENT_BUILD_NUMBER: u64 = 686_755;
+/// looked up (the stable web client's on 2026-12-07).
+pub const CLIENT_BUILD_NUMBER: u64 = 688_682;
 /// What IDENTIFY says this client can read (`capabilities`), as the web
 /// client sends it (2026-11-27). What each bit asks for, and what RustCord
 /// does with it, is listed in [`crate::gateway`].

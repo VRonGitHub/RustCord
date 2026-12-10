@@ -2436,6 +2436,7 @@
   "Sort: {sort}": "Řazení: {sort}",
   "Sound Name*": "Název zvuku*",
   "Sound Volume": "Hlasitost zvuku",
+  "Sound quieter than {db} dB is not sent and doesn't show you as speaking. Raise it if your microphone picks up your headphones or room noise.": "Zvuk tišší než {db} dB se neodesílá a nezobrazí tě jako mluvícího. Zvyš hodnotu, pokud mikrofon zachytává tvá sluchátka nebo hluk v místnosti.",
   "Soundboard Slots": "Pozice v soundboardu",
   "Soundboard Volume": "Hlasitost soundboardu",
   "Sounds": "Zvuky",

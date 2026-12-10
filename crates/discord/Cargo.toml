@@ -4,6 +4,7 @@ description = "Minimal Discord REST and gateway client used by RustCord"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 anyhow = "1"
