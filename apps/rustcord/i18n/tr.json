@@ -2195,6 +2195,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "RustCord {version} indirmesi bozuldu (sağlama toplamı eşleşmiyor)",
   "RustCord {version}'s installer failed (exit code {code})": "RustCord {version} yükleyicisi başarısız oldu (çıkış kodu {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "RustCord {version} yükleyicisi RustCord'un sürüm sayfasında yok",
+  "RustCord {version}'s installer isn't signed": "RustCord {version} yükleyicisi imzalı değil",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCord'un yerleşik klavye kısayolları. {keys} bunları her yerde gösterir.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCord'un yerleşik mod sistemi. \"Vencord portu\" etiketli eklentiler aynı adlı Vencord eklentisi gibi çalışır.",
   "SAFETY NOTIFICATIONS CHANNEL": "Güvenlik Bildirimleri Kanalı",

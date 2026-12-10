@@ -2199,6 +2199,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "A RustCord {version} letöltése sérült (az ellenőrzőösszeg nem egyezik)",
   "RustCord {version}'s installer failed (exit code {code})": "A RustCord {version} telepítője sikertelen volt (kilépési kód: {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "A RustCord {version} telepítője nincs a RustCord kiadási oldalán",
+  "RustCord {version}'s installer isn't signed": "A RustCord {version} telepítője nincs aláírva",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "A RustCord beépített billentyűparancsai. A(z) {keys} bárhol megjeleníti őket.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "A RustCord beépített modrendszere. A „Vencord-port” címkéjű bővítmények úgy működnek, mint az azonos nevű Vencord-bővítmény.",
   "SAFETY NOTIFICATIONS CHANNEL": "Biztonsági értesítési csatorna",

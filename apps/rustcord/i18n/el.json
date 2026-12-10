@@ -2196,6 +2196,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Η λήψη του RustCord {version} είναι κατεστραμμένη (το άθροισμα ελέγχου δεν ταιριάζει)",
   "RustCord {version}'s installer failed (exit code {code})": "Το πρόγραμμα εγκατάστασης του RustCord {version} απέτυχε (κωδικός εξόδου {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Το πρόγραμμα εγκατάστασης του RustCord {version} δεν υπάρχει στη σελίδα εκδόσεων του RustCord",
+  "RustCord {version}'s installer isn't signed": "Το πρόγραμμα εγκατάστασης του RustCord {version} δεν είναι υπογεγραμμένο",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "Οι ενσωματωμένες συντομεύσεις πληκτρολογίου του RustCord. Το {keys} τις εμφανίζει οπουδήποτε.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Το ενσωματωμένο σύστημα mod του RustCord. Τα πρόσθετα με την ένδειξη «θύρα Vencord» λειτουργούν όπως το πρόσθετο Vencord με το ίδιο όνομα.",
   "SAFETY NOTIFICATIONS CHANNEL": "Κανάλι ειδοποιήσεων ασφαλείας",

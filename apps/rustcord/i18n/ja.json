@@ -2207,6 +2207,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "RustCord {version}のダウンロードが破損しています（チェックサムが一致しません）",
   "RustCord {version}'s installer failed (exit code {code})": "RustCord {version}のインストーラーが失敗しました（終了コード {code}）",
   "RustCord {version}'s installer isn't on RustCord's release page": "RustCord {version}のインストーラーがRustCordのリリースページにありません",
+  "RustCord {version}'s installer isn't signed": "RustCord {version}のインストーラーに署名がありません",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCordの組み込みキーボードショートカットです。{keys}でどこからでも表示できます。",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCordの組み込みMODシステムです。「Vencordポート」のタグが付いたプラグインは、同名のVencordプラグインと同じように動作します。",
   "SAFETY NOTIFICATIONS CHANNEL": "セーフティ通知チャンネル",

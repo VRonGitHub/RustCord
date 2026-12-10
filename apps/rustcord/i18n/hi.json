@@ -2207,6 +2207,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "RustCord {version} का डाउनलोड खराब हो गया (इसकी चेकसम मेल नहीं खाती)",
   "RustCord {version}'s installer failed (exit code {code})": "RustCord {version} का इंस्टॉलर फ़ेल हो गया (एग्ज़िट कोड {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "RustCord {version} का इंस्टॉलर RustCord के रिलीज़ पेज पर नहीं है",
+  "RustCord {version}'s installer isn't signed": "RustCord {version} का इंस्टॉलर हस्ताक्षरित नहीं है",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCord के बिल्ट-इन कीबोर्ड शॉर्टकट. {keys} इन्हें कहीं भी दिखाता है.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCord का बिल्ट-इन मॉड सिस्टम. \"Vencord पोर्ट\" टैग वाले प्लगइन उसी नाम के Vencord प्लगइन की तरह काम करते हैं.",
   "SAFETY NOTIFICATIONS CHANNEL": "सेफ़्टी नोटिफ़िकेशन चैनल",

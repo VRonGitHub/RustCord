@@ -2201,6 +2201,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "RustCordin {version} lataus vioittui (sen tarkistussumma ei täsmää)",
   "RustCord {version}'s installer failed (exit code {code})": "RustCordin {version} asennusohjelma epäonnistui (poistumiskoodi {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "RustCordin {version} asennusohjelmaa ei ole RustCordin julkaisusivulla",
+  "RustCord {version}'s installer isn't signed": "RustCordin {version} asennusohjelmaa ei ole allekirjoitettu",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCordin sisäänrakennetut pikanäppäimet. {keys} näyttää ne missä tahansa.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCordin sisäänrakennettu modijärjestelmä. \"Vencord-portti\"-merkityt lisäosat toimivat kuten samannimiset Vencord-lisäosat.",
   "SAFETY NOTIFICATIONS CHANNEL": "Turvallisuusilmoituskanava",

@@ -2196,6 +2196,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Stažený soubor RustCord {version} byl poškozen (kontrolní součet nesouhlasí)",
   "RustCord {version}'s installer failed (exit code {code})": "Instalátor RustCord {version} selhal (návratový kód {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Instalátor RustCord {version} není na stránce vydání RustCordu",
+  "RustCord {version}'s installer isn't signed": "Instalátor RustCord {version} není podepsaný",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "Vestavěné klávesové zkratky RustCordu. {keys} je zobrazí kdekoli.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Vestavěný modovací systém RustCordu. Pluginy označené „port z Vencordu“ fungují jako plugin Vencordu se stejným názvem.",
   "SAFETY NOTIFICATIONS CHANNEL": "Kanál pro bezpečnost oznámení",

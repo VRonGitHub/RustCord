@@ -2157,6 +2157,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "De download van RustCord {version} was beschadigd (de checksum komt niet overeen)",
   "RustCord {version}'s installer failed (exit code {code})": "Het installatieprogramma van RustCord {version} is mislukt (afsluitcode {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Het installatieprogramma van RustCord {version} staat niet op de releasepagina van RustCord",
+  "RustCord {version}'s installer isn't signed": "Het installatieprogramma van RustCord {version} is niet ondertekend",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "De ingebouwde sneltoetsen van RustCord. {keys} toont ze overal.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Het ingebouwde modsysteem van RustCord. Plugins met het label \"Vencord-port\" werken zoals de Vencord-plugin met dezelfde naam.",
   "SAFETY NOTIFICATIONS CHANNEL": "Veiligheidsmeldingenkanaal",

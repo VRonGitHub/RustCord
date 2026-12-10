@@ -2194,6 +2194,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Pobrany plik RustCord {version} jest uszkodzony (suma kontrolna się nie zgadza)",
   "RustCord {version}'s installer failed (exit code {code})": "Instalator RustCord {version} nie powiódł się (kod wyjścia {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Instalatora RustCord {version} nie ma na stronie wydań RustCorda",
+  "RustCord {version}'s installer isn't signed": "Instalator RustCord {version} nie jest podpisany",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "Wbudowane skróty klawiszowe RustCorda. {keys} pokazuje je w dowolnym miejscu.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Wbudowany system modów RustCorda. Wtyczki oznaczone „port Vencord” działają jak wtyczka Vencord o tej samej nazwie.",
   "SAFETY NOTIFICATIONS CHANNEL": "Kanał powiadomień bezpieczeństwa",
