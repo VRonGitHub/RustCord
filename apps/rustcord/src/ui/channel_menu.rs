@@ -304,6 +304,7 @@ impl RustCord {
     /// Removing also clears its pin (FAVORITED), like Discord's web client.
     fn set_in_channel_list(&mut self, ch: Id, add: bool) {
         let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        self.before_notify_change(g);
         let mut flags = self.store.channel_flags.get(&ch).copied().unwrap_or(0);
         if add {
             flags |= GuildNotify::CHANNEL_OPT_IN;
@@ -319,6 +320,7 @@ impl RustCord {
     /// unmute it (None), here and on Discord.
     pub fn mute_channel(&mut self, ch: Id, secs: Option<i64>) {
         let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        self.before_notify_change(g);
         let over = match secs {
             None => {
                 self.store.muted_channels.remove(&ch);
@@ -343,6 +345,7 @@ impl RustCord {
     /// server's), here and on Discord.
     pub fn set_channel_notify(&mut self, ch: Id, n: u8) {
         let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return };
+        self.before_notify_change(g);
         if n == 3 {
             self.store.channel_notify.remove(&ch);
         } else {

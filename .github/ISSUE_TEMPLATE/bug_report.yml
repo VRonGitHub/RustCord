@@ -53,6 +53,7 @@ body:
         - Notifications
         - Performance (RAM, CPU)
         - Installer and updates
+        - Building from source
         - Something else
 
   - type: textarea

@@ -45,13 +45,9 @@ pub struct Saved {
     pub active: Option<Id>,
 }
 
-pub fn config_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().to_path_buf())
-}
-
 /// The account's own config folder (its place in the app, its last status).
 pub fn config_folder(id: Id) -> Option<PathBuf> {
-    config_dir().map(|d| d.join("accounts").join(id.to_string()))
+    crate::paths::config_dir().map(|d| d.join("accounts").join(id.to_string()))
 }
 
 /// `rustcord.exe --logout-all` (the uninstaller, when deleting the saved
@@ -120,7 +116,7 @@ impl Saved {
     /// The saved accounts. The first run after an update from a version with a
     /// single login takes that login over (see [`Saved::adopt_legacy`]).
     pub fn load() -> Self {
-        let Some(dir) = config_dir() else { return Self::default() };
+        let Some(dir) = crate::paths::config_dir() else { return Self::default() };
         match std::fs::read(dir.join(FILE)) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
             Err(_) => Self::adopt_legacy(),
@@ -138,7 +134,7 @@ impl Saved {
             return saved;
         };
         store_token(id, &token);
-        if let (Some(old), Some(new)) = (config_dir(), config_folder(id)) {
+        if let (Some(old), Some(new)) = (crate::paths::config_dir(), config_folder(id)) {
             let _ = std::fs::create_dir_all(&new);
             for name in ["nav.json", "presence.json"] {
                 let _ = std::fs::copy(old.join(name), new.join(name));
@@ -153,7 +149,7 @@ impl Saved {
     }
 
     pub fn save(&self) {
-        let Some(dir) = config_dir() else { return };
+        let Some(dir) = crate::paths::config_dir() else { return };
         let _ = std::fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_vec_pretty(self) {
             let tmp = dir.join("accounts.json.tmp");

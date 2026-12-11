@@ -20,8 +20,6 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
 /// `revealed` keys for spoilered embeds: this + the embed's index.
 const SPOILER_KEY: usize = 1_000_000;
 /// The external-link glyph (Discord's "open in browser" on players).
@@ -73,29 +71,6 @@ fn emoji_url(e: &ReactionEmoji) -> Option<String> {
         (None, Some(n)) if !n.is_empty() => Some(crate::emoji::twemoji_url(n)),
         _ => None,
     }
-}
-
-/// Width of `text` as `paint_text_emoji` draws it on one line.
-fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
-    let chars: Vec<char> = text.chars().collect();
-    let emoji_w = font.size * 1.15 + 2.0;
-    ui.fonts(|f| {
-        let (mut x, mut i) = (0.0, 0);
-        while i < chars.len() {
-            if let Some(n) = crate::emoji::emoji_len(&chars, i) {
-                x += emoji_w;
-                i += n;
-            } else {
-                x += match chars[i] {
-                    '\u{FE0F}' | '\u{FE0E}' | '\u{200D}' => 0.0,
-                    '\u{30FB}' | '\u{FF65}' => f.glyph_width(font, ' ') * 2.0 + f.glyph_width(font, '·'),
-                    c => f.glyph_width(font, c),
-                };
-                i += 1;
-            }
-        }
-        x
-    })
 }
 
 /// "Today at 6:53 pm" / "Yesterday at …" / "04/11/2026 6:53 pm", like
@@ -652,7 +627,7 @@ impl RustCord {
                 };
                 painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
                 let filled = Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * shown, rail.max.y));
-                painter.rect_filled(filled, 3.0, BRAND);
+                painter.rect_filled(filled, 3.0, self.theme.accent);
                 if sr.hovered() || sr.dragged() {
                     painter.circle_filled(pos2(filled.right(), rail.center().y), 6.0, Color32::WHITE);
                 }
@@ -727,7 +702,7 @@ impl RustCord {
         // Discord: --background-surface-high, or --background-mod-subtle over a
         // client theme; 4 px corners.
         let frame = Frame::none()
-            .fill(if t.gradient.is_some() { t.bg_hover } else { t.surface_high })
+            .fill(if t.layered() { t.bg_hover } else { t.surface_high })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
             .rounding(4.0)
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.
@@ -746,7 +721,7 @@ impl RustCord {
                     footer_text = if footer_text.is_empty() { when } else { format!("{footer_text} • {when}") };
                 }
                 let footer_font = crate::style::medium(12.0);
-                let footer_w = if footer_text.is_empty() { 0.0 } else { text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
+                let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
                 // Like Discord's, the card is only as wide as what's in it:
                 // its widest line of text, its media, its footer.
                 let media_w = match parts.video.or(parts.image) {
@@ -814,7 +789,7 @@ impl RustCord {
                         if let Some(icon) = footer_icon {
                             ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).rounding(10.0));
                         }
-                        let text_w = text_emoji_width(ui, &text, &font);
+                        let text_w = super::text_emoji_width(ui, &text, &font);
                         if text_w <= ui.available_width() {
                             // (16 px lines; 20 next to the icon.)
                             let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
@@ -872,7 +847,7 @@ impl RustCord {
             }
             let r = ui.add(egui::Label::new(text).sense(Sense::hover()));
             if let Some(url) = p.url.as_deref() {
-                if ui.interact(r.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if super::leaving::link_clicked(&ui.interact(r.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand), url) {
                     actions.push(UiAction::OpenUrl(url.to_string()));
                 }
             }
@@ -880,7 +855,7 @@ impl RustCord {
         if let Some(a) = e.author.as_ref().filter(|a| !a.name.is_empty()) {
             ui.add_space(8.0);
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
-            let name_w = text_emoji_width(ui, &a.name, &strong(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
+            let name_w = super::text_emoji_width(ui, &a.name, &strong(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let mut x = row.left();
@@ -896,7 +871,7 @@ impl RustCord {
                 if over {
                     ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0_f32, color));
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    if resp.clicked() {
+                    if super::leaving::link_clicked(&resp, url) {
                         actions.push(UiAction::OpenUrl(url.to_string()));
                     }
                 }
@@ -916,7 +891,7 @@ impl RustCord {
                     // Underlined while hovered, like Discord's links.
                     ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0_f32, color));
                 }
-                if click.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if super::leaving::link_clicked(&click.on_hover_cursor(CursorIcon::PointingHand), url) {
                     actions.push(UiAction::OpenUrl(url.to_string()));
                 }
             }
@@ -1109,7 +1084,7 @@ impl RustCord {
                 });
             }
             2 => {
-                if let Some(a) = component_button(ui, m, c, self.interaction_state(m.id, c.custom_id.as_deref())) {
+                if let Some(a) = component_button(ui, t, m, c, self.interaction_state(m.id, c.custom_id.as_deref())) {
                     actions.push(a);
                 }
             }
@@ -1238,7 +1213,7 @@ impl RustCord {
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
-        let border = if open { BRAND } else { overlay(0.2) };
+        let border = if open { t.accent } else { overlay(0.2) };
         ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31).gamma_multiply(fade), Stroke::new(1.0_f32, border.gamma_multiply(fade)));
         if waiting == Some(true) {
             super::interactions::loading_dots(ui, rect.center(), t.text_normal);
@@ -1302,7 +1277,7 @@ impl RustCord {
                             }
                             if o.default {
                                 let cc = pos2(r.right() - 20.0, r.center().y);
-                                ui.painter().circle_filled(cc, 10.0, BRAND);
+                                ui.painter().circle_filled(cc, 10.0, t.accent);
                                 ui.painter().text(cc, Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                             }
                             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1325,7 +1300,7 @@ impl RustCord {
 /// link buttons, half faded when disabled. `waiting` is the message's
 /// interaction in flight: three dots on the button that was clicked
 /// (`Some(true)`), the others off until the app answers.
-fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<bool>) -> Option<UiAction> {
+fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Component, waiting: Option<bool>) -> Option<UiAction> {
     let style = c.style.unwrap_or(2);
     let label = c.label.clone().unwrap_or_default();
     let emoji = c.emoji.as_ref().and_then(emoji_url);
@@ -1343,7 +1318,7 @@ fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<boo
     let (rect, resp): (Rect, Response) = ui.allocate_exact_size(vec2(w, 32.0), if off { Sense::hover() } else { Sense::click() });
     let hovered = resp.hovered() && !off;
     let (fill, hover_fill, stroke) = match style {
-        1 => (BRAND, BRAND_HOVER, crate::style::rgba(255, 255, 255, 20)),
+        1 => (t.accent, t.accent_hover(), crate::style::rgba(255, 255, 255, 20)),
         3 => (Color32::from_rgb(0x00, 0x86, 0x3a), Color32::from_rgb(0x01, 0x70, 0x31), crate::style::rgba(255, 255, 255, 20)),
         4 => (Color32::from_rgb(0xd2, 0x2d, 0x39), Color32::from_rgb(0xb4, 0x22, 0x2c), crate::style::rgba(255, 255, 255, 20)),
         _ => (overlay(0.12), overlay(0.2), overlay(0.04)),
@@ -1371,11 +1346,13 @@ fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<boo
         ui.painter().text(pos2(x + 12.0, rect.center().y), Align2::CENTER_CENTER, EXTERNAL, crate::style::icon_font(13.0), fg);
     }
     let resp = if link { resp.on_hover_text(c.url.clone().unwrap_or_default()) } else { resp };
-    if !resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() {
-        return None;
-    }
+    let resp = resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand });
     if link {
-        return c.url.clone().map(UiAction::OpenUrl);
+        let url = c.url.clone().filter(|_| !off)?;
+        return super::leaving::link_clicked(&resp, &url).then_some(UiAction::OpenUrl(url));
+    }
+    if !resp.clicked() {
+        return None;
     }
     Some(UiAction::Interact {
         channel: m.channel_id,
