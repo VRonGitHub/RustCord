@@ -974,6 +974,15 @@ impl RustCord {
                 self.close_expression();
                 self.emoji_picker = None;
                 let frame = self.ctx.cumulative_pass_nr();
+                // BetterGifPicker: the GIF tab opens on your favourites, as
+                // Vencord's patch makes Discord's picker start on "Favorites".
+                let gif_page = if tab == ExpressionTab::Gifs
+                    && self.rencord.enabled(rencord::plugins::better_gif_picker::ID).is_some()
+                {
+                    GifPage::Favourites
+                } else {
+                    GifPage::Home
+                };
                 self.compose.expression = Some(ExpressionPicker {
                     channel,
                     tab,
@@ -984,7 +993,7 @@ impl RustCord {
                     sticker_hovered: None,
                     emoji_search: String::new(),
                     emoji_hovered: None,
-                    gif_page: GifPage::Home,
+                    gif_page,
                     favourites_search: String::new(),
                 });
                 self.enter_tab(tab);
