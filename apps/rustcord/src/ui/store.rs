@@ -94,12 +94,8 @@ fn orbs_chip(ui: &mut Ui, t: &Theme, orbs: Option<u64>) {
 fn loading_or_error<T>(ui: &mut Ui, t: &Theme, state: &Option<Result<T, String>>, what: &str) -> bool {
     match state {
         None => {
-            ui.add_space(80.0);
-            ui.vertical_centered(|ui| {
-                ui.spinner();
-                ui.add_space(8.0);
-                ui.label(RichText::new(crate::i18n::trf("Loading {what}…", &[("what", &crate::i18n::tr(what))])).size(14.0).color(t.text_muted));
-            });
+            ui.add_space(16.0);
+            super::chat_placeholder::text_rows(ui, 1, t.text_normal, 6);
             true
         }
         Some(Err(e)) => {
@@ -512,7 +508,7 @@ impl RustCord {
                 let w = ui.available_width().min(760.0);
                 match &self.nitro {
                     None => {
-                        ui.spinner();
+                        super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
                     }
                     Some(Err(e)) => {
                         ui.label(RichText::new(crate::i18n::trf("Couldn't load your subscription: {e}", &[("e", e)])).size(14.0).color(t.text_muted));

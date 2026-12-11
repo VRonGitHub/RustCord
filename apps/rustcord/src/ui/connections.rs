@@ -224,8 +224,8 @@ impl RustCord {
                 Vec::new()
             }
             _ => {
-                ui.add_space(32.0);
-                ui.spinner();
+                ui.add_space(8.0);
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                 Vec::new()
             }
         };

@@ -376,8 +376,9 @@ impl RustCord {
                             section(ui, "Discord", None, Some(SOUNDBOARD), defaults.iter().collect());
                         }
                         if loading {
-                            ui.add_space(20.0);
-                            ui.vertical_centered(|ui| ui.label(egui::RichText::new(crate::i18n::tr("Loading sounds…")).color(t.text_muted)));
+                            // Stand-in sounds, three to a row like the real ones.
+                            ui.add_space(8.0);
+                            super::chat_placeholder::tiles(ui, t.text_normal, vec2((ui.available_width() - 16.0) / 3.0, 32.0), 8.0, 6, 8.0);
                         }
                     });
                 });

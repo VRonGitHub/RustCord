@@ -21,6 +21,8 @@ mod mentions;
 pub mod search;
 pub mod select;
 pub mod motion;
+pub mod message_motion;
+pub mod press;
 mod popups;
 pub mod process_viewer;
 mod profile;
@@ -79,6 +81,10 @@ pub const SIDEBAR_MAX: f32 = 432.0;
 /// The channel list's default width.
 pub const SIDEBAR: f32 = SIDEBAR_DEFAULT - GUILD_BAR;
 pub const MEMBERS: f32 = 264.0;
+/// The member list's slide in, started as it's opened.
+pub fn members_slide() -> egui::Id {
+    egui::Id::new("members_slide")
+}
 pub const HEADER: f32 = 48.0;
 /// Space kept free under the server and channel lists for the floating user panel.
 pub const USER_PANEL_SPACE: f32 = 72.0;
@@ -466,6 +472,9 @@ impl RustCord {
             && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| channel_kind::is_text(c.kind));
         let group = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.kind == channel_kind::GROUP_DM));
         let ctx = ui.ctx().clone();
+        // Opened from the header, the list slides in from the window's right
+        // edge (Phoenix); the chat makes room for it at once.
+        let slide = MEMBERS * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
         if let Some(ch) = group.filter(|_| self.show_group_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
@@ -473,10 +482,12 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
-                    paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
-                    let r = ui.max_rect();
-                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
-                    self.group_member_list_ui(ui, ch)
+                    slid_in(ui, slide, |ui| {
+                        paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                        let r = ui.max_rect();
+                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        self.group_member_list_ui(ui, ch)
+                    })
                 });
         } else if in_guild_text && self.show_members {
             SidePanel::right("member_list")
@@ -485,11 +496,13 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
-                    paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
-                    // Discord's hairline down its left edge.
-                    let r = ui.max_rect();
-                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
-                    self.member_list_ui(ui)
+                    slid_in(ui, slide, |ui| {
+                        paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                        // Discord's hairline down its left edge.
+                        let r = ui.max_rect();
+                        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                        self.member_list_ui(ui)
+                    })
                 });
         } else if let Some(user) = self.dm_recipient().filter(|_| self.show_dm_profile && dm_profile_fits(&ctx)) {
             // Discord's 320 px aside over the chat's own background, the
@@ -510,9 +523,32 @@ impl RustCord {
     /// the 56 px account row inside a 1 px border, plus "Voice Connected" in a
     /// call (a line more with Rencord's CallTimer).
     pub fn user_panel_height(&self) -> f32 {
+        58.0 + self.voice_panel_full() * self.voice_panel_risen() + self.spotify_panel_height()
+    }
+
+    /// "Voice Connected"'s full height in the user panel (0 outside a call).
+    fn voice_panel_full(&self) -> f32 {
         let timer = if self.call_timer_since().is_some() { crate::voice_call::CALL_TIMER_LINE } else { 0.0 };
-        let voice = if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer } else { 0.0 };
-        58.0 + voice + self.spotify_panel_height()
+        if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer } else { 0.0 }
+    }
+
+    /// How far "Voice Connected" has risen into the user panel, 0 to 1: as
+    /// you join a call it slides up from behind your account row (Phoenix).
+    /// The same all through a frame, however often it's asked.
+    fn voice_panel_risen(&self) -> f32 {
+        let (rise, shown) = (egui::Id::new("voice_panel_rise"), egui::Id::new("voice_panel_shown"));
+        let in_voice = self.voice.is_some();
+        if self.ctx.data(|d| d.get_temp::<bool>(shown)).unwrap_or(false) != in_voice {
+            self.ctx.data_mut(|d| d.insert_temp(shown, in_voice));
+            if in_voice {
+                motion::start(&self.ctx, rise);
+            }
+        }
+        if in_voice {
+            motion::progress(&self.ctx, rise, motion::Spring::SLIDE)
+        } else {
+            0.0
+        }
     }
 
     /// Space the server and channel lists stop short of the window's bottom:
@@ -553,8 +589,11 @@ impl RustCord {
                     ui.painter().hline(rect.x_range(), area.bottom(), Stroke::new(1.0_f32, t.border_subtle));
                 }
                 if in_voice {
-                    let top = Rect::from_min_max(pos2(rect.left() + 6.0, rect.top() + spotify_h + 6.0), pos2(rect.right() - 6.0, account.top()));
+                    // Laid out at its full height on your account row, and
+                    // cut off at the card's top while it rises.
+                    let top = Rect::from_min_max(pos2(rect.left() + 6.0, account.top() - self.voice_panel_full() + 6.0), pos2(rect.right() - 6.0, account.top()));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(top).layout(egui::Layout::top_down(egui::Align::Min)));
+                    child.set_clip_rect(Rect::from_min_max(pos2(rect.left(), rect.top() + spotify_h), rect.max).intersect(ui.clip_rect()));
                     self.voice_panel(&mut child, &t);
                     ui.painter().hline(rect.x_range(), account.top(), Stroke::new(1.0_f32, t.border_subtle));
                 }
@@ -606,6 +645,18 @@ impl RustCord {
                 }
             });
     }
+}
+
+/// Lays `add` out `dx` points right of where `ui` would put it, cut off at
+/// `ui`'s edge: a side panel sliding in. (Always in a child, so the panel's
+/// widgets keep their ids when the slide ends.)
+fn slid_in<R>(ui: &mut Ui, dx: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let full = ui.max_rect();
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("slid_in").max_rect(full.translate(vec2(dx.max(0.0).round(), 0.0))).layout(*ui.layout()));
+    inner.set_clip_rect(full.intersect(ui.clip_rect()));
+    let r = add(&mut inner);
+    ui.advance_cursor_after_rect(full);
+    r
 }
 
 /// A title bar button's glyph (`cmd` 0 close, 1 maximize or restore, 2
@@ -1047,8 +1098,6 @@ fn rgb_u32(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-/// Paint an image filling `rect`, cropped to keep its proportions (CSS
-/// `object-fit: cover`, how Discord shows banners).
 /// Discord's blurred preview for a picture, as a small texture (cached per preview).
 fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::TextureHandle> {
     use base64::Engine;
@@ -1067,8 +1116,6 @@ fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::Texture
     texture
 }
 
-/// A clickable picture of `size`. While it loads, Discord's blurred preview of it
-/// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner.
 /// Where a right-clicked picture waits for the message menu that opens on it.
 const MENU_MEDIA_CLICK: &str = "menu_media_click";
 const MENU_MEDIA: &str = "menu_media";
@@ -1100,22 +1147,72 @@ pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
     ctx.data(|d| d.get_temp(egui::Id::new(MENU_MEDIA)))
 }
 
+/// A clickable picture of `size`. While it loads, Discord's blurred preview of it
+/// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner;
+/// when it arrives it fades in over that preview (95 % in 0.2 s), unless it
+/// was already loaded or motion is off.
 pub fn media_image(ui: &mut Ui, url: String, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
+    let fade = egui::Id::new(("media_fade", url.as_str()));
     if ready {
-        return ui.add(egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).sense(Sense::click()));
+        let alpha = media_fade_in(ui, fade);
+        let under = (alpha < 1.0).then(|| ui.painter().add(egui::Shape::Noop));
+        let image = egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).tint(Color32::WHITE.gamma_multiply(alpha));
+        let resp = ui.add(image.sense(Sense::click()));
+        if let Some(slot) = under {
+            ui.painter().set(slot, media_stand_in(ui.ctx(), resp.rect, rounding, placeholder));
+        }
+        return resp;
     }
+    // (Waiting for it: it fades in when it comes.)
+    ui.ctx().data_mut(|d| d.insert_temp(fade, f64::NAN));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    match placeholder.and_then(|p| thumb_texture(ui.ctx(), p)) {
-        Some(texture) => egui::Image::new((texture.id(), rect.size())).rounding(rounding).paint_at(ui, rect),
-        None => {
-            ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-        }
-    }
+    ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
     resp
 }
 
+/// How far a picture that just arrived has faded in (kept under `fade`): 1
+/// once it's done, or when nothing was waiting for it.
+fn media_fade_in(ui: &Ui, fade: egui::Id) -> f32 {
+    let Some(since) = ui.ctx().data(|d| d.get_temp::<f64>(fade)) else { return 1.0 };
+    let now = ui.input(|i| i.time);
+    let t = if since.is_nan() {
+        // It was waiting and is here: the fade starts now.
+        if !animating() {
+            ui.ctx().data_mut(|d| d.remove::<f64>(fade));
+            return 1.0;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(fade, now));
+        0.0
+    } else {
+        (now - since) as f32
+    };
+    let (p, done) = motion::Spring::FADE.progress(t);
+    if done {
+        ui.ctx().data_mut(|d| d.remove::<f64>(fade));
+        return 1.0;
+    }
+    ui.ctx().request_repaint();
+    p.clamp(0.0, 1.0)
+}
+
+/// What stands in for a picture that isn't here (or is fading in): its
+/// blurred preview, or a quiet grey box.
+fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: Option<&str>) -> egui::Shape {
+    match placeholder.and_then(|p| thumb_texture(ctx, p)) {
+        Some(texture) => {
+            let mut shape = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE);
+            shape.fill_texture_id = texture.id();
+            shape.uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            shape.into()
+        }
+        None => egui::Shape::rect_filled(rect, rounding, crate::style::overlay(0.06)),
+    }
+}
+
+/// Paint an image filling `rect`, cropped to keep its proportions (CSS
+/// `object-fit: cover`, how Discord shows banners).
 pub fn paint_cover(ui: &Ui, rect: Rect, uri: &str, rounding: egui::Rounding) {
     let img = egui::Image::new(uri.to_string());
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {

@@ -715,7 +715,7 @@ pub fn screen_thumbnail(source: &ScreenSource, max_width: u32) -> Option<VideoFr
 pub struct StreamQuality {
     /// 720, 1080, 1440, or 0 for the source resolution (at most 3840x2160). Never upscaled.
     pub max_height: u32,
-    /// 15, 30 or 60 (other values round to the nearest of these).
+    /// 5, 15, 30 or 60 (other values round to the nearest of these).
     pub fps: u32,
 }
 impl Default for StreamQuality {

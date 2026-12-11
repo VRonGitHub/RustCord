@@ -19,6 +19,33 @@ fn under(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// Where a link the middle button opened waits for the end of the frame.
+const AT_ONCE: &str = "link_opened_at_once";
+
+/// How a web link answers the mouse, as a browser's links do: a click opens
+/// it (asking first when it leaves Discord), a middle click opens it in a new
+/// tab of the browser straight away. True for either: the caller opens
+/// `url` as it always does. While the pointer is on it, the middle button
+/// is the link's rather than autoscroll's, unless it's the Push-to-Talk key.
+pub fn link_clicked(resp: &egui::Response, url: &str) -> bool {
+    if crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON) {
+        return resp.clicked();
+    }
+    if resp.hovered() {
+        super::autoscroll::leave_middle_button(&resp.ctx, resp.interact_rect);
+    }
+    if resp.middle_clicked() {
+        resp.ctx.data_mut(|d| d.insert_temp(egui::Id::new(AT_ONCE), url.to_owned()));
+        return true;
+    }
+    resp.clicked()
+}
+
+/// The link a middle click opened this frame, if any (taken: it's asked once a frame).
+pub fn take_opened_at_once(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(AT_ONCE)))
+}
+
 /// The open link waiting for the person's answer, and the "trust" tick.
 pub struct Leaving {
     url: String,

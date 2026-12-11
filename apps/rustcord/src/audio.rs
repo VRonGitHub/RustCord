@@ -164,6 +164,18 @@ impl Cue {
         format!("https://discord.com/assets/{}.mp3", self.asset().1)
     }
 
+    /// How loud Discord plays it at `output` (the output volume, 1.0 = 100 %):
+    /// the ringing loops at the output volume, every other sound at 0.4 of it,
+    /// never above full volume (web bundle: `useSound` and message notifications
+    /// play at 0.4, `Sound` sets `min(outputVolume / 100 * volume, 1)`).
+    pub fn gain(self, output: f32) -> f32 {
+        let base = match self {
+            Cue::Calling | Cue::Ringing => 1.0,
+            _ => 0.4,
+        };
+        (output * base).clamp(0.0, 1.0)
+    }
+
     /// Discord's name for the sound ("mute", "user_join"…): the key it's switched off by.
     pub fn name(self) -> &'static str {
         self.asset().0
@@ -423,11 +435,12 @@ impl AudioPlayer {
     /// Play one of Discord's sounds on the system's default speakers. Independent of the
     /// call's own audio, so a deafen cue is heard even though the call just went silent.
     /// Silent until Discord's file has been downloaded.
+    /// `volume`: the output volume (1.0 = 100 %).
     pub fn cue(&mut self, cue: Cue, volume: f32) {
         let Some(decoder) = self.cue_sounds.get(cue.asset().0).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
         let Some(output) = self.open_output() else { return };
         let sink = Sink::connect_new(output.mixer());
-        sink.set_volume(volume.clamp(0.0, 2.0));
+        sink.set_volume(cue.gain(volume));
         sink.append(decoder);
         sink.detach();
     }
@@ -445,7 +458,7 @@ impl AudioPlayer {
         let Some(decoder) = self.cue_sounds.get(cue.asset().0).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
         let Some(output) = self.open_output() else { return };
         let sink = Sink::connect_new(output.mixer());
-        sink.set_volume(volume.clamp(0.0, 2.0));
+        sink.set_volume(cue.gain(volume));
         sink.append(decoder.repeat_infinite());
         self.ring = Some((cue, sink));
     }
@@ -459,6 +472,18 @@ pub fn fmt_time(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sounds_play_as_loud_as_in_discord() {
+        // Notification and voice sounds at 0.4 of the output volume, the ringing at all of it.
+        assert_eq!(Cue::Message.gain(1.0), 0.4);
+        assert_eq!(Cue::Mute.gain(0.5), 0.2);
+        assert_eq!(Cue::Ringing.gain(1.0), 1.0);
+        // An output volume above 100 % never plays them above full volume.
+        assert_eq!(Cue::UserJoin.gain(2.0), 0.8);
+        assert_eq!(Cue::Calling.gain(2.0), 1.0);
+        assert_eq!(Cue::Leave.gain(0.0), 0.0);
+    }
 
     #[test]
     fn every_sound_is_one_of_discords_files() {
