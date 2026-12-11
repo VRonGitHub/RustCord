@@ -33,5 +33,8 @@
     <!-- Without it macOS ends the app the moment a call opens the microphone. -->
     <key>NSMicrophoneUsageDescription</key>
     <string>RustCord uses your microphone in voice calls.</string>
+    <!-- The same for the camera (Settings → Experimental → Cameras on macOS). -->
+    <key>NSCameraUsageDescription</key>
+    <string>RustCord uses your camera when you turn on video in a call.</string>
 </dict>
 </plist>

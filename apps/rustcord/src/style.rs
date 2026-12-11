@@ -2,6 +2,7 @@
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, Rounding, Stroke, Visuals};
 use rencord::theme::Palette;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -44,6 +45,11 @@ pub struct Theme {
     pub overlays: Overlays,
     /// Discord's light theme (light Nitro presets).
     pub light: bool,
+    /// The macOS UI theme's see-through window is on: surfaces are
+    /// translucent over the system's backdrop (see `backdrop.rs`).
+    pub glass: bool,
+    /// How see-through the glass is, 0 (solid) to 1.
+    pub glass_clear: f32,
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
     /// Button colours that differ by theme (Discord's --control-*).
@@ -303,6 +309,43 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+/// Discord's brand colour (--brand-500): the accent of the built-in themes,
+/// and the colour Discord's other brand shades were made for.
+const BRAND: Color32 = hex(0x5865f2);
+
+/// A colour's straight channels (the inverse of [`rgba`]).
+fn unmultiplied(c: Color32) -> [u8; 4] {
+    let a = c.a();
+    if a == 0 || a == 255 {
+        return c.to_array();
+    }
+    let un = |v: u8| ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+    [un(c.r()), un(c.g()), un(c.b()), a]
+}
+
+/// `shade`, one of Discord's shades of [`BRAND`], carried over to `accent`:
+/// each channel moves toward black (or white) by the share its counterpart
+/// in [`BRAND`] moves to become `shade`. Counterparts are matched by
+/// brightness, so a red accent gets a darker or lighter red rather than a
+/// purple. [`BRAND`] itself gets `shade` back exactly.
+fn brand_shade(accent: Color32, shade: Color32) -> Color32 {
+    let [r, g, b, a] = unmultiplied(accent);
+    let mine = [r, g, b];
+    let (brand, shade) = (BRAND.to_array(), shade.to_array());
+    let by_brightness = |c: [u8; 3]| {
+        let mut i = [0, 1, 2];
+        i.sort_by_key(|&k| c[k]);
+        i
+    };
+    let mut out = [0u8; 3];
+    for (i, j) in by_brightness(mine).into_iter().zip(by_brightness([brand[0], brand[1], brand[2]])) {
+        let (c, from, to) = (mine[i] as u32, brand[j] as u32, shade[j] as u32);
+        let v = if to <= from { (c * to + from / 2) / from } else { c + ((255 - c) * (to - from) + (255 - from) / 2) / (255 - from) };
+        out[i] = v as u8;
+    }
+    rgba(out[0], out[1], out[2], a)
+}
+
 /// CSS `rgba()` blended the way a browser does it: premultiplied in sRGB
 /// (gamma) space. egui's `from_rgba_unmultiplied` premultiplies in linear
 /// space, which makes Discord's translucent overlays come out far too bright;
@@ -403,7 +446,7 @@ impl Theme {
             interactive_active: hex(k.text_strong),
             interactive_muted: modc(k.mod_strong + 0.15),
             text_link: hex(k.link),
-            accent: hex(0x5865f2),
+            accent: BRAND,
             danger: hex(0xf23f43),
             channel_default: hex(k.channels),
             border_subtle: modc(0.12),
@@ -413,6 +456,8 @@ impl Theme {
             text_mix: None,
             overlays: Overlays::default(),
             light: name == "light",
+            glass: false,
+            glass_clear: crate::ui::ui_theme::TRANSPARENCY / 100.0,
             syntax: Syntax::for_theme(name),
             controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: hex(k.critical_text) },
         }
@@ -428,10 +473,52 @@ impl Theme {
         }
     }
 
+    /// Whether surfaces are laid over something drawn behind them: a client
+    /// theme's gradient, or the see-through window.
+    pub fn layered(&self) -> bool {
+        self.gradient.is_some() || self.glass
+    }
+
+    /// One of Discord's shades of its brand colour (`discord`: the value
+    /// Discord uses with #5865F2) in this theme's accent. The default accent
+    /// gets `discord` back exactly.
+    pub fn brand_shade(&self, discord: Color32) -> Color32 {
+        brand_shade(self.accent, discord)
+    }
+
+    /// A brand button while hovered (Discord's --brand-560).
+    pub fn accent_hover(&self) -> Color32 {
+        self.brand_shade(hex(0x4752c4))
+    }
+
+    /// Discord's solid brand buttons in its newer screens (--control-brand-*):
+    /// at rest, hovered and pressed.
+    pub fn accent_fills(&self) -> [Color32; 3] {
+        [self.accent, self.brand_shade(hex(0x4452bb)), self.brand_shade(hex(0x3a48a3))]
+    }
+
+    /// The lighter brand of selection and focus edges (--brand-400).
+    pub fn accent_light(&self) -> Color32 {
+        self.brand_shade(hex(0x7487f8))
+    }
+
+    /// Brand-coloured text (--brand-360).
+    pub fn accent_text(&self) -> Color32 {
+        self.brand_shade(hex(0x949cf7))
+    }
+
+    /// The accent at alpha `a`, blended like CSS `rgba()` (Discord's tinted
+    /// brand fills).
+    pub fn accent_alpha(&self, a: u8) -> Color32 {
+        let [r, g, b, own] = unmultiplied(self.accent);
+        rgba(r, g, b, ((a as u16 * own as u16 + 127) / 255) as u8)
+    }
+
     /// A whole page's / panel's background: the colour, or nothing under a
-    /// client theme (the gradient behind shows through, as in Discord).
+    /// client theme (the gradient behind shows through, as in Discord) or
+    /// the see-through window.
     pub fn page(&self, c: Color32) -> Color32 {
-        if self.gradient.is_some() {
+        if self.layered() {
             Color32::TRANSPARENT
         } else {
             c
@@ -609,8 +696,10 @@ impl Theme {
         // 8 x 12 px padding and a 0 12 24 rgba(0,0,0,.24) shadow.
         v.window_fill = self.surface_high;
         v.window_stroke = Stroke::new(1.0_f32, self.border_subtle);
-        v.window_rounding = Rounding::same(8.0);
-        v.menu_rounding = Rounding::same(8.0);
+        // (Softer under a pill UI theme, like the rest of its shapes.)
+        let corner = if crate::ui::ui_theme::current().pills() { 12.0 } else { 8.0 };
+        v.window_rounding = Rounding::same(corner);
+        v.menu_rounding = Rounding::same(corner);
         v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
         v.extreme_bg_color = self.bg_tertiary;
         v.faint_bg_color = self.bg_secondary_alt;
@@ -643,20 +732,109 @@ impl Theme {
         v.image_loading_spinners = false;
         ctx.set_visuals(v);
         ctx.style_mut(|s| s.spacing.menu_margin = egui::Margin::symmetric(12.0, 8.0));
+        // For widgets drawn without a theme at hand (the dropdowns' rows).
+        ctx.data_mut(|d| d.insert_temp(crate::ui::select::theme_id(), self.clone()));
     }
 }
 
 /// A system font file, memory-mapped: the ~20 MB of fonts (Yu Gothic alone
 /// is 11 MB) then live in file-backed pages that are only read in when a
-/// glyph needs them, instead of being copied into the heap. Fonts are
-/// installed once per run, so the mapping is leaked on purpose.
+/// glyph needs them, instead of being copied into the heap. Each file is
+/// mapped once per run and kept (egui holds the bytes while it uses them;
+/// fonts are installed again when a theme's font changes).
 fn font_file(path: impl AsRef<std::path::Path>) -> Option<FontData> {
+    static MAPPED: std::sync::Mutex<Vec<(std::path::PathBuf, &'static [u8])>> = std::sync::Mutex::new(Vec::new());
+    let path = path.as_ref();
+    let mut mapped = MAPPED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, bytes)) = mapped.iter().find(|(p, _)| p == path) {
+        return Some(FontData::from_static(bytes));
+    }
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: Windows' own font files aren't modified while they're in use;
     // the mapping is never unmapped (egui keeps the bytes for the whole run).
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     let bytes: &'static [u8] = Box::leak(Box::new(map));
+    mapped.push((path.to_path_buf(), bytes));
     Some(FontData::from_static(bytes))
+}
+
+/// The font a theme or QuickCSS names (`font-family`, `--font-primary`,
+/// `--font-code`, #45), found among the PC's fonts off the UI thread.
+#[derive(Default)]
+struct ThemeFont {
+    /// What the theme asks for.
+    asked: rencord::theme::Fonts,
+    /// Bumped with each new request; an older lookup's answer is dropped.
+    generation: u64,
+    text: Option<crate::system_fonts::Family>,
+    code: Option<crate::system_fonts::Family>,
+    /// For the theme settings.
+    status: Option<String>,
+}
+
+static THEME_FONT: std::sync::Mutex<Option<ThemeFont>> = std::sync::Mutex::new(None);
+
+fn theme_font() -> std::sync::MutexGuard<'static, Option<ThemeFont>> {
+    THEME_FONT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Use the fonts the current theme names, or RustCord's own when it names
+/// none. Looking them up reads the PC's font files, so it runs on its own
+/// thread; RustCord's fonts are installed again once they're found.
+pub fn use_theme_fonts(ctx: &egui::Context, asked: &rencord::theme::Fonts) {
+    let mut guard = theme_font();
+    let state = guard.get_or_insert_with(ThemeFont::default);
+    if state.asked == *asked {
+        return;
+    }
+    state.asked = asked.clone();
+    state.generation += 1;
+    let had_font = state.text.is_some() || state.code.is_some();
+    (state.text, state.code) = (None, None);
+    if asked.text.is_empty() && asked.code.is_empty() {
+        state.status = None;
+        if had_font {
+            install_font_definitions(ctx, state);
+        }
+        return;
+    }
+    state.status = Some(format!("Looking for {}…", asked.text.first().or(asked.code.first()).map_or("", String::as_str)));
+    let (generation, asked, ctx) = (state.generation, asked.clone(), ctx.clone());
+    drop(guard);
+    let spawned = std::thread::Builder::new().name("theme-font".into()).spawn(move || {
+        use crate::system_fonts::{Found, Lookup, Use};
+        let started = std::time::Instant::now();
+        let mut fonts = Lookup::new();
+        let (text, code) = (fonts.find(&asked.text, Use::Text), fonts.find(&asked.code, Use::Code));
+        let mut guard = theme_font();
+        let Some(state) = guard.as_mut().filter(|s| s.generation == generation) else { return };
+        let mut notes = Vec::new();
+        for (found, asked, role) in [(&text, &asked.text, "Font"), (&code, &asked.code, "Code font")] {
+            match found {
+                Found::Family(f) => notes.push(format!("{role}: {}", f.name)),
+                Found::Missing if asked.len() == 1 => notes.push(format!("{role}: {} isn't installed on this PC, so RustCord's is used", asked[0])),
+                Found::Missing => notes.push(format!("{role}: none of {} is installed on this PC, so RustCord's is used", asked.join(", "))),
+                Found::Default if asked.is_empty() => {}
+                Found::Default => notes.push(format!("{role}: RustCord's")),
+            }
+        }
+        log::info!("theme: {} ({} ms)", notes.join("; "), started.elapsed().as_millis());
+        state.status = Some(notes.join("\n"));
+        let family = |f: Found| if let Found::Family(f) = f { Some(f) } else { None };
+        (state.text, state.code) = (family(text), family(code));
+        if state.text.is_some() || state.code.is_some() || had_font {
+            install_font_definitions(&ctx, state);
+        }
+        ctx.request_repaint();
+    });
+    if let Err(e) = spawned {
+        log::warn!("theme: couldn't look for the theme's font: {e}");
+    }
+}
+
+/// What the theme's font lookup found, for the theme settings.
+pub fn theme_font_status() -> Option<String> {
+    theme_font().as_ref().and_then(|s| s.status.clone())
 }
 
 /// Windows' font folder, `%SystemRoot%\Fonts` (Windows needn't be on C:).
@@ -700,9 +878,7 @@ const EMBEDDED_GG_SANS_STYLES: Option<(&[u8], &[u8], &[u8])> = None;
 /// weight for names and headers), then Bold, then Medium.
 fn find_gg_sans() -> (Option<std::path::PathBuf>, Option<std::path::PathBuf>) {
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(d) = directories::ProjectDirs::from("dev", "RustCord", "RustCord") {
-        dirs.push(d.config_dir().join("fonts"));
-    }
+    dirs.extend(crate::paths::config_dir().map(|d| d.join("fonts")));
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         dirs.push(std::path::PathBuf::from(local).join("Microsoft\\Windows\\Fonts"));
     }
@@ -785,7 +961,19 @@ fn use_system_text_antialiasing() {
     };
     let mode = from_env.unwrap_or_else(system_text_antialiasing);
     log::info!("fonts: {} antialiasing", ["grayscale", "LCD (RGB)", "LCD (BGR)"][mode as usize]);
-    eframe::egui_glow::painter::TEXT_LCD.store(mode, std::sync::atomic::Ordering::Relaxed);
+    SYSTEM_TEXT_LCD.store(mode, Ordering::Relaxed);
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
+}
+
+/// The antialiasing Windows asks for (see `use_system_text_antialiasing`).
+static SYSTEM_TEXT_LCD: AtomicU8 = AtomicU8::new(0);
+
+/// Over the see-through window text is antialiased in grayscale: ClearType
+/// blends each subpixel with the colour already under it, which there is
+/// only part of what ends up on screen.
+pub fn set_see_through_text(on: bool) {
+    let mode = if on { 0 } else { SYSTEM_TEXT_LCD.load(Ordering::Relaxed) };
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
 }
 
 /// 0: grayscale, 1: ClearType on an RGB screen, 2: on a BGR screen.
@@ -856,81 +1044,306 @@ fn wheel_points_per_notch() -> f32 {
 /// fallbacks so more of Discord's text renders.
 pub fn install_fonts(ctx: &egui::Context) {
     use_system_text_antialiasing();
+    let mut guard = theme_font();
+    install_font_definitions(ctx, guard.get_or_insert_with(ThemeFont::default));
+}
+
+/// Installs RustCord's fonts again when the interface language wants other
+/// CJK fonts (see [`Cjk`]) than the installed ones were made for: Discord's
+/// locale arrives with READY, after the first frame, or changes in Settings.
+/// Called every frame; until the language changes, that is an atomic load.
+pub fn fonts_follow_language(ctx: &egui::Context) {
+    follow_language(ctx, interface_cjk());
+}
+
+fn follow_language(ctx: &egui::Context, language: Option<Cjk>) {
+    let made_for = FONTS_MADE_FOR.load(Ordering::Relaxed);
+    if made_for == cjk_byte(language) || made_for == NO_FONTS_YET {
+        return;
+    }
+    let mut guard = theme_font();
+    // (Read again under the lock: the theme's font may have just been installed.)
+    let made_for = cjk_from_byte(FONTS_MADE_FOR.load(Ordering::Relaxed));
+    if fallback_fonts(made_for) == fallback_fonts(language) {
+        // The same fonts in the same order (English to French, or on Windows to Japanese).
+        FONTS_MADE_FOR.store(cjk_byte(language), Ordering::Relaxed);
+        return;
+    }
+    log::info!("fonts: CJK characters in {} forms", language.map_or("the default", Cjk::name));
+    install_fonts_for(ctx, guard.get_or_insert_with(ThemeFont::default), language);
+    ctx.request_repaint();
+}
+
+/// Builds RustCord's fonts, with the theme's in front, and hands them to egui.
+/// (Called with the theme font's lock held, so two installs can't cross.)
+fn install_font_definitions(ctx: &egui::Context, theme: &ThemeFont) {
+    install_fonts_for(ctx, theme, interface_cjk());
+}
+
+fn install_fonts_for(ctx: &egui::Context, theme: &ThemeFont, language: Option<Cjk>) {
+    ctx.set_fonts(font_definitions(theme, language));
+    FONTS_MADE_FOR.store(cjk_byte(language), Ordering::Relaxed);
+}
+
+/// Chinese, Japanese and Korean share most of their characters (Han
+/// characters, their punctuation) but each draws them its own way, and each
+/// has its own font for them. Chrome takes them from the font of the page's
+/// language, which Discord sets to your locale; RustCord takes them from its
+/// interface language's. Drawn from one font, a word's characters are all the
+/// same height; mixed (a Chinese character Yu Gothic lacks, from JhengHei),
+/// they aren't.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum Cjk {
+    Japanese = 1,
+    Korean,
+    TraditionalChinese,
+    SimplifiedChinese,
+}
+
+impl Cjk {
+    const ALL: [Cjk; 4] = [Cjk::Japanese, Cjk::Korean, Cjk::TraditionalChinese, Cjk::SimplifiedChinese];
+
+    /// The CJK language of a Discord locale, if it is one.
+    fn of_locale(locale: &str) -> Option<Cjk> {
+        match locale {
+            "ja" => Some(Cjk::Japanese),
+            "ko" => Some(Cjk::Korean),
+            "zh-TW" => Some(Cjk::TraditionalChinese),
+            "zh-CN" => Some(Cjk::SimplifiedChinese),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Cjk::Japanese => "Japanese",
+            Cjk::Korean => "Korean",
+            Cjk::TraditionalChinese => "Traditional Chinese",
+            Cjk::SimplifiedChinese => "Simplified Chinese",
+        }
+    }
+
+    fn is_chinese(self) -> bool {
+        matches!(self, Cjk::TraditionalChinese | Cjk::SimplifiedChinese)
+    }
+
+    /// How soon a font with `font`'s forms is asked for a character in this
+    /// language: its own first, then (in Chinese) the other Chinese, then the
+    /// rest in their usual order.
+    fn rank(self, font: Option<Cjk>) -> u8 {
+        match font {
+            Some(f) if f == self => 0,
+            Some(f) if f.is_chinese() && self.is_chinese() => 1,
+            _ => 2,
+        }
+    }
+
+    /// The forms a CJK fallback font (by its key) draws.
+    fn of_font(key: &str) -> Option<Cjk> {
+        match key {
+            "yu-gothic" | "meiryo" => Some(Cjk::Japanese),
+            "malgun" | "apple-sd-gothic-neo" => Some(Cjk::Korean),
+            "microsoft-jhenghei" => Some(Cjk::TraditionalChinese),
+            "microsoft-yahei" | "hiragino-sans-gb" => Some(Cjk::SimplifiedChinese),
+            _ => None,
+        }
+    }
+
+    /// The face of Noto Sans CJK (Linux) with this language's forms: its
+    /// collection holds one per language. Japanese for the other languages,
+    /// as before (the collection's first face).
+    fn noto_face(language: Option<Cjk>) -> &'static str {
+        match language {
+            Some(Cjk::Korean) => "Noto Sans CJK KR",
+            Some(Cjk::TraditionalChinese) => "Noto Sans CJK TC",
+            Some(Cjk::SimplifiedChinese) => "Noto Sans CJK SC",
+            Some(Cjk::Japanese) | None => "Noto Sans CJK JP",
+        }
+    }
+}
+
+/// RustCord's interface language, as far as CJK fonts go.
+fn interface_cjk() -> Option<Cjk> {
+    Cjk::of_locale(crate::i18n::locale())
+}
+
+/// The interface language the installed fonts were made for (see `cjk_byte`).
+static FONTS_MADE_FOR: AtomicU8 = AtomicU8::new(NO_FONTS_YET);
+const NO_FONTS_YET: u8 = u8::MAX;
+
+/// A CJK language as one byte; 0 for the other languages.
+fn cjk_byte(language: Option<Cjk>) -> u8 {
+    language.map_or(0, |l| l as u8)
+}
+
+fn cjk_from_byte(byte: u8) -> Option<Cjk> {
+    Cjk::ALL.into_iter().find(|l| *l as u8 == byte)
+}
+
+/// A system font that fills in what gg sans lacks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Fallback {
+    key: &'static str,
+    /// The file (on Windows, in its font folder).
+    path: &'static str,
+    /// Asked before the other fallbacks (Segoe UI).
+    primary: bool,
+    /// The face to use from a collection, by family name (else its first).
+    face: Option<&'static str>,
+}
+
+/// The system fallback fonts for an interface language: the CJK ones (which
+/// stand together) in its order (see [`Cjk::rank`]), Noto Sans CJK's face
+/// with its forms; the rest as listed.
+fn fallback_fonts(language: Option<Cjk>) -> Vec<Fallback> {
+    let mut fonts: Vec<Fallback> = SYSTEM_FALLBACKS
+        .iter()
+        .map(|&(key, path, primary)| {
+            let face = if key == "meiryo" { Some("Meiryo") } else { key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) };
+            Fallback { key, path, primary, face }
+        })
+        .collect();
+    if let Some(language) = language {
+        let is_cjk = |f: &Fallback| Cjk::of_font(f.key).is_some();
+        if let Some(start) = fonts.iter().position(is_cjk) {
+            let end = start + fonts[start..].iter().take_while(|f| is_cjk(f)).count();
+            // (A stable sort: fonts of the same rank keep their order.)
+            // Discord's Japanese stack asks Meiryo before Yu Gothic (#268).
+            let not_meiryo_in_japanese = |f: &Fallback| !(language == Cjk::Japanese && f.key == "meiryo");
+            fonts[start..end].sort_by_key(|f| (language.rank(Cjk::of_font(f.key)), not_meiryo_in_japanese(f)));
+        }
+    }
+    fonts
+}
+
+/// egui centres a fallback font's characters in the line by the font's line
+/// height, line gap included, where a browser puts them on the line's
+/// baseline. Yu Gothic's gap is half an em: its characters stood 4 px above
+/// gg sans' baseline at 16 px, higher than "Windows" next to them. Drawn half
+/// the gap lower, a CJK font sits on the baseline (within a pixel).
+fn centred_without_line_gap(data: FontData) -> FontData {
+    let Ok(face) = ttf_parser::Face::parse(&data.font, data.index) else { return data };
+    let gap = f32::from(face.line_gap()) / f32::from(face.units_per_em());
+    data.tweak(egui::FontTweak { y_offset_factor: 0.5 * gap, ..Default::default() })
+}
+
+/// The face of a font collection whose family (name ID 1 or 16) is `family`.
+fn face_named(data: &[u8], family: &str) -> Option<u32> {
+    let faces = ttf_parser::fonts_in_collection(data).unwrap_or(1);
+    (0..faces).find(|&index| {
+        ttf_parser::Face::parse(data, index).is_ok_and(|face| {
+            face.names().into_iter().any(|name| {
+                matches!(name.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::TYPOGRAPHIC_FAMILY) && name.to_string().is_some_and(|n| n == family)
+            })
+        })
+    })
+}
+
+/// The system fonts that fill in what gg sans lacks: (key, file, asked
+/// before the others). On Windows, files in its font folder.
+const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
+    &[
+        ("segoe-ui", "segoeui.ttf", true),
+        ("segoe-symbol", "seguisym.ttf", false),
+        ("segoe-emoji", "seguiemj.ttf", false),
+        // Other scripts and the decorative characters servers put in
+        // channel and server names (・ ┃ ꒰ ୨ ᐢ ꕤ ༺ 𓍯 etc.); without these
+        // they show as boxes. The files are mapped, not read: only the
+        // pages a lookup touches are loaded, and those stay Windows' file
+        // cache rather than RustCord's own memory (a font's hinter is only
+        // made once it draws a glyph).
+        // Chinese, Japanese and Korean: in this order (Yu Gothic covers
+        // most Chinese characters too), or the interface language's own
+        // font first (see `Cjk`). Each is asked for what those before it
+        // lack.
+        ("yu-gothic", "YuGothR.ttc", false),
+        // Discord's own for Japanese text in Japanese (`:lang(ja)`); Windows
+        // has it with Japanese language support.
+        ("meiryo", "meiryo.ttc", false),
+        ("malgun", "malgun.ttf", false),
+        ("microsoft-jhenghei", "msjh.ttc", false),
+        ("microsoft-yahei", "msyh.ttc", false),
+        // Yi (꒰ ꒱ ꒷) and ﹏.
+        ("microsoft-yi-baiti", "msyi.ttf", false),
+        // Canadian syllabics (ᐢ ᐟ ᘏ) and Cherokee.
+        ("gadugi", "gadugi.ttf", false),
+        // Vai (ꕤ ꔫ), N'Ko, Ethiopic, Tifinagh.
+        ("ebrima", "ebrima.ttf", false),
+        // Historic scripts (𓍯 𐭩), the Bamum supplement (𖦹), Syriac marks.
+        ("segoe-ui-historic", "seguihis.ttf", false),
+        // Indian scripts beyond the digits Segoe UI has (ৎ ൃ): Nirmala UI,
+        // a .ttf on Windows 10 and in a collection on Windows 11.
+        ("nirmala-ttf", "Nirmala.ttf", false),
+        ("nirmala", "Nirmala.ttc", false),
+        // Tibetan (༄ ༺ ༻), Tai Le (ᥴ), Mongolian (ᡣ).
+        ("himalaya", "himalaya.ttf", false),
+        ("tai-le", "taile.ttf", false),
+        ("mongolian-baiti", "monbaiti.ttf", false),
+        // Thai (none of the above has it): Leelawadee UI, which Chrome
+        // picks for Thai on Windows.
+        ("leelawadee-ui", "LeelawUI.ttf", false),
+        // Windows 11's catch-all for the rest (𐙚 ᭡ ꪆ ᰔ ᯓ 𖹭); Windows 10 lacks it.
+        ("sans-serif-collection", "SansSerifCollection.ttf", false),
+    ]
+} else if cfg!(target_os = "linux") {
+    // Symbols and other scripts, where each distribution keeps them
+    // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
+    &[
+        // Math letters ("𝐑𝐮𝐥𝐞𝐬", "𝒲ℯ𝓁𝒸ℴ𝓂ℯ"), which servers put in channel and
+        // member names: Noto Sans Math, for those alone (see `math_letters`)
+        // and before the others, so a name's letters all come from one font.
+        // DejaVu Sans has two of its styles and most of the letters kept
+        // among the Letterlike Symbols (ℯ ℴ), so asked first it mixed fonts
+        // within a word; nothing else here has the rest (#286).
+        ("noto-math", "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-arch", "/usr/share/fonts/noto/NotoSansMath-Regular.ttf", true),
+        ("noto-math-fedora", "/usr/share/fonts/google-noto/NotoSansMath-Regular.ttf", true),
+        ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
+        ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
+        ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
+        // Noto Sans: Fedora's text font, which installs no DejaVu (small
+        // capitals like "ᴡᴇʟᴄᴏᴍᴇ" were boxes there, #286), and what DejaVu
+        // lacks elsewhere.
+        ("noto-sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-arch", "/usr/share/fonts/noto/NotoSans-Regular.ttf", false),
+        ("noto-sans-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", false),
+        // Chinese, Japanese and Korean: one collection with a face for each
+        // language's forms; the interface language's is used (see `Cjk`).
+        ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
+        ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
+        ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
+        // Thai.
+        ("noto-thai", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", false),
+        ("noto-thai-arch", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf", false),
+        ("noto-thai-fedora", "/usr/share/fonts/google-noto/NotoSansThai-Regular.ttf", false),
+        // (Fedora installs the variable font by default.)
+        ("noto-thai-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf", false),
+        // Bengali.
+        ("noto-bengali", "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf", false),
+        ("noto-bengali-arch", "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf", false),
+        ("noto-bengali-fedora", "/usr/share/fonts/google-noto/NotoSansBengali-Regular.ttf", false),
+        ("noto-bengali-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansBengali[wght].ttf", false),
+    ]
+} else if cfg!(target_os = "macos") {
+    // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too) and
+    // Korean, from the fonts every Mac has; in Korean, Apple SD Gothic Neo
+    // first (see `Cjk`).
+    &[
+        ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
+        ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
+        ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
+        // Thai.
+        ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
+    ]
+} else {
+    &[]
+};
+
+/// RustCord's fonts, with the theme's in front, for an interface language.
+fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let (gg_regular, gg_heavy) = find_gg_sans();
-    // (On Windows, files in its font folder.)
-    let candidates: &[(&str, &str, bool)] = if cfg!(windows) {
-        &[
-            ("segoe-ui", "segoeui.ttf", true),
-            ("segoe-symbol", "seguisym.ttf", false),
-            ("segoe-emoji", "seguiemj.ttf", false),
-            // Other scripts and the decorative characters servers put in
-            // channel and server names (・ ┃ ꒰ ୨ ᐢ ꕤ ༺ 𓍯 etc.); without these
-            // they show as boxes. The files are mapped, not read: only the
-            // pages a lookup touches are loaded, and those stay Windows' file
-            // cache rather than RustCord's own memory (a font's hinter is only
-            // made once it draws a glyph). Yu Gothic covers Japanese and most
-            // Chinese characters; the fonts after Malgun (Korean) are asked,
-            // in this order, for whatever the ones before them lack.
-            ("yu-gothic", "YuGothR.ttc", false),
-            ("malgun", "malgun.ttf", false),
-            // Yi (꒰ ꒱ ꒷) and ﹏.
-            ("microsoft-yi-baiti", "msyi.ttf", false),
-            // Canadian syllabics (ᐢ ᐟ ᘏ) and Cherokee.
-            ("gadugi", "gadugi.ttf", false),
-            // Vai (ꕤ ꔫ), N'Ko, Ethiopic, Tifinagh.
-            ("ebrima", "ebrima.ttf", false),
-            // Historic scripts (𓍯 𐭩), the Bamum supplement (𖦹), Syriac marks.
-            ("segoe-ui-historic", "seguihis.ttf", false),
-            // Indian scripts beyond the digits Segoe UI has (ৎ ൃ): Nirmala UI,
-            // a .ttf on Windows 10 and in a collection on Windows 11.
-            ("nirmala-ttf", "Nirmala.ttf", false),
-            ("nirmala", "Nirmala.ttc", false),
-            // Tibetan (༄ ༺ ༻), Tai Le (ᥴ), Mongolian (ᡣ).
-            ("himalaya", "himalaya.ttf", false),
-            ("tai-le", "taile.ttf", false),
-            ("mongolian-baiti", "monbaiti.ttf", false),
-            // Thai (none of the above has it): Leelawadee UI, which Chrome
-            // picks for Thai on Windows.
-            ("leelawadee-ui", "LeelawUI.ttf", false),
-            // Windows 11's catch-all for the rest (𐙚 ᭡ ꪆ ᰔ ᯓ 𖹭); Windows 10 lacks it.
-            ("sans-serif-collection", "SansSerifCollection.ttf", false),
-        ]
-    } else if cfg!(target_os = "linux") {
-        // Symbols and other scripts, where each distribution keeps them
-        // (Debian/Ubuntu, Arch, Fedora); the ones not installed are skipped.
-        &[
-            ("dejavu-sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", false),
-            ("dejavu-sans-arch", "/usr/share/fonts/TTF/DejaVuSans.ttf", false),
-            ("dejavu-sans-fedora", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", false),
-            ("noto-cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
-            ("noto-cjk-arch", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
-            ("noto-cjk-fedora", "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc", false),
-            // Thai.
-            ("noto-thai", "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf", false),
-            ("noto-thai-arch", "/usr/share/fonts/noto/NotoSansThai-Regular.ttf", false),
-            ("noto-thai-fedora", "/usr/share/fonts/google-noto/NotoSansThai-Regular.ttf", false),
-            // (Fedora installs the variable font by default.)
-            ("noto-thai-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansThai[wght].ttf", false),
-            // Bengali.
-            ("noto-bengali", "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf", false),
-            ("noto-bengali-arch", "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf", false),
-            ("noto-bengali-fedora", "/usr/share/fonts/google-noto/NotoSansBengali-Regular.ttf", false),
-            ("noto-bengali-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansBengali[wght].ttf", false),
-        ]
-    } else if cfg!(target_os = "macos") {
-        // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too) and
-        // Korean, from the fonts every Mac has.
-        &[
-            ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
-            ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
-            ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
-            // Thai.
-            ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
-        ]
-    } else {
-        &[]
-    };
     let mut primary_pos = 0;
     // gg sans first (files on this PC, else the built-in copy); Segoe UI fills
     // in anything it lacks (other scripts, symbols).
@@ -966,22 +1379,41 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert("gg-sans-mono".into(), FontData::from_static(mono));
         fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "gg-sans-mono".into());
     }
-    for (name, path, primary) in candidates {
+    for Fallback { key, path, primary, face } in fallback_fonts(language) {
         let file = if cfg!(windows) { windows_fonts().join(path) } else { std::path::PathBuf::from(path) };
-        let Some(data) = font_file(file) else { continue };
-        fonts.font_data.insert(name.to_string(), data);
+        let Some(mut data) = font_file(file) else { continue };
+        if let Some(face) = face {
+            data.index = face_named(&data.font, face).unwrap_or(0);
+        }
+        if Cjk::of_font(key).is_some() || key.starts_with("noto-cjk") {
+            data = centred_without_line_gap(data);
+        }
+        if key.starts_with("noto-math") {
+            data = data.only(math_letters);
+        }
+        fonts.font_data.insert(key.to_string(), data);
         let family = fonts.families.entry(FontFamily::Proportional).or_default();
-        if *primary {
-            family.insert(primary_pos, name.to_string());
+        if primary {
+            family.insert(primary_pos, key.to_string());
             primary_pos += 1;
         } else {
-            family.push(name.to_string());
+            family.push(key.to_string());
         }
         fonts
             .families
             .entry(FontFamily::Monospace)
             .or_default()
-            .push(name.to_string());
+            .push(key.to_string());
+    }
+    // Math letters ("𝐑𝐮𝐥𝐞𝐬", U+1D400–1D7FF): none of the fonts above has
+    // them on a Mac (Windows gets them from Segoe UI Symbol); STIX Two Math
+    // does, and is used for those alone.
+    #[cfg(target_os = "macos")]
+    if let Some(data) = font_file("/System/Library/Fonts/Supplemental/STIXTwoMath.otf") {
+        fonts.font_data.insert("stix-two-math".into(), data.only(math_letters));
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push("stix-two-math".into());
+        }
     }
 
     // A real bold face for **bold**, names and headings. Always defined (it
@@ -1030,6 +1462,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name(STRONG.into()), strong.clone());
     fonts.families.insert(FontFamily::Name(ITALIC.into()), italic);
     fonts.families.insert(FontFamily::Name(STRONG_ITALIC.into()), strong_italic.clone());
+    add_theme_fonts(&mut fonts, theme);
 
     // Discord's display face for badge names ("ABC Ginto Discord Nord": Bold,
     // Bold Italic and Black Italic), falling back to gg sans in the same style.
@@ -1076,7 +1509,32 @@ pub fn install_fonts(ctx: &egui::Context) {
     }
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// The theme's font in front of RustCord's, in each weight and style
+/// RustCord draws (the nearest face the font has, as a browser picks it); the
+/// characters it lacks still come from RustCord's fonts.
+fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
+    let text = [(FontFamily::Proportional, 400, false), (FontFamily::Name(MEDIUM.into()), 500, false), (FontFamily::Name(BOLD.into()), 600, false), (FontFamily::Name(STRONG.into()), 700, false), (FontFamily::Name(ITALIC.into()), 400, true), (FontFamily::Name(STRONG_ITALIC.into()), 700, true)];
+    let code = [(FontFamily::Monospace, 400, false)];
+    for (family, uses) in [(&theme.text, &text[..]), (&theme.code, &code[..])] {
+        let Some(family) = family else { continue };
+        for (egui_family, weight, italic) in uses {
+            let face = family.nearest(*weight, *italic);
+            let key = format!("theme:{}#{}", face.path.display(), face.index);
+            if !fonts.font_data.contains_key(&key) {
+                let Some(mut data) = font_file(&face.path) else { continue };
+                // (egui can't draw a face it can't read: it would panic.)
+                if ttf_parser::Face::parse(&data.font, face.index).is_err() {
+                    continue;
+                }
+                data.index = face.index;
+                fonts.font_data.insert(key.clone(), data);
+            }
+            fonts.families.entry(egui_family.clone()).or_default().insert(0, key);
+        }
+    }
 }
 
 /// Arial, for Hebrew and Arabic only (see `install_fonts`).
@@ -1091,6 +1549,13 @@ fn thai(c: char) -> bool {
 /// Hebrew and Arabic letters, marks, digits and presentation forms.
 fn hebrew_or_arabic(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
+}
+
+/// Mathematical Alphanumeric Symbols (bold, italic, script… letters), and
+/// the letters of those styles Unicode had encoded before among the
+/// Letterlike Symbols, which fill the block's holes (script ℯ, double-struck ℝ).
+fn math_letters(c: char) -> bool {
+    matches!(c as u32, 0x1D400..=0x1D7FF) || "ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".contains(c)
 }
 
 pub const BOLD: &str = "bold";
@@ -1184,6 +1649,8 @@ pub mod icon {
     pub const STICKER_SMALL: &str = "\u{F1028}";
     /// CrownIcon: the group owner in a group DM's member list.
     pub const CROWN: &str = "\u{F1029}";
+    /// ChatIcon (solid bubble): the Message button on a friends-list row.
+    pub const CHAT: &str = "\u{F102A}";
     pub const INVITE: &str = "\u{E8FA}";
     pub const MIC_OFF: &str = "\u{F781}";
     pub const DEAFENED: &str = "\u{F100F}";
@@ -1276,6 +1743,36 @@ mod tests {
     use eframe::egui::epaint::text::{FontData, FontDefinitions, LayoutJob, LayoutSection, TextFormat};
     use eframe::egui::epaint::Fonts;
     use eframe::egui::{FontFamily, FontId};
+
+    /// The default theme's brand shades are exactly the values RustCord used
+    /// to have written in, so it doesn't change by a pixel.
+    #[test]
+    fn default_accent_shades_are_discords() {
+        use super::hex;
+        let t = super::Theme::default();
+        assert_eq!(t.accent, hex(0x5865f2));
+        assert_eq!(t.accent_hover(), hex(0x4752c4));
+        assert_eq!(t.accent_fills(), [hex(0x5865f2), hex(0x4452bb), hex(0x3a48a3)]);
+        assert_eq!(t.accent_light(), hex(0x7487f8));
+        assert_eq!(t.accent_text(), hex(0x949cf7));
+        assert_eq!(t.brand_shade(hex(0xb9c8ff)), hex(0xb9c8ff));
+        for a in [26, 40, 61, 255] {
+            assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));
+        }
+    }
+
+    /// A theme's own accent gets shades of itself: a red accent hovers a
+    /// darker red and its brand text is a lighter red.
+    #[test]
+    fn brand_shades_follow_the_accent() {
+        let t = super::Theme { accent: super::hex(0xe0403c), ..Default::default() };
+        let hover = t.accent_hover();
+        assert!(hover.r() < t.accent.r() && hover.r() > hover.g() && hover.r() > hover.b(), "{hover:?}");
+        let text = t.accent_text();
+        assert!(text.r() >= t.accent.r() && text.g() > t.accent.g() && text.r() > text.b(), "{text:?}");
+        let [rest, hovered, pressed] = t.accent_fills();
+        assert!(rest == t.accent && pressed.r() < hovered.r() && hovered.r() < rest.r());
+    }
 
     /// The decorative characters servers put in their names (issue #3) have a
     /// font: Yi, Canadian syllabics, Vai, Tibetan, Bengali, historic scripts,
@@ -1401,6 +1898,193 @@ mod tests {
         let galley = fonts.layout_job(LayoutJob::single_section("Hello, world".into(), TextFormat::default()));
         assert!(galley.rows[0].glyphs.iter().all(|g| g.bidi_level == 0));
         assert!(galley.rows[0].glyphs.windows(2).all(|w| w[0].pos.x < w[1].pos.x));
+    }
+
+    /// A font a theme names is drawn in front of RustCord's, its own bold
+    /// and italic faces for bold and italic text, and in code too (#45).
+    #[cfg(windows)]
+    #[test]
+    fn a_theme_font_is_drawn() {
+        use crate::system_fonts::{Found, Lookup, Use};
+        let Found::Family(times) = Lookup::new().find(&["Times New Roman".into()], Use::Text) else { panic!("Times New Roman is installed on Windows") };
+        let width = |ctx: &eframe::egui::Context, family: FontFamily| {
+            let _ = ctx.run(Default::default(), |_| {});
+            let text = "The quick brown fox jumps over the lazy dog";
+            ctx.fonts(|f| f.layout_job(LayoutJob::simple_singleline(text.into(), FontId::new(16.0, family), Default::default())).rect.width())
+        };
+        let themed = eframe::egui::Context::default();
+        // (Not install_fonts: that would change the fonts of the other tests.)
+        super::install_font_definitions(&themed, &super::ThemeFont { text: Some(times.clone()), code: Some(times.clone()), ..Default::default() });
+        // The same text in one of Times New Roman's faces alone.
+        let alone = |weight, italic| {
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert("face".into(), FontData::from_owned(std::fs::read(&times.nearest(weight, italic).path).unwrap()));
+            fonts.families.insert(FontFamily::Proportional, vec!["face".into()]);
+            let ctx = eframe::egui::Context::default();
+            ctx.set_fonts(fonts);
+            width(&ctx, FontFamily::Proportional)
+        };
+        let (regular, bold, italic) = (alone(400, false), alone(700, false), alone(400, true));
+        assert!((bold - regular).abs() > 1.0 && (italic - regular).abs() > 1.0, "{regular} {bold} {italic}");
+        for (family, face) in [
+            (FontFamily::Proportional, regular),
+            // Semibold (600) and bold (700) both take Times' bold, as in a browser.
+            (FontFamily::Name(super::BOLD.into()), bold),
+            (FontFamily::Name(super::STRONG.into()), bold),
+            (FontFamily::Name(super::ITALIC.into()), italic),
+            (FontFamily::Monospace, regular),
+        ] {
+            let drawn = width(&themed, family.clone());
+            assert!((drawn - face).abs() < 0.01, "{family:?}: {drawn}, Times New Roman's face {face}");
+        }
+    }
+
+    /// Chinese, Japanese and Korean characters come from the interface
+    /// language's font first, as Chrome draws Discord in your locale; in the
+    /// other languages the fonts keep their order.
+    #[test]
+    fn cjk_fonts_follow_the_language() {
+        use super::{fallback_fonts, Cjk, Fallback};
+        let cjk = |language| fallback_fonts(language).into_iter().filter(|f| Cjk::of_font(f.key).is_some()).map(|f| f.key).collect::<Vec<_>>();
+        let others = |fonts: &[Fallback]| fonts.iter().filter(|f| Cjk::of_font(f.key).is_none()).map(|f| f.key).collect::<Vec<_>>();
+        // Only the CJK fonts move, and they stand together.
+        for language in [None].into_iter().chain(Cjk::ALL.map(Some)) {
+            let fonts = fallback_fonts(language);
+            let at: Vec<usize> = (0..fonts.len()).filter(|&i| Cjk::of_font(fonts[i].key).is_some()).collect();
+            assert!(at.windows(2).all(|w| w[1] == w[0] + 1), "{language:?}: {at:?}");
+            assert_eq!(others(&fonts), others(&fallback_fonts(None)), "{language:?}");
+        }
+        assert_eq!(fallback_fonts(None).iter().map(|f| (f.key, f.path, f.primary)).collect::<Vec<_>>(), super::SYSTEM_FALLBACKS);
+        #[cfg(windows)]
+        {
+            assert_eq!(cjk(None), ["yu-gothic", "meiryo", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Japanese)), ["meiryo", "yu-gothic", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Korean)), ["malgun", "yu-gothic", "meiryo", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), ["microsoft-jhenghei", "microsoft-yahei", "yu-gothic", "meiryo", "malgun"]);
+            assert_eq!(cjk(Some(Cjk::SimplifiedChinese)), ["microsoft-yahei", "microsoft-jhenghei", "yu-gothic", "meiryo", "malgun"]);
+            let meiryo = fallback_fonts(Some(Cjk::Japanese)).into_iter().find(|f| f.key == "meiryo").and_then(|f| f.face);
+            assert_eq!(meiryo, Some("Meiryo"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(cjk(None), ["hiragino-sans-gb", "apple-sd-gothic-neo"]);
+            assert_eq!(cjk(Some(Cjk::Korean)), ["apple-sd-gothic-neo", "hiragino-sans-gb"]);
+            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), cjk(None));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let face = |language| fallback_fonts(language).into_iter().find(|f| f.key == "noto-cjk").and_then(|f| f.face);
+            assert_eq!(face(None), Some("Noto Sans CJK JP"));
+            assert_eq!(face(Some(Cjk::Japanese)), face(None));
+            assert_eq!(face(Some(Cjk::TraditionalChinese)), Some("Noto Sans CJK TC"));
+        }
+    }
+
+    /// A Chinese sentence is drawn in one font, so its characters are all
+    /// the same height: in Traditional Chinese 查 (Yu Gothic lacks it) used
+    /// to come from JhengHei between Yu Gothic's characters (on the zh-TW
+    /// Notifications settings), in Simplified 请求 from YaHei.
+    #[cfg(windows)]
+    #[test]
+    fn chinese_is_drawn_in_one_font() {
+        use super::Cjk;
+        let fonts_drawing = |language, text: &str| {
+            let ctx = eframe::egui::Context::default();
+            ctx.set_fonts(super::font_definitions(&Default::default(), language));
+            fonts_drawing(&ctx, text)
+        };
+        for (language, text) in [(Cjk::TraditionalChinese, "當你沒有查看私人訊息"), (Cjk::SimplifiedChinese, "已接受你的好友请求。")] {
+            assert!(fonts_drawing(None, text) > 1, "{text}: two fonts in English");
+            assert_eq!(fonts_drawing(Some(language), text), 1, "{text}");
+        }
+    }
+
+    /// How many fonts draw `text` (each has an ascent and a height of its own).
+    #[cfg(windows)]
+    fn fonts_drawing(ctx: &eframe::egui::Context, text: &str) -> usize {
+        let _ = ctx.run(Default::default(), |_| {});
+        let galley = ctx.fonts(|f| f.layout_job(LayoutJob::simple_singleline(text.into(), FontId::proportional(16.0), Default::default())));
+        let mut fonts: Vec<(u32, u32)> = galley.rows[0].glyphs.iter().map(|g| (g.font_impl_ascent.to_bits(), g.font_impl_height.to_bits())).collect();
+        fonts.sort_unstable();
+        fonts.dedup();
+        fonts.len()
+    }
+
+    /// Discord's locale arrives with READY, after the fonts were first
+    /// installed in English: they are installed again for it.
+    #[cfg(windows)]
+    #[test]
+    fn fonts_follow_a_language_that_arrives_later() {
+        let ctx = eframe::egui::Context::default();
+        super::install_fonts_for(&ctx, &Default::default(), None);
+        let text = "當你沒有查看私人訊息";
+        assert!(fonts_drawing(&ctx, text) > 1);
+        super::follow_language(&ctx, Some(super::Cjk::TraditionalChinese));
+        assert_eq!(fonts_drawing(&ctx, text), 1);
+    }
+
+    /// Japanese next to Latin letters sits on gg sans' baseline, not 4 px
+    /// above it: Yu Gothic (whose line gap is half an em) is drawn half its
+    /// gap lower; the CJK fonts without a gap are left where they were.
+    #[cfg(windows)]
+    #[test]
+    fn cjk_fonts_sit_on_the_baseline() {
+        let lowered = |file: &str| super::centred_without_line_gap(super::font_file(super::windows_fonts().join(file)).unwrap()).tweak.y_offset_factor;
+        assert!((lowered("YuGothR.ttc") - 0.25).abs() < 0.001, "{}", lowered("YuGothR.ttc"));
+        for file in ["malgun.ttf", "msjh.ttc", "msyh.ttc"] {
+            assert_eq!(lowered(file), 0.0, "{file}");
+        }
+        let fonts = super::font_definitions(&Default::default(), None);
+        assert_eq!(fonts.font_data["yu-gothic"].tweak.y_offset_factor, lowered("YuGothR.ttc"));
+    }
+
+    /// A collection's face is found by its family name (on Linux, Noto Sans
+    /// CJK's face for the language).
+    #[cfg(windows)]
+    #[test]
+    fn a_face_is_found_by_its_name() {
+        let jhenghei = super::font_file(super::windows_fonts().join("msjh.ttc")).unwrap();
+        assert_eq!(super::face_named(&jhenghei.font, "Microsoft JhengHei"), Some(0));
+        assert_eq!(super::face_named(&jhenghei.font, "Microsoft JhengHei UI"), Some(1));
+        assert_eq!(super::face_named(&jhenghei.font, "Noto Sans CJK TC"), None);
+    }
+
+    /// Noto Sans CJK, where installed, has a face for each language.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noto_sans_cjk_has_each_languages_face() {
+        use super::Cjk;
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-cjk")).find_map(|(_, path, _)| super::font_file(path));
+        let Some(noto) = installed else { return };
+        for language in Cjk::ALL {
+            assert!(super::face_named(&noto.font, Cjk::noto_face(Some(language))).is_some(), "{language:?}");
+        }
+    }
+
+    /// The letters of "fancy text" names (𝐑𝐮𝐥𝐞𝐬, 𝒲ℯ𝓁𝒸ℴ𝓂ℯ, 𝕎𝕖𝕝𝕔𝕠𝕞𝕖) are math
+    /// letters, those kept among the Letterlike Symbols too; other symbols
+    /// and small capitals are not (#286).
+    #[test]
+    fn fancy_letters_are_math_letters() {
+        assert!("𝐑𝐮𝐥𝐞𝐬𝒲𝓁𝒸𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎𝟘𝟿".chars().all(super::math_letters));
+        assert!("ℎℬℰℱℋℐℒℳℛℯℊℴℭℌℑℜℨℂℍℕℙℚℝℤ".chars().all(super::math_letters));
+        assert!(!"Rules ™ ℃ № ℹ ᴡᴇʟᴄᴏᴍᴇ ・ ✦".chars().any(super::math_letters));
+    }
+
+    /// Noto Sans Math is asked before the other fallbacks (DejaVu Sans has
+    /// some math letters) and, where installed, has every letter of a fancy
+    /// name, so the name is drawn in one font (#286).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn noto_sans_math_draws_fancy_names() {
+        let first: Vec<&str> = super::SYSTEM_FALLBACKS.iter().take_while(|(_, _, primary)| *primary).map(|(key, ..)| *key).collect();
+        assert_eq!(first, ["noto-math", "noto-math-arch", "noto-math-fedora"]);
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-math")).find_map(|(_, path, _)| super::font_file(path));
+        let Some(math) = installed else { return };
+        let face = ttf_parser::Face::parse(&math.font, 0).unwrap();
+        for c in "𝐑𝐮𝐥𝐞𝐬𝒲ℯ𝓁𝒸ℴ𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎".chars() {
+            assert!(face.glyph_index(c).is_some(), "{c}");
+        }
     }
 
     /// Arabic letters join (issue #13: a word came out as separate letters):

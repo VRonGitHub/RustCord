@@ -1,694 +1,637 @@
-//! Discord-style out-of-process transparent voice overlay (Windows).
+//! The in-game voice overlay (Windows only, off unless turned on in Voice &
+//! Video > Game Overlay): who is in your call, who is talking, muted,
+//! deafened or live, shown over the game you play.
 //!
-//! Renders a click-through, always-on-top `UpdateLayeredWindow` widget over
-//! borderless/windowed games showing who is in the call, who is speaking,
-//! mute/deafen icons, and red LIVE badges for active Go Live streams. Pressing
-//! the overlay shortcut (Shift + ` by default) unlocks it for dragging and
-//! quick mute/deafen/disconnect/watch actions without stealing game focus.
+//! Discord draws its overlay inside the game. RustCord doesn't go near the
+//! game: the overlay is a see-through, always-on-top window of RustCord's own
+//! that clicks pass through. Nothing is injected into a game or hooked inside
+//! it, so there is nothing for anti-cheat software to object to.
+//!
+//! What it costs:
+//! - Off, or outside a call: nothing (no thread, no window).
+//! - In a call: one thread asleep in its message loop. It wakes when another
+//!   app comes to the front (to see whether it's a game: the program's path
+//!   is looked up once per window), for the lock shortcut (registered with
+//!   Windows only while the overlay is on screen) and for the pointer while
+//!   the overlay is unlocked. RustCord's frame hashes what the overlay would
+//!   show (no allocation) and draws a new picture only when that changed and
+//!   the overlay is on screen.
 
 use crate::app::RustCord;
-#[cfg(windows)]
-use crate::voice_call::OverlayNames;
-use discord::model::Id;
-use eframe::egui;
-#[cfg(not(windows))]
-use std::sync::mpsc::Receiver;
-
-#[cfg(windows)]
 use crate::style::{icon, icon_font, medium, BOLD};
-#[cfg(windows)]
-use crate::voice_call::{HANG_UP, VOICE_GREEN};
-#[cfg(windows)]
-use eframe::egui::{Color32, FontFamily, FontId};
-#[cfg(windows)]
-use std::collections::{HashMap, HashSet};
+use crate::voice_call::{OverlayNames, HANG_UP, VOICE_GREEN};
+use discord::model::{Id, User};
+use eframe::egui::{self, Color32, FontFamily, FontId, Galley};
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-#[cfg(windows)]
-const MAX_PILL_W: f32 = 224.0;
-#[cfg(windows)]
-const MIN_UNLOCKED_W: f32 = 256.0;
-#[cfg(windows)]
+/// The overlay's layout, in points.
 const PAD: f32 = 6.0;
-#[cfg(windows)]
 const HEADER_H: f32 = 32.0;
-#[cfg(windows)]
 const ROW_GAP: f32 = 4.0;
-#[cfg(windows)]
+const MAX_PILL_W: f32 = 224.0;
+const MAX_NAME_W: f32 = 156.0;
+/// Unlocked, it is at least this wide (room for the header's buttons).
+const MIN_UNLOCKED_W: f32 = 256.0;
+/// Members shown at most; the rest are "+ N more".
 const MAX_ROWS: usize = 10;
-#[cfg(windows)]
+/// Where the overlay starts (screen pixels): the top left of the main screen.
 const DEFAULT_POS: (i32, i32) = (20, 20);
-
-#[cfg(windows)]
+/// Discord's red, for mute and deafen marks.
+const RED: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
+/// Members without an avatar yet: a tile in a colour picked by their id.
 const TILE_COLORS: [u32; 8] = [0x3d4f9f, 0x2e7470, 0x6d3f86, 0x8a5130, 0x2f6497, 0x5d6e2e, 0x96405f, 0x4b5470];
 
-#[cfg(windows)]
-fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(BOLD.into()))
+/// RegisterHotKey's modifier bits, as the lock shortcut stores them.
+pub const MOD_ALT: u32 = 1;
+pub const MOD_CONTROL: u32 = 2;
+pub const MOD_SHIFT: u32 = 4;
+
+/// The overlay as RustCord's frame sees it.
+#[derive(Default)]
+pub struct Overlay {
+    /// Its thread and window: only while it's on and RustCord is in a call.
+    window: Option<win::Handle>,
+    /// It is on screen, so new pictures are worth drawing.
+    showing: bool,
+    /// Unlocked: it can be dragged and its buttons clicked.
+    pub unlocked: bool,
+    /// Another app has the lock shortcut.
+    pub shortcut_taken: bool,
+    /// The button or LIVE tag under the pointer (an index into the picture's hitboxes).
+    hover: Option<usize>,
+    /// Hash of what the picture on screen shows.
+    drawn: Option<u64>,
+    /// What the overlay's thread was last told.
+    config: Option<win::Config>,
+    /// Avatars, round and at the overlay's size, by user.
+    avatars: HashMap<Id, Avatar>,
+    /// Avatars still loading: (user, picture address, size in pixels).
+    pending: Vec<(Id, String, u32)>,
+    /// Counts avatars that arrived (part of the picture's hash).
+    avatar_gen: u32,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+impl Overlay {
+    /// Lock or unlock it (Settings' button; the shortcut and the overlay's
+    /// own lock button work on its thread).
+    pub fn set_unlocked(&self, on: bool) {
+        if let Some(w) = &self.window {
+            w.send(win::Cmd::Unlock(on));
+        }
+    }
+}
+
+struct Avatar {
+    url: String,
+    px: u32,
+    pixmap: Option<tiny_skia::Pixmap>,
+}
+
+/// What a click on the unlocked overlay does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverlayAction {
-    ToggleMute,
-    ToggleDeafen,
-    Disconnect,
-    WatchStream(Id),
-    Moved(i32, i32),
-    SetUnlocked(bool),
-    Hover(Option<usize>),
-    GameActive(bool),
-}
-
-#[cfg(windows)]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hitbox {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-    pub action: HitAction,
-}
-
-#[cfg(windows)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HitAction {
-    ToggleMute,
-    ToggleDeafen,
+pub enum Hit {
+    Mute,
+    Deafen,
     Disconnect,
     Lock,
-    WatchStream(u64),
+    /// Watch this member's stream (their LIVE tag).
+    Watch(Id),
 }
 
-#[cfg(windows)]
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct RowKey {
-    id: u64,
-    name: String,
-    avatar: Option<String>,
+/// Where a button is on the picture (pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hitbox {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    hit: Hit,
+}
+
+/// The lock shortcut being pressed right now (for recording it): a key held
+/// with Shift, Ctrl or Alt, or an F key on its own, as (key, modifiers).
+/// Windows hands a registered shortcut to RustCord only, so a key that types
+/// on its own can't be one.
+pub fn combo_pressed() -> Option<(u32, u32)> {
+    use crate::hotkey::pressed;
+    let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
+    // Keyboard keys only (no mouse buttons), the modifiers and Windows keys aside.
+    let key = (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| pressed(*vk))?;
+    combo(key, mods)
+}
+
+/// `key` with `mods`, if that makes a shortcut (see [`combo_pressed`]).
+fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
+    let f_key = (0x70..=0x87).contains(&key);
+    (mods != 0 || f_key).then_some((key, mods))
+}
+
+/// The keys of a shortcut, one keycap each ("SHIFT", "`").
+pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
+    let mut keys: Vec<String> = [(MOD_CONTROL, "CTRL"), (MOD_ALT, "ALT"), (MOD_SHIFT, "SHIFT")].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string()).collect();
+    keys.push(crate::hotkey::name(key).to_uppercase());
+    keys
+}
+
+/// One member's row, borrowed from the store (hashed every frame).
+#[derive(Hash)]
+struct RowState<'a> {
+    id: Id,
+    name: &'a str,
+    avatar: Option<&'a str>,
     speaking: bool,
     muted: bool,
     deafened: bool,
     streaming: bool,
-    is_me: bool,
+    me: bool,
 }
 
-#[cfg(windows)]
-#[derive(PartialEq, Eq)]
-struct RenderKey {
-    channel_name: String,
-    rows: Vec<RowKey>,
+/// What a picture of the overlay shows (built only when that changed).
+struct View {
+    title: String,
+    rows: Vec<Row>,
+    /// Members left out ("+ N more").
     extra: usize,
     unlocked: bool,
-    self_muted: bool,
-    self_deaf: bool,
+    /// Your own mute and deafen (the header's buttons).
+    muted: bool,
+    deafened: bool,
     hover: Option<usize>,
-    names_mode: OverlayNames,
-    large_avatars: bool,
-    ppp_bits: u32,
-    pos: (i32, i32),
-    avatar_gen: usize,
+    names: OverlayNames,
+    large: bool,
+    ppp: f32,
 }
 
-#[derive(Default)]
-pub struct OverlayState {
-    pub unlocked: bool,
-    #[cfg(windows)]
-    game_active: bool,
-    #[cfg(windows)]
-    hover: Option<usize>,
-    #[cfg(windows)]
-    last_key: Option<RenderKey>,
-    #[cfg(windows)]
-    visible: bool,
-    #[cfg(windows)]
-    avatars: HashMap<String, Option<tiny_skia::Pixmap>>,
-    #[cfg(windows)]
-    avatar_gen: usize,
-    #[cfg(windows)]
-    requested: HashSet<String>,
-    #[cfg(windows)]
-    handle: Option<win::Handle>,
-    #[cfg(not(windows))]
-    _rx: Option<Receiver<OverlayAction>>,
+struct Row {
+    id: Id,
+    name: String,
+    speaking: bool,
+    muted: bool,
+    deafened: bool,
+    streaming: bool,
+    me: bool,
 }
 
-/// Short human-readable label for the overlay lock/unlock hotkey.
-pub fn shortcut_label(vk: u32) -> String {
-    if vk == 0 {
-        "SHIFT + `".into()
-    } else {
-        crate::hotkey::name(vk).to_uppercase()
+impl View {
+    fn avatar_size(&self) -> f32 {
+        if self.large {
+            32.0
+        } else {
+            24.0
+        }
     }
-}
 
-#[cfg(not(windows))]
-pub fn remove() {}
-
-#[cfg(windows)]
-pub use win::remove;
-
-impl OverlayState {
-    pub fn start(ctx: &egui::Context) -> Self {
-        #[cfg(windows)]
-        {
-            Self {
-                handle: win::start(ctx.clone()),
-                ..Default::default()
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = ctx;
-            Self::default()
-        }
+    fn avatar_px(&self) -> u32 {
+        (self.avatar_size() * self.ppp).round().max(16.0) as u32
     }
 }
 
 impl RustCord {
-    /// Update the floating voice overlay each frame (Windows only; no-op elsewhere).
+    /// Once a frame: start or stop the overlay, take what it reports, and
+    /// hand it a new picture when what it shows has changed.
     pub fn overlay_tick(&mut self, ctx: &egui::Context) {
-        #[cfg(not(windows))]
-        {
-            let _ = ctx;
+        let run = self.voice_ui.prefs.game_overlay && self.voice.is_some();
+        if run != self.overlay.window.is_some() {
+            // (Dropping the old one closes its window and ends its thread.)
+            self.overlay = Overlay { window: run.then(|| win::Handle::start(ctx.clone())), ..Default::default() };
         }
-        #[cfg(windows)]
-        {
-            let mut actions = Vec::new();
-            if let Some(h) = &self.overlay.handle {
-                while let Ok(a) = h.rx.try_recv() {
-                    actions.push(a);
-                }
+        if !run {
+            return;
+        }
+        while let Some(event) = self.overlay.window.as_ref().and_then(|w| w.events.try_recv().ok()) {
+            self.overlay_event(ctx, event);
+        }
+        let prefs = &self.voice_ui.prefs;
+        let config = win::Config {
+            only_in_games: prefs.overlay_only_in_games,
+            key: prefs.overlay_lock_key,
+            mods: prefs.overlay_lock_mods,
+            pos: prefs.overlay_pos.unwrap_or(DEFAULT_POS),
+        };
+        if self.overlay.config != Some(config) {
+            self.overlay.config = Some(config);
+            if let Some(w) = &self.overlay.window {
+                w.send(win::Cmd::Config(config));
             }
-            for act in actions {
-                match act {
-                    OverlayAction::ToggleMute => self.toggle_self_mute(),
-                    OverlayAction::ToggleDeafen => self.toggle_self_deaf(),
-                    OverlayAction::Disconnect => self.leave_voice(),
-                    OverlayAction::WatchStream(uid) => {
-                        if let Some(ch) = self.voice.as_ref().map(|v| v.channel) {
-                            self.watch_from_list(uid, ch);
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                        }
-                    }
-                    OverlayAction::Moved(x, y) => {
-                        self.voice_ui.prefs.overlay_pos = Some((x, y));
-                        self.voice_ui.changed();
-                    }
-                    OverlayAction::SetUnlocked(u) => {
-                        self.overlay.unlocked = u;
-                        if !u {
-                            self.overlay.hover = None;
-                        }
-                    }
-                    OverlayAction::Hover(h) => self.overlay.hover = h,
-                    OverlayAction::GameActive(g) => self.overlay.game_active = g,
-                }
-            }
-
-            let in_call = self.voice.is_some();
-            let enabled = self.voice_ui.prefs.overlay_enabled && in_call;
-            let has_rpc_game = !self.rpc_activities.is_empty();
-            if let Some(h) = &self.overlay.handle {
-                h.configure(enabled, self.voice_ui.prefs.overlay_key, self.hwnd, has_rpc_game);
-            }
-
-            let game_ok = !self.voice_ui.prefs.overlay_only_in_games || self.overlay.game_active;
-            let show = enabled && (self.overlay.unlocked || game_ok);
-            if !show {
-                if self.overlay.visible {
-                    self.overlay.visible = false;
-                    self.overlay.last_key = None;
-                    if let Some(h) = &self.overlay.handle {
-                        h.hide();
-                    }
-                }
-                if !in_call && self.overlay.unlocked {
-                    self.overlay.unlocked = false;
-                    self.overlay.hover = None;
-                }
-                return;
-            }
-
-            let Some(v) = self.voice.as_ref() else { return };
-            let channel = v.channel;
-            let gid = v.guild;
-            let channel_name = self
-                .store
-                .channels
-                .get(&channel)
-                .map(|c| self.store.label(c))
-                .unwrap_or_else(|| "Voice".into());
-            let me = self.store.me_id();
-            let mut ids = self.store.voice.get(&channel).cloned().unwrap_or_default();
-            if let Some(me) = me {
-                ids.retain(|u| *u != me);
-                ids.insert(0, me);
-            }
-            if self.voice_ui.prefs.overlay_only_speaking && !self.overlay.unlocked {
-                ids.retain(|id| self.is_speaking(*id) || self.store.voice_flags.get(id).is_some_and(|f| f.streaming));
-            }
-            let total = ids.len();
-            let extra = total.saturating_sub(MAX_ROWS);
-            ids.truncate(MAX_ROWS);
-
-            let ppp = ctx.pixels_per_point().max(1.0);
-            let av_size = if self.voice_ui.prefs.overlay_large_avatars { 32.0 } else { 24.0 };
-            let av_px = (av_size * ppp).round().max(16.0) as u32;
-            let mut rows = Vec::with_capacity(ids.len());
-            for id in ids {
-                let is_me = Some(id) == me;
-                let user = if is_me { self.store.me.clone() } else { self.store.users.get(&id).cloned() };
-                let nick = self.store.nick_in(gid, Some(channel), id);
-                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| "Unknown".into());
-                let avatar = user.as_ref().map(|u| u.avatar_or_default(64));
-                if let Some(url) = &avatar {
-                    self.ensure_overlay_avatar(ctx, url, av_px);
-                }
-                let flags = self.store.voice_flags.get(&id).copied().unwrap_or_default();
-                let (muted, deafened) = if is_me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
-                let streaming = if is_me { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming };
-                rows.push(RowKey {
-                    id: id.0,
-                    name,
-                    avatar,
-                    speaking: self.is_speaking(id),
-                    muted,
-                    deafened,
-                    streaming,
-                    is_me,
-                });
-            }
-
-            let pos = self.voice_ui.prefs.overlay_pos.unwrap_or(DEFAULT_POS);
-            let key = RenderKey {
-                channel_name,
-                rows,
-                extra,
-                unlocked: self.overlay.unlocked,
-                self_muted: self.self_mute || self.self_deaf,
-                self_deaf: self.self_deaf,
-                hover: self.overlay.hover,
-                names_mode: self.voice_ui.prefs.overlay_names,
-                large_avatars: self.voice_ui.prefs.overlay_large_avatars,
-                ppp_bits: ppp.to_bits(),
-                pos,
-                avatar_gen: self.overlay.avatar_gen,
-            };
-
-            if self.overlay.last_key.as_ref() == Some(&key) && self.overlay.visible {
-                return;
-            }
-            if let Some((bgra, w, h, hitboxes)) = render_overlay(ctx, &key, &self.overlay.avatars, ppp) {
-                self.overlay.visible = true;
-                self.overlay.last_key = Some(key);
-                if let Some(handle) = &self.overlay.handle {
-                    handle.show(win::Surface {
-                        bgra,
-                        width: w,
-                        height: h,
-                        x: pos.0,
-                        y: pos.1,
-                        unlocked: self.overlay.unlocked,
-                        hitboxes,
-                    });
-                }
-            }
+        }
+        if !self.overlay.pending.is_empty() {
+            self.overlay_avatars_arrived(ctx);
+        }
+        if !self.overlay.showing {
+            return;
+        }
+        let Some(hash) = self.overlay_hash(ctx) else { return };
+        if self.overlay.drawn == Some(hash) {
+            return;
+        }
+        self.overlay.drawn = Some(hash);
+        let Some(view) = self.overlay_view(ctx) else { return };
+        if let (Some(surface), Some(w)) = (render(ctx, &view, &self.overlay.avatars), &self.overlay.window) {
+            w.send(win::Cmd::Surface(surface));
         }
     }
 
-    #[cfg(windows)]
-    fn ensure_overlay_avatar(&mut self, ctx: &egui::Context, url: &str, px: u32) {
-        let cache_key = format!("{url}@{px}");
-        if self.overlay.avatars.contains_key(&cache_key) {
-            return;
+    fn overlay_event(&mut self, ctx: &egui::Context, event: win::Event) {
+        match event {
+            win::Event::Showing(on) => self.overlay.showing = on,
+            win::Event::Unlocked(on) => self.overlay.unlocked = on,
+            win::Event::Hover(hover) => self.overlay.hover = hover,
+            win::Event::ShortcutTaken(taken) => self.overlay.shortcut_taken = taken,
+            win::Event::Moved(x, y) => {
+                self.voice_ui.prefs.overlay_pos = Some((x, y));
+                self.voice_ui.changed();
+            }
+            win::Event::Clicked(hit) => match hit {
+                Hit::Mute => self.toggle_self_mute(),
+                Hit::Deafen => self.toggle_self_deaf(),
+                Hit::Disconnect => self.leave_voice(),
+                Hit::Watch(user) => {
+                    if let Some(channel) = self.voice.as_ref().map(|v| v.channel) {
+                        self.watch_from_list(user, channel);
+                        self.show_window(ctx);
+                    }
+                }
+                // (The overlay locks itself.)
+                Hit::Lock => {}
+            },
         }
-        if let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(url) {
-            let decoded = decode_circle_avatar(&bytes, px);
-            if decoded.is_some() {
-                self.overlay.avatar_gen = self.overlay.avatar_gen.wrapping_add(1);
+    }
+
+    /// The members the overlay lists, you first.
+    fn overlay_members(&self, channel: Id) -> impl Iterator<Item = Id> + '_ {
+        let me = self.store.me_id();
+        let others = self.store.voice.get(&channel).into_iter().flatten().copied().filter(move |u| Some(*u) != me);
+        // "Display Users: Only while speaking" (all of them while it's unlocked).
+        let only_speaking = self.voice_ui.prefs.overlay_only_speaking && !self.overlay.unlocked;
+        me.into_iter().chain(others).filter(move |u| !only_speaking || self.is_speaking(*u) || self.overlay_row(channel, *u).streaming)
+    }
+
+    /// A member's row as the store has it now.
+    fn overlay_row(&self, channel: Id, user: Id) -> RowState<'_> {
+        let me = self.store.me_id() == Some(user);
+        let profile: Option<&User> = if me { self.store.me.as_ref() } else { self.store.users.get(&user) };
+        let guild = self.voice.as_ref().and_then(|v| v.guild);
+        // Their name where the call is (Store::nick_in, without a copy).
+        let nick = match guild {
+            Some(g) => self.store.members.get(&(g, user)).and_then(|m| m.nick.as_deref()).filter(|n| !n.is_empty()),
+            None => self.store.friend_nickname(user).filter(|_| self.store.is_dm_channel(channel)),
+        };
+        let flags = self.store.voice_flags_in(channel, user);
+        let (muted, deafened, streaming) = if me {
+            (self.self_mute || self.self_deaf, self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel))
+        } else {
+            (flags.muted, flags.deafened, flags.streaming)
+        };
+        RowState {
+            id: user,
+            name: nick.or_else(|| profile.map(User::display_name)).unwrap_or(""),
+            avatar: profile.and_then(|u| u.avatar.as_deref()),
+            speaking: self.is_speaking(user),
+            muted,
+            deafened,
+            streaming,
+            me,
+        }
+    }
+
+    /// A hash of everything the overlay's picture shows.
+    fn overlay_hash(&self, ctx: &egui::Context) -> Option<u64> {
+        let channel = self.voice.as_ref()?.channel;
+        let mut h = std::hash::DefaultHasher::new();
+        let prefs = &self.voice_ui.prefs;
+        (channel, ctx.pixels_per_point().to_bits(), crate::i18n::locale()).hash(&mut h);
+        (prefs.overlay_names, prefs.overlay_large_avatars, prefs.overlay_only_speaking).hash(&mut h);
+        (self.overlay.unlocked, self.overlay.hover, self.overlay.avatar_gen, self.self_mute, self.self_deaf).hash(&mut h);
+        if let Some(c) = self.store.channels.get(&channel) {
+            c.name.hash(&mut h);
+            for r in &c.recipients {
+                (r.id, r.display_name()).hash(&mut h);
             }
-            self.overlay.avatars.insert(cache_key, decoded);
-            if self.overlay.avatars.len() > 96 {
-                self.overlay.avatars.clear();
+        }
+        for user in self.overlay_members(channel) {
+            self.overlay_row(channel, user).hash(&mut h);
+        }
+        Some(h.finish())
+    }
+
+    /// What the overlay shows now; asks for the avatars it doesn't have yet.
+    fn overlay_view(&mut self, ctx: &egui::Context) -> Option<View> {
+        let channel = self.voice.as_ref()?.channel;
+        let prefs = &self.voice_ui.prefs;
+        let mut view = View {
+            title: self.store.channels.get(&channel).map(|c| self.store.label(c)).unwrap_or_default(),
+            rows: Vec::new(),
+            extra: 0,
+            unlocked: self.overlay.unlocked,
+            muted: self.self_mute || self.self_deaf,
+            deafened: self.self_deaf,
+            hover: self.overlay.hover,
+            names: prefs.overlay_names,
+            large: prefs.overlay_large_avatars,
+            ppp: ctx.pixels_per_point(),
+        };
+        let px = view.avatar_px();
+        let mut wanted = Vec::new();
+        for user in self.overlay_members(channel) {
+            if view.rows.len() == MAX_ROWS {
+                view.extra += 1;
+                continue;
             }
-        } else if self.overlay.requested.insert(url.to_string()) {
-            ctx.request_repaint();
+            let row = self.overlay_row(channel, user);
+            let profile = if row.me { self.store.me.as_ref() } else { self.store.users.get(&user) };
+            // The size the voice channel list loads (already on hand), or a
+            // bigger one for big avatars on a high-DPI screen.
+            if let Some(url) = profile.map(|u| u.avatar_or_default(if px > 48 { 96 } else { 48 })) {
+                wanted.push((user, url));
+            }
+            view.rows.push(Row {
+                id: user,
+                name: row.name.to_string(),
+                speaking: row.speaking,
+                muted: row.muted,
+                deafened: row.deafened,
+                streaming: row.streaming,
+                me: row.me,
+            });
+        }
+        for (user, url) in wanted {
+            let have = self.overlay.avatars.get(&user).is_some_and(|a| a.url == url && a.px == px);
+            if !have && !self.overlay.pending.iter().any(|(u, _, _)| *u == user) {
+                self.overlay.pending.push((user, url, px));
+            }
+        }
+        Some(view)
+    }
+
+    /// Avatars that finished loading: made round at the overlay's size.
+    fn overlay_avatars_arrived(&mut self, ctx: &egui::Context) {
+        let o = &mut self.overlay;
+        let mut i = 0;
+        while i < o.pending.len() {
+            let (_, url, px) = &o.pending[i];
+            let pixmap = match ctx.try_load_bytes(url) {
+                Ok(egui::load::BytesPoll::Pending { .. }) => {
+                    i += 1;
+                    continue;
+                }
+                Ok(egui::load::BytesPoll::Ready { bytes, .. }) => round_avatar(&bytes, *px),
+                Err(_) => None,
+            };
+            let (user, url, px) = o.pending.swap_remove(i);
+            o.avatars.insert(user, Avatar { url, px, pixmap });
+            o.avatar_gen = o.avatar_gen.wrapping_add(1);
         }
     }
 }
 
-#[cfg(windows)]
-fn decode_circle_avatar(bytes: &[u8], size: u32) -> Option<tiny_skia::Pixmap> {
+/// An avatar picture as a circle `size` pixels wide (premultiplied, for tiny-skia).
+fn round_avatar(bytes: &[u8], size: u32) -> Option<tiny_skia::Pixmap> {
     let img = crate::net_images::decode_limited(bytes).ok()?;
     let rgba = img.resize_exact(size, size, image::imageops::FilterType::Triangle).to_rgba8();
     let mut px = tiny_skia::Pixmap::new(size, size)?;
     let r = size as f32 / 2.0;
-    for y in 0..size {
-        for x in 0..size {
-            let dx = x as f32 + 0.5 - r;
-            let dy = y as f32 + 0.5 - r;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let edge = (r - dist + 0.5).clamp(0.0, 1.0);
-            if edge <= 0.0 {
-                continue;
-            }
-            let p = rgba.get_pixel(x, y).0;
-            let a = (f32::from(p[3]) / 255.0) * edge;
-            let premul = [
-                (f32::from(p[0]) * a).round() as u8,
-                (f32::from(p[1]) * a).round() as u8,
-                (f32::from(p[2]) * a).round() as u8,
-                (a * 255.0).round() as u8,
-            ];
-            let idx = ((y * size + x) * 4) as usize;
-            px.data_mut()[idx..idx + 4].copy_from_slice(&premul);
-        }
+    let data = px.data_mut();
+    for (i, p) in rgba.pixels().enumerate() {
+        let (x, y) = ((i as u32 % size) as f32 + 0.5 - r, (i as u32 / size) as f32 + 0.5 - r);
+        let edge = (r - (x * x + y * y).sqrt() + 0.5).clamp(0.0, 1.0);
+        let a = f32::from(p[3]) / 255.0 * edge;
+        data[i * 4..i * 4 + 4].copy_from_slice(&[(f32::from(p[0]) * a).round() as u8, (f32::from(p[1]) * a).round() as u8, (f32::from(p[2]) * a).round() as u8, (a * 255.0).round() as u8]);
     }
     Some(px)
 }
 
-#[cfg(windows)]
-struct PreparedRow {
-    row: RowKey,
-    show_name: bool,
-    name_galley: Option<std::sync::Arc<egui::Galley>>,
-    status_galley: Option<std::sync::Arc<egui::Galley>>,
-    live_galley: Option<std::sync::Arc<egui::Galley>>,
-    initial_galley: Option<std::sync::Arc<egui::Galley>>,
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
+/// Text to copy onto the picture once every shape is drawn: galley, top
+/// left (points) and where it's cut off on the right.
+struct Text {
+    galley: Arc<Galley>,
+    x: f32,
+    y: f32,
+    clip: Option<f32>,
+}
+
+/// A row's text, laid out before anything is drawn (rows are as wide as
+/// their name and marks, like Discord's).
+struct RowLayout {
+    name: Option<Arc<Galley>>,
+    mark: Option<Arc<Galley>>,
+    live: Option<Arc<Galley>>,
+    initial: Option<Arc<Galley>>,
     pill_w: f32,
 }
 
-#[cfg(windows)]
-fn render_overlay(
-    ctx: &egui::Context,
-    key: &RenderKey,
-    avatars: &HashMap<String, Option<tiny_skia::Pixmap>>,
-    ppp: f32,
-) -> Option<(Vec<u8>, i32, i32, Vec<Hitbox>)> {
-    let av_size = if key.large_avatars { 32.0 } else { 24.0 };
-    let row_h = if key.large_avatars { 36.0 } else { 28.0 };
-    let pill_h = if key.large_avatars { 28.0 } else { 24.0 };
-    let font_size = if key.large_avatars { 13.5 } else { 12.5 };
-    let av_px = (av_size * ppp).round().max(16.0) as u32;
+/// Draw the overlay: premultiplied BGRA pixels for UpdateLayeredWindow, and
+/// where its buttons are.
+fn render(ctx: &egui::Context, view: &View, avatars: &HashMap<Id, Avatar>) -> Option<win::Surface> {
+    let ppp = view.ppp;
+    let av_size = view.avatar_size();
+    let av_px = view.avatar_px();
+    let (row_h, pill_h, font_size) = if view.large { (36.0, 28.0, 13.5) } else { (28.0, 24.0, 12.5) };
+    let layout = |text: String, font: FontId, color: Color32| ctx.fonts(|f| f.layout_no_wrap(text, font, color));
+    let avatar_of = |id: &Id| avatars.get(id).filter(|a| a.px == av_px).and_then(|a| a.pixmap.as_ref());
+    let live_text = crate::i18n::tr("LIVE").to_uppercase();
 
-    // First pass: lay out text and measure exact shrink-wrapped row widths (like Discord v3).
-    let mut prepared = Vec::with_capacity(key.rows.len());
-    let mut max_row_w = if key.unlocked { MIN_UNLOCKED_W } else { 0.0_f32 };
-    for row in &key.rows {
-        let show_name = match key.names_mode {
+    let mut width = if view.unlocked { MIN_UNLOCKED_W } else { 0.0_f32 };
+    let mut rows = Vec::with_capacity(view.rows.len());
+    for row in &view.rows {
+        let show_name = match view.names {
             OverlayNames::Always => true,
-            OverlayNames::Speaking => row.speaking || key.unlocked,
-            OverlayNames::Never => key.unlocked,
+            OverlayNames::Speaking => row.speaking || view.unlocked,
+            OverlayNames::Never => view.unlocked,
         };
-        let has_avatar = row.avatar.as_ref().is_some_and(|u| avatars.get(&format!("{u}@{av_px}")).is_some_and(Option::is_some));
-        let initial_galley = if !has_avatar {
-            let ch = row.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-            Some(ctx.fonts(|f| f.layout_no_wrap(ch, bold(if key.large_avatars { 13.5 } else { 11.5 }), Color32::WHITE)))
-        } else {
-            None
-        };
-        let status_galley = if row.deafened || row.muted {
-            let glyph = if row.deafened { icon::DEAFENED } else { icon::MIC_OFF };
-            Some(ctx.fonts(|f| f.layout_no_wrap(glyph.into(), icon_font(12.0), Color32::from_rgb(0xf2, 0x3f, 0x43))))
-        } else {
-            None
-        };
-        let live_galley = row.streaming.then(|| ctx.fonts(|f| f.layout_no_wrap("LIVE".into(), bold(9.5), Color32::WHITE)));
-        let name_galley = show_name.then(|| {
-            let color = if row.speaking { Color32::WHITE } else { Color32::from_rgb(0xdc, 0xdd, 0xde) };
-            ctx.fonts(|f| f.layout_no_wrap(row.name.clone(), medium(font_size), color))
+        let initial = avatar_of(&row.id).is_none().then(|| {
+            let c = row.name.chars().next().map_or_else(|| "?".to_string(), |c| c.to_uppercase().to_string());
+            layout(c, bold(if view.large { 13.5 } else { 11.5 }), Color32::WHITE)
         });
-
-        let mut badges_w = 0.0_f32;
-        if let Some(g) = &status_galley {
-            badges_w += g.size().x + 6.0;
-        }
-        if let Some(g) = &live_galley {
-            badges_w += g.size().x + 10.0 + 6.0;
-        }
-        let name_w = name_galley.as_ref().map_or(0.0, |g| g.size().x.min(156.0));
-        let pill_w = if name_galley.is_some() || badges_w > 0.0 {
-            let pad_l = if name_galley.is_some() { 8.0 } else { 6.0 };
-            let pad_r = if badges_w > 0.0 { 2.0 } else { 8.0 };
-            (pad_l + name_w + if name_galley.is_some() && badges_w > 0.0 { 6.0 } else { 0.0 } + badges_w + pad_r).min(MAX_PILL_W)
-        } else {
-            0.0
+        let mark = (row.muted || row.deafened).then(|| layout((if row.deafened { icon::DEAFENED } else { icon::MIC_OFF }).into(), icon_font(12.0), RED));
+        let live = row.streaming.then(|| layout(live_text.clone(), bold(9.5), Color32::WHITE));
+        let name = (show_name && !row.name.is_empty()).then(|| layout(row.name.clone(), medium(font_size), if row.speaking { Color32::WHITE } else { Color32::from_rgb(0xdc, 0xdd, 0xde) }));
+        let marks_w = mark.as_ref().map_or(0.0, |g| g.size().x + 6.0) + live.as_ref().map_or(0.0, |g| g.size().x + 16.0);
+        let pill_w = match (&name, marks_w > 0.0) {
+            (None, false) => 0.0,
+            (Some(g), marks) => (8.0 + g.size().x.min(MAX_NAME_W) + if marks { 6.0 + marks_w + 2.0 } else { 8.0 }).min(MAX_PILL_W),
+            (None, true) => 6.0 + marks_w + 2.0,
         };
-        let row_w = av_size + if pill_w > 0.0 { 6.0 + pill_w } else { 0.0 };
-        max_row_w = max_row_w.max(row_w);
-        prepared.push(PreparedRow {
-            row: row.clone(),
-            show_name,
-            name_galley,
-            status_galley,
-            live_galley,
-            initial_galley,
-            pill_w,
-        });
+        width = width.max(av_size + if pill_w > 0.0 { 6.0 + pill_w } else { 0.0 });
+        rows.push(RowLayout { name, mark, live, initial, pill_w });
+    }
+    let more = (view.extra > 0).then(|| layout(crate::i18n::trf("+ {n} more", &[("n", &view.extra)]), medium(11.5), Color32::from_rgb(0xb5, 0xba, 0xc1)));
+    if let Some(g) = &more {
+        width = width.max(av_size + 6.0 + g.size().x + 16.0);
     }
 
-    let extra_galley = (key.extra > 0).then(|| ctx.fonts(|f| f.layout_no_wrap(format!("+{} more", key.extra), medium(11.5), Color32::from_rgb(0xb5, 0xba, 0xc1))));
-    if let Some(g) = &extra_galley {
-        max_row_w = max_row_w.max(av_size + 6.0 + g.size().x + 16.0);
-    }
-
-    let header_space = if key.unlocked { HEADER_H + 6.0 } else { 0.0 };
-    let rows_h = if prepared.is_empty() { 0.0 } else { prepared.len() as f32 * row_h + (prepared.len() - 1) as f32 * ROW_GAP };
-    let extra_h = if extra_galley.is_some() { 20.0 + ROW_GAP } else { 0.0 };
-    let total_w = (max_row_w + PAD * 2.0).max(64.0);
-    let total_h = (PAD * 2.0 + header_space + rows_h + extra_h).max(40.0);
-
-    let px_w = (total_w * ppp).ceil() as u32;
-    let px_h = (total_h * ppp).ceil() as u32;
+    let header_h = if view.unlocked { HEADER_H + 6.0 } else { 0.0 };
+    let rows_h = if rows.is_empty() { 0.0 } else { rows.len() as f32 * (row_h + ROW_GAP) - ROW_GAP };
+    let more_h = if more.is_some() { 20.0 + ROW_GAP } else { 0.0 };
+    let px_w = ((width + PAD * 2.0).max(64.0) * ppp).ceil() as u32;
+    let px_h = ((PAD * 2.0 + header_h + rows_h + more_h).max(40.0) * ppp).ceil() as u32;
     let mut pixmap = tiny_skia::Pixmap::new(px_w, px_h)?;
     let tf = tiny_skia::Transform::from_scale(ppp, ppp);
     let mut hitboxes = Vec::new();
+    let mut texts = Vec::new();
+    let hitbox = |hitboxes: &mut Vec<Hitbox>, (x, y, w, h): (f32, f32, f32, f32), hit: Hit| {
+        hitboxes.push(Hitbox { x: (x * ppp).round() as i32, y: (y * ppp).round() as i32, w: (w * ppp).round() as i32, h: (h * ppp).round() as i32, hit });
+        view.hover == Some(hitboxes.len() - 1)
+    };
 
     let mut y = PAD;
-    if key.unlocked {
-        let hdr_w = max_row_w;
-        fill_rounded_rect(&mut pixmap, tf, (PAD, y, hdr_w, HEADER_H), 8.0, [17, 18, 20, 238]);
-        stroke_rounded_rect(&mut pixmap, tf, (PAD, y, hdr_w, HEADER_H), 8.0, 1.0, [255, 255, 255, 38]);
-
-        let title = ctx.fonts(|f| f.layout_no_wrap(key.channel_name.clone(), bold(12.5), Color32::WHITE));
-        let btn_size = 22.0;
-        let btn_gap = 4.0;
-        let mut bx = PAD + hdr_w - 6.0 - btn_size;
-        let by = y + (HEADER_H - btn_size) / 2.0;
+    if view.unlocked {
+        // The header: the channel, then lock, disconnect, deafen and mute (right to left).
+        fill_rounded_rect(&mut pixmap, tf, (PAD, y, width, HEADER_H), 8.0, [17, 18, 20, 238]);
+        stroke_rounded_rect(&mut pixmap, tf, (PAD, y, width, HEADER_H), 8.0, 1.0, [255, 255, 255, 38]);
+        let size = 22.0;
+        let mut x = PAD + width - 6.0 - size;
+        let by = y + (HEADER_H - size) / 2.0;
+        let (white, grey) = (Color32::WHITE, Color32::from_rgb(0xdb, 0xde, 0xe1));
+        let quiet = ([255, 255, 255, 18], [255, 255, 255, 42]);
+        let alarm = ([210, 45, 57, 50], [210, 45, 57, 90]);
         let buttons = [
-            (HitAction::Lock, icon::LOCK, Color32::from_rgb(0xdb, 0xde, 0xe1), [255, 255, 255, 16], [255, 255, 255, 42]),
-            (HitAction::Disconnect, HANG_UP, Color32::from_rgb(0xf2, 0x3f, 0x43), [210, 45, 57, 45], [210, 45, 57, 110]),
-            (
-                HitAction::ToggleDeafen,
-                if key.self_deaf { icon::DEAFENED } else { icon::HEADPHONES },
-                if key.self_deaf { Color32::from_rgb(0xf2, 0x3f, 0x43) } else { Color32::WHITE },
-                if key.self_deaf { [210, 45, 57, 50] } else { [255, 255, 255, 18] },
-                if key.self_deaf { [210, 45, 57, 90] } else { [255, 255, 255, 42] },
-            ),
-            (
-                HitAction::ToggleMute,
-                if key.self_muted { icon::MIC_OFF } else { icon::MIC },
-                if key.self_muted { Color32::from_rgb(0xf2, 0x3f, 0x43) } else { Color32::WHITE },
-                if key.self_muted { [210, 45, 57, 50] } else { [255, 255, 255, 18] },
-                if key.self_muted { [210, 45, 57, 90] } else { [255, 255, 255, 42] },
-            ),
+            (Hit::Lock, icon::LOCK, grey, ([255, 255, 255, 16], [255, 255, 255, 42])),
+            (Hit::Disconnect, HANG_UP, RED, ([210, 45, 57, 45], [210, 45, 57, 110])),
+            (Hit::Deafen, if view.deafened { icon::DEAFENED } else { icon::HEADPHONES }, if view.deafened { RED } else { white }, if view.deafened { alarm } else { quiet }),
+            (Hit::Mute, if view.muted { icon::MIC_OFF } else { icon::MIC }, if view.muted { RED } else { white }, if view.muted { alarm } else { quiet }),
         ];
-        let mut btn_galleys = Vec::with_capacity(buttons.len());
-        for (action, glyph, fg, fill, hover_fill) in buttons {
-            let idx = hitboxes.len();
-            let hovered = key.hover == Some(idx);
-            fill_rounded_rect(&mut pixmap, tf, (bx, by, btn_size, btn_size), 6.0, if hovered { hover_fill } else { fill });
-            let g = ctx.fonts(|f| f.layout_no_wrap(glyph.into(), icon_font(12.5), fg));
-            btn_galleys.push((g, bx, by, btn_size));
-            hitboxes.push(Hitbox {
-                x: (bx * ppp).round() as i32,
-                y: (by * ppp).round() as i32,
-                w: (btn_size * ppp).round() as i32,
-                h: (btn_size * ppp).round() as i32,
-                action,
-            });
-            bx -= btn_size + btn_gap;
+        for (hit, glyph, fg, (fill, hover_fill)) in buttons {
+            let hovered = hitbox(&mut hitboxes, (x, by, size, size), hit);
+            fill_rounded_rect(&mut pixmap, tf, (x, by, size, size), 6.0, if hovered { hover_fill } else { fill });
+            let g = layout(glyph.into(), icon_font(12.5), fg);
+            texts.push(Text { x: x + (size - g.size().x) / 2.0, y: by + (size - g.size().y) / 2.0, galley: g, clip: None });
+            x -= size + 4.0;
         }
-        let font_img = ctx.fonts(|f| f.image());
-        draw_galley(&mut pixmap, &font_img, &title, PAD + 10.0, y + (HEADER_H - title.size().y) / 2.0, ppp, Some(bx + btn_size - 6.0));
-        for (g, bx, by, bs) in btn_galleys {
-            draw_galley(&mut pixmap, &font_img, &g, bx + (bs - g.size().x) / 2.0, by + (bs - g.size().y) / 2.0, ppp, None);
-        }
-        y += HEADER_H + 6.0;
+        let title = layout(view.title.clone(), bold(12.5), Color32::WHITE);
+        texts.push(Text { x: PAD + 10.0, y: y + (HEADER_H - title.size().y) / 2.0, galley: title, clip: Some(x + size - 6.0) });
+        y += header_h;
     }
 
-    let mut row_draws = Vec::with_capacity(prepared.len());
-    for pr in prepared {
-        let av_cx = PAD + av_size / 2.0;
-        let av_cy = y + row_h / 2.0;
-        let r = av_size / 2.0;
-        if pr.row.speaking {
-            fill_circle(&mut pixmap, tf, av_cx, av_cy, r + 3.0, [VOICE_GREEN.r(), VOICE_GREEN.g(), VOICE_GREEN.b(), 60]);
+    for (row, l) in view.rows.iter().zip(rows) {
+        let (cx, cy, r) = (PAD + av_size / 2.0, y + row_h / 2.0, av_size / 2.0);
+        let green = [VOICE_GREEN.r(), VOICE_GREEN.g(), VOICE_GREEN.b()];
+        if row.speaking {
+            fill_circle(&mut pixmap, tf, cx, cy, r + 3.0, [green[0], green[1], green[2], 60]);
         }
-        let mut drew_avatar = false;
-        if let Some(url) = &pr.row.avatar {
-            if let Some(Some(av_pix)) = avatars.get(&format!("{url}@{av_px}")) {
-                pixmap.draw_pixmap(
-                    ((av_cx - r) * ppp).round() as i32,
-                    ((av_cy - r) * ppp).round() as i32,
-                    av_pix.as_ref(),
-                    &tiny_skia::PixmapPaint::default(),
-                    tiny_skia::Transform::identity(),
-                    None,
-                );
-                drew_avatar = true;
+        match avatar_of(&row.id) {
+            Some(av) => pixmap.draw_pixmap(((cx - r) * ppp).round() as i32, ((cy - r) * ppp).round() as i32, av.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None),
+            None => {
+                let c = TILE_COLORS[(row.id.0 >> 22) as usize % TILE_COLORS.len()];
+                fill_circle(&mut pixmap, tf, cx, cy, r, [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
             }
         }
-        if !drew_avatar {
-            let c = TILE_COLORS[(pr.row.id >> 22) as usize % TILE_COLORS.len()];
-            fill_circle(&mut pixmap, tf, av_cx, av_cy, r, [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
+        if row.speaking {
+            stroke_circle(&mut pixmap, tf, cx, cy, r + 1.0, 2.0, [green[0], green[1], green[2], 255]);
         }
-        if pr.row.speaking {
-            stroke_circle(&mut pixmap, tf, av_cx, av_cy, r + 1.0, 2.0, [VOICE_GREEN.r(), VOICE_GREEN.g(), VOICE_GREEN.b(), 255]);
+        if let Some(g) = l.initial {
+            texts.push(Text { x: cx - g.size().x / 2.0, y: cy - g.size().y / 2.0, galley: g, clip: None });
         }
-
-        let mut name_bounds = None;
-        let mut status_bounds = None;
-        let mut live_bounds = None;
-        if pr.pill_w > 0.0 {
-            let pill_x = PAD + av_size + 6.0;
-            let pill_y = y + (row_h - pill_h) / 2.0;
-            let fill = if pr.row.speaking { [11, 12, 14, 196] } else { [11, 12, 14, 150] };
-            fill_rounded_rect(&mut pixmap, tf, (pill_x, pill_y, pr.pill_w, pill_h), 6.0, fill);
-            if pr.row.speaking {
-                stroke_rounded_rect(&mut pixmap, tf, (pill_x, pill_y, pr.pill_w, pill_h), 6.0, 1.0, [VOICE_GREEN.r(), VOICE_GREEN.g(), VOICE_GREEN.b(), 120]);
+        if l.pill_w > 0.0 {
+            let (px, py) = (PAD + av_size + 6.0, y + (row_h - pill_h) / 2.0);
+            fill_rounded_rect(&mut pixmap, tf, (px, py, l.pill_w, pill_h), 6.0, if row.speaking { [11, 12, 14, 196] } else { [11, 12, 14, 150] });
+            if row.speaking {
+                stroke_rounded_rect(&mut pixmap, tf, (px, py, l.pill_w, pill_h), 6.0, 1.0, [green[0], green[1], green[2], 120]);
             }
-
-            let mut right = pill_x + pr.pill_w - 6.0;
-            if let Some(g) = pr.live_galley {
-                let lw = g.size().x + 10.0;
-                let lh = g.size().y + 3.0;
-                let lx = right - lw;
-                let ly = pill_y + (pill_h - lh) / 2.0;
-                let watch_hover = if key.unlocked && !pr.row.is_me {
-                    let idx = hitboxes.len();
-                    let h = key.hover == Some(idx);
-                    hitboxes.push(Hitbox {
-                        x: (lx * ppp).round() as i32,
-                        y: (ly * ppp).round() as i32,
-                        w: (lw * ppp).round() as i32,
-                        h: (lh * ppp).round() as i32,
-                        action: HitAction::WatchStream(pr.row.id),
-                    });
-                    h
-                } else {
-                    false
-                };
-                fill_rounded_rect(&mut pixmap, tf, (lx, ly, lw, lh), 4.0, if watch_hover { [255, 92, 95, 255] } else { [237, 66, 69, 255] });
-                live_bounds = Some((g, lx + 5.0, ly + 1.5));
+            let mut right = px + l.pill_w - 6.0;
+            if let Some(g) = l.live {
+                let (lw, lh) = (g.size().x + 10.0, g.size().y + 3.0);
+                let (lx, ly) = (right - lw, py + (pill_h - lh) / 2.0);
+                // Unlocked, someone else's LIVE tag opens their stream.
+                let hovered = view.unlocked && !row.me && hitbox(&mut hitboxes, (lx, ly, lw, lh), Hit::Watch(row.id));
+                fill_rounded_rect(&mut pixmap, tf, (lx, ly, lw, lh), 4.0, if hovered { [255, 92, 95, 255] } else { [237, 66, 69, 255] });
+                texts.push(Text { x: lx + 5.0, y: ly + 1.5, galley: g, clip: None });
                 right = lx - 5.0;
             }
-            if let Some(g) = pr.status_galley {
+            if let Some(g) = l.mark {
                 let gx = right - g.size().x;
-                let gy = pill_y + (pill_h - g.size().y) / 2.0;
-                status_bounds = Some((g, gx, gy));
+                texts.push(Text { x: gx, y: py + (pill_h - g.size().y) / 2.0, galley: g, clip: None });
                 right = gx - 4.0;
             }
-            if let Some(g) = pr.name_galley.filter(|_| pr.show_name) {
-                let ny = pill_y + (pill_h - g.size().y) / 2.0;
-                name_bounds = Some((g, pill_x + 8.0, ny, right));
+            if let Some(g) = l.name {
+                texts.push(Text { x: px + 8.0, y: py + (pill_h - g.size().y) / 2.0, galley: g, clip: Some(right) });
             }
         }
-        row_draws.push((pr.initial_galley.map(|g| (g, av_cx, av_cy)), name_bounds, status_bounds, live_bounds));
         y += row_h + ROW_GAP;
     }
-
-    let extra_draw = extra_galley.map(|g| {
-        let ex = PAD + av_size + 6.0;
-        fill_rounded_rect(&mut pixmap, tf, (ex, y, g.size().x + 14.0, 20.0), 6.0, [11, 12, 14, 150]);
-        (g, ex + 7.0, y)
-    });
-
-    let font_img = ctx.fonts(|f| f.image());
-    for (initial, name, status, live) in row_draws {
-        if let Some((g, cx, cy)) = initial {
-            draw_galley(&mut pixmap, &font_img, &g, cx - g.size().x / 2.0, cy - g.size().y / 2.0, ppp, None);
-        }
-        if let Some((g, nx, ny, max_x)) = name {
-            draw_galley(&mut pixmap, &font_img, &g, nx, ny, ppp, Some(max_x));
-        }
-        if let Some((g, sx, sy)) = status {
-            draw_galley(&mut pixmap, &font_img, &g, sx, sy, ppp, None);
-        }
-        if let Some((g, lx, ly)) = live {
-            draw_galley(&mut pixmap, &font_img, &g, lx, ly, ppp, None);
-        }
+    if let Some(g) = more {
+        let x = PAD + av_size + 6.0;
+        fill_rounded_rect(&mut pixmap, tf, (x, y, g.size().x + 14.0, 20.0), 6.0, [11, 12, 14, 150]);
+        texts.push(Text { x: x + 7.0, y: y + (20.0 - g.size().y) / 2.0, galley: g, clip: None });
     }
-    if let Some((g, ex, ey)) = extra_draw {
-        draw_galley(&mut pixmap, &font_img, &g, ex, ey + (20.0 - g.size().y) / 2.0, ppp, None);
+
+    // Text last, read straight from egui's font atlas (locked once, not copied).
+    let atlas = ctx.fonts(|f| f.texture_atlas());
+    let atlas = atlas.lock();
+    for t in &texts {
+        draw_galley(&mut pixmap, atlas.image(), &t.galley, t.x, t.y, ppp, t.clip);
     }
+    drop(atlas);
 
     // tiny-skia is premultiplied RGBA; UpdateLayeredWindow wants premultiplied BGRA.
     let mut bgra = pixmap.take();
     for px in bgra.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    Some((bgra, px_w as i32, px_h as i32, hitboxes))
+    Some(win::Surface { bgra, width: px_w as i32, height: px_h as i32, hitboxes })
 }
 
-#[cfg(windows)]
-fn draw_galley(px: &mut tiny_skia::Pixmap, atlas: &egui::FontImage, galley: &egui::Galley, ox: f32, oy: f32, ppp: f32, max_x: Option<f32>) {
+/// Copy a galley's glyphs from egui's font atlas onto the picture, in their
+/// own colour, cut off at `clip` (points) on the right.
+fn draw_galley(px: &mut tiny_skia::Pixmap, atlas: &egui::FontImage, galley: &Galley, ox: f32, oy: f32, ppp: f32, clip: Option<f32>) {
     let [fw, fh] = atlas.size;
     let [pw, ph] = [px.width() as i32, px.height() as i32];
-    let clip_x = max_x.map(|m| (m * ppp).floor() as i32).unwrap_or(pw).min(pw);
+    let clip_x = clip.map_or(pw, |m| (m * ppp).floor() as i32).min(pw);
     let data = px.data_mut();
     for row in &galley.rows {
-        let range = row.visuals.glyph_vertex_range.clone();
         let verts = &row.visuals.mesh.vertices;
-        if range.end > verts.len() {
-            continue;
-        }
-        // Mesh::add_rect_with_uv appends [left_top, right_top, left_bottom, right_bottom].
-        for quad in verts[range].chunks_exact(4) {
-            let (v0, v3) = (&quad[0], &quad[3]);
-            let (u0, u1) = (v0.uv.x, v3.uv.x);
-            // RustCord's epaint marks icon glyphs with negative v coordinates.
-            let (uv_y0, uv_y1) = (v0.uv.y.abs(), v3.uv.y.abs());
-            let x0 = ((ox + v0.pos.x) * ppp).round() as i32;
-            let y0 = ((oy + v0.pos.y) * ppp).round() as i32;
-            let x1 = ((ox + v3.pos.x) * ppp).round() as i32;
-            let y1 = ((oy + v3.pos.y) * ppp).round() as i32;
-            let (qw, qh) = ((x1 - x0).max(1), (y1 - y0).max(1));
-            let [sr, sg, sb, sa] = v0.color.to_srgba_unmultiplied();
-            let sa = sa as u32;
+        let Some(glyphs) = verts.get(row.visuals.glyph_vertex_range.clone()) else { continue };
+        // Each glyph is a quad: left top, right top, left bottom, right bottom.
+        for quad in glyphs.chunks_exact(4) {
+            let (a, b) = (&quad[0], &quad[3]);
+            // (RustCord's epaint marks some glyphs with a negative v.)
+            let (u0, u1, v0, v1) = (a.uv.x, b.uv.x, a.uv.y.abs(), b.uv.y.abs());
+            let x0 = ((ox + a.pos.x) * ppp).round() as i32;
+            let y0 = ((oy + a.pos.y) * ppp).round() as i32;
+            let (qw, qh) = ((((ox + b.pos.x) * ppp).round() as i32 - x0).max(1), (((oy + b.pos.y) * ppp).round() as i32 - y0).max(1));
+            let [sr, sg, sb, sa] = a.color.to_srgba_unmultiplied().map(u32::from);
             for dy in 0..qh {
                 let py = y0 + dy;
-                if py < 0 || py >= ph {
+                if !(0..ph).contains(&py) {
                     continue;
                 }
-                let ty = ((uv_y0 + (dy as f32 + 0.5) / qh as f32 * (uv_y1 - uv_y0)).floor() as isize).clamp(0, fh as isize - 1) as usize;
+                let ty = ((v0 + (dy as f32 + 0.5) / qh as f32 * (v1 - v0)) as usize).min(fh - 1);
                 for dx in 0..qw {
                     let px_x = x0 + dx;
-                    if px_x < 0 || px_x >= clip_x {
+                    if !(0..clip_x).contains(&px_x) {
                         continue;
                     }
-                    let tx = ((u0 + (dx as f32 + 0.5) / qw as f32 * (u1 - u0)).floor() as isize).clamp(0, fw as isize - 1) as usize;
-                    let cov = atlas.pixels[ty * fw + tx] as u32;
-                    if cov == 0 {
+                    let tx = ((u0 + (dx as f32 + 0.5) / qw as f32 * (u1 - u0)) as usize).min(fw - 1);
+                    let coverage = u32::from(atlas.pixels[ty * fw + tx]);
+                    if coverage == 0 {
                         continue;
                     }
-                    let a = (sa * cov + 127) / 255;
-                    let inv = 255 - a;
-                    let idx = ((py * pw + px_x) * 4) as usize;
-                    data[idx] = ((sr as u32 * a + 127) / 255 + (data[idx] as u32 * inv + 127) / 255).min(255) as u8;
-                    data[idx + 1] = ((sg as u32 * a + 127) / 255 + (data[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
-                    data[idx + 2] = ((sb as u32 * a + 127) / 255 + (data[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
-                    data[idx + 3] = (a + (data[idx + 3] as u32 * inv + 127) / 255).min(255) as u8;
+                    let a = (sa * coverage + 127) / 255;
+                    let i = ((py * pw + px_x) * 4) as usize;
+                    let over = |src: u32, dst: u8| ((src * a + 127) / 255 + (u32::from(dst) * (255 - a) + 127) / 255).min(255) as u8;
+                    data[i] = over(sr, data[i]);
+                    data[i + 1] = over(sg, data[i + 1]);
+                    data[i + 2] = over(sb, data[i + 2]);
+                    data[i + 3] = (a + (u32::from(data[i + 3]) * (255 - a) + 127) / 255).min(255) as u8;
                 }
             }
         }
     }
 }
 
-#[cfg(windows)]
-fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+fn paint(c: [u8; 4]) -> tiny_skia::Paint<'static> {
+    let mut p = tiny_skia::Paint::default();
+    p.set_color_rgba8(c[0], c[1], c[2], c[3]);
+    p.anti_alias = true;
+    p
+}
+
+fn rounded_rect((x, y, w, h): (f32, f32, f32, f32), r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0);
     let k = r * 0.552_284_8;
     let mut pb = tiny_skia::PathBuilder::new();
@@ -705,723 +648,732 @@ fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia
     pb.finish()
 }
 
-#[cfg(windows)]
-fn paint_rgba(c: [u8; 4]) -> tiny_skia::Paint<'static> {
-    let mut p = tiny_skia::Paint::default();
-    p.set_color_rgba8(c[0], c[1], c[2], c[3]);
-    p.anti_alias = true;
-    p
-}
-
-#[cfg(windows)]
-fn fill_rounded_rect(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, (x, y, w, h): (f32, f32, f32, f32), r: f32, c: [u8; 4]) {
-    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
-        px.fill_path(&path, &paint_rgba(c), tiny_skia::FillRule::Winding, tf, None);
+fn fill_rounded_rect(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, rect: (f32, f32, f32, f32), r: f32, c: [u8; 4]) {
+    if let Some(path) = rounded_rect(rect, r) {
+        px.fill_path(&path, &paint(c), tiny_skia::FillRule::Winding, tf, None);
     }
 }
 
-#[cfg(windows)]
-fn stroke_rounded_rect(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, (x, y, w, h): (f32, f32, f32, f32), r: f32, width: f32, c: [u8; 4]) {
-    if let Some(path) = rounded_rect_path(x, y, w, h, r) {
-        let stroke = tiny_skia::Stroke { width, ..Default::default() };
-        px.stroke_path(&path, &paint_rgba(c), &stroke, tf, None);
+fn stroke_rounded_rect(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, rect: (f32, f32, f32, f32), r: f32, width: f32, c: [u8; 4]) {
+    if let Some(path) = rounded_rect(rect, r) {
+        px.stroke_path(&path, &paint(c), &tiny_skia::Stroke { width, ..Default::default() }, tf, None);
     }
 }
 
-#[cfg(windows)]
 fn fill_circle(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, cx: f32, cy: f32, r: f32, c: [u8; 4]) {
     if let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
-        px.fill_path(&path, &paint_rgba(c), tiny_skia::FillRule::Winding, tf, None);
+        px.fill_path(&path, &paint(c), tiny_skia::FillRule::Winding, tf, None);
     }
 }
 
-#[cfg(windows)]
 fn stroke_circle(px: &mut tiny_skia::Pixmap, tf: tiny_skia::Transform, cx: f32, cy: f32, r: f32, width: f32, c: [u8; 4]) {
     if let Some(path) = tiny_skia::PathBuilder::from_circle(cx, cy, r) {
-        let stroke = tiny_skia::Stroke { width, ..Default::default() };
-        px.stroke_path(&path, &paint_rgba(c), &stroke, tf, None);
+        px.stroke_path(&path, &paint(c), &tiny_skia::Stroke { width, ..Default::default() }, tf, None);
     }
 }
 
-#[cfg(windows)]
+/// The overlay's window and the thread that owns it.
 mod win {
-    use super::{HitAction, Hitbox, OverlayAction};
+    use super::{Hit, Hitbox};
+    use eframe::egui;
     use std::cell::RefCell;
+    use std::mem::{size_of, zeroed};
     use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::SeqCst};
     use std::sync::mpsc::{self, Receiver, Sender};
-    use std::sync::{Mutex, OnceLock};
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+    use std::sync::Arc;
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA,
-        AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+    use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    const WM_SYNC: u32 = WM_APP + 2;
-    const WM_POLL: usize = 1;
-    const BASE_EX_STYLE: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    /// "Commands are waiting" (posted by RustCord's frame).
+    const WM_COMMANDS: u32 = WM_APP + 1;
+    const HOTKEY: i32 = 1;
+    /// A window that came to the front and wasn't a game is looked at once
+    /// more this much later (a game's window often fills the screen only
+    /// after it appears).
+    const RECHECK: usize = 1;
+    const RECHECK_MS: u32 = 2000;
+    const EX_STYLE: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 
+    /// What the overlay's thread needs from the settings.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct Config {
+        pub only_in_games: bool,
+        /// The lock shortcut: a virtual key and RegisterHotKey's modifiers.
+        pub key: u32,
+        pub mods: u32,
+        /// Where it goes (screen pixels; kept on the screen it's on).
+        pub pos: (i32, i32),
+    }
+
+    /// A picture of the overlay: premultiplied BGRA rows, and where its buttons are.
     pub struct Surface {
         pub bgra: Vec<u8>,
         pub width: i32,
         pub height: i32,
-        pub x: i32,
-        pub y: i32,
-        pub unlocked: bool,
         pub hitboxes: Vec<Hitbox>,
     }
 
-    enum Cmd {
-        Show(Surface),
-        Hide,
+    pub enum Cmd {
+        Config(Config),
+        Surface(Surface),
+        Unlock(bool),
     }
 
+    /// What the overlay tells RustCord.
+    pub enum Event {
+        /// It is on screen (or about to be), so pictures are worth drawing.
+        Showing(bool),
+        Unlocked(bool),
+        /// The button or LIVE tag under the pointer.
+        Hover(Option<usize>),
+        /// Dragged here (screen pixels).
+        Moved(i32, i32),
+        /// Another app has the lock shortcut.
+        ShortcutTaken(bool),
+        Clicked(Hit),
+    }
+
+    /// RustCord's end: dropping it closes the window and ends the thread.
     pub struct Handle {
-        pub rx: Receiver<OverlayAction>,
-        cmd_tx: Sender<Cmd>,
+        commands: Sender<Cmd>,
+        pub events: Receiver<Event>,
+        shared: Arc<Shared>,
+    }
+
+    #[derive(Default)]
+    struct Shared {
+        /// The window, once it exists.
+        hwnd: AtomicIsize,
+        /// Asked to close (maybe before the window existed).
+        quit: AtomicBool,
     }
 
     impl Handle {
-        pub fn show(&self, surface: Surface) {
-            let _ = self.cmd_tx.send(Cmd::Show(surface));
-            poke();
+        pub fn start(ctx: egui::Context) -> Self {
+            let (commands, inbox) = mpsc::channel();
+            let (outbox, events) = mpsc::channel();
+            let shared = Arc::new(Shared::default());
+            let theirs = shared.clone();
+            if let Err(e) = std::thread::Builder::new().name("rustcord-overlay".into()).spawn(move || run(ctx, inbox, outbox, &theirs)) {
+                log::warn!("overlay: couldn't start: {e}");
+            }
+            Self { commands, events, shared }
         }
 
-        pub fn hide(&self) {
-            let _ = self.cmd_tx.send(Cmd::Hide);
-            poke();
+        pub fn send(&self, cmd: Cmd) {
+            if self.commands.send(cmd).is_ok() {
+                self.post(WM_COMMANDS);
+            }
         }
 
-        pub fn configure(&self, active: bool, key: u32, rustcord_hwnd: isize, has_rpc_game: bool) {
-            let prev = HOTKEY_ACTIVE.swap(active, Ordering::AcqRel);
-            HOTKEY_VK.store(key, Ordering::Release);
-            RUSTCORD_HWND.store(rustcord_hwnd, Ordering::Release);
-            HAS_RPC_GAME.store(has_rpc_game, Ordering::Release);
-            if prev != active {
-                poke();
+        /// (Before the window exists, nothing is posted: the thread reads its
+        /// commands once it has made the window.)
+        fn post(&self, msg: u32) {
+            let hwnd = self.shared.hwnd.load(SeqCst);
+            if hwnd != 0 {
+                unsafe { PostMessageW(hwnd as HWND, msg, 0, 0) };
             }
         }
     }
 
-    static HWND_CELL: AtomicIsize = AtomicIsize::new(0);
-    static RUSTCORD_HWND: AtomicIsize = AtomicIsize::new(0);
-    static HOTKEY_ACTIVE: AtomicBool = AtomicBool::new(false);
-    static HAS_RPC_GAME: AtomicBool = AtomicBool::new(false);
-    static HOTKEY_VK: AtomicU32 = AtomicU32::new(0);
-    static ACTION_TX: OnceLock<Mutex<Sender<OverlayAction>>> = OnceLock::new();
-    static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
-    static CMD_RX: OnceLock<Mutex<Receiver<Cmd>>> = OnceLock::new();
-
-    #[derive(Default)]
-    struct Drag {
-        active: bool,
-        start_cursor: (i32, i32),
-        start_win: (i32, i32),
-        win_size: (i32, i32),
-    }
-
-    #[derive(Default)]
-    struct State {
-        unlocked: bool,
-        visible: bool,
-        hitboxes: Vec<Hitbox>,
-        hover: Option<usize>,
-        drag: Drag,
-        hotkey_down: bool,
-        ticks: u32,
-        timer_on: bool,
-        game_active: bool,
+    impl Drop for Handle {
+        fn drop(&mut self) {
+            self.shared.quit.store(true, SeqCst);
+            self.post(WM_CLOSE);
+        }
     }
 
     thread_local! {
-        static STATE: RefCell<State> = RefCell::new(State::default());
+        static THREAD: RefCell<Option<Thread>> = const { RefCell::new(None) };
     }
 
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
+    /// The thread's state, from its window procedure and event hook. (A call
+    /// made while it's in use, by Windows calling back in, is left to Windows.)
+    fn with<R>(f: impl FnOnce(&mut Thread) -> R) -> Option<R> {
+        THREAD.with(|cell| {
+            let mut guard = cell.try_borrow_mut().ok()?;
+            guard.as_mut().map(f)
+        })
     }
 
-    fn poke() {
-        let h = HWND_CELL.load(Ordering::Acquire);
-        if h != 0 {
-            unsafe {
-                PostMessageW(h as HWND, WM_SYNC, 0, 0);
-            }
-        }
-    }
-
-    fn emit(act: OverlayAction) {
-        if let Some(tx) = ACTION_TX.get().and_then(|m| m.lock().ok()) {
-            let _ = tx.send(act);
-        }
-        if let Some(ctx) = CTX.get() {
-            ctx.request_repaint();
-        }
-    }
-
-    pub fn start(ctx: eframe::egui::Context) -> Option<Handle> {
-        let (act_tx, act_rx) = mpsc::channel();
-        let (cmd_tx, cmd_rx) = mpsc::channel();
-        ACTION_TX.set(Mutex::new(act_tx)).ok()?;
-        CMD_RX.set(Mutex::new(cmd_rx)).ok()?;
-        let _ = CTX.set(ctx);
-        std::thread::Builder::new().name("rustcord-overlay".into()).spawn(|| unsafe { run() }).ok()?;
-        Some(Handle { rx: act_rx, cmd_tx })
-    }
-
-    pub fn remove() {
-        let h = HWND_CELL.load(Ordering::Acquire);
-        if h != 0 {
-            unsafe {
-                PostMessageW(h as HWND, WM_CLOSE, 0, 0);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-        }
-    }
-
-    unsafe fn run() {
-        let inst = unsafe { GetModuleHandleW(null()) };
-        let cls = wide("RustCordOverlayClass");
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(wnd_proc),
-            hInstance: inst,
-            hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-            lpszClassName: cls.as_ptr(),
-            ..unsafe { std::mem::zeroed() }
-        };
-        unsafe { RegisterClassExW(&wc) };
-        let title = wide("RustCord Overlay");
-        let hwnd = unsafe {
-            CreateWindowExW(
-                BASE_EX_STYLE | WS_EX_TRANSPARENT,
-                cls.as_ptr(),
-                title.as_ptr(),
-                WS_POPUP,
-                20,
-                20,
-                1,
-                1,
-                null_mut(),
-                null_mut(),
-                inst,
-                null(),
-            )
-        };
-        if hwnd.is_null() {
+    fn run(ctx: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>, shared: &Shared) {
+        let Some(hwnd) = create_window() else {
+            log::warn!("overlay: couldn't create its window");
             return;
-        }
-        HWND_CELL.store(hwnd as isize, Ordering::Release);
-        poke();
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
-            unsafe {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+        };
+        THREAD.with(|t| *t.borrow_mut() = Some(Thread::new(hwnd, ctx, commands, events)));
+        shared.hwnd.store(hwnd as isize, SeqCst);
+        if shared.quit.load(SeqCst) {
+            unsafe { DestroyWindow(hwnd) };
+        } else {
+            log::info!("overlay: started");
+            // Told when another window comes to the front, on this thread
+            // (out of context: nothing is loaded into other apps).
+            let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
+            with(|t| {
+                t.foreground_changed(unsafe { GetForegroundWindow() });
+                t.commands();
+            });
+            let mut msg: MSG = unsafe { zeroed() };
+            while unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } > 0 {
+                unsafe {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
             }
+            if !hook.is_null() {
+                unsafe { UnhookWinEvent(hook) };
+            }
+            log::info!("overlay: closed");
         }
-        HWND_CELL.store(0, Ordering::Release);
+        THREAD.with(|t| t.borrow_mut().take());
     }
 
-    fn apply_surface(hwnd: HWND, s: Surface) {
-        let unlocked = s.unlocked;
-        let hitboxes = s.hitboxes;
-        let cur_ex = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
-        let want_ex = if unlocked { BASE_EX_STYLE } else { BASE_EX_STYLE | WS_EX_TRANSPARENT };
-        if cur_ex != want_ex {
-            unsafe {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, want_ex as i32);
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-            }
-        }
-        let (x, y) = clamp_to_screen(s.x, s.y, s.width, s.height);
+    fn create_window() -> Option<HWND> {
+        let class: Vec<u16> = "RustCordOverlay".encode_utf16().chain([0]).collect();
         unsafe {
-            let screen_dc = GetDC(null_mut());
-            let mem_dc = CreateCompatibleDC(screen_dc);
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: s.width,
-                    biHeight: -s.height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB,
-                    ..std::mem::zeroed()
-                },
-                ..std::mem::zeroed()
+            let instance = GetModuleHandleW(null());
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: class.as_ptr(),
+                ..zeroed()
             };
-            let mut bits: *mut core::ffi::c_void = null_mut();
-            let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if !dib.is_null() && !bits.is_null() {
-                let len = (s.width * s.height * 4) as usize;
-                if s.bgra.len() >= len {
-                    std::ptr::copy_nonoverlapping(s.bgra.as_ptr(), bits as *mut u8, len);
-                }
-                let old = SelectObject(mem_dc, dib);
-                let dst = POINT { x, y };
-                let size = SIZE { cx: s.width, cy: s.height };
-                let src = POINT { x: 0, y: 0 };
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    BlendFlags: 0,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                };
-                if UpdateLayeredWindow(hwnd, screen_dc, &dst, &size, mem_dc, &src, 0, &blend, ULW_ALPHA) == 0 {
-                    log::warn!("overlay UpdateLayeredWindow failed: {}", GetLastError());
-                }
-                SelectObject(mem_dc, old);
-                DeleteObject(dib);
-            }
-            DeleteDC(mem_dc);
-            ReleaseDC(null_mut(), screen_dc);
+            // (Fails harmlessly when an earlier call registered it.)
+            RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(EX_STYLE | WS_EX_TRANSPARENT, class.as_ptr(), class.as_ptr(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), instance, null());
+            (!hwnd.is_null()).then_some(hwnd)
         }
-        let was_visible = STATE.with(|st| {
-            let mut st = st.borrow_mut();
-            let prev = st.visible;
-            st.visible = true;
-            st.unlocked = unlocked;
-            st.hitboxes = hitboxes;
-            prev
-        });
-        if !was_visible {
+    }
+
+    /// The picture's pixels, kept in a DIB for UpdateLayeredWindow.
+    struct Bitmap {
+        dc: HDC,
+        bitmap: HBITMAP,
+        old: HGDIOBJ,
+        bits: *mut u8,
+        width: i32,
+        height: i32,
+    }
+
+    impl Bitmap {
+        fn new(width: i32, height: i32) -> Option<Self> {
             unsafe {
-                ShowWindow(hwnd, SW_SHOWNA);
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                let dc = CreateCompatibleDC(null_mut());
+                if dc.is_null() {
+                    return None;
+                }
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        // (Negative: rows top down.)
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..zeroed()
+                    },
+                    ..zeroed()
+                };
+                let mut bits = null_mut();
+                let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+                if bitmap.is_null() || bits.is_null() {
+                    DeleteDC(dc);
+                    return None;
+                }
+                let old = SelectObject(dc, bitmap);
+                Some(Self { dc, bitmap, old, bits: bits.cast(), width, height })
             }
         }
     }
 
-    fn clamp_to_screen(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
-        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(w + 1);
-        let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(h + 1);
-        (x.clamp(0, sw - w), y.clamp(0, sh - h))
+    impl Drop for Bitmap {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.dc, self.old);
+                DeleteObject(self.bitmap);
+                DeleteDC(self.dc);
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Drag {
+        cursor: POINT,
+        window: (i32, i32),
+    }
+
+    struct Thread {
+        hwnd: HWND,
+        ctx: egui::Context,
+        commands: Receiver<Cmd>,
+        events: Sender<Event>,
+        config: Option<Config>,
+        unlocked: bool,
+        /// The window in front, and whether it's a game.
+        foreground: HWND,
+        game: bool,
+        /// It should be on screen (what RustCord was last told).
+        showing: bool,
+        /// The window is shown.
+        shown: bool,
+        /// The picture or its place changed since it was last put on screen.
+        stale: bool,
+        /// The lock shortcut as registered with Windows.
+        hotkey: Option<(u32, u32)>,
+        shortcut_taken: bool,
+        bitmap: Option<Bitmap>,
+        hitboxes: Vec<Hitbox>,
+        hover: Option<usize>,
+        /// Windows tells the window when the pointer leaves it.
+        tracking: bool,
+        drag: Option<Drag>,
+        /// Program paths of windows that came to the front: ((window, process), lower-case path).
+        programs: Vec<((isize, u32), Option<String>)>,
+    }
+
+    impl Thread {
+        fn new(hwnd: HWND, ctx: egui::Context, commands: Receiver<Cmd>, events: Sender<Event>) -> Self {
+            Self {
+                hwnd,
+                ctx,
+                commands,
+                events,
+                config: None,
+                unlocked: false,
+                foreground: null_mut(),
+                game: false,
+                showing: false,
+                shown: false,
+                stale: false,
+                hotkey: None,
+                shortcut_taken: false,
+                bitmap: None,
+                hitboxes: Vec::new(),
+                hover: None,
+                tracking: false,
+                drag: None,
+                programs: Vec::new(),
+            }
+        }
+
+        fn emit(&self, event: Event) {
+            if self.events.send(event).is_ok() {
+                self.ctx.request_repaint();
+            }
+        }
+
+        fn commands(&mut self) {
+            let mut surface = None;
+            while let Ok(cmd) = self.commands.try_recv() {
+                match cmd {
+                    Cmd::Config(c) => {
+                        let old = self.config.replace(c);
+                        if old.map(|o| o.pos) != Some(c.pos) {
+                            self.stale = true;
+                        }
+                        // "Only show in games" just turned on: look at what's in front.
+                        if c.only_in_games && !old.is_some_and(|o| o.only_in_games) {
+                            self.game = self.is_game(self.foreground);
+                        }
+                    }
+                    // (Only the newest picture matters.)
+                    Cmd::Surface(s) => surface = Some(s),
+                    Cmd::Unlock(on) => self.set_unlocked(on),
+                }
+            }
+            if let Some(s) = surface {
+                self.take_surface(s);
+            }
+            self.update();
+        }
+
+        fn take_surface(&mut self, s: Surface) {
+            let len = (s.width * s.height * 4) as usize;
+            if s.bgra.len() != len {
+                return;
+            }
+            if self.bitmap.as_ref().is_none_or(|b| (b.width, b.height) != (s.width, s.height)) {
+                self.bitmap = Bitmap::new(s.width, s.height);
+            }
+            let Some(b) = &self.bitmap else { return };
+            unsafe { std::ptr::copy_nonoverlapping(s.bgra.as_ptr(), b.bits, len) };
+            self.hitboxes = s.hitboxes;
+            if self.hover.is_some_and(|i| i >= self.hitboxes.len()) {
+                self.set_hover(None);
+            }
+            self.stale = true;
+        }
+
+        /// Show, hide or redraw the window, and hold the lock shortcut only
+        /// while it is on screen.
+        fn update(&mut self) {
+            let Some(config) = self.config else { return };
+            let showing = self.unlocked || !config.only_in_games || self.game;
+            if showing != self.showing {
+                self.showing = showing;
+                self.emit(Event::Showing(showing));
+            }
+            self.register_shortcut(showing.then_some((config.key, config.mods)));
+            if !showing {
+                self.hide();
+            } else if self.stale || !self.shown {
+                self.present();
+            }
+        }
+
+        fn register_shortcut(&mut self, want: Option<(u32, u32)>) {
+            if self.hotkey == want {
+                return;
+            }
+            if self.hotkey.take().is_some() {
+                unsafe { UnregisterHotKey(self.hwnd, HOTKEY) };
+            }
+            let Some((key, mods)) = want else { return };
+            let ok = unsafe { RegisterHotKey(self.hwnd, HOTKEY, mods | MOD_NOREPEAT, key) } != 0;
+            if ok {
+                self.hotkey = want;
+            }
+            if self.shortcut_taken == ok {
+                self.shortcut_taken = !ok;
+                if !ok {
+                    log::info!("overlay: another app has the lock shortcut");
+                }
+                self.emit(Event::ShortcutTaken(!ok));
+            }
+        }
+
+        fn present(&mut self) {
+            let (Some(config), Some(b)) = (self.config, &self.bitmap) else { return };
+            let (x, y) = place(config.pos, (b.width, b.height));
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let ok = unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), &POINT { x, y }, &SIZE { cx: b.width, cy: b.height }, b.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA) } != 0;
+            if !ok {
+                log::warn!("overlay: UpdateLayeredWindow failed");
+            }
+            self.stale = false;
+            if !self.shown {
+                self.shown = true;
+                unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
+                self.keep_on_top();
+            }
+        }
+
+        fn hide(&mut self) {
+            if self.shown {
+                self.shown = false;
+                unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            }
+            if self.drag.take().is_some() {
+                unsafe { ReleaseCapture() };
+            }
+            self.set_hover(None);
+        }
+
+        fn keep_on_top(&self) {
+            unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) };
+        }
+
+        /// Unlocked, the overlay takes the pointer (clicks no longer pass through).
+        fn set_unlocked(&mut self, on: bool) {
+            if on == self.unlocked {
+                return;
+            }
+            self.unlocked = on;
+            let ex = if on { EX_STYLE } else { EX_STYLE | WS_EX_TRANSPARENT };
+            unsafe {
+                SetWindowLongW(self.hwnd, GWL_EXSTYLE, ex as i32);
+                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+            }
+            if !on {
+                self.set_hover(None);
+            }
+            self.emit(Event::Unlocked(on));
+        }
+
+        fn set_hover(&mut self, hover: Option<usize>) {
+            if hover != self.hover {
+                self.hover = hover;
+                self.emit(Event::Hover(hover));
+            }
+        }
+
+        fn foreground_changed(&mut self, window: HWND) {
+            self.foreground = window;
+            unsafe { KillTimer(self.hwnd, RECHECK) };
+            if self.config.is_some_and(|c| c.only_in_games) {
+                self.game = self.is_game(window);
+                if !self.game && !window.is_null() {
+                    unsafe { SetTimer(self.hwnd, RECHECK, RECHECK_MS, None) };
+                }
+            }
+            // (A game may have put itself on top.)
+            if self.shown {
+                self.keep_on_top();
+            }
+            self.update();
+        }
+
+        fn recheck(&mut self) {
+            unsafe { KillTimer(self.hwnd, RECHECK) };
+            if self.config.is_some_and(|c| c.only_in_games) && unsafe { GetForegroundWindow() } == self.foreground {
+                self.game = self.is_game(self.foreground);
+                self.update();
+            }
+        }
+
+        fn is_game(&mut self, window: HWND) -> bool {
+            if window.is_null() || window == self.hwnd {
+                return false;
+            }
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(window, &mut pid) };
+            // RustCord itself (its window, the login page) isn't a game.
+            if pid == 0 || pid == unsafe { GetCurrentProcessId() } || unsafe { IsWindowVisible(window) == 0 || IsIconic(window) != 0 } {
+                return false;
+            }
+            let class = window_class(window);
+            if SHELL_CLASSES.contains(&class.as_str()) {
+                return false;
+            }
+            // A game engine's window: no need to look at the program.
+            if GAME_CLASSES.contains(&class.as_str()) {
+                return true;
+            }
+            let fills = fills_screen(window);
+            classify(self.program(window, pid), fills)
+        }
+
+        /// The program behind a window, looked up once per window.
+        fn program(&mut self, window: HWND, pid: u32) -> Option<&str> {
+            let key = (window as isize, pid);
+            let i = match self.programs.iter().position(|(k, _)| *k == key) {
+                Some(i) => i,
+                None => {
+                    if self.programs.len() >= 16 {
+                        self.programs.remove(0);
+                    }
+                    self.programs.push((key, program_path(pid)));
+                    self.programs.len() - 1
+                }
+            };
+            self.programs[i].1.as_deref()
+        }
+
+        fn mouse_move(&mut self, x: i32, y: i32) {
+            if let Some(d) = self.drag {
+                let mut cursor = POINT { x: 0, y: 0 };
+                unsafe { GetCursorPos(&mut cursor) };
+                let (Some(config), Some(b)) = (&mut self.config, &self.bitmap) else { return };
+                config.pos = place((d.window.0 + cursor.x - d.cursor.x, d.window.1 + cursor.y - d.cursor.y), (b.width, b.height));
+                unsafe { SetWindowPos(self.hwnd, null_mut(), config.pos.0, config.pos.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+                return;
+            }
+            if !self.tracking {
+                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+                self.tracking = unsafe { TrackMouseEvent(&mut track) } != 0;
+            }
+            let hit = if self.unlocked { hit_at(&self.hitboxes, x, y) } else { None };
+            self.set_hover(hit);
+        }
+
+        fn mouse_down(&mut self, x: i32, y: i32) {
+            match hit_at(&self.hitboxes, x, y).map(|i| self.hitboxes[i].hit) {
+                Some(Hit::Lock) => {
+                    self.set_unlocked(false);
+                    self.update();
+                }
+                Some(hit) => self.emit(Event::Clicked(hit)),
+                None if self.unlocked => {
+                    let mut cursor = POINT { x: 0, y: 0 };
+                    let mut r: RECT = unsafe { zeroed() };
+                    unsafe {
+                        GetCursorPos(&mut cursor);
+                        GetWindowRect(self.hwnd, &mut r);
+                        SetCapture(self.hwnd);
+                    }
+                    self.drag = Some(Drag { cursor, window: (r.left, r.top) });
+                }
+                None => {}
+            }
+        }
+
+        fn mouse_up(&mut self) {
+            if self.drag.take().is_some() {
+                unsafe { ReleaseCapture() };
+                if let Some(c) = self.config {
+                    self.emit(Event::Moved(c.pos.0, c.pos.1));
+                }
+            }
+        }
+
+        fn set_cursor(&self) -> bool {
+            if !self.unlocked {
+                return false;
+            }
+            unsafe { SetCursor(LoadCursorW(null_mut(), if self.hover.is_some() { IDC_HAND } else { IDC_SIZEALL })) };
+            true
+        }
+
+        fn close(&mut self) {
+            self.register_shortcut(None);
+            unsafe { KillTimer(self.hwnd, RECHECK) };
+        }
+    }
+
+    unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+        with(|t| t.foreground_changed(window));
+    }
+
+    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let (x, y) = ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32);
+        let handled = match msg {
+            WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+            WM_SETCURSOR if (lp & 0xffff) as u32 == HTCLIENT => with(|t| t.set_cursor()).unwrap_or(false),
+            WM_COMMANDS => with(Thread::commands).is_some(),
+            WM_HOTKEY if wp == HOTKEY as usize => with(|t| {
+                t.set_unlocked(!t.unlocked);
+                t.update();
+            })
+            .is_some(),
+            WM_TIMER if wp == RECHECK => with(Thread::recheck).is_some(),
+            WM_MOUSEMOVE => with(|t| t.mouse_move(x, y)).is_some(),
+            WM_MOUSELEAVE => with(|t| {
+                t.tracking = false;
+                t.set_hover(None);
+            })
+            .is_some(),
+            WM_LBUTTONDOWN => with(|t| t.mouse_down(x, y)).is_some(),
+            WM_LBUTTONUP | WM_CAPTURECHANGED => with(Thread::mouse_up).is_some(),
+            WM_CLOSE => {
+                with(Thread::close);
+                unsafe { DestroyWindow(hwnd) };
+                true
+            }
+            WM_DESTROY => {
+                unsafe { PostQuitMessage(0) };
+                true
+            }
+            _ => false,
+        };
+        match (handled, msg) {
+            (true, WM_SETCURSOR) => 1,
+            (true, _) => 0,
+            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+        }
     }
 
     fn hit_at(hitboxes: &[Hitbox], x: i32, y: i32) -> Option<usize> {
-        hitboxes.iter().position(|b| x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h)
+        hitboxes.iter().position(|b| (b.x..b.x + b.w).contains(&x) && (b.y..b.y + b.h).contains(&y))
     }
 
-    fn hotkey_pressed() -> bool {
-        let vk = HOTKEY_VK.load(Ordering::Acquire);
-        if vk == 0 {
-            let shift = crate::hotkey::pressed(0xa0) || crate::hotkey::pressed(0xa1);
-            shift && crate::hotkey::pressed(0xc0)
-        } else {
-            crate::hotkey::pressed(vk)
-        }
-    }
-
-    fn window_class(hwnd: HWND) -> String {
-        let mut buf = [0u16; 128];
-        let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-        if n > 0 {
-            String::from_utf16_lossy(&buf[..n as usize])
-        } else {
-            String::new()
-        }
-    }
-
-    fn process_path(hwnd: HWND) -> Option<String> {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == 0 {
+    fn monitor_rect(monitor: HMONITOR) -> Option<RECT> {
+        if monitor.is_null() {
             return None;
         }
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if h.is_null() {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..unsafe { zeroed() } };
+        (unsafe { GetMonitorInfoW(monitor, &mut info) } != 0).then_some(info.rcMonitor)
+    }
+
+    /// Where a window of `size` at `pos` goes: kept on the screen it's on
+    /// (or nearest to), whichever screen that is.
+    fn place(pos: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+        let rect = RECT { left: pos.0, top: pos.1, right: pos.0 + size.0, bottom: pos.1 + size.1 };
+        match monitor_rect(unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST) }) {
+            Some(screen) => keep_inside(pos, size, screen),
+            None => pos,
+        }
+    }
+
+    pub(super) fn keep_inside((x, y): (i32, i32), (w, h): (i32, i32), screen: RECT) -> (i32, i32) {
+        (x.min(screen.right - w).max(screen.left), y.min(screen.bottom - h).max(screen.top))
+    }
+
+    fn window_class(window: HWND) -> String {
+        let mut buf = [0u16; 128];
+        let n = unsafe { GetClassNameW(window, buf.as_mut_ptr(), buf.len() as i32) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+
+    /// A window that covers its whole screen without a frame (fullscreen or
+    /// borderless), and isn't just a maximized app.
+    fn fills_screen(window: HWND) -> bool {
+        let mut r: RECT = unsafe { zeroed() };
+        if unsafe { GetWindowRect(window, &mut r) == 0 || IsZoomed(window) != 0 } {
+            return false;
+        }
+        let style = unsafe { GetWindowLongW(window, GWL_STYLE) } as u32;
+        let framed = style & WS_THICKFRAME != 0 && style & WS_CAPTION != 0;
+        let Some(m) = monitor_rect(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) }) else { return false };
+        !framed && r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2
+    }
+
+    /// A process's program path, in lower case. (Only "limited information"
+    /// is asked for, which Windows gives about any process.)
+    fn program_path(pid: u32) -> Option<String> {
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
             return None;
         }
         let mut buf = [0u16; 512];
         let mut len = buf.len() as u32;
-        let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) };
-        unsafe { CloseHandle(h) };
-        (ok != 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+        let ok = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) } != 0;
+        unsafe { CloseHandle(process) };
+        (ok && len > 0).then(|| String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
     }
 
-    fn own_exe_name() -> &'static str {
-        static OWN: OnceLock<String> = OnceLock::new();
-        OWN.get_or_init(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-                .unwrap_or_default()
-        })
-    }
+    /// The desktop, the taskbar and the like.
+    const SHELL_CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", "Windows.UI.Core.CoreWindow"];
 
-    pub(super) fn classify_foreground_game(
-        path_lower: Option<&str>,
-        own_exe_lower: &str,
-        class_name: &str,
-        covers_monitor: bool,
-        borderless: bool,
-        has_rpc_game: bool,
-    ) -> bool {
-        const NON_GAMES: &[&str] = &[
-            "explorer.exe",
-            "rustcord.exe",
-            "discord.exe",
-            "discordptb.exe",
-            "discordcanary.exe",
-            "chrome.exe",
-            "msedge.exe",
-            "firefox.exe",
-            "brave.exe",
-            "opera.exe",
-            "opera_gx.exe",
-            "vivaldi.exe",
-            "yandex.exe",
-            "browser.exe",
-            "arc.exe",
-            "code.exe",
-            "devenv.exe",
-            "cursor.exe",
-            "antigravity.exe",
-            "telegram.exe",
-            "whatsapp.exe",
-            "slack.exe",
-            "obs64.exe",
-            "obs32.exe",
-            "taskmgr.exe",
-            "regedit.exe",
-            "mmc.exe",
-            "cmd.exe",
-            "powershell.exe",
-            "pwsh.exe",
-            "windowsterminal.exe",
-            "conhost.exe",
-            "searchhost.exe",
-            "shellexperiencehost.exe",
-            "startmenuexperiencehost.exe",
-            "applicationframehost.exe",
-            "lockapp.exe",
-            "msiexec.exe",
-        ];
-        let exe = path_lower.and_then(|p| p.rsplit(['\\', '/']).next()).unwrap_or("");
-        if !exe.is_empty() && (NON_GAMES.contains(&exe) || (!own_exe_lower.is_empty() && exe == own_exe_lower)) {
+    /// Windows of game engines.
+    const GAME_CLASSES: &[&str] = &["SDL_app", "UnityWndClass", "UnrealWindow", "GLFW30", "LWJGL", "Valve001", "RiotWindowClass", "CryENGINE", "grcWindow", "RobloxWin", "Cocos2dx"];
+
+    /// Apps that are no games, even fullscreen: browsers, editors, players,
+    /// chat and game launchers.
+    const NOT_GAMES: &[&str] = &[
+        "explorer.exe", "discord.exe", "discordptb.exe", "discordcanary.exe", "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
+        "opera_gx.exe", "vivaldi.exe", "arc.exe", "code.exe", "devenv.exe", "cursor.exe", "telegram.exe", "whatsapp.exe", "slack.exe", "teams.exe",
+        "ms-teams.exe", "zoom.exe", "spotify.exe", "vlc.exe", "mpv.exe", "mpc-hc64.exe", "mpc-be64.exe", "potplayermini64.exe", "wmplayer.exe",
+        "powerpnt.exe", "obs64.exe", "steam.exe", "steamwebhelper.exe", "epicgameslauncher.exe", "riotclientux.exe", "battle.net.exe",
+        "galaxyclient.exe", "upc.exe", "eadesktop.exe", "taskmgr.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "windowsterminal.exe",
+        "applicationframehost.exe", "lockapp.exe",
+    ];
+
+    /// Folders games are installed in.
+    const GAME_FOLDERS: &[&str] = &[
+        "\\steamapps\\", "\\epic games\\", "\\riot games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\ubisoft game launcher\\games\\",
+        "\\ea games\\", "\\origin games\\", "\\roblox\\versions\\", "\\bloxstrap\\versions\\", "\\.minecraft\\", "\\hoyoplay\\games\\",
+        "\\wargaming.net\\", "\\games\\",
+    ];
+
+    /// Games known by their program.
+    const GAME_EXES: &[&str] = &[
+        "javaw.exe", "robloxplayerbeta.exe", "geometrydash.exe", "cs2.exe", "dota2.exe", "osu!.exe", "minecraft.windows.exe", "gta5.exe",
+        "r5apex.exe", "eldenring.exe", "overwatch.exe", "hl2.exe", "tf_win64.exe",
+    ];
+
+    /// Whether the app in front is a game, from its program's path (lower
+    /// case; `None` when Windows won't say, as for some anti-cheat protected
+    /// games) and whether its window fills the screen without a frame.
+    pub(super) fn classify(path: Option<&str>, fills_screen: bool) -> bool {
+        let exe = path.and_then(|p| p.rsplit(['\\', '/']).next()).unwrap_or("");
+        if NOT_GAMES.contains(&exe) {
             return false;
         }
-        const GAME_CLASSES: &[&str] = &[
-            "SDL_app",
-            "UnityWndClass",
-            "UnrealWindow",
-            "GLFW30",
-            "LWJGL",
-            "Valve001",
-            "RiotWindowClass",
-            "CryENGINE",
-            "grcWindow",
-            "RobloxWin",
-            "Cocos2dx",
-        ];
-        if GAME_CLASSES.contains(&class_name) || has_rpc_game {
-            return true;
-        }
-        const GAME_DIRS: &[&str] = &[
-            "\\steamapps\\",
-            "\\steam\\",
-            "\\epic games\\",
-            "\\riot games\\",
-            "\\xboxgames\\",
-            "\\gog galaxy\\",
-            "\\ubisoft\\",
-            "\\ea games\\",
-            "\\origin games\\",
-            "\\battlenet\\",
-            "\\roblox\\",
-            "\\bloxstrap\\",
-            "\\minecraft\\",
-            "\\.minecraft\\",
-            "\\tlauncher\\",
-            "\\prismlauncher\\",
-            "\\modrinth\\",
-            "\\curseforge\\",
-            "\\hoyoverse\\",
-            "\\hoyoplay\\",
-            "\\wargaming\\",
-            "\\games\\",
-        ];
-        if path_lower.is_some_and(|p| GAME_DIRS.iter().any(|d| p.contains(d))) {
-            return true;
-        }
-        const GAME_EXES: &[&str] = &[
-            "javaw.exe",
-            "robloxplayerbeta.exe",
-            "geometrydash.exe",
-            "cs2.exe",
-            "dota2.exe",
-            "osu!.exe",
-            "valorant-win64-shipping.exe",
-            "minecraft.windows.exe",
-            "gta5.exe",
-            "r5apex.exe",
-            "fortniteclient-win64-shipping.exe",
-            "eldenring.exe",
-            "overwatch.exe",
-            "hl2.exe",
-            "left4dead2.exe",
-            "tf_win64.exe",
-        ];
-        if !exe.is_empty() && GAME_EXES.contains(&exe) {
-            return true;
-        }
-        // Fullscreen / borderless game covering the monitor (including elevated/anti-cheat windows where OpenProcess fails).
-        covers_monitor && borderless
-    }
-
-    fn is_foreground_game(overlay_hwnd: HWND) -> bool {
-        let fg = unsafe { GetForegroundWindow() };
-        if fg.is_null() || fg == overlay_hwnd || fg as isize == RUSTCORD_HWND.load(Ordering::Acquire) {
-            return false;
-        }
-        if unsafe { IsWindowVisible(fg) == 0 || IsIconic(fg) != 0 } {
-            return false;
-        }
-        let cls = window_class(fg);
-        if matches!(
-            cls.as_str(),
-            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "Windows.UI.Core.CoreWindow"
-        ) {
-            return false;
-        }
-        let path = process_path(fg);
-        let mut wr: RECT = unsafe { std::mem::zeroed() };
-        let mut covers_monitor = false;
-        if unsafe { GetWindowRect(fg, &mut wr) != 0 } {
-            let mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-            if !mon.is_null() {
-                let mut mi = MONITORINFO {
-                    cbSize: size_of::<MONITORINFO>() as u32,
-                    ..unsafe { std::mem::zeroed() }
-                };
-                if unsafe { GetMonitorInfoW(mon, &mut mi) != 0 } {
-                    let mr = mi.rcMonitor;
-                    covers_monitor = wr.left <= mr.left + 2 && wr.top <= mr.top + 2 && wr.right >= mr.right - 2 && wr.bottom >= mr.bottom - 2;
-                }
-            }
-        }
-        let style = unsafe { GetWindowLongW(fg, GWL_STYLE) as u32 };
-        let borderless = style & WS_THICKFRAME == 0 || style & WS_CAPTION == 0;
-        classify_foreground_game(path.as_deref(), own_exe_name(), &cls, covers_monitor, borderless, HAS_RPC_GAME.load(Ordering::Acquire))
-    }
-
-    fn sync_commands(hwnd: HWND) {
-        let cmds: Vec<Cmd> = CMD_RX
-            .get()
-            .and_then(|m| m.lock().ok())
-            .map(|rx| rx.try_iter().collect())
-            .unwrap_or_default();
-        let mut latest: Option<Cmd> = None;
-        for c in cmds {
-            latest = Some(c);
-        }
-        match latest {
-            Some(Cmd::Show(s)) => apply_surface(hwnd, s),
-            Some(Cmd::Hide) => {
-                STATE.with(|st| {
-                    let mut st = st.borrow_mut();
-                    st.visible = false;
-                    st.hover = None;
-                    st.drag.active = false;
-                });
-                unsafe { ShowWindow(hwnd, SW_HIDE) };
-            }
-            None => {}
-        }
-        let want_timer = HOTKEY_ACTIVE.load(Ordering::Acquire);
-        STATE.with(|st| {
-            let mut st = st.borrow_mut();
-            if want_timer && !st.timer_on {
-                st.timer_on = true;
-                st.ticks = 7;
-                unsafe { SetTimer(hwnd, WM_POLL, 25, None) };
-            } else if !want_timer && st.timer_on {
-                st.timer_on = false;
-                st.hotkey_down = false;
-                st.game_active = false;
-                unsafe { KillTimer(hwnd, WM_POLL) };
-            }
-        });
-    }
-
-    unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        match msg {
-            WM_SYNC => {
-                sync_commands(hwnd);
-                0
-            }
-            WM_TIMER if wp == WM_POLL => {
-                let active = HOTKEY_ACTIVE.load(Ordering::Acquire);
-                let down = active && hotkey_pressed();
-                let mut toggle_to: Option<bool> = None;
-                let mut ensure_top = false;
-                let mut check_game = false;
-                STATE.with(|st| {
-                    let mut st = st.borrow_mut();
-                    if down && !st.hotkey_down {
-                        st.unlocked = !st.unlocked;
-                        toggle_to = Some(st.unlocked);
-                    }
-                    st.hotkey_down = down;
-                    st.ticks = st.ticks.wrapping_add(1);
-                    if active && st.ticks.is_multiple_of(8) {
-                        check_game = true;
-                    }
-                    if st.visible && st.ticks.is_multiple_of(60) {
-                        ensure_top = true;
-                    }
-                });
-                if check_game {
-                    let game = is_foreground_game(hwnd);
-                    let changed = STATE.with(|st| {
-                        let mut st = st.borrow_mut();
-                        if game != st.game_active {
-                            st.game_active = game;
-                            true
-                        } else {
-                            false
-                        }
-                    });
-                    if changed {
-                        log::info!("overlay foreground game active: {game}");
-                        emit(OverlayAction::GameActive(game));
-                    }
-                }
-                if let Some(unlocked) = toggle_to {
-                    let want_ex = if unlocked { BASE_EX_STYLE } else { BASE_EX_STYLE | WS_EX_TRANSPARENT };
-                    unsafe {
-                        SetWindowLongW(hwnd, GWL_EXSTYLE, want_ex as i32);
-                        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-                    }
-                    emit(OverlayAction::SetUnlocked(unlocked));
-                }
-                if ensure_top {
-                    unsafe {
-                        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-                    }
-                }
-                0
-            }
-            WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-            WM_SETCURSOR => {
-                let hand = STATE.with(|st| st.borrow().hover.is_some());
-                let cur = unsafe { LoadCursorW(null_mut(), if hand { IDC_HAND } else { IDC_SIZEALL }) };
-                unsafe { SetCursor(cur) };
-                1
-            }
-            WM_MOUSEMOVE => {
-                let lx = (lp & 0xffff) as i16 as i32;
-                let ly = ((lp >> 16) & 0xffff) as i16 as i32;
-                let dragging = STATE.with(|st| st.borrow().drag.active);
-                if dragging {
-                    let mut cur = POINT { x: 0, y: 0 };
-                    unsafe { GetCursorPos(&mut cur) };
-                    let pos = STATE.with(|st| {
-                        let st = st.borrow();
-                        let nx = st.drag.start_win.0 + (cur.x - st.drag.start_cursor.0);
-                        let ny = st.drag.start_win.1 + (cur.y - st.drag.start_cursor.1);
-                        clamp_to_screen(nx, ny, st.drag.win_size.0, st.drag.win_size.1)
-                    });
-                    unsafe { SetWindowPos(hwnd, null_mut(), pos.0, pos.1, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
-                    return 0;
-                }
-                let hover_change = STATE.with(|st| {
-                    let mut st = st.borrow_mut();
-                    let hit = if st.unlocked { hit_at(&st.hitboxes, lx, ly) } else { None };
-                    if hit != st.hover {
-                        st.hover = hit;
-                        Some(hit)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(h) = hover_change {
-                    emit(OverlayAction::Hover(h));
-                }
-                0
-            }
-            WM_LBUTTONDOWN => {
-                let lx = (lp & 0xffff) as i16 as i32;
-                let ly = ((lp >> 16) & 0xffff) as i16 as i32;
-                let hit_act = STATE.with(|st| {
-                    let st = st.borrow();
-                    hit_at(&st.hitboxes, lx, ly).map(|i| st.hitboxes[i].action)
-                });
-                if let Some(action) = hit_act {
-                    match action {
-                        HitAction::Lock => {
-                            STATE.with(|st| st.borrow_mut().unlocked = false);
-                            unsafe {
-                                SetWindowLongW(hwnd, GWL_EXSTYLE, (BASE_EX_STYLE | WS_EX_TRANSPARENT) as i32);
-                                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-                            }
-                            emit(OverlayAction::SetUnlocked(false));
-                        }
-                        HitAction::ToggleMute => emit(OverlayAction::ToggleMute),
-                        HitAction::ToggleDeafen => emit(OverlayAction::ToggleDeafen),
-                        HitAction::Disconnect => emit(OverlayAction::Disconnect),
-                        HitAction::WatchStream(id) => emit(OverlayAction::WatchStream(discord::model::Id(id))),
-                    }
-                } else if STATE.with(|st| st.borrow().unlocked) {
-                    let mut cur = POINT { x: 0, y: 0 };
-                    let mut wr: RECT = unsafe { std::mem::zeroed() };
-                    unsafe {
-                        GetCursorPos(&mut cur);
-                        GetWindowRect(hwnd, &mut wr);
-                        SetCapture(hwnd);
-                    }
-                    STATE.with(|st| {
-                        st.borrow_mut().drag = Drag {
-                            active: true,
-                            start_cursor: (cur.x, cur.y),
-                            start_win: (wr.left, wr.top),
-                            win_size: ((wr.right - wr.left).max(1), (wr.bottom - wr.top).max(1)),
-                        };
-                    });
-                }
-                0
-            }
-            WM_LBUTTONUP => {
-                let moved = STATE.with(|st| {
-                    let mut st = st.borrow_mut();
-                    if st.drag.active {
-                        st.drag.active = false;
-                        let mut wr: RECT = unsafe { std::mem::zeroed() };
-                        unsafe {
-                            ReleaseCapture();
-                            GetWindowRect(hwnd, &mut wr);
-                        }
-                        Some((wr.left, wr.top))
-                    } else {
-                        None
-                    }
-                });
-                if let Some((x, y)) = moved {
-                    emit(OverlayAction::Moved(x, y));
-                }
-                0
-            }
-            WM_CLOSE => {
-                STATE.with(|st| {
-                    let mut st = st.borrow_mut();
-                    if st.timer_on {
-                        st.timer_on = false;
-                        unsafe { KillTimer(hwnd, WM_POLL) };
-                    }
-                });
-                unsafe { DestroyWindow(hwnd) };
-                0
-            }
-            WM_DESTROY => {
-                unsafe { PostQuitMessage(0) };
-                0
-            }
-            _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
-        }
+        path.is_some_and(|p| GAME_FOLDERS.iter().any(|d| p.contains(d))) || GAME_EXES.contains(&exe) || fills_screen
     }
 }
 
@@ -1430,56 +1382,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shortcut_label_uses_shift_tilde_by_default() {
-        assert_eq!(shortcut_label(0), "SHIFT + `");
-        assert_eq!(shortcut_label(0x78), "F9");
+    fn shortcuts_need_a_modifier_unless_an_f_key() {
+        assert_eq!(combo(0xc0, MOD_SHIFT), Some((0xc0, MOD_SHIFT)));
+        assert_eq!(combo(0x78, 0), Some((0x78, 0)));
+        // A letter or Space alone would be taken from every app.
+        assert_eq!(combo(0x41, 0), None);
+        assert_eq!(combo(0x20, 0), None);
+        assert_eq!(shortcut_keys(0xc0, MOD_SHIFT), ["SHIFT", "`"]);
+        assert_eq!(shortcut_keys(0x4f, MOD_CONTROL | MOD_ALT), ["CTRL", "ALT", "O"]);
     }
 
-    #[cfg(windows)]
     #[test]
-    fn overlay_renders_visible_text_and_transparent_bgra() {
+    fn overlay_stays_on_its_screen() {
+        use windows_sys::Win32::Foundation::RECT;
+        let second = RECT { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        assert_eq!(win::keep_inside((2000, 100), (200, 300), second), (2000, 100));
+        assert_eq!(win::keep_inside((3800, 1000), (200, 300), second), (3640, 780));
+        assert_eq!(win::keep_inside((1800, -50), (200, 300), second), (1920, 0));
+    }
+
+    #[test]
+    fn games_are_told_from_other_apps() {
+        assert!(!win::classify(Some(r"c:\program files\google\chrome\application\chrome.exe"), true));
+        assert!(!win::classify(Some(r"c:\program files (x86)\steam\steam.exe"), true));
+        assert!(!win::classify(Some(r"c:\windows\notepad.exe"), false));
+        assert!(win::classify(Some(r"d:\steamlibrary\steamapps\common\game\game.exe"), false));
+        assert!(win::classify(Some(r"d:\games\mygame\game.exe"), false));
+        assert!(win::classify(Some(r"c:\users\u\appdata\local\roblox\versions\v1\robloxplayerbeta.exe"), false));
+        // Anti-cheat may hide the program: fullscreen without a frame counts.
+        assert!(win::classify(None, true));
+        assert!(!win::classify(None, false));
+    }
+
+    #[test]
+    fn overlay_draws_text_on_a_see_through_picture() {
         let ctx = egui::Context::default();
         crate::style::install_fonts(&ctx);
         let _ = ctx.run(egui::RawInput::default(), |_| {});
-        let key = RenderKey {
-            channel_name: "General".into(),
-            rows: vec![
-                RowKey { id: 1, name: "Alice".into(), avatar: None, speaking: true, muted: false, deafened: false, streaming: true, is_me: false },
-                RowKey { id: 2, name: "Bob".into(), avatar: None, speaking: false, muted: true, deafened: false, streaming: false, is_me: true },
-            ],
+        let row = |id, name: &str, speaking, muted, streaming, me| Row { id: Id(id), name: name.into(), speaking, muted, deafened: false, streaming, me };
+        let view = View {
+            title: "General".into(),
+            rows: vec![row(1, "Alice", true, false, true, false), row(2, "Bob", false, true, false, true)],
             extra: 1,
             unlocked: true,
-            self_muted: false,
-            self_deaf: false,
+            muted: false,
+            deafened: false,
             hover: None,
-            names_mode: OverlayNames::Always,
-            large_avatars: false,
-            ppp_bits: 1.0_f32.to_bits(),
-            pos: (20, 20),
-            avatar_gen: 0,
+            names: OverlayNames::Always,
+            large: false,
+            ppp: 1.0,
         };
-        let avatars = HashMap::new();
-        let (bgra, w, h, hitboxes) = render_overlay(&ctx, &key, &avatars, 1.0).expect("overlay surface");
-        assert!(w > 200 && h > 100);
-        assert_eq!(bgra.len(), (w * h * 4) as usize);
-        // Corner pixel stays transparent (per-pixel alpha).
-        assert_eq!(bgra[3], 0);
-        // Verify bright white text pixels were actually rasterized in the BGRA output.
-        let bright_text_pixels = bgra.chunks_exact(4).filter(|p| p[0] > 210 && p[1] > 210 && p[2] > 210 && p[3] > 200).count();
-        assert!(bright_text_pixels > 40, "expected rasterized text pixels, got {bright_text_pixels}");
-        // 4 header controls + 1 LIVE watch hitbox.
-        assert_eq!(hitboxes.len(), 5);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn foreground_game_detection_handles_anticheat_windowed_and_desktop_apps() {
-        assert!(!win::classify_foreground_game(Some(r"c:\program files\rustcord\x.exe"), "x.exe", "egui", true, true, false));
-        assert!(!win::classify_foreground_game(Some(r"c:\program files\google\chrome\application\chrome.exe"), "x.exe", "Chrome_WidgetWin_1", true, true, false));
-        assert!(win::classify_foreground_game(None, "x.exe", "UnrealWindow", false, false, false));
-        assert!(win::classify_foreground_game(None, "x.exe", "SomeAntiCheatProtectedWindow", true, true, false));
-        assert!(win::classify_foreground_game(Some(r"d:\games\mygame\game.exe"), "x.exe", "CustomWin", false, false, false));
-        assert!(win::classify_foreground_game(Some(r"c:\users\u\appdata\local\roblox\versions\v1\robloxplayerbeta.exe"), "x.exe", "RobloxWin", false, false, false));
-        assert!(!win::classify_foreground_game(Some(r"c:\windows\notepad.exe"), "x.exe", "Notepad", false, false, false));
+        let s = render(&ctx, &view, &HashMap::new()).expect("a picture");
+        assert!(s.width > 200 && s.height > 100);
+        assert_eq!(s.bgra.len(), (s.width * s.height * 4) as usize);
+        // The corner is see-through.
+        assert_eq!(s.bgra[3], 0);
+        let white = s.bgra.chunks_exact(4).filter(|p| p[0] > 210 && p[1] > 210 && p[2] > 210 && p[3] > 200).count();
+        assert!(white > 40, "text drawn: {white} white pixels");
+        // The header's four buttons and Alice's LIVE tag.
+        assert_eq!(s.hitboxes.len(), 5);
+        assert_eq!(s.hitboxes[4].hit, Hit::Watch(Id(1)));
     }
 }

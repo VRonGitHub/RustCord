@@ -8,6 +8,7 @@
 //!
 //! A program can't delete the folder it runs from, so the copy in the install
 //! folder hands over to a copy of itself in %TEMP%, which does the removing.
+//! That copy can't delete itself either: the next setup or uninstall does.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
@@ -43,7 +44,8 @@ fn main() {
         if delete_data {
             log_out_everywhere(&dir);
         }
-        let temp = std::env::temp_dir().join(format!("rustcord-uninstall-{}.exe", std::process::id()));
+        remove_old_uninstallers();
+        let temp = temp_uninstaller();
         if let Err(e) = std::fs::copy(&me, &temp) {
             if !opts.silent {
                 error(&format!("{APP} wasn't removed"), &format!("Couldn't start removing it: {e}"));
@@ -107,6 +109,5 @@ fn main() {
     } else if !opts.silent {
         error(&format!("{APP} wasn't removed"), &format!("Files in {} are still in use.", dir.display()));
     }
-    delete_after_exit(&me);
     std::process::exit(if removed { 0 } else { 1 });
 }
