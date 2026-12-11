@@ -27,14 +27,16 @@ body:
         - Windows 10
         - Linux (X11)
         - Linux (Wayland)
+        - macOS
     validations:
       required: true
 
   - type: input
     id: os-details
     attributes:
-      label: Distribution and desktop (Linux only)
-      placeholder: "Ubuntu 24.04, GNOME"
+      label: Distribution and desktop (Linux), or version (macOS)
+      description: "On a Mac, also say whether it has Apple Silicon or Intel."
+      placeholder: "Ubuntu 24.04, GNOME / macOS 15.2, Apple Silicon"
 
   - type: dropdown
     id: area
@@ -46,10 +48,12 @@ body:
         - Voice, video and Go Live
         - Login and accounts
         - Themes and appearance
+        - Accessibility
         - Rencord plugins
         - Notifications
         - Performance (RAM, CPU)
         - Installer and updates
+        - Building from source
         - Something else
 
   - type: textarea

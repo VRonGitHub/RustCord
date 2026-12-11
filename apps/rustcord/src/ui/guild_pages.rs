@@ -11,7 +11,7 @@ use crate::style::{icon, icon_font, overlay, Theme};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike, Utc};
 use discord::model::{channel_kind, permissions, Guild, Id, Role, User};
 use eframe::egui::{
-    self, pos2, vec2, Align2, CentralPanel, Color32, ComboBox, FontId, Frame, Key, Margin, Order, Pos2, Rect, Response,
+    self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, Response,
     RichText, Rounding, ScrollArea, Sense, Shadow, Stroke, TextEdit, TopBottomPanel, Ui,
 };
 use reqwest::Method;
@@ -26,7 +26,6 @@ pub const MANAGE_EVENTS: u64 = 1 << 33;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const CREATE_EVENTS: u64 = 1 << 44;
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 /// The banner at the top of the channel list (Discord's proportions).
@@ -262,35 +261,30 @@ fn local_at(date: NaiveDate, minutes: u32) -> Option<DateTime<Local>> {
 
 fn clock(minutes: u32) -> String {
     let t = chrono::NaiveTime::from_hms_opt(minutes / 60, minutes % 60, 0).unwrap_or_default();
-    t.format(if super::hour24() { "%H:%M" } else { "%-I:%M %p" }).to_string()
+    crate::dates::format(&NaiveDate::default().and_time(t), crate::dates::Format::Time)
 }
 
 /// Discord's Members table times: "17 hrs ago", "4 months ago".
 fn ago(secs: i64) -> String {
     let s = secs.max(0);
     let (n, one, many) = match s {
-        s if s < 60 => return "just now".into(),
-        s if s < 3_600 => (s / 60, "min", "mins"),
-        s if s < 86_400 => (s / 3_600, "hr", "hrs"),
-        s if s < 86_400 * 30 => (s / 86_400, "day", "days"),
-        s if s < 86_400 * 365 => (s / (86_400 * 30), "month", "months"),
-        s => (s / (86_400 * 365), "year", "years"),
+        s if s < 60 => return crate::i18n::tr("just now").into(),
+        s if s < 3_600 => (s / 60, "{n} min ago", "{n} mins ago"),
+        s if s < 86_400 => (s / 3_600, "{n} hr ago", "{n} hrs ago"),
+        s if s < 86_400 * 30 => (s / 86_400, "{n} day ago", "{n} days ago"),
+        s if s < 86_400 * 365 => (s / (86_400 * 30), "{n} month ago", "{n} months ago"),
+        s => (s / (86_400 * 365), "{n} year ago", "{n} years ago"),
     };
-    format!("{n} {} ago", if n == 1 { one } else { many })
+    crate::i18n::trf(if n == 1 { one } else { many }, &[("n", &n)])
 }
 
-/// "Today at 7:00 PM", "Tomorrow at …", "Sat 8 Nov at …".
+/// "Today at 7:00 PM", "Tomorrow at …" (Discord's calendar words), else
+/// "Sat, Nov 8 · 7:00 PM".
 fn event_when(start: DateTime<Utc>) -> String {
     let l = start.with_timezone(&Local);
-    let today = Local::now().date_naive();
-    let day = if l.date_naive() == today {
-        "Today".to_string()
-    } else if Some(l.date_naive()) == today.succ_opt() {
-        "Tomorrow".to_string()
-    } else {
-        l.format("%a %-d %b").to_string()
-    };
-    format!("{day} at {}", l.format(if super::hour24() { "%H:%M" } else { "%-I:%M %p" }))
+    crate::dates::day_words(&l).unwrap_or_else(|| {
+        format!("{} · {}", crate::dates::format(&l, crate::dates::Format::ShortWeekdayDate), crate::dates::format(&l, crate::dates::Format::Time))
+    })
 }
 
 pub(super) fn has_feature(g: &Guild, f: &str) -> bool {
@@ -369,7 +363,7 @@ fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
     ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -389,7 +383,7 @@ fn input_look(ui: &mut Ui, t: &Theme) {
     }
     w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border_subtle);
     w.hovered.bg_stroke = Stroke::new(1.0_f32, t.interactive_muted);
-    w.open.bg_stroke = Stroke::new(1.0_f32, BRAND);
+    w.open.bg_stroke = Stroke::new(1.0_f32, t.accent);
 }
 
 /// A dark, rounded text input like Discord's forms.
@@ -406,14 +400,14 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
                 edit.id(id)
                     .frame(false)
                     .desired_width(ui.available_width())
-                    .hint_text(RichText::new(hint).color(t.text_muted))
+                    .hint_text(RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
                     .font(FontId::proportional(15.0))
                     .text_color(t.text_normal)
                     .char_limit(max),
             )
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, BRAND));
+        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.accent));
     }
     out.inner
 }
@@ -421,7 +415,7 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
 fn field_label(ui: &mut Ui, t: &Theme, text: &str, required: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.label(RichText::new(text).font(strong(13.0)).color(t.header_secondary));
+        ui.label(RichText::new(crate::i18n::tr(text)).font(strong(13.0)).color(t.header_secondary));
         if required {
             ui.label(RichText::new("*").font(strong(13.0)).color(t.danger));
         }
@@ -446,7 +440,7 @@ fn page_header(ui: &mut Ui, t: &Theme, id: &str, title: &str, glyph: Option<&str
                     }
                     None => paint_boost_gem(ui.painter(), r.center(), 18.0, t.text_muted),
                 }
-                ui.label(RichText::new(title).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
                 right(ui);
             });
         });
@@ -541,8 +535,9 @@ pub(super) fn paint_header_shadow(painter: &egui::Painter, header: Rect, opacity
 /// leading edge fading to 10 %) inset 2 px, 12 px semibold labels and a chevron.
 fn paint_boost_bar(ui: &Ui, bar: Rect, goal: u32, boosts: u32, hovered: bool, t: &Theme) {
     let p = ui.painter();
-    let label = if boosts >= goal { "Boost Goal \u{1F389}" } else { "Boost Goal" };
-    let right = if boosts >= goal { format!("{boosts} Boosts") } else { format!("{boosts}/{goal} Boosts") };
+    let goal_label = crate::i18n::tr("Boost Goal");
+    let label = if boosts >= goal { format!("{goal_label} \u{1F389}") } else { goal_label.to_string() };
+    let right = if boosts >= goal { crate::i18n::trf("{boosts} Boosts", &[("boosts", &boosts)]) } else { crate::i18n::trf("{boosts}/{goal} Boosts", &[("boosts", &boosts), ("goal", &goal)]) };
     let frac = (boosts as f32 / goal.max(1) as f32).clamp(0.0, 1.0);
     let h = bar.height();
     if !super::paint_theme_surface(ui.ctx(), p, bar, h / 2.0, super::surface::PANEL, t) {
@@ -558,7 +553,7 @@ fn paint_boost_bar(ui: &Ui, bar: Rect, goal: u32, boosts: u32, hovered: bool, t:
         gradient_rrect(p, fill, fill.height() / 2.0, pink(0.1), pink(0.4));
     }
     let text = t.text_normal;
-    super::paint_text_emoji(ui, p, pos2(bar.left() + 8.0, bar.center().y), label, strong(12.0), text);
+    super::paint_text_emoji(ui, p, pos2(bar.left() + 8.0, bar.center().y), &label, strong(12.0), text);
     p.text(pos2(bar.right() - 14.0, bar.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(9.0), text);
     p.text(pos2(bar.right() - 22.0, bar.center().y), Align2::RIGHT_CENTER, right, strong(12.0), text);
 }
@@ -586,7 +581,7 @@ fn header_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, selected
         None => paint_boost_gem(ui.painter(), c, 20.0, fg),
     }
     let font = if selected { strong(16.0) } else { crate::style::medium(16.0) };
-    ui.painter().text(pos2(inner.left() + 36.0, inner.center().y), Align2::LEFT_CENTER, label, font, fg);
+    ui.painter().text(pos2(inner.left() + 36.0, inner.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), font, fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -602,8 +597,8 @@ fn parse_events(v: &Value, store: &Store) -> Vec<EventCard> {
             let kind = e["entity_type"].as_u64().unwrap_or(0);
             let channel = Id::from_value(&e["channel_id"]).and_then(|c| store.channels.get(&c)).map(Store::channel_label);
             let (place_glyph, place) = match kind {
-                1 => (icon::MIC, channel.unwrap_or_else(|| "Stage channel".into())),
-                2 => (icon::SPEAK, channel.unwrap_or_else(|| "Voice channel".into())),
+                1 => (icon::MIC, channel.unwrap_or_else(|| crate::i18n::tr("Stage channel").into())),
+                2 => (icon::SPEAK, channel.unwrap_or_else(|| crate::i18n::tr("Voice channel").into())),
                 _ => (G_PIN, e["entity_metadata"]["location"].as_str().unwrap_or_default().to_string()),
             };
             let image = match (Id::from_value(&e["id"]), e["image"].as_str()) {
@@ -647,7 +642,7 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32) {
             let (r, _) = ui.allocate_exact_size(vec2(width - 32.0, 20.0), Sense::hover());
             if e.live {
                 ui.painter().circle_filled(pos2(r.left() + 5.0, r.center().y), 4.0, GREEN);
-                ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "Happening now", strong(13.0), GREEN);
+                ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Happening now"), strong(13.0), GREEN);
             } else {
                 ui.painter().text(pos2(r.left() + 7.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(13.0), t.text_muted);
                 ui.painter().text(pos2(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, &e.when, strong(13.0), t.text_muted);
@@ -738,7 +733,7 @@ fn join_method(row: &MemberRow) -> (Option<&'static str>, String) {
         Some(7) => "Manual approval",
         _ => "Unknown",
     };
-    (None, text.to_string())
+    (None, crate::i18n::tr(text).to_string())
 }
 
 struct Product {
@@ -766,7 +761,7 @@ fn parse_products(v: &Value) -> Vec<Product> {
         .map(|p| {
             let cents = p["price_tier"].as_u64().or_else(|| p["price"]["amount"].as_u64());
             Product {
-                name: p["name"].as_str().unwrap_or("Product").to_string(),
+                name: p["name"].as_str().unwrap_or(crate::i18n::tr("Product")).to_string(),
                 description: p["description"].as_str().unwrap_or_default().to_string(),
                 price: cents.map(|c| price_text(c, p["price"]["currency"].as_str().unwrap_or("usd"))),
                 role: Id::from_value(&p["role_id"]).is_some(),
@@ -941,11 +936,11 @@ impl RustCord {
         }
         let events_label = match self.api_result(&events_tag(gid)) {
             Some(Ok(v)) => match v.as_array().map(|a| a.iter().filter(|e| matches!(e["status"].as_u64(), Some(1 | 2))).count()).unwrap_or(0) {
-                0 => "Events".to_string(),
-                1 => "1 Event".to_string(),
-                n => format!("{n} Events"),
+                0 => crate::i18n::tr("Events").to_string(),
+                1 => crate::i18n::tr("1 Event").to_string(),
+                n => crate::i18n::trf("{n} Events", &[("n", &n)]),
             },
-            _ => "Events".to_string(),
+            _ => crate::i18n::tr("Events").to_string(),
         };
         let shown = self.guild_pages.open.filter(|_| self.guild_page_active()).map(|(_, p, _)| p);
         let events_open = self.guild_pages.events.as_ref().is_some_and(|e| e.guild == gid);
@@ -1132,7 +1127,7 @@ impl RustCord {
                     ui.allocate_ui_with_layout(vec2(full, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(32.0);
                         let title = if m.query.is_empty() && m.sort == 1 { "Recent Members" } else { "Members" };
-                        ui.label(RichText::new(title).font(strong(16.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
                         if let Some(n) = m.total {
                             ui.add_space(6.0);
                             ui.label(RichText::new(format!("{n}")).font(strong(13.0)).color(t.text_muted));
@@ -1148,9 +1143,9 @@ impl RustCord {
                                     3 => "Newest accounts",
                                     _ => "Oldest accounts",
                                 };
-                                ComboBox::from_id_salt("gp_members_sort").width(170.0).selected_text(RichText::new(format!("Sort: {}", label(m.sort))).size(13.0)).show_ui(ui, |ui| {
+                                crate::ui::select::Select::from_id_salt("gp_members_sort").width(190.0).field_height(32.0).selected_text(RichText::new(crate::i18n::trf("Sort: {sort}", &[("sort", &crate::i18n::tr(label(m.sort)))])).size(13.0)).show_ui(ui, |ui| {
                                     for s in 1..=4u8 {
-                                        ui.selectable_value(&mut m.sort, s, label(s));
+                                        crate::ui::select::option_value(ui, &mut m.sort, s, crate::i18n::tr(label(s)));
                                     }
                                 });
                                 if m.sort != before {
@@ -1168,12 +1163,12 @@ impl RustCord {
                                     .id(egui::Id::new(("gp_members_search", gid.0)))
                                     .frame(false)
                                     .desired_width(edit.width())
-                                    .hint_text(RichText::new("Search by username or ID").color(t.text_muted))
+                                    .hint_text(RichText::new(crate::i18n::tr("Search by username or ID")).color(t.text_muted))
                                     .font(FontId::proportional(14.0))
                                     .margin(vec2(0.0, 8.0)),
                             );
                             if resp.has_focus() {
-                                ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, BRAND));
+                                ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, t.accent));
                             }
                             if resp.changed() {
                                 m.edited = Some(Instant::now());
@@ -1186,9 +1181,9 @@ impl RustCord {
                     });
                     if let Some(e) = &m.error {
                         let text = if m.fallback {
-                            format!("Discord's member search didn't answer ({e}). Showing the members RustCord has seen here instead.")
+                            crate::i18n::trf("Discord's member search didn't answer ({e}). Showing the members RustCord has seen here instead.", &[("e", e)])
                         } else {
-                            format!("Couldn't load more members: {e}")
+                            crate::i18n::trf("Couldn't load more members: {e}", &[("e", e)])
                         };
                         let (r, _) = ui.allocate_exact_size(vec2(full, 30.0), Sense::hover());
                         let note = Rect::from_min_max(pos2(left + 16.0, r.top()), pos2(left + w - 16.0, r.bottom() - 4.0));
@@ -1204,7 +1199,7 @@ impl RustCord {
                     let col = |i: usize| inner_l + inner_w * fr[i];
                     let (hr, _) = ui.allocate_exact_size(vec2(full, 36.0), Sense::hover());
                     for (i, label) in ["Name", "Member Since", "Joined Discord", "Join Method", "Roles"].iter().enumerate() {
-                        ui.painter().text(pos2(col(i) + if i == 0 { 8.0 } else { 0.0 }, hr.center().y), Align2::LEFT_CENTER, *label, strong(12.5), t.header_secondary);
+                        ui.painter().text(pos2(col(i) + if i == 0 { 8.0 } else { 0.0 }, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), strong(12.5), t.header_secondary);
                     }
                     ui.painter().hline(inner_l..=(inner_l + inner_w), hr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
 
@@ -1214,16 +1209,17 @@ impl RustCord {
                     if page_rows.is_empty() {
                         let (r, _) = ui.allocate_exact_size(vec2(full, 120.0), Sense::hover());
                         if m.loading || m.retry_at.is_some() {
-                            let text = if m.retry_at.is_some() { "Discord is still indexing this server's members…" } else { "Loading members…" };
+                            let text = crate::i18n::tr(if m.retry_at.is_some() { "Discord is still indexing this server's members…" } else { "Loading members…" });
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                         } else {
-                            let text = if m.query.is_empty() { "No members to show." } else { "No members match that search." };
+                            let text = crate::i18n::tr(if m.query.is_empty() { "No members to show." } else { "No members match that search." });
                             ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, strong(15.0), t.header_primary);
-                            ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, "Search by username, display name or user ID.", FontId::proportional(13.0), t.text_muted);
+                            ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::tr("Search by username, display name or user ID."), FontId::proportional(13.0), t.text_muted);
                         }
                     }
                     for row in &page_rows {
                         let (r, resp) = ui.allocate_exact_size(vec2(full, 56.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         let rr = Rect::from_x_y_ranges(inner_l..=(inner_l + inner_w), r.y_range());
                         if !ui.is_rect_visible(r) {
                             continue;
@@ -1249,8 +1245,10 @@ impl RustCord {
                             match when {
                                 Some(w) => {
                                     ui.painter_at(cell).text(pos2(cell.left(), cy), Align2::LEFT_CENTER, ago((now - w).num_seconds()), FontId::proportional(13.5), t.text_normal);
-                                    let full_date = w.with_timezone(&Local).format("%-d %B %Y, %H:%M").to_string();
-                                    ui.interact(cell, egui::Id::new(("gp_member_cell", row.user.id.0, i)), Sense::hover()).on_hover_text(full_date);
+                                    // Discord's Members table: "Dec 5, 2026, 5:51 PM", made only while hovered.
+                                    ui.interact(cell, egui::Id::new(("gp_member_cell", row.user.id.0, i)), Sense::hover()).on_hover_ui(|ui| {
+                                        ui.label(&*crate::dates::cached(w.timestamp(), crate::dates::Shown::Format(crate::dates::Format::ShortMonthDateTime)));
+                                    });
                                 }
                                 None => {
                                     ui.painter().text(pos2(cell.left(), cy), Align2::LEFT_CENTER, "—", FontId::proportional(13.5), t.text_muted);
@@ -1287,7 +1285,7 @@ impl RustCord {
                             cp.with_clip_rect(chip.shrink(2.0).intersect(cell)).galley(pos2(chip.left() + 22.0, cy - g.size().y / 2.0), g, t.header_primary);
                             x = chip.right() + 6.0;
                         } else {
-                            cp.text(pos2(x, cy), Align2::LEFT_CENTER, "No roles", FontId::proportional(13.0), t.text_muted);
+                            cp.text(pos2(x, cy), Align2::LEFT_CENTER, crate::i18n::tr("No roles"), FontId::proportional(13.0), t.text_muted);
                         }
                         if mine.len() > 1 {
                             let more = format!("+{}", mine.len() - 1);
@@ -1308,14 +1306,14 @@ impl RustCord {
                     let pages = known.div_ceil(m.per_page).max(1);
                     ui.allocate_ui_with_layout(vec2(full, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(32.0);
-                        ui.label(RichText::new("Showing").size(14.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("Showing")).size(14.0).color(t.text_muted));
                         ui.add_space(6.0);
                         ui.scope(|ui| {
                             input_look(ui, &t);
                             let before = m.per_page;
-                            ComboBox::from_id_salt("gp_members_per_page").width(56.0).selected_text(m.per_page.to_string()).show_ui(ui, |ui| {
+                            crate::ui::select::Select::from_id_salt("gp_members_per_page").width(76.0).field_height(32.0).selected_text(m.per_page.to_string()).show_ui(ui, |ui| {
                                 for n in [12usize, 25, 50, 100] {
-                                    ui.selectable_value(&mut m.per_page, n, n.to_string());
+                                    crate::ui::select::option_value(ui, &mut m.per_page, n, n.to_string());
                                 }
                             });
                             if m.per_page != before {
@@ -1324,8 +1322,8 @@ impl RustCord {
                         });
                         ui.add_space(6.0);
                         let of = match m.total {
-                            Some(n) => format!("members of {}", group_digits(n)),
-                            None => "members".to_string(),
+                            Some(n) => crate::i18n::trf("members of {n}", &[("n", &group_digits(n))]),
+                            None => crate::i18n::tr("members").to_string(),
                         };
                         ui.label(RichText::new(of).size(14.0).color(t.text_muted));
                         if m.loading && !page_rows.is_empty() {
@@ -1337,8 +1335,10 @@ impl RustCord {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let mut go: Option<usize> = None;
                             let nav = |ui: &mut Ui, label: &str, glyph: &str, left_glyph: bool, enabled: bool| -> bool {
+                                let label = crate::i18n::tr(label);
                                 let g = ui.painter().layout_no_wrap(label.to_string(), strong(14.0), t.header_primary);
                                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let c = if !enabled { t.interactive_muted } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
                                 if enabled && resp.hovered() {
                                     ui.painter().rect_filled(r, 6.0, t.bg_hover);
@@ -1374,7 +1374,7 @@ impl RustCord {
                                         let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
                                         let cur = *p == m.page;
                                         if cur {
-                                            ui.painter().circle_filled(r.center(), 13.0, BRAND);
+                                            ui.painter().circle_filled(r.center(), 13.0, t.accent);
                                         } else if resp.hovered() {
                                             ui.painter().circle_filled(r.center(), 13.0, t.bg_hover);
                                         }
@@ -1464,7 +1464,7 @@ impl RustCord {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new("\u{ED1A}").font(icon_font(12.0)).color(t.text_muted));
-                            ui.label(RichText::new("Your members can't see this page until a product is published.").size(12.5).color(t.text_muted));
+                            ui.label(RichText::new(crate::i18n::tr("Your members can't see this page until a product is published.")).size(12.5).color(t.text_muted));
                         });
                     });
             }
@@ -1486,7 +1486,7 @@ impl RustCord {
                     paint_sparkle(p, pos2(hero.left() + hero.width() * dx, hero.top() + hero.height() * dy), r, Color32::WHITE.gamma_multiply(0.8));
                 }
                 p.text(hero.center() - vec2(0.0, 20.0), Align2::CENTER_CENTER, icon::SHOP, icon_font(34.0), Color32::WHITE);
-                p.text(hero.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, "Server Shop", strong(28.0), Color32::WHITE);
+                p.text(hero.center() + vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("Server Shop"), strong(28.0), Color32::WHITE);
                 ui.add_space(16.0);
 
                 // Welcome card.
@@ -1502,19 +1502,19 @@ impl RustCord {
                 let tp = ui.painter_at(card.shrink(8.0));
                 let (title, line1, line2) = match (&products, manage) {
                     (Some(list), _) if !list.is_empty() => (
-                        format!("{name}'s Shop"),
-                        "Roles and downloads from this server.".to_string(),
-                        "Buying happens on discord.com, where your payment details are.".to_string(),
+                        crate::i18n::trf("{name}'s Shop", &[("name", &name)]),
+                        crate::i18n::tr("Roles and downloads from this server.").to_string(),
+                        crate::i18n::tr("Buying happens on discord.com, where your payment details are.").to_string(),
                     ),
                     (_, true) => (
-                        "Shop access unlocked!".to_string(),
-                        format!("Hey {me}! This is where your server can offer members roles and downloads."),
-                        "Members won't see it until you publish your first product.".to_string(),
+                        crate::i18n::tr("Shop access unlocked!").to_string(),
+                        crate::i18n::trf("Hey {me}! This is where your server can offer members roles and downloads.", &[("me", &me)]),
+                        crate::i18n::tr("Members won't see it until you publish your first product.").to_string(),
                     ),
                     _ => (
-                        "Nothing for sale yet".to_string(),
-                        format!("{name} hasn't published anything in its shop."),
-                        "Check back later!".to_string(),
+                        crate::i18n::tr("Nothing for sale yet").to_string(),
+                        crate::i18n::trf("{name} hasn't published anything in its shop.", &[("name", &name)]),
+                        crate::i18n::tr("Check back later!").to_string(),
                     ),
                 };
                 tp.text(pos2(card.left() + 88.0, card.top() + 26.0), Align2::LEFT_CENTER, title, strong(20.0), t.header_primary);
@@ -1524,10 +1524,10 @@ impl RustCord {
 
                 match &products {
                     None => {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            ui.spinner();
-                        });
+                        // Stand-in cards (260+ wide, 250 tall, 14 apart) until the shop arrives.
+                        let (gap, w) = (14.0, ui.available_width());
+                        let cols = ((w + gap) / (260.0 + gap)).floor().max(1.0);
+                        super::chat_placeholder::tiles(ui, t.text_normal, vec2((w - gap * (cols - 1.0)) / cols, 250.0), gap, cols as usize, 8.0);
                     }
                     Some(list) if !list.is_empty() => {
                         let gap = 14.0;
@@ -1537,7 +1537,7 @@ impl RustCord {
                             let (row, _) = ui.allocate_exact_size(vec2(full, 250.0), Sense::hover());
                             for (j, prod) in chunk.iter().enumerate() {
                                 let r = Rect::from_min_size(pos2(left + j as f32 * (cw + gap), row.top()), vec2(cw, 250.0));
-                                let resp = ui.interact(r, egui::Id::new(("gp_product", row.top() as i64, j)), Sense::click());
+                                let resp = ui.interact(r, egui::Id::new(("gp_product", row.top() as i64, j)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let p = ui.painter();
                                 p.rect_filled(r, 12.0, if resp.hovered() { t.bg_secondary_alt } else { t.bg_secondary });
                                 p.rect_stroke(r, 12.0, Stroke::new(1.0_f32, t.border_subtle));
@@ -1545,7 +1545,7 @@ impl RustCord {
                                 gradient_rrect(p, art, 8.0, Color32::from_rgb(0x4e, 0x5d, 0xe8), Color32::from_rgb(0xa8, 0x5c, 0xe6));
                                 p.text(art.center(), Align2::CENTER_CENTER, if prod.role { G_CONTACT } else { G_DOWNLOAD }, icon_font(34.0), Color32::WHITE);
                                 let kind = if prod.role { "ROLE" } else { "DOWNLOAD" };
-                                let g = p.layout_no_wrap(kind.to_string(), strong(10.5), Color32::WHITE);
+                                let g = p.layout_no_wrap(crate::i18n::tr(kind).to_string(), strong(10.5), Color32::WHITE);
                                 let chip = Rect::from_min_size(art.min + vec2(8.0, 8.0), g.size() + vec2(12.0, 6.0));
                                 p.rect_filled(chip, 4.0, Color32::from_black_alpha(110));
                                 p.galley(chip.min + vec2(6.0, 3.0), g, Color32::WHITE);
@@ -1557,9 +1557,9 @@ impl RustCord {
                                     tp.text(pos2(r.left() + 14.0, r.bottom() - 22.0), Align2::LEFT_CENTER, price, strong(15.0), t.header_primary);
                                 }
                                 let b = Rect::from_min_size(pos2(r.right() - 84.0, r.bottom() - 36.0), vec2(72.0, 28.0));
-                                p.rect_filled(b, 6.0, if resp.hovered() { BRAND.lerp_to_gamma(Color32::BLACK, 0.12) } else { BRAND });
-                                p.text(b.center(), Align2::CENTER_CENTER, "View", strong(13.0), Color32::WHITE);
-                                if resp.on_hover_text("Opens the shop on discord.com").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                p.rect_filled(b, 6.0, if resp.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
+                                p.text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View"), strong(13.0), Color32::WHITE);
+                                if resp.on_hover_text(crate::i18n::tr("Opens the shop on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_web = true;
                                 }
                             }
@@ -1592,16 +1592,16 @@ impl RustCord {
                                 }
                                 p.text(art.center(), Align2::CENTER_CENTER, *glyph, icon_font(38.0), Color32::WHITE);
                                 let tp = ui.painter_at(r.shrink(8.0));
-                                tp.text(pos2(r.left() + 16.0, art.bottom() + 24.0), Align2::LEFT_CENTER, *title, strong(16.0), t.header_primary);
-                                tp.text(pos2(r.left() + 16.0, art.bottom() + 50.0), Align2::LEFT_CENTER, *l1, FontId::proportional(13.0), t.text_muted);
-                                tp.text(pos2(r.left() + 16.0, art.bottom() + 68.0), Align2::LEFT_CENTER, *l2, FontId::proportional(13.0), t.text_muted);
+                                tp.text(pos2(r.left() + 16.0, art.bottom() + 24.0), Align2::LEFT_CENTER, crate::i18n::tr(title), strong(16.0), t.header_primary);
+                                tp.text(pos2(r.left() + 16.0, art.bottom() + 50.0), Align2::LEFT_CENTER, crate::i18n::tr(l1), FontId::proportional(13.0), t.text_muted);
+                                tp.text(pos2(r.left() + 16.0, art.bottom() + 68.0), Align2::LEFT_CENTER, crate::i18n::tr(l2), FontId::proportional(13.0), t.text_muted);
                             }
                             ui.add_space(gap);
                         }
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(left - ui.max_rect().left());
-                            if button(ui, "Set Up on discord.com", BRAND, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
+                            if button(ui, "Set Up on discord.com", t.accent, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
                                 open_web = true;
                             }
                         });
@@ -1626,7 +1626,7 @@ impl RustCord {
             match result {
                 Ok(_) => {
                     pop.create = None;
-                    self.toast("Event created.", false);
+                    self.toast(crate::i18n::tr("Event created."), false);
                     let tag = events_tag(gid);
                     self.api(&tag, Method::GET, format!("/guilds/{gid}/scheduled-events?with_user_count=true"), None);
                 }
@@ -1656,14 +1656,14 @@ impl RustCord {
                 // Header: Events | Create Event, close.
                 let (bar, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
                 ui.painter().text(pos2(bar.left() + 28.0, bar.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(18.0), t.header_primary);
-                let title = ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, "Events", strong(16.0), t.header_primary);
+                let title = ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Events"), strong(16.0), t.header_primary);
                 if can_create {
                     let x = title.right() + 14.0;
                     ui.painter().vline(x, (bar.center().y - 10.0)..=(bar.center().y + 10.0), Stroke::new(1.0_f32, t.border_subtle));
                     let b = Rect::from_min_size(pos2(x + 14.0, bar.center().y - 15.0), vec2(112.0, 30.0));
                     let br = ui.interact(b, egui::Id::new("events_create_btn"), Sense::click());
-                    ui.painter().rect_filled(b, 8.0, if br.hovered() { BRAND.lerp_to_gamma(Color32::BLACK, 0.12) } else { BRAND });
-                    ui.painter().text(b.center(), Align2::CENTER_CENTER, "Create Event", strong(13.5), Color32::WHITE);
+                    ui.painter().rect_filled(b, 8.0, if br.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
+                    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Create Event"), strong(13.5), Color32::WHITE);
                     if br.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         pop.create = default_draft;
                     }
@@ -1679,19 +1679,19 @@ impl RustCord {
                         }
                         Some(Err(e)) => {
                             let (r, _) = ui.allocate_exact_size(vec2(width, 160.0), Sense::hover());
-                            ui.painter().text(r.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Couldn't load the events.", strong(16.0), t.header_primary);
+                            ui.painter().text(r.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, crate::i18n::tr("Couldn't load the events."), strong(16.0), t.header_primary);
                             ui.painter_at(r.shrink(16.0)).text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, e, FontId::proportional(13.0), t.text_muted);
                         }
                         Some(Ok(list)) if list.is_empty() => {
                             let (r, _) = ui.allocate_exact_size(vec2(width, 230.0), Sense::hover());
                             let c = r.center();
-                            ui.painter().text(c - vec2(0.0, 26.0), Align2::CENTER_CENTER, "There are no upcoming events.", strong(20.0), t.header_primary);
-                            ui.painter().text(c + vec2(0.0, 6.0), Align2::CENTER_CENTER, "Schedule an event for any planned activity in your server.", FontId::proportional(14.0), t.text_normal);
+                            ui.painter().text(c - vec2(0.0, 26.0), Align2::CENTER_CENTER, crate::i18n::tr("There are no upcoming events."), strong(20.0), t.header_primary);
+                            ui.painter().text(c + vec2(0.0, 6.0), Align2::CENTER_CENTER, crate::i18n::tr("Schedule an event for any planned activity in your server."), FontId::proportional(14.0), t.text_normal);
                             if can_roles {
-                                let pre = "You can give other people permission to create events in ";
+                                let pre = crate::i18n::tr("You can give other people permission to create events in ");
                                 let font = FontId::proportional(14.0);
                                 let g1 = ui.painter().layout_no_wrap(pre.to_string(), font.clone(), t.text_normal);
-                                let g2 = ui.painter().layout_no_wrap("Server Settings > Roles".to_string(), font, t.text_link);
+                                let g2 = ui.painter().layout_no_wrap(crate::i18n::tr("Server Settings > Roles").to_string(), font, t.text_link);
                                 let total = g1.size().x + g2.size().x;
                                 let y = c.y + 28.0;
                                 let x0 = c.x - total / 2.0;
@@ -1725,20 +1725,20 @@ impl RustCord {
                 // Steps: Location, Event Info, Review.
                 let (bar, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
                 let seg_w = (width - 32.0 - 16.0) / 3.0;
-                for (i, label) in ["Location", "Event Info", "Review"].iter().enumerate() {
+                for (i, label) in ["Location", "Event Info", "Review"].into_iter().enumerate() {
                     let x = bar.left() + 16.0 + i as f32 * (seg_w + 8.0);
                     let s = Rect::from_min_size(pos2(x, bar.top() + 16.0), vec2(seg_w, 4.0));
-                    ui.painter().rect_filled(s, 2.0, if i as u8 <= d.step { BRAND } else { overlay(0.2) });
+                    ui.painter().rect_filled(s, 2.0, if i as u8 <= d.step { t.accent } else { overlay(0.2) });
                     let c = if i as u8 == d.step { t.header_primary } else { t.text_muted };
-                    ui.painter().text(pos2(x, bar.top() + 34.0), Align2::LEFT_CENTER, *label, FontId::proportional(12.5), c);
+                    ui.painter().text(pos2(x, bar.top() + 34.0), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(12.5), c);
                 }
                 Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 8.0, bottom: 16.0 }).show(ui, |ui| {
                     ui.set_width(width - 32.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let heading = |ui: &mut Ui, title: &str, sub: &str| {
-                        ui.label(RichText::new(title).font(strong(20.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(title)).font(strong(20.0)).color(t.header_primary));
                         ui.add_space(4.0);
-                        ui.label(RichText::new(sub).size(14.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr(sub)).size(14.0).color(t.text_muted));
                         ui.add_space(18.0);
                     };
                     match d.step {
@@ -1758,16 +1758,16 @@ impl RustCord {
                                     ui.painter().rect_filled(row, 8.0, if sel { overlay(0.12) } else { overlay(0.06) });
                                 }
                                 let c = pos2(row.left() + 18.0, row.top() + 18.0);
-                                let ring = if !enabled { t.interactive_muted } else if sel { BRAND } else { t.interactive_normal };
+                                let ring = if !enabled { t.interactive_muted } else if sel { t.accent } else { t.interactive_normal };
                                 ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, ring));
                                 if sel {
-                                    ui.painter().circle_filled(c, 9.0, BRAND);
+                                    ui.painter().circle_filled(c, 9.0, t.accent);
                                     ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                                 }
                                 let fg = if enabled { t.header_primary } else { t.interactive_muted };
                                 ui.painter().text(pos2(row.left() + 46.0, c.y), Align2::CENTER_CENTER, glyph, icon_font(15.0), fg);
-                                ui.painter().text(pos2(row.left() + 60.0, c.y), Align2::LEFT_CENTER, title, strong(15.0), fg);
-                                let desc = if enabled { desc } else { "There are no available channels." };
+                                ui.painter().text(pos2(row.left() + 60.0, c.y), Align2::LEFT_CENTER, crate::i18n::tr(title), strong(15.0), fg);
+                                let desc = crate::i18n::tr(if enabled { desc } else { "There are no available channels." });
                                 ui.painter_at(row).text(pos2(row.left() + 38.0, c.y + 21.0), Align2::LEFT_CENTER, desc, FontId::proportional(13.0), t.text_muted);
                                 if enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && d.kind != k {
                                     d.kind = k;
@@ -1782,12 +1782,12 @@ impl RustCord {
                             } else {
                                 field_label(ui, &t, "Select a channel", true);
                                 let want = if d.kind == 1 { channel_kind::GUILD_STAGE_VOICE } else { channel_kind::GUILD_VOICE };
-                                let current = d.channel.and_then(|id| chans.iter().find(|c| c.0 == id)).map(|c| c.2.clone()).unwrap_or_else(|| "Pick a channel".into());
+                                let current = d.channel.and_then(|id| chans.iter().find(|c| c.0 == id)).map(|c| c.2.clone()).unwrap_or_else(|| crate::i18n::tr("Pick a channel").into());
                                 ui.scope(|ui| {
                                     input_look(ui, &t);
-                                    ComboBox::from_id_salt("event_channel").width(width - 56.0).height(260.0).selected_text(RichText::new(current).size(14.5)).show_ui(ui, |ui| {
+                                    crate::ui::select::Select::from_id_salt("event_channel").width(width - 56.0).height(260.0).selected_text(RichText::new(current).size(14.5)).show_ui(ui, |ui| {
                                         for (id, _, name) in chans.iter().filter(|c| c.1 == want) {
-                                            ui.selectable_value(&mut d.channel, Some(*id), name.as_str());
+                                            crate::ui::select::option_value(ui, &mut d.channel, Some(*id), name.as_str());
                                         }
                                     });
                                 });
@@ -1818,9 +1818,9 @@ impl RustCord {
                                         field_label(ui, &t, label_t, true);
                                         ui.scope(|ui| {
                                             input_look(ui, &t);
-                                            ComboBox::from_id_salt(format!("{salt}_time")).width(half - 24.0).height(260.0).selected_text(RichText::new(clock(*mins)).size(14.5)).show_ui(ui, |ui| {
+                                            crate::ui::select::Select::from_id_salt(format!("{salt}_time")).width(half - 24.0).height(260.0).selected_text(RichText::new(clock(*mins)).size(14.5)).show_ui(ui, |ui| {
                                                 for m in (0..1440).step_by(15) {
-                                                    ui.selectable_value(mins, m, clock(m));
+                                                    crate::ui::select::option_value(ui, mins, m, clock(m));
                                                 }
                                             });
                                         });
@@ -1864,7 +1864,7 @@ impl RustCord {
                     ui.add_space(20.0);
                     let problem = d.problem(d.step);
                     if let Some(p) = problem.filter(|_| d.step > 0) {
-                        ui.label(RichText::new(p).size(12.5).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr(p)).size(12.5).color(t.text_muted));
                         ui.add_space(8.0);
                     }
                     ui.horizontal(|ui| {
@@ -1876,7 +1876,7 @@ impl RustCord {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let last = d.step == 2;
                             let label = if last && creating { "Creating…" } else if last { "Create Event" } else { "Next" };
-                            if button(ui, label, BRAND, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
+                            if button(ui, label, t.accent, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
                                 if last {
                                     d.error = None;
                                     submit = d.body();

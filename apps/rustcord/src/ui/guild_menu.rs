@@ -89,6 +89,30 @@ pub enum GuildDialog {
     ActiveThreads { guild: Id },
 }
 
+/// Something a server folder's menu row does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FolderAct {
+    MarkRead,
+    Move(GuildMove),
+    Settings,
+    CloseAll,
+}
+
+/// Folder Settings (a folder's name and colour), while open.
+#[derive(Clone)]
+pub struct FolderDialog {
+    pub folder: u64,
+    pub name: String,
+    /// `None`: the default colour.
+    pub color: Option<u32>,
+    /// The name box takes the keyboard when the dialog opens, as on Discord.
+    focus: bool,
+}
+
+/// The colour Discord's client gives a folder without one (BRAND_500); picking it saves
+/// no colour.
+const DEFAULT_FOLDER_COLOR: u32 = 0x5865f2;
+
 /// A menu row (the server and channel menus share them); submenus open
 /// beside their row while hovered. `sub` is a muted second line.
 pub(super) enum Row<A = GuildAct> {
@@ -133,8 +157,88 @@ impl RustCord {
         self.server_menu = None;
         self.channel_menu = None;
         self.dm_menu = None;
+        self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Right-click on a server folder (closed or open).
+    pub fn open_folder_menu(&mut self, folder: u64, at: Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Discord's folder context menu (web module 865815, read 2026-12-11): Mark Folder
+    /// as Read | Move to... | Folder Settings, Close All Folders.
+    pub fn folder_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((f, at, opened)) = self.folder_menu else { return };
+        let Some(rows) = self.folder_menu_rows(f) else {
+            self.folder_menu = None;
+            return;
+        };
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("folder_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.folder_menu = None;
+        }
+        let Some(act) = picked else { return };
+        match act {
+            FolderAct::MarkRead => {
+                let guilds = self.store.folders.iter().find(|x| x.id == Some(f)).map(|x| x.guild_ids.clone()).unwrap_or_default();
+                self.mark_guilds_read(&guilds);
+            }
+            FolderAct::Move(to) => self.move_folder(f, to),
+            FolderAct::Settings => {
+                if let Some(x) = self.store.folders.iter().find(|x| x.id == Some(f)) {
+                    self.guild_dialog = None;
+                    self.folder_dialog = Some(FolderDialog { folder: f, name: x.name.clone().unwrap_or_default(), color: x.color, focus: true });
+                }
+            }
+            FolderAct::CloseAll => {
+                self.expanded_folders.clear();
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+        }
+    }
+
+    /// The folder menu's rows, or `None` when the folder is gone.
+    fn folder_menu_rows(&self, f: u64) -> Option<Vec<Row<FolderAct>>> {
+        let folder = self.store.folders.iter().find(|x| x.id == Some(f))?;
+        // Discord: any server in it with something unread or a mention.
+        let unread = folder.guild_ids.iter().any(|g| self.store.guild_has_unread(*g) || self.store.guild_mentions(*g) > 0);
+        let mut rows = vec![Row::Item { glyph: None, label: "Mark Folder as Read".into(), sub: None, act: FolderAct::MarkRead, danger: false, enabled: unread }];
+        // "Move to..." only when the list has somewhere else to go: the rail's top
+        // level, which starts with servers joined since the list was saved.
+        let shown: Vec<Option<u64>> = self.store.folders.iter().filter(|x| x.guild_ids.iter().any(|g| self.store.guilds.contains_key(g))).map(|x| x.id).collect();
+        let stored: std::collections::HashSet<Id> = self.store.folders.iter().flat_map(|x| x.guild_ids.iter().copied()).collect();
+        let joined = self.store.guild_order.iter().filter(|g| !stored.contains(g)).count();
+        if joined + shown.len() > 1 {
+            let first = joined == 0 && shown.first() == Some(&Some(f));
+            let last = shown.last() == Some(&Some(f));
+            let place = |label: &str, to, at_end: bool| Row::Item { glyph: None, label: label.into(), sub: None, act: FolderAct::Move(to), danger: false, enabled: !at_end };
+            rows.push(Row::Sep);
+            rows.push(Row::Sub {
+                glyph: None,
+                label: "Move to...".into(),
+                sub: None,
+                rows: vec![place("First in List", GuildMove::First, first), place("Last in List", GuildMove::Last, last)],
+            });
+        }
+        rows.push(Row::Sep);
+        rows.push(item(None, "Folder Settings", FolderAct::Settings));
+        if !self.expanded_folders.is_empty() {
+            rows.push(item(None, "Close All Folders", FolderAct::CloseAll));
+        }
+        Some(rows)
     }
 
     /// Discord's guild context menu (the server icon's right-click menu).
@@ -172,7 +276,7 @@ impl RustCord {
         let muted = self.store.muted_guilds.contains(&g);
         let mut rows = Vec::new();
 
-        rows.push(Row::Item { glyph: None, label: "Mark as Read".into(), sub: None, act: GuildAct::MarkRead, danger: false, enabled: self.store.guild_unread(g) });
+        rows.push(Row::Item { glyph: None, label: "Mark as Read".into(), sub: None, act: GuildAct::MarkRead, danger: false, enabled: self.store.guild_has_unread(g) || self.store.guild_mentions(g) > 0 });
         rows.push(Row::Sep);
         if has(permissions::CREATE_INSTANT_INVITE) {
             rows.push(item(None, "Invite to Server", GuildAct::Invite));
@@ -242,7 +346,13 @@ impl RustCord {
 
     /// Do what a server menu row asked.
     pub fn guild_act(&mut self, g: Id, act: GuildAct) {
-        let settings = |app: &mut RustCord, patch: Value| app.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        let settings = |app: &mut RustCord, patch: Value| app.save_guild_settings(g, patch);
+        // Notification changes show at once; the copy puts them back if
+        // Discord refuses.
+        use GuildAct as A;
+        if matches!(act, A::Mute(_) | A::Unmute | A::Notify(_) | A::SuppressEveryone | A::SuppressRoles | A::Highlights | A::MuteEvents | A::MobilePush | A::HideMuted | A::ShowAllChannels) {
+            self.before_notify_change(g);
+        }
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
             GuildAct::MarkRead => self.mark_guild_read(g),
@@ -313,7 +423,7 @@ impl RustCord {
                 self.guild_dialog = Some(GuildDialog::Privacy { guild: g });
             }
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g, override_pick: false }),
-            GuildAct::PerServerProfile => self.open_per_server_profile(g),
+            GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
                     guild: g,
@@ -340,7 +450,7 @@ impl RustCord {
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
             GuildAct::CopyId => {
                 self.ctx.copy_text(g.to_string());
-                self.toast("Server ID copied.", false);
+                self.toast(crate::i18n::tr("Server ID copied."), false);
             }
         }
     }
@@ -354,7 +464,7 @@ impl RustCord {
                 self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
             }
             Ok(None) => {}
-            Err(_) => self.toast("Couldn't read your server list to move this server.", true),
+            Err(_) => self.toast(crate::i18n::tr("Couldn't read your server list to move this server."), true),
         }
     }
 
@@ -366,29 +476,55 @@ impl RustCord {
                 self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
             }
             Ok(None) => {}
-            Err(_) => self.toast("Couldn't read your server list to move this folder.", true),
+            Err(_) => self.toast(crate::i18n::tr("Couldn't read your server list to move this folder."), true),
+        }
+    }
+
+    /// Folder Settings' Done: save the folder's name and colour to your account.
+    pub fn edit_folder(&mut self, folder: u64, name: &str, color: Option<u32>) {
+        match self.account_proto.edit_folder(folder, name, color) {
+            Ok(Some(patch)) => {
+                self.store.folders = self.account_proto.folders();
+                self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
+            }
+            Ok(None) => {}
+            Err(_) => self.toast(crate::i18n::tr("Something went wrong while trying to save your server folder. Please try again later."), true),
         }
     }
 
     /// "Mark as Read": every unread channel and thread of the server, in one
     /// bulk ack like Discord's.
     pub fn mark_guild_read(&mut self, g: Id) {
+        self.mark_guilds_read(&[g]);
+    }
+
+    /// Mark as Read for several servers at once (Rencord's Read All): their
+    /// channels go in one list, so it takes as few requests as one server.
+    pub fn mark_guilds_read(&mut self, guilds: &[Id]) {
         let ids: Vec<Id> = self
             .store
             .channels
             .values()
-            .filter(|c| c.guild_id == Some(g) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
+            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
+        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)))) {
+            self.new_since = None;
+        }
+        self.mark_channels_read(ids);
+    }
+
+    /// These channels read, in one bulk ack like Discord's.
+    pub fn mark_channels_read(&mut self, ids: Vec<Id>) {
         let mut states = Vec::new();
         for ch in ids {
             self.unread_marker.remove(&ch);
+            if self.new_since.is_some_and(|n| n.channel == ch) {
+                self.new_since = None;
+            }
             if let Some(msg) = self.store.mark_read(ch) {
                 states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
             }
-        }
-        if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id == Some(g))) {
-            self.new_since = None;
         }
         // Discord's client sends at most 100 per request.
         for chunk in states.chunks(100) {
@@ -430,33 +566,24 @@ impl RustCord {
             patch["channel_overrides"] = Value::Object(overrides);
         }
         self.store.guild_notify.entry(g).or_default().flags = flags;
-        self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
-    }
-
-    /// "Edit Per-server Profile": your nickname in this server (Discord opens
-    /// the per-server profile editor; RustCord's covers the nickname).
-    fn open_per_server_profile(&mut self, g: Id) {
-        let nick = self.store.me_id().and_then(|me| self.store.members.get(&(g, me))).and_then(|m| m.nick.clone()).unwrap_or_default();
-        if let Some(me) = self.store.me_id() {
-            self.want_profile(me, Some(g));
-        }
-        self.server_dialog = Some(crate::features::ServerDialog::Nickname { guild: g, nick, pronouns: None, bio: None });
+        self.save_guild_settings(g, patch);
     }
 
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
+        self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
-        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
+        self.folder_dialog_ui(ctx);
+        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {
-                Some(Err(e)) => self.toast(format!("{}: {e}", failure(tag)), true),
+                Some(Err(e)) => self.toast(format!("{}: {e}", crate::i18n::tr(failure(tag))), true),
                 Some(Ok(v)) if tag == "gm:incident" => {
                     if let Some(Ok(gv)) = self.guild_dialog_guild().map(tag_guild).and_then(|t| self.api_results.get_mut(&t)) {
                         gv["incidents_data"] = v;
                     }
                 }
-                Some(Ok(_)) if tag == "gm:raid" => self.toast("Raid report submitted", false),
-                Some(Ok(_)) if tag == "pp:save" => self.toast("Server profile saved.", false),
+                Some(Ok(_)) if tag == "gm:raid" => self.toast(crate::i18n::tr("Raid report submitted"), false),
                 _ => {}
             }
         }
@@ -480,6 +607,53 @@ impl RustCord {
         self.guild_dialog.as_ref().map(dialog_guild)
     }
 
+    // ---- Folder Settings -------------------------------------------------------------
+
+    /// Discord's Folder Settings (web module 672551): the folder's name (up to 32
+    /// characters, "Server Folder" as the hint), its colour, and Done, which saves.
+    fn folder_dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.folder_dialog.take() else { return };
+        if !self.store.folders.iter().any(|f| f.id == Some(d.folder)) {
+            return;
+        }
+        let t = self.theme.clone();
+        let mut done = false;
+        let close = dialog(ctx, &t, "Folder Settings", None, 440.0, |ui| {
+            ui.label(RichText::new(crate::i18n::tr("Folder Name")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut d.name)
+                        .id(egui::Id::new("folder_settings_name"))
+                        .frame(false)
+                        .char_limit(32)
+                        .hint_text(RichText::new(crate::i18n::tr("Server Folder")).color(t.text_muted))
+                        .font(FontId::proportional(16.0))
+                        .text_color(t.text_normal)
+                        .desired_width(f32::INFINITY),
+                );
+                if std::mem::take(&mut d.focus) {
+                    r.request_focus();
+                }
+                done |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            ui.add_space(16.0);
+            ui.label(RichText::new(crate::i18n::tr("Folder Colour")).font(crate::style::medium(14.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            folder_colours(ui, &t, &mut d.color);
+            ui.add_space(24.0);
+            footer(ui, |ui| {
+                done |= primary(ui, &t, "Done").clicked();
+            });
+        });
+        if done {
+            // Like Discord's, the default colour is saved as no colour.
+            self.edit_folder(d.folder, &d.name, d.color.filter(|c| *c != DEFAULT_FOLDER_COLOR));
+        } else if !close && self.folder_dialog.is_none() {
+            self.folder_dialog = Some(d);
+        }
+    }
+
     // ---- Notification Settings -----------------------------------------------------
 
     fn notifications_dialog(&mut self, ctx: &egui::Context, g: Id, override_pick: &mut bool) -> bool {
@@ -495,25 +669,25 @@ impl RustCord {
         let mut done = false;
         let out = dialog(ctx, &t, "Notification Settings", Some(&name), 560.0, |ui| {
             ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
-                let label = format!("Mute {name}");
+                let label = crate::i18n::trf("Mute {name}", &[("name", &name)]);
                 if switch(ui, &t, &label, Some("Muting a server prevents unread indicators and notifications from appearing unless you are mentioned."), muted) {
                     acts.push(if muted { GuildAct::Unmute } else { GuildAct::Mute(-1) });
                 }
                 if muted {
                     ui.add_space(8.0);
-                    ui.label(bold("Mute duration").size(14.0).color(t.header_primary));
+                    ui.label(bold(crate::i18n::tr("Mute duration")).size(14.0).color(t.header_primary));
                     ui.add_space(4.0);
-                    let current = n.mute_until.as_deref().and_then(mute_until_label).unwrap_or_else(|| "Until I turn it back on".into());
-                    egui::ComboBox::from_id_salt("gm_mute_duration").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
+                    let current = n.mute_until.as_deref().and_then(mute_until_label).unwrap_or_else(|| crate::i18n::tr("Until I turn it back on").into());
+                    crate::ui::select::Select::from_id_salt("gm_mute_duration").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
                         for (secs, label) in MUTE_TIMES {
-                            if ui.selectable_label(false, label).clicked() {
+                            if crate::ui::select::option(ui, false, crate::i18n::tr(label)).clicked() {
                                 acts.push(GuildAct::Mute(secs));
                             }
                         }
                     });
                 }
                 sep(ui, &t);
-                ui.label(bold("Server Notification Settings").size(16.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr("Server Notification Settings")).size(16.0).color(t.header_primary));
                 ui.add_space(8.0);
                 for (v, label) in [(0u8, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
                     if radio_row(ui, &t, label, level == v) {
@@ -539,27 +713,27 @@ impl RustCord {
                     ui.add_space(6.0);
                 }
                 sep(ui, &t);
-                ui.label(bold("Notification Overrides").size(16.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr("Notification Overrides")).size(16.0).color(t.header_primary));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Add a channel to override its default notification settings").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Add a channel to override its default notification settings")).size(13.0).color(t.text_muted));
                 ui.add_space(8.0);
                 if *override_pick {
-                    egui::ComboBox::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text("Select a channel or category…").show_ui(ui, |ui| {
+                    crate::ui::select::Select::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text(crate::i18n::tr("Select a channel or category…")).show_ui(ui, |ui| {
                         for (id, label) in &pickable {
-                            if ui.selectable_label(false, label).clicked() {
+                            if crate::ui::select::option(ui, false, label).clicked() {
                                 channel_patch = Some((*id, json!({ "message_notifications": level })));
                                 *override_pick = false;
                             }
                         }
                     });
-                } else if ui.button("Select a channel or category…").clicked() {
+                } else if ui.button(crate::i18n::tr("Select a channel or category…")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *override_pick = true;
                 }
                 if !overrides.is_empty() {
                     ui.add_space(10.0);
                     egui::Grid::new("gm_overrides").num_columns(6).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
                         for h in ["Channel or Category", "All", "Mentions", "Nothing", "Mute", ""] {
-                            ui.label(bold(h).size(12.0).color(t.text_muted));
+                            ui.label(bold(crate::i18n::tr(h)).size(12.0).color(t.text_muted));
                         }
                         ui.end_row();
                         for (id, label, lvl, ch_muted) in &overrides {
@@ -573,7 +747,7 @@ impl RustCord {
                                 channel_patch = Some((*id, json!({ "muted": !ch_muted })));
                             }
                             let x = ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(11.0)).color(t.interactive_normal)).frame(false));
-                            if x.on_hover_text(format!("Remove notification override for {label}")).clicked() {
+                            if x.on_hover_text(crate::i18n::trf("Remove notification override for {label}", &[("label", label)])).clicked() {
                                 // Discord: back to the server default, not muted.
                                 channel_patch = Some((*id, json!({ "message_notifications": 3, "muted": false })));
                             }
@@ -627,6 +801,7 @@ impl RustCord {
 
     /// Change one channel's notification override (here and on Discord).
     fn set_channel_override(&mut self, g: Id, ch: Id, v: Value) {
+        self.before_notify_change(g);
         if let Some(m) = v["muted"].as_bool() {
             if m {
                 self.store.muted_channels.insert(ch);
@@ -644,7 +819,7 @@ impl RustCord {
             None => {}
         }
         let patch = json!({ "channel_overrides": { ch.to_string(): v } });
-        self.backend.send(crate::backend::Command::GuildSettings { guild: g, patch });
+        self.save_guild_settings(g, patch);
     }
 
     // ---- Privacy Settings ----------------------------------------------------------
@@ -659,9 +834,9 @@ impl RustCord {
         let in_list = |key: &str| settings.as_ref().is_some_and(|s| s[key].as_array().is_some_and(|a| a.iter().any(|v| Id::from_value(v) == Some(g))));
         let mut flip: Option<&'static str> = None;
         let mut done = false;
-        let out = dialog(ctx, &t, &format!("Privacy Settings\u{2014}{name}"), None, 440.0, |ui| {
+        let out = dialog(ctx, &t, &crate::i18n::trf("Privacy Settings\u{2014}{name}", &[("name", &name)]), None, 440.0, |ui| {
             let Some(_) = &settings else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                 return;
             };
             for (key, title, desc) in [
@@ -676,7 +851,7 @@ impl RustCord {
                 }
                 ui.add_space(10.0);
             }
-            ui.label(RichText::new("Learn about enhanced safety measures in Community Servers here.").size(13.0).color(t.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("Learn about enhanced safety measures in Community Servers here.")).size(13.0).color(t.text_muted));
             ui.add_space(16.0);
             footer(ui, |ui| {
                 done |= primary(ui, &t, "Done").clicked();
@@ -715,17 +890,17 @@ impl RustCord {
         let mut cancel = false;
         let out = dialog(ctx, &t, "Security Actions", None, 440.0, |ui| {
             let (Some(inv), Some(dm)) = (invites.as_mut(), dms.as_mut()) else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
                 return;
             };
-            egui::ComboBox::from_id_salt("gm_pause_hours").width(ui.available_width()).selected_text(hours_label(*hours)).show_ui(ui, |ui| {
+            crate::ui::select::Select::from_id_salt("gm_pause_hours").width(ui.available_width()).selected_text(hours_label(*hours)).show_ui(ui, |ui| {
                 for h in PAUSE_HOURS {
-                    ui.selectable_value(hours, h, hours_label(h));
+                    crate::ui::select::option_value(ui, hours, h, hours_label(h));
                 }
             });
             ui.add_space(14.0);
             if invites_disabled {
-                ui.label(RichText::new("Invites to this server are currently permanently disabled.").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Invites to this server are currently permanently disabled.")).size(13.0).color(t.text_muted));
             }
             if switch(ui, &t, "Pause Invites", Some("Temporarily stop new members from joining this server via invite or vanity links."), *inv) {
                 *inv = !*inv;
@@ -780,7 +955,7 @@ impl RustCord {
                         ui.painter().rect_filled(r, 6.0, t.bg_hover);
                     }
                     paint_check(ui, &t, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(20.0, 20.0)), on);
-                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), t.header_primary);
+                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(15.0), t.header_primary);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         if on {
                             picked.retain(|v| *v != value);
@@ -806,7 +981,7 @@ impl RustCord {
             if has_channel {
                 self.api("gm:raid", Method::POST, format!("/guilds/{g}/auto-moderation/report-raid"), None);
             } else {
-                self.toast("Raid report submitted", false);
+                self.toast(crate::i18n::tr("Raid report submitted"), false);
             }
         }
         submit || cancel || out
@@ -832,7 +1007,7 @@ impl RustCord {
         let mut open: Option<Id> = None;
         let out = dialog(ctx, &t, "Active Threads", None, 520.0, |ui| {
             if threads.is_empty() {
-                ui.label(RichText::new("There are no active threads.").color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("There are no active threads.")).color(t.text_muted));
                 return;
             }
             ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
@@ -848,7 +1023,7 @@ impl RustCord {
                     ui.painter().rect_filled(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_secondary });
                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(18.0, 18.0)), icon::THREAD, t.interactive_normal);
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(15.0), t.header_primary);
-                    let msgs = if *count == 1 { "1 Message".to_string() } else { format!("{count} Messages") };
+                    let msgs = if *count == 1 { crate::i18n::tr("1 Message").to_string() } else { crate::i18n::trf("{count} Messages", &[("count", count)]) };
                     ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, msgs, FontId::proportional(13.0), t.text_muted);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         open = Some(*id);
@@ -891,7 +1066,6 @@ fn failure(tag: &str) -> &'static str {
         "gm:ack" => "Couldn't mark the server as read",
         "gm:privacy" => "Couldn't save the privacy setting",
         "gm:raid" => "Couldn't report the raid",
-        "pp:save" => "Couldn't save your server profile",
         _ => "Couldn't save the security actions",
     }
 }
@@ -906,17 +1080,18 @@ pub(super) fn level_label(level: u8) -> &'static str {
 
 fn hours_label(h: u32) -> String {
     if h == 1 {
-        "1 hour".into()
+        crate::i18n::tr("1 hour").into()
     } else {
-        format!("{h} hours")
+        crate::i18n::trf("{h} hours", &[("h", &h)])
     }
 }
 
-/// "Muted until 21:30" (today) or "Muted until 24/11/2026, 21:30".
+/// "Muted until 9:30 PM" (today) or "Muted until 11/24/26, 9:30 PM".
 pub(super) fn mute_until_label(end: &str) -> Option<String> {
     let end = chrono::DateTime::parse_from_rfc3339(end).ok()?.with_timezone(&chrono::Local);
-    let when = if end.date_naive() == chrono::Local::now().date_naive() { end.format("%H:%M").to_string() } else { end.format("%d/%m/%Y, %H:%M").to_string() };
-    Some(format!("Muted until {when}"))
+    let format = if end.date_naive() == chrono::Local::now().date_naive() { crate::dates::Format::Time } else { crate::dates::Format::DateTime };
+    let when = crate::dates::format(&end, format);
+    Some(crate::i18n::trf("Muted until {when}", &[("when", &when)]))
 }
 
 /// A channel as the override list names it: "#name" or "CATEGORY".
@@ -954,7 +1129,9 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
     let mut open_sub: Option<(usize, Rect)> = None;
     let mut hovered_row: Option<usize> = None;
     let width = menu_width(ctx, rows);
-    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+    // Like Discord's popouts, a menu stays 8 px inside the window.
+    let bounds = ctx.screen_rect().shrink(8.0);
+    let area = egui::Area::new(id).order(Order::Foreground).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
@@ -974,8 +1151,8 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
                         }
                     }
                     Row::Check { glyph, label, on, act } => {
-                        let resp = super::ctx_row(ui, t, *glyph, label, None, false, true);
-                        paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(18.0, 18.0)), *on);
+                        let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
+                        paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
                         if resp.hovered() {
                             hovered_row = Some(i);
                         }
@@ -986,7 +1163,7 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
                     Row::Radio { label, sub, on, act } => {
                         let resp = match sub {
                             Some(s) => sub_row(ui, t, None, label, s, None, true),
-                            None => super::ctx_row(ui, t, None, label, None, false, true),
+                            None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
                         };
                         paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
                         if resp.hovered() {
@@ -1037,27 +1214,34 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
     }
 }
 
-/// Like Discord's menus: as wide as the longest row (188-320 px), counting
-/// its icon and the checkbox, radio or arrow on the right.
+/// The rows' width, like Discord's menus: the longest row's text plus 28 px
+/// for each 20 px icon, checkbox, radio or arrow (8 px gap), plus the row's
+/// 8 px padding on each side. The menu around them is 144-320 px wide.
 fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
     let text = |label: &str| ctx.fonts(|f| f.layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x);
+    let icon = |glyph: &Option<&str>| if glyph.is_some() { 28.0 } else { 0.0 };
     let widest = rows
         .iter()
         .map(|r| match r {
-            Row::Item { glyph, label, .. } => text(label) + if glyph.is_some() { 28.0 } else { 0.0 },
-            Row::Check { glyph, label, .. } => text(label) + 36.0 + if glyph.is_some() { 28.0 } else { 0.0 },
-            Row::Radio { label, .. } => text(label) + 36.0,
-            Row::Sub { glyph, label, .. } => text(label) + 32.0 + if glyph.is_some() { 28.0 } else { 0.0 },
+            Row::Item { glyph, label, .. } => text(label) + icon(glyph),
+            Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
+            Row::Radio { label, .. } => text(label) + 28.0,
             Row::Sep => 0.0,
         })
         .fold(0.0, f32::max);
-    (widest + 24.0).clamp(188.0, 320.0)
+    // The menu adds 8 px padding on each side and a 1 px border.
+    (widest + 16.0).clamp(144.0 - 18.0, 320.0 - 18.0)
 }
 
-/// A two-line menu row: label with a muted line under it ("All Messages").
+/// A two-line menu row (Discord's 52 px): label with a muted 12 px line
+/// under it ("All Messages").
 fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, right: Option<&str>, enabled: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), if enabled { Sense::click() } else { Sense::hover() });
-    if enabled && resp.hovered() {
+    let (label, sub) = (crate::i18n::tr(label), crate::i18n::tr(sub));
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, label);
+    let hovered = enabled && resp.hovered();
+    if hovered {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
     }
     let mut x = r.left() + 8.0;
@@ -1065,31 +1249,41 @@ fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, 
         super::paint_icon(ui.painter(), Rect::from_center_size(pos2(x + 10.0, r.center().y), vec2(20.0, 20.0)), g, t.interactive_normal);
         x += 28.0;
     }
-    ui.painter().text(pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
-    ui.painter().text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
-    if let Some(g) = right {
-        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(12.0, 12.0)), g, t.interactive_normal);
+    // Discord: an 18 px label line 8 px down, the 16 px second line 2 px
+    // under it. While hovered the second line brightens and the arrow
+    // turns white.
+    let (second, arrow) = if hovered { (t.interactive_normal, Color32::WHITE) } else { (t.text_muted, t.text_muted) };
+    ui.painter().text(pos2(x, r.top() + 17.0), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.header_primary);
+    ui.painter().text(pos2(x, r.top() + 36.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), second);
+    if right.is_some() {
+        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0)), icon::CHEVRON_SMALL_RIGHT, arrow);
     }
     resp
 }
 
-/// Discord's menu checkbox: 18 px, 4 px corners; brand fill and a white
-/// check when on, a 1.5 px outline when off.
+/// Discord's menu checkbox: 20 px, 4 px corners. Off: a faint dark fill
+/// and a 1 px grey edge; on: brand fill, a fainter edge and a white check.
 fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
+    let p = ui.painter();
+    // (The 1 px edge sits inside the box, like CSS's border-box.)
+    let edge = b.shrink(0.5);
     if on {
-        ui.painter().rect_filled(b, 4.0, t.accent);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, crate::style::icon_font(b.width() * 0.6), Color32::WHITE);
+        p.rect(edge, 3.5, t.accent, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 51)));
+        p.text(b.center(), Align2::CENTER_CENTER, icon::CHECK, crate::style::icon_font(b.width() * 0.6), Color32::WHITE);
     } else {
-        ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
+        p.rect(edge, 3.5, crate::style::rgba(0, 0, 0, 20), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 163)));
     }
 }
 
+/// Discord's menu radio: 20 px. Off: the checkbox's faint fill and grey
+/// edge; on: brand fill with an 8 px white dot.
 fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
+    let p = ui.painter();
     if on {
-        ui.painter().circle_filled(c, 9.0, t.accent);
-        ui.painter().circle_filled(c, 3.5, Color32::WHITE);
+        p.circle_filled(c, 10.0, t.accent);
+        p.circle_filled(c, 4.0, Color32::WHITE);
     } else {
-        ui.painter().circle_stroke(c, 8.0, Stroke::new(1.5_f32, t.interactive_normal));
+        p.circle(c, 9.5, crate::style::rgba(0, 0, 0, 20), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 163)));
     }
 }
 
@@ -1113,13 +1307,13 @@ fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, w
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
-                ui.label(bold(title).size(20.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
                 if let Some(s) = subtitle {
                     ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new(s).size(14.0).color(t.text_muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
                 }
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(24.0, 24.0));
-                let xr = ui.interact(x, egui::Id::new("guild_dialog_x"), Sense::click());
+                let xr = ui.interact(x, egui::Id::new("guild_dialog_x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, crate::style::icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 close |= xr.clicked();
                 ui.add_space(18.0);
@@ -1131,6 +1325,7 @@ fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, w
 
 /// A label (and description) with a toggle on the right; true when flipped.
 fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> bool {
+    let (label, desc) = (crate::i18n::tr(label), desc.map(crate::i18n::tr));
     let mut v = on;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -1148,6 +1343,7 @@ fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> 
 }
 
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
+    let label = crate::i18n::tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, 6.0, t.bg_hover);
@@ -1170,11 +1366,13 @@ fn check_box(ui: &mut Ui, t: &Theme, on: bool) -> bool {
 }
 
 fn primary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(bold(text).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0)))
+    let text = crate::i18n::tr(text);
+    ui.add(egui::Button::new(bold(text).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn secondary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(bold(text).size(14.0).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0)))
+    let text = crate::i18n::tr(text);
+    ui.add(egui::Button::new(bold(text).size(14.0).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A dialog's button row, right-aligned (only as tall as its buttons).
@@ -1187,6 +1385,49 @@ fn sep(ui: &mut Ui, t: &Theme) {
     let y = ui.cursor().top();
     ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
     ui.add_space(14.0);
+}
+
+/// Discord's folder colour picker, laid out like the role colour one: the default
+/// colour (how a folder without one looks), a custom colour, then Discord's presets.
+fn folder_colours(ui: &mut Ui, t: &Theme, color: &mut Option<u32>) {
+    use super::server_settings::{paint_check, swatch, ROLE_COLORS};
+    let to_u32 = |c: Color32| u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b());
+    let default = to_u32(t.accent);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if swatch(ui, default, vec2(66.0, 50.0), color.is_none_or(|c| c == DEFAULT_FOLDER_COLOR)).on_hover_text(crate::i18n::tr("Default")).clicked() {
+            *color = None;
+        }
+        let custom = color.filter(|c| *c != DEFAULT_FOLDER_COLOR && !ROLE_COLORS.contains(c));
+        let shown = color.map_or(t.accent, |c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+        let mut rgb = [shown.r(), shown.g(), shown.b()];
+        let r = ui
+            .scope(|ui| {
+                ui.spacing_mut().interact_size = vec2(66.0, 50.0);
+                egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
+            })
+            .inner
+            .on_hover_text(crate::i18n::tr("Custom colour"));
+        if let Some(c) = custom {
+            paint_check(ui, r.rect, c);
+        }
+        if r.changed() {
+            *color = Some(u32::from(rgb[0]) << 16 | u32::from(rgb[1]) << 8 | u32::from(rgb[2]));
+        }
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
+            for row in ROLE_COLORS.chunks(10) {
+                ui.horizontal(|ui| {
+                    for &c in row {
+                        if swatch(ui, c, vec2(20.0, 20.0), *color == Some(c)).clicked() {
+                            *color = Some(c);
+                        }
+                    }
+                });
+            }
+        });
+    });
 }
 
 #[cfg(test)]

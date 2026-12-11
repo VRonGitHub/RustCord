@@ -24,6 +24,81 @@ const POPOUT_W: f32 = 300.0;
 /// Banner height of the small cards and of the full profile.
 const BANNER_H: f32 = 105.0;
 const FULL_BANNER_H: f32 = 140.0;
+/// Tells the effect on Settings → Profiles' card from the other cards' (`CardKind`).
+const EDITOR_EFFECT_SLOT: u8 = 4;
+
+/// Discord's "Clear after" for a custom status (web module 403918), in the
+/// order its dropdown lists them. "Today" is the same time tomorrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClearAfter {
+    Today,
+    Hours4,
+    Hour1,
+    Minutes30,
+    Never,
+}
+
+impl ClearAfter {
+    const ALL: [ClearAfter; 5] = [Self::Today, Self::Hours4, Self::Hour1, Self::Minutes30, Self::Never];
+
+    /// When a status set at `now` goes (None: it stays).
+    fn end(self, now: chrono::DateTime<chrono::Local>) -> Option<chrono::DateTime<chrono::Local>> {
+        match self {
+            Self::Today => now.checked_add_days(chrono::Days::new(1)),
+            Self::Hours4 => Some(now + chrono::Duration::hours(4)),
+            Self::Hour1 => Some(now + chrono::Duration::hours(1)),
+            Self::Minutes30 => Some(now + chrono::Duration::minutes(30)),
+            Self::Never => None,
+        }
+    }
+
+    /// What the dialog starts on, as Discord's does: Today for a new status,
+    /// "Don't clear" for one that stays, Today for one that goes on another
+    /// day, else the shortest choice that still covers the time it has left.
+    fn initial(status: Option<&CustomStatus>, now: chrono::DateTime<chrono::Local>) -> Self {
+        let Some(status) = status else { return Self::Today };
+        let Some(end) = status.expires_at_ms.and_then(|e| chrono::DateTime::from_timestamp_millis(e as i64)) else { return Self::Never };
+        if end.with_timezone(&chrono::Local).date_naive() != now.date_naive() {
+            return Self::Today;
+        }
+        let left = end.timestamp_millis() - now.timestamp_millis();
+        [Self::Minutes30, Self::Hour1, Self::Hours4]
+            .into_iter()
+            .find(|c| c.end(now).is_some_and(|e| left <= e.timestamp_millis() - now.timestamp_millis()))
+            .unwrap_or(Self::Today)
+    }
+
+    /// The end's time, "tomorrow at" it when that's another day.
+    fn when(end: chrono::DateTime<chrono::Local>, now: chrono::DateTime<chrono::Local>) -> (bool, String) {
+        (end.date_naive() == now.date_naive(), crate::dates::format(&end, crate::dates::Format::ClockTime))
+    }
+
+    /// A row of the list: "4 hours (6:30 PM)".
+    fn option_label(self, now: chrono::DateTime<chrono::Local>) -> String {
+        let length = match self {
+            Self::Today => crate::i18n::trf("{hours} hours", &[("hours", &24)]),
+            Self::Hours4 => crate::i18n::trf("{hours} hours", &[("hours", &4)]),
+            Self::Hour1 => crate::i18n::tr("1 hour").to_string(),
+            Self::Minutes30 => crate::i18n::trf("{minutes} minutes", &[("minutes", &30)]),
+            Self::Never => return crate::i18n::tr("Don't clear").to_string(),
+        };
+        let Some(end) = self.end(now) else { return length };
+        let time = match Self::when(end, now) {
+            (true, time) => time,
+            (false, time) => crate::i18n::trf("tomorrow at {time}", &[("time", &time)]),
+        };
+        format!("{length} ({time})")
+    }
+
+    /// The closed field: "Clear at 6:30 PM", "Clear tomorrow at 6:30 PM".
+    fn chosen_label(self, now: chrono::DateTime<chrono::Local>) -> String {
+        match self.end(now).map(|end| Self::when(end, now)) {
+            None => crate::i18n::tr("Don't clear").to_string(),
+            Some((true, time)) => crate::i18n::trf("Clear at {time}", &[("time", &time)]),
+            Some((false, time)) => crate::i18n::trf("Clear tomorrow at {time}", &[("time", &time)]),
+        }
+    }
+}
 
 /// Full profile tabs (`FullProfile::tab`).
 pub const TAB_ACTIVITY: u8 = 0;
@@ -48,7 +123,7 @@ fn plain_theme(dark: bool) -> &'static crate::style::Theme {
 
 /// Discord's --background-surface-highest, one step above the theme's
 /// floating surface (status bubbles sit on it).
-fn surface_highest(t: &crate::style::Theme) -> Color32 {
+pub(super) fn surface_highest(t: &crate::style::Theme) -> Color32 {
     if t.light {
         return Color32::WHITE;
     }
@@ -178,7 +253,7 @@ fn clock(ms: u64) -> String {
 }
 
 /// Discord's name for a Nitro tenure badge ("premium_tenure_12_month_v2").
-fn nitro_tier(badge_id: &str) -> Option<&'static str> {
+pub(super) fn nitro_tier(badge_id: &str) -> Option<&'static str> {
     if badge_id == "premium" {
         return Some("Nitro");
     }
@@ -243,13 +318,14 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, rem
     let slot = Rect::from_min_max(pos2(rect.right() - 24.0, rect.top()), rect.max);
     let b = ui.interact(slot, egui::Id::new(("role_x", salt.0, r.id.0)), Sense::click());
     p.text(slot.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(8.0), if b.hovered() { t.header_primary } else { subtle(t) });
-    b.on_hover_text("Remove role").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    b.on_hover_text(crate::i18n::tr("Remove role")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 /// The badge chip's "+N": Discord's 20 px slot with the count centred in it.
 fn more_badges(ui: &mut Ui, t: &crate::style::Theme, hidden: usize) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(format!("+{hidden}"), FontId::proportional(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 4.0).max(20.0), 20.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.header_primary);
     resp
 }
@@ -293,6 +369,21 @@ struct CardOut {
     status_reply: Option<String>,
     /// One of an app's command buttons clicked.
     command: Option<String>,
+    /// Settings → Profiles: the bio's emoji button (where).
+    bio_emoji: Option<egui::Pos2>,
+}
+
+/// The boxes the card is edited through on Settings → Profiles.
+struct CardEdit<'a> {
+    draft: &'a mut super::profile_editor::Draft,
+    banner: Option<&'a str>,
+    avatar: &'a str,
+    /// Without Change Nickname a server nickname can't be typed; without
+    /// Nitro, a server bio.
+    can_name: bool,
+    can_bio: bool,
+    /// The bio box's placeholder, in the reader's language.
+    bio_hint: &'a str,
 }
 
 /// How Discord quotes a custom status in the DM a reaction or reply to it
@@ -336,23 +427,10 @@ fn british() -> bool {
     discord::http::account_locale().as_deref() == Some("en-GB")
 }
 
-/// Discord's short date (Member Since): "Oct 18, 2024", or "18 Oct 2024"
-/// ("16 Sept 2019") in British English.
-fn short_date(ms: u64) -> String {
-    let Some(d) = chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.with_timezone(&chrono::Local)) else {
-        return String::new();
-    };
-    short_date_in(d.date_naive(), british())
-}
-
-fn short_date_in(d: chrono::NaiveDate, british: bool) -> String {
-    use chrono::Datelike;
-    if british {
-        let month = if d.month() == 9 { "Sept".to_string() } else { d.format("%b").to_string() };
-        format!("{} {month} {}", d.day(), d.year())
-    } else {
-        format!("{} {}, {}", d.format("%b"), d.day(), d.year())
-    }
+/// Discord's short date (Member Since) in RustCord's language: "Oct 18, 2024",
+/// "18 Oct 2024" ("16 Sept 2019") in British English, "18 oct. 2024"…
+fn short_date(ms: u64) -> std::rc::Rc<str> {
+    crate::dates::cached((ms / 1000) as i64, crate::dates::Shown::Format(crate::dates::Format::ShortMonthDate))
 }
 
 /// One account under a full profile's Connections, as Discord draws it
@@ -406,14 +484,14 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
     let id = egui::Id::new(("conn_name", &a.kind, &a.id));
     match link {
         Some(url) => {
-            let resp = ui.interact(hit, id, Sense::click());
+            let resp = ui.interact(hit, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let ext = Rect::from_min_size(pos2(x + name_w + 2.0, y + 1.0), vec2(16.0, 16.0));
             egui::Image::new(brand::link_external()).tint(t.text_normal).paint_at(ui, ext);
             if resp.hovered() {
                 ui.painter().hline(name_r.left()..=name_r.right(), name_r.bottom() - 1.5, Stroke::new(1.0_f32, t.text_normal));
             }
             let resp = if elided { resp.on_hover_text(&a.name) } else { resp };
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if super::leaving::link_clicked(&resp.on_hover_cursor(egui::CursorIcon::PointingHand), &url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }
@@ -425,7 +503,7 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
     y += NAME_H;
     let p = ui.painter();
     if let Some(ms) = since {
-        p.text(pos2(x, y), Align2::LEFT_TOP, format!("Member since {}", short_date(ms.max(0) as u64)), FontId::proportional(12.0), t.text_normal);
+        p.text(pos2(x, y), Align2::LEFT_TOP, crate::i18n::trf("Member since {date}", &[("date", &short_date(ms.max(0) as u64))]), FontId::proportional(12.0), t.text_normal);
         y += 16.0;
     }
     if facts.is_empty() {
@@ -442,7 +520,7 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
     for f in &facts {
         match f {
             Fact::Count(n, label) => {
-                let g = p.layout_no_wrap(format!("{n} {label}"), small.clone(), t.text_normal);
+                let g = p.layout_no_wrap(format!("{n} {}", crate::i18n::tr(label)), small.clone(), t.text_normal);
                 let w = g.size().x;
                 p.galley(pos2(cx, mid - g.size().y / 2.0), g, t.text_normal);
                 cx += w + 8.0;
@@ -455,14 +533,14 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
                 let n = p.layout_no_wrap(count.clone(), semibold.clone(), t.text_normal);
                 let nw = n.size().x;
                 p.galley(pos2(cx, mid - n.size().y / 2.0), n, t.text_normal);
-                let w = p.layout_no_wrap(format!(" {label}"), small.clone(), t.text_normal);
+                let w = p.layout_no_wrap(format!(" {}", crate::i18n::tr(label)), small.clone(), t.text_normal);
                 let ww = w.size().x;
                 p.galley(pos2(cx + nw, mid - w.size().y / 2.0), w, t.text_normal);
                 cx += nw + ww + 8.0;
             }
             Fact::Tag { label, positive } => {
                 let (fill, text) = if *positive { (Color32::from_rgb(0, 128, 67), Color32::WHITE) } else { (crate::style::rgba(151, 151, 159, 31), t.text_normal) };
-                let g = p.layout_no_wrap(label.to_string(), small.clone(), text);
+                let g = p.layout_no_wrap(crate::i18n::tr(label).to_string(), small.clone(), text);
                 let pill = Rect::from_min_size(pos2(cx, mid - 7.0), vec2(g.size().x + 16.0, 14.0));
                 p.rect_filled(pill, 12.0, fill);
                 p.galley(pos2(pill.left() + 8.0, mid - g.size().y / 2.0), g, text);
@@ -503,7 +581,7 @@ fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: 
                 .paint_at(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)));
         }
     }
-    resp.on_hover_text(tip)
+    resp.on_hover_text(crate::i18n::tr(tip))
 }
 
 /// A profile's open "More" menu (Discord's user-profile-overflow-menu).
@@ -676,7 +754,7 @@ impl RustCord {
                     let area = egui::Area::new(menu).order(Order::Foreground).fixed_pos(pos2(rect.right() + 8.0, rect.top())).constrain(true).show(ui.ctx(), |ui| {
                         super::ctx_menu_frame(t).show(ui, |ui| {
                             ui.set_width(128.0);
-                            picked = super::ctx_row(ui, t, None, "Remove Friend", None, false, true).clicked();
+                            picked = super::ctx_row(ui, t, None, crate::i18n::tr("Remove Friend"), None, false, true).clicked();
                         });
                     });
                     if picked {
@@ -762,6 +840,7 @@ impl RustCord {
                 // (16 px pictures overlapping by 3, then 4 px.)
                 let av_w = if n > 0 { 16.0 + (n - 1) as f32 * 13.0 + 4.0 } else { 0.0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(av_w + galley.size().x, row_h), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 for (i, u) in avatars.iter().take(3).enumerate() {
                     let a = Rect::from_min_size(pos2(r.left() + i as f32 * 13.0, r.center().y - 8.0), vec2(16.0, 16.0));
                     if i > 0 {
@@ -790,7 +869,7 @@ impl RustCord {
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
             };
-            if friends > 0 && part(ui, users, &[], format!("{friends} Mutual Friend{}", if friends == 1 { "" } else { "s" })) {
+            if friends > 0 && part(ui, users, &[], if friends == 1 { crate::i18n::tr("1 Mutual Friend").to_string() } else { crate::i18n::trf("{n} Mutual Friends", &[("n", &friends)]) }) {
                 open = Some(TAB_FRIENDS);
             }
             // (A 4 px dot, 6 px either side.)
@@ -799,7 +878,7 @@ impl RustCord {
                 ui.painter().circle_filled(d.center(), 2.0, t.header_secondary);
             }
             let shown: &[(Option<String>, String)] = if friends > 0 { &[] } else { &icons };
-            if servers > 0 && part(ui, &[], shown, format!("{servers} Mutual Server{}", if servers == 1 { "" } else { "s" })) {
+            if servers > 0 && part(ui, &[], shown, if servers == 1 { crate::i18n::tr("1 Mutual Server").to_string() } else { crate::i18n::trf("{n} Mutual Servers", &[("n", &servers)]) }) {
                 open = Some(TAB_SERVERS);
             }
         });
@@ -823,7 +902,7 @@ impl RustCord {
             return false;
         }
         ui.add_space(8.0);
-        let galley = ui.painter().layout_no_wrap("View Full Bio".into(), FontId::proportional(12.0), t.header_primary);
+        let galley = ui.painter().layout_no_wrap(crate::i18n::tr("View Full Bio").into(), FontId::proportional(12.0), t.header_primary);
         let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x, 17.0), Sense::click());
         let pos = pos2(r.left(), r.center().y - galley.size().y / 2.0);
         let text_rect = Rect::from_min_size(pos, galley.size());
@@ -845,11 +924,11 @@ impl RustCord {
         let bare = a.large_image_url().is_none() && a.details.is_none() && a.state.is_none() && a.timestamps.as_ref().and_then(|ts| ts.start).is_none();
         if bare {
             let text = match a.kind {
-                2 => format!("Listening to {}", a.name),
-                3 => format!("Watching {}", a.name),
-                1 => format!("Streaming {}", a.name),
-                5 => format!("Competing in {}", a.name),
-                _ => format!("Playing {}", a.name),
+                2 => crate::i18n::trf("Listening to {name}", &[("name", &a.name)]),
+                3 => crate::i18n::trf("Watching {name}", &[("name", &a.name)]),
+                1 => crate::i18n::trf("Streaming {name}", &[("name", &a.name)]),
+                5 => crate::i18n::trf("Competing in {name}", &[("name", &a.name)]),
+                _ => crate::i18n::trf("Playing {name}", &[("name", &a.name)]),
             };
             Frame::none().fill(overlay(if compact { 0.12 } else { 0.06 })).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -869,11 +948,11 @@ impl RustCord {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let heading = match a.kind {
-                    2 => format!("Listening to {}", a.name),
-                    3 => format!("Watching {}", a.name),
-                    1 => format!("Streaming {}", a.name),
-                    5 => format!("Competing in {}", a.name),
-                    _ => "Playing".to_string(),
+                    2 => crate::i18n::trf("Listening to {name}", &[("name", &a.name)]),
+                    3 => crate::i18n::trf("Watching {name}", &[("name", &a.name)]),
+                    1 => crate::i18n::trf("Streaming {name}", &[("name", &a.name)]),
+                    5 => crate::i18n::trf("Competing in {name}", &[("name", &a.name)]),
+                    _ => crate::i18n::tr("Playing").to_string(),
                 };
                 ui.label(bold(heading).size(12.0).color(t.header_secondary));
                 if spotify {
@@ -968,7 +1047,7 @@ impl RustCord {
                         None => {
                             if let Some(start) = a.timestamps.as_ref().and_then(|ts| ts.start).filter(|s| now > *s) {
                                 let mins = (now - start) / 60_000;
-                                let text = if mins >= 60 { format!("for {}h {}m", mins / 60, mins % 60) } else { format!("for {}m", mins.max(1)) };
+                                let text = if mins >= 60 { crate::i18n::trf("for {hours}h {minutes}m", &[("hours", &(mins / 60)), ("minutes", &(mins % 60))]) } else { crate::i18n::trf("for {minutes}m", &[("minutes", &mins.max(1))]) };
                                 ui.label(RichText::new(text).size(12.5).color(t.text_muted));
                             }
                         }
@@ -978,7 +1057,7 @@ impl RustCord {
             if spotify && a.sync_id.is_some() && Some(owner) != self.store.me_id() {
                 ui.add_space(8.0);
                 let on = self.listen_along.as_ref().is_some_and(|(u, _)| *u == owner);
-                let label = if on { "Stop Listening Along" } else { "Listen Along" };
+                let label = if on { crate::i18n::tr("Stop Listening Along") } else { crate::i18n::tr("Listen Along") };
                 let b = ui.add_sized(
                     [ui.available_width(), 32.0],
                     Button::new(RichText::new(format!("{}  {label}", icon::HEADPHONES)).font(icon_font(13.0)).color(t.header_primary)).fill(overlay(if on { 0.24 } else { 0.16 })).rounding(8.0),
@@ -995,6 +1074,7 @@ impl RustCord {
     fn game_collection(&self, ui: &mut Ui, t: &crate::style::Theme, games: &[Id], themed: bool, label_px: f32) -> bool {
         const SLOTS: usize = 4;
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         // --background-surface-higher; on a profile theme, mod 16 %.
         let fill = match (themed, resp.hovered()) {
             (true, hovered) => overlay(if hovered { 0.24 } else { 0.16 }),
@@ -1002,7 +1082,7 @@ impl RustCord {
             (false, true) => surface_highest(&self.theme),
         };
         ui.painter().rect_filled(r, 8.0, fill);
-        ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, "Game Collection", crate::style::medium(label_px), t.header_primary);
+        ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("Game Collection"), crate::style::medium(label_px), t.header_primary);
         let shown = games.len().min(SLOTS);
         let more = games.len() - shown;
         let mut x = r.right() - 8.0 - shown as f32 * 28.0 + 4.0;
@@ -1062,7 +1142,7 @@ impl RustCord {
         match self.spotify_of(user) {
             None => {
                 self.listen_along = None;
-                self.toast("They stopped listening to Spotify.", false);
+                self.toast(crate::i18n::tr("They stopped listening to Spotify."), false);
             }
             Some(a) if a.sync_id.as_deref() != Some(last.as_str()) => {
                 let track = a.sync_id.clone().unwrap_or_default();
@@ -1088,7 +1168,7 @@ impl RustCord {
     /// The card itself. `dm_draft` is the "Message @user" box (others only).
     /// `inset` keeps the banner inside the card's border (0 when flush).
     #[allow(clippy::too_many_arguments)]
-    fn profile_card(&self, ui: &mut Ui, w: f32, user: &User, guild: Option<Id>, bg: Color32, dm_draft: Option<&mut String>, kind: CardKind, inset: f32, actions: &mut Vec<UiAction>) -> CardOut {
+    fn profile_card(&self, ui: &mut Ui, w: f32, user: &User, guild: Option<Id>, bg: Color32, dm_draft: Option<&mut String>, kind: CardKind, inset: f32, actions: &mut Vec<UiAction>, mut edit: Option<&mut CardEdit>) -> CardOut {
         let card_t = self.card_text_theme(user.id, guild);
         let t = &card_t;
         let mut out = CardOut::default();
@@ -1140,7 +1220,11 @@ impl RustCord {
             .unwrap_or(Color32::from_rgb(0x1e, 0x1f, 0x22));
         ui.painter().rect_filled(banner, top, banner_color);
         // (Not clickable: Discord's banners open nothing, on any card.)
-        if let Some(url) = profile.and_then(|p| p.banner_url()) {
+        let banner_url = match &edit {
+            Some(e) => e.banner.map(str::to_string),
+            None => profile.and_then(|p| p.banner_url()),
+        };
+        if let Some(url) = banner_url {
             super::paint_cover(ui, banner, &super::anim(&url), top);
         }
         // Round buttons in the banner's corner: Friend / Add Friend (other
@@ -1174,7 +1258,8 @@ impl RustCord {
         };
         let av = Rect::from_min_size(av_min, vec2(av_size, av_size));
         ui.painter().circle_filled(av.center(), av_size / 2.0 + 6.0, bg);
-        paint_avatar(ui, av, Some(super::anim(&user.avatar_animated(160))), user.display_name());
+        let picture = edit.as_ref().map_or_else(|| user.avatar_animated(160), |e| e.avatar.to_string());
+        paint_avatar(ui, av, Some(super::anim(&picture)), user.display_name());
         // Like Discord: in a small card the avatar opens the full profile;
         // in the full profile it shows the picture.
         let av_resp = ui.interact(av, egui::Id::new(("avatar_zoom", user.id.0, expandable, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1182,7 +1267,7 @@ impl RustCord {
             // Discord dims the avatar under the pointer (black 40 %).
             ui.painter().circle_filled(av.center(), av_size / 2.0, Color32::from_black_alpha(102));
         }
-        if av_resp.clicked() {
+        if av_resp.clicked() && edit.is_none() {
             if expandable {
                 out.expand = true;
             } else {
@@ -1216,7 +1301,7 @@ impl RustCord {
             let said = status.as_ref().map(|(_, text)| text.clone());
             let (emoji, text, color) = match status {
                 Some((e, text)) => (e, text, t.text_normal),
-                None => (None, "Add Status".to_string(), if hovered { t.text_normal } else { t.text_muted }),
+                None => (None, crate::i18n::tr("Add Status").to_string(), if hovered { t.text_normal } else { t.text_muted }),
             };
             // An emoji alone is 32 px; beside text it is 16 px and 4 px away.
             let emoji_w = match (&emoji, text.is_empty()) {
@@ -1259,7 +1344,7 @@ impl RustCord {
                 let bar = Rect::from_min_size(pos2(bubble.right() - 68.0, bubble.top() - 16.0), vec2(60.0, 30.0));
                 if ui.rect_contains_pointer(bubble.union(bar)) {
                     ui.painter().rect(bar.shrink(0.5), 15.0, fill, edge);
-                    for (i, (glyph, tip)) in [(icon::EMOJI, "React to status"), (icon::REPLY, "Reply to status")].into_iter().enumerate() {
+                    for (i, (glyph, tip)) in [(icon::EMOJI, crate::i18n::tr("React to status")), (icon::REPLY, crate::i18n::tr("Reply to status"))].into_iter().enumerate() {
                         let cell = Rect::from_min_size(pos2(bar.left() + 3.0 + i as f32 * 28.0, bar.top() + 3.0), vec2(26.0, 24.0));
                         let resp = ui.interact(cell, egui::Id::new(("status_bar", user.id.0, kind as u8, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() {
@@ -1315,7 +1400,29 @@ impl RustCord {
             // (A pixel above centre on the small cards: where Chrome sets a
             // 20 px line of gg sans in its 24 px box.)
             let lift = if expandable && kind != CardKind::Account { 1.0 } else { 0.0 };
-            let drawn = super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary);
+            // Settings → Profiles: click the name to type a new one.
+            let name_id = egui::Id::new("profile_editor_name");
+            let can_name = edit.as_ref().is_some_and(|e| e.can_name);
+            let typing = can_name && ui.memory(|m| m.has_focus(name_id));
+            let drawn = match edit.as_deref_mut() {
+                Some(e) if typing => {
+                    let hint = if guild.is_some() { user.display_name() } else { &user.username };
+                    ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
+                }
+                _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary),
+            };
+            if edit.is_some() && !can_name {
+                ui.interact(drawn, name_id, Sense::hover()).on_hover_text(crate::i18n::tr("You don't have permission to change your nickname in this server."));
+            }
+            if can_name && !typing {
+                let resp = ui.interact(drawn, name_id, Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+                if resp.hovered() {
+                    ui.painter().rect_stroke(drawn.expand(3.0), 4.0, Stroke::new(1.0_f32, overlay(0.2)));
+                }
+                if resp.clicked() {
+                    ui.memory_mut(|m| m.request_focus(name_id));
+                }
+            }
             let small = expandable && kind != CardKind::Account;
             // Like Discord: on a small card the name (underlined under the
             // pointer) and the username open the full profile.
@@ -1339,18 +1446,18 @@ impl RustCord {
             // shows); it opens the full profile at the note.
             let note = Rect::from_min_size(pos2(beside, name_rect.center().y - 12.0), vec2(24.0, 24.0));
             let on_card = ui.ctx().pointer_hover_pos().is_some_and(|p| ui.clip_rect().contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
-            if small && !is_me && !user.bot && note.right() <= name_rect.right() && on_card {
+            if small && !is_me && !user.bot && note.right() <= name_rect.right() && on_card && !self.prefs.streaming_hides(|p| p.streamer_hide_personal) {
                 let written = match self.api_results.get(&format!("note:{}", user.id)) {
                     Some(Ok(v)) => v["note"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
                     _ => None,
                 };
-                let resp = ui.interact(note, egui::Id::new(("profile_add_note", user.id.0, kind as u8)), Sense::click());
+                let resp = ui.interact(note, egui::Id::new(("profile_add_note", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let (uri, svg) = if written.is_some() { ("bytes://paper.svg", PAPER_SVG) } else { ("bytes://paper-plus.svg", PAPER_PLUS_SVG) };
                 let tint = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(svg.as_bytes()) })
                     .tint(tint)
                     .paint_at(ui, Rect::from_center_size(note.center(), vec2(16.0, 16.0)));
-                let tip = written.unwrap_or_else(|| "Add Note (only visible to you)".into());
+                let tip = written.unwrap_or_else(|| crate::i18n::tr("Add Note (only visible to you)").into());
                 out.note_focus |= resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             }
             // Server tag chip + badges chip.
@@ -1367,7 +1474,9 @@ impl RustCord {
                     .map(|all| all.into_iter().filter(|b| b.owned && !b.hidden).collect::<Vec<_>>())
                     .filter(|rich| super::badges::icons_loaded(ui.ctx(), rich.iter().take(SHOWN), vec2(20.0, 20.0)))
             };
-            // RustCord's own badge (from its registry), after Discord's.
+            // RustCord's own badge (from its registry) comes after the six
+            // Discord badges that are shown (before "+N"), and takes none of
+            // their places.
             let rustcord = if user.bot || user.system { None } else { self.rustcord_member(user.id) };
             let tag = user.server_tag();
             // Your own full profile: a ▾ to choose which server's tag you wear.
@@ -1385,10 +1494,9 @@ impl RustCord {
                 Frame::none().fill(overlay(0.12)).stroke(Stroke::new(1.0_f32, chip_edge)).rounding(8.0).inner_margin(Margin { left: 4.0, right: 4.0, top: 2.0, bottom: 2.0 })
             };
             let badges_w = {
-                let n = badge_count.min(SHOWN) as f32;
+                let n = (badge_count.min(SHOWN) + usize::from(rustcord.is_some())) as f32;
                 let more = if badge_count > SHOWN { 22.0 } else { 0.0 };
-                let own = if rustcord.is_some() { 26.0 } else { 0.0 };
-                (n * 22.0 - 2.0).max(0.0) + more + own + if user.bot { 0.0 } else { 10.0 }
+                (n * 22.0 - 2.0).max(0.0) + more + if user.bot { 0.0 } else { 10.0 }
             };
             if user.bot && small {
                 ui.add_space(8.0);
@@ -1423,11 +1531,28 @@ impl RustCord {
                     if small {
                         out.expand |= ui.interact(username.rect, egui::Id::new(("profile_username", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                     }
-                    if let Some(pr) = pronouns {
+                    if let Some(e) = edit.as_deref_mut() {
+                        // Click the pronouns to type them.
+                        let id = egui::Id::new("profile_editor_pronouns");
+                        let hint = crate::i18n::tr(if guild.is_some() { "Set per-server pronouns" } else { "Add pronouns" });
+                        let (d, _) = ui.allocate_exact_size(vec2(6.0, 24.0), Sense::hover());
+                        ui.painter().circle_filled(d.center(), 2.0, t.header_primary);
+                        if ui.memory(|m| m.has_focus(id)) {
+                            ui.add(TextEdit::singleline(&mut e.draft.pronouns).id(id).desired_width(130.0).char_limit(40).hint_text(hint));
+                        } else {
+                            let (shown, colour) = if e.draft.pronouns.is_empty() { (hint, t.text_muted) } else { (e.draft.pronouns.as_str(), t.header_primary) };
+                            let g = ui.painter().layout_no_wrap(shown.to_string(), FontId::proportional(14.0), colour);
+                            let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 24.0), Sense::hover());
+                            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, colour);
+                            if ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::Text).clicked() {
+                                ui.memory_mut(|m| m.request_focus(id));
+                            }
+                        }
+                    } else if let Some(pr) = pronouns {
                         // (Discord's 4 px dot, in the text colour.)
                         let (d, _) = ui.allocate_exact_size(vec2(6.0, 24.0), Sense::hover());
                         ui.painter().circle_filled(d.center(), 2.0, t.header_primary);
-                        text(ui, pr.to_string(), 2.0).on_hover_text("Pronouns");
+                        text(ui, pr.to_string(), 2.0).on_hover_text(crate::i18n::tr("Pronouns"));
                     }
                     // (Your account card keeps its chips on their own row.)
                     if kind == CardKind::Account && (tag.is_some() || !badges.is_empty() || rustcord.is_some() || user.bot || user.system) {
@@ -1435,17 +1560,23 @@ impl RustCord {
                     }
                     if let Some((tag, badge)) = tag {
                         if let (Some(pos), Some(g)) = (self.profile_tag_chip(ui, t, &tag, badge, chip_edge), user.server_tag_guild()) {
-                            out.tag = Some((g, pos));
+                            // (While editing, your tag opens the list of tags.)
+                            if edit.is_some() {
+                                out.tag_picker = Some(pos);
+                            } else {
+                                out.tag = Some((g, pos));
+                            }
                         }
                     }
                     if pick_tag {
                         let (r, resp) = ui.allocate_exact_size(vec2(22.0, 20.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() || self.tag_picker.is_some() {
                             ui.painter().rect_filled(r, 4.0, overlay(0.16));
                         }
                         let label = if user.server_tag().is_some() { icon::CHEVRON_DOWN } else { icon::ADD };
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, icon_font(10.0), t.interactive_normal);
-                        if resp.on_hover_text("Server tag").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_text(crate::i18n::tr("Server tag")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             out.tag_picker = Some(r.left_bottom());
                         }
                     }
@@ -1459,11 +1590,10 @@ impl RustCord {
                         }
                         let rustcord_badge = |ui: &mut Ui| {
                             if let Some(m) = &rustcord {
-                                if ui.cursor().left() > ui.max_rect().left() + 1.0 {
-                                    ui.add_space(4.0);
+                                let r = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(20.0, 20.0)).sense(Sense::hover()));
+                                if r.hovered() {
+                                    super::badges::rustcord_tooltip_above(ui, r.rect, t, m);
                                 }
-                                let r = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(20.0, 20.0)).rounding(5.0).sense(Sense::hover()));
-                                r.on_hover_ui(|ui| super::badges::rustcord_tooltip(ui, t, m));
                             }
                         };
                         // (Discord's chip starts 1 px left of what's in the row.)
@@ -1489,6 +1619,7 @@ impl RustCord {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
+                                    rustcord_badge(ui);
                                     if rich.len() > SHOWN {
                                         let r = more_badges(ui, t, rich.len() - SHOWN);
                                         let r = r.on_hover_ui(|ui| {
@@ -1501,7 +1632,6 @@ impl RustCord {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
-                                    rustcord_badge(ui);
                                     return;
                                 }
                                 for (i, b) in badges.iter().take(SHOWN).enumerate() {
@@ -1516,6 +1646,7 @@ impl RustCord {
                                         }
                                     }
                                 }
+                                rustcord_badge(ui);
                                 if badges.len() > SHOWN {
                                     // Discord: "+N" lists the rest, each with its icon; yours opens the badge window.
                                     let r = more_badges(ui, t, badges.len() - SHOWN);
@@ -1532,7 +1663,6 @@ impl RustCord {
                                         out.badges = Some((badges.clone(), SHOWN));
                                     }
                                 }
-                                rustcord_badge(ui);
                             });
                         });
                     }
@@ -1551,7 +1681,7 @@ impl RustCord {
                 }
                 None => {}
                 Some(Err(e)) => {
-                    ui.label(RichText::new(format!("Couldn't load the full profile: {e}")).size(12.0).color(t.text_muted));
+                    ui.label(RichText::new(crate::i18n::trf("Couldn't load the full profile: {error}", &[("error", &e)])).size(12.0).color(t.text_muted));
                 }
                 Some(Ok(_)) => {}
             }
@@ -1564,10 +1694,10 @@ impl RustCord {
                     let stranger = self.store.relationships.get(&user.id).is_none_or(|r| r.kind == 0);
                     // A primary button: 12 px in, a 16 px icon, 4 px, 14 px medium.
                     let primary = |ui: &mut Ui, glyph: &str, text: &str| -> egui::Response {
-                        let label = ui.painter().layout_no_wrap(text.into(), crate::style::medium(14.0), Color32::WHITE);
+                        let label = ui.painter().layout_no_wrap(crate::i18n::tr(text).into(), crate::style::medium(14.0), Color32::WHITE);
                         let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 16.0 + 4.0 + label.size().x + 12.0, 32.0), Sense::click());
                         // Brand, or the theme's own button colour (darker under the pointer).
-                        let brand = self.theme_colors(user.id, guild).map_or(Color32::from_rgb(0x58, 0x65, 0xf2), |(primary, _)| theme::button_color(primary));
+                        let brand = self.theme_colors(user.id, guild).map_or(t.accent, |(primary, _)| theme::button_color(primary));
                         let fill = if resp.hovered() { brand.lerp_to_gamma(Color32::BLACK, 0.19) } else { brand };
                         ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         let slot = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0));
@@ -1618,7 +1748,7 @@ impl RustCord {
                 ui.add_space(12.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                 ui.painter().rect(r.shrink(0.5), 8.0, overlay(if resp.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, t.border_subtle));
-                let label = ui.painter().layout_no_wrap("Add App".into(), crate::style::medium(14.0), t.header_primary);
+                let label = ui.painter().layout_no_wrap(crate::i18n::tr("Add App").into(), crate::style::medium(14.0), t.header_primary);
                 let x = r.center().x - (20.0 + label.size().x) / 2.0;
                 super::paint_icon(ui.painter(), Rect::from_min_size(pos2(x, r.center().y - 8.0), vec2(16.0, 16.0)), icon::ADD, t.header_primary);
                 ui.painter().galley(pos2(x + 20.0, r.center().y - label.size().y / 2.0), label, t.header_primary);
@@ -1627,7 +1757,27 @@ impl RustCord {
                 }
             }
 
-            if let Some(bio) = profile.and_then(|p| p.bio()) {
+            // (As in Discord, a server bio is Nitro's: without it the card
+            // shows the bio it has.)
+            if let Some(e) = edit.as_deref_mut().filter(|e| e.can_bio) {
+                ui.add_space(24.0);
+                heading(ui, t, if guild.is_some() { "Server Bio" } else { "Bio" });
+                ui.add_space(6.0);
+                let id = super::profile_editor::bio_id();
+                let focused = ui.memory(|m| m.has_focus(id));
+                let stroke = if focused { Stroke::new(2.0_f32, self.theme.accent) } else { Stroke::new(1.0_f32, overlay(0.2)) };
+                Frame::none().fill(Color32::from_black_alpha(31)).stroke(stroke).rounding(8.0).inner_margin(Margin::same(6.0)).show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        let w = ui.available_width() - 32.0;
+                        ui.add(TextEdit::multiline(&mut e.draft.bio).id(id).frame(false).desired_rows(2).desired_width(w).hint_text(e.bio_hint).char_limit(super::profile_editor::BIO_LIMIT));
+                        let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(18.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            out.bio_emoji = Some(r.left_bottom());
+                        }
+                    });
+                });
+            } else if let Some(bio) = profile.and_then(|p| p.bio()) {
                 if expandable {
                     // Three lines, then "View Full Bio" (the full profile).
                     ui.add_space(match kind {
@@ -1673,7 +1823,7 @@ impl RustCord {
             if kind == CardKind::Panel {
                 ui.add_space(20.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
-                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Member Since", FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr("Member Since"), FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
                 ui.add_space(8.0);
                 value(ui, t, &short_date(user.id.timestamp_ms()));
             }
@@ -1696,7 +1846,7 @@ impl RustCord {
                 let gc = Frame::none().fill(overlay(if lit { 0.18 } else { 0.12 })).rounding(8.0).inner_margin(margin).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(bold("Game Collection").size(label_px).color(t.header_primary));
+                        ui.label(bold(crate::i18n::tr("Game Collection")).size(label_px).color(t.header_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             if games.len() > shown {
@@ -1747,7 +1897,7 @@ impl RustCord {
             // What they're doing right now (Discord's popout shows the first
             // activity: a song with its progress, a game…).
             if expandable {
-                let acts = self.store.presences.get(&user.id).map(|p| p.activities.iter().filter(|a| a.kind != 4).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                let acts = self.store.activities_of(user.id).iter().filter(|a| a.kind != 4).cloned().collect::<Vec<_>>();
                 if let Some(a) = acts.first() {
                     ui.add_space(10.0);
                     out.listen_along |= self.activity_card(ui, a, user.id, true);
@@ -1760,20 +1910,20 @@ impl RustCord {
             if kind == CardKind::Full && guild.is_none() {
                 // Discord's full profile: a 12 px medium header, the date under it.
                 ui.add_space(24.0);
-                heading(ui, t, "Member Since");
+                heading(ui, t, crate::i18n::tr("Member Since"));
                 ui.add_space(8.0);
                 value(ui, t, &short_date(user.id.timestamp_ms()));
             } else if kind == CardKind::Full {
                 // In a server: Discord's logo + date, the server's icon + when they joined.
                 ui.add_space(24.0);
-                heading(ui, t, "Member Since");
+                heading(ui, t, crate::i18n::tr("Member Since"));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let (logo, lr) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
                     egui::Image::new(super::brand_icons::discord_logo(0xdbdee1)).paint_at(ui, Rect::from_center_size(logo.center(), vec2(16.0, 16.0)));
                     lr.on_hover_text("Discord");
-                    ui.label(RichText::new(short_date(user.id.timestamp_ms())).size(14.0).color(t.text_normal));
+                    ui.label(RichText::new(&*short_date(user.id.timestamp_ms())).size(14.0).color(t.text_normal));
                     let joined = member.as_ref().and_then(|m| m.joined_at.as_deref()).and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok());
                     if let (Some(d), Some(gs)) = (joined, guild.and_then(|g| self.store.guilds.get(&g))) {
                         // Discord's divider: a 4 px dot in the subtle colour, 8 px either side.
@@ -1791,7 +1941,7 @@ impl RustCord {
                             }
                         }
                         ir.on_hover_text(&gs.guild.name);
-                        ui.label(RichText::new(short_date(d.timestamp_millis().max(0) as u64)).size(14.0).color(t.text_normal));
+                        ui.label(RichText::new(&*short_date(d.timestamp_millis().max(0) as u64)).size(14.0).color(t.text_normal));
                     }
                 });
             }
@@ -1801,7 +1951,7 @@ impl RustCord {
                 let since = self.store.relationships.get(&user.id).filter(|r| r.kind == 1).and_then(|r| r.since.as_deref()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
                 if let Some(since) = since {
                     ui.add_space(24.0);
-                    heading(ui, t, "Friends Since");
+                    heading(ui, t, crate::i18n::tr("Friends Since"));
                     ui.add_space(8.0);
                     value(ui, t, &short_date(since.timestamp_millis().max(0) as u64));
                 }
@@ -1816,16 +1966,16 @@ impl RustCord {
             let manage = guild.filter(|g| self.store.has_perm(*g, discord::model::permissions::MANAGE_ROLES));
             let top = guild.map(|g| self.store.my_top_role(g)).unwrap_or(0);
             let can_edit = |r: &discord::model::Role| manage.is_some() && !r.managed && (r.position as i64) < top;
-            if member.is_some() && (!guild_roles.is_empty() || manage.is_some()) {
+            if edit.is_none() && member.is_some() && (!guild_roles.is_empty() || manage.is_some()) {
                 // Discord: a person's popout lists them without a heading;
                 // an app's and the full profile say "Roles".
                 if kind == CardKind::Full {
                     ui.add_space(24.0);
-                    heading(ui, t, "Roles");
+                    heading(ui, t, crate::i18n::tr("Roles"));
                     ui.add_space(6.0);
                 } else if user.bot {
                     ui.add_space(12.0);
-                    ui.label(bold("Roles").size(12.0).color(t.header_primary));
+                    ui.label(bold(crate::i18n::tr("Roles")).size(12.0).color(t.header_primary));
                     ui.add_space(10.0);
                 } else {
                     ui.add_space(14.0);
@@ -1850,19 +2000,20 @@ impl RustCord {
                     let pill = |ui: &mut Ui, text: &str, tip: &str| -> bool {
                         let galley = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), subtle(t));
                         let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 24.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         let fill = if resp.hovered() { overlay(0.12) } else { Color32::TRANSPARENT };
                         ui.painter().rect(rect.shrink(0.5), 8.0, fill, Stroke::new(1.0_f32, edge));
                         ui.painter().galley(pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0), galley, subtle(t));
-                        resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                        resp.on_hover_text(crate::i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
                     };
-                    if guild_roles.len() > 3 && !show_all && pill(ui, &format!("+{}", guild_roles.len() - 3), "Show all roles") {
+                    if guild_roles.len() > 3 && !show_all && pill(ui, &format!("+{}", guild_roles.len() - 3), crate::i18n::tr("Show all roles")) {
                         ui.data_mut(|d| d.insert_temp(open_id, true));
                     }
                     // Add: a bare 24 px plus, no pill around it.
                     if manage.is_some() {
                         let (slot, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                         ui.painter().text(slot.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(11.0), if resp.hovered() { t.header_primary } else { t.interactive_normal });
-                        if resp.on_hover_text("Add Role").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_text(crate::i18n::tr("Add Role")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             adding = !adding;
                             ui.data_mut(|d| d.insert_temp(adding_id, adding));
                         }
@@ -1877,10 +2028,11 @@ impl RustCord {
                         ui.set_width(ui.available_width());
                         ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                             if options.is_empty() {
-                                ui.label(RichText::new("No roles you can add.").size(13.0).color(t.text_muted));
+                                ui.label(RichText::new(crate::i18n::tr("No roles you can add.")).size(13.0).color(t.text_muted));
                             }
                             for r in options {
                                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 if resp.hovered() {
                                     ui.painter().rect_filled(row, 4.0, overlay(0.16));
                                 }
@@ -1919,7 +2071,7 @@ impl RustCord {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                     let fill = if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.19) } else { fill };
                     ui.painter().rect(r.shrink(0.5), 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
-                    let label = ui.painter().layout_no_wrap("Edit Profile".into(), crate::style::medium(14.0), Color32::WHITE);
+                    let label = ui.painter().layout_no_wrap(crate::i18n::tr("Edit Profile").into(), crate::style::medium(14.0), Color32::WHITE);
                     let x = r.center().x - (20.0 + label.size().x) / 2.0;
                     super::paint_icon(ui.painter(), Rect::from_min_size(pos2(x, r.center().y - 8.0), vec2(16.0, 16.0)), icon::EDIT, Color32::WHITE);
                     ui.painter().galley(pos2(x + 20.0, r.center().y - label.size().y / 2.0), label, Color32::WHITE);
@@ -1931,7 +2083,7 @@ impl RustCord {
                 let replying = ui.data(|d| d.get_temp::<String>(egui::Id::new(("status_reply", user.id.0)))).is_some();
                 // (By the name they go by here: their server nickname, like Discord's.)
                 let name = member.as_ref().and_then(|m| m.nick.as_deref()).unwrap_or(user.display_name());
-                let hint = if replying { format!("Reply to {name}'s status") } else { format!("Message @{name}") };
+                let hint = if replying { crate::i18n::trf("Reply to {name}'s status", &[("name", &name)]) } else { crate::i18n::trf("Message @{name}", &[("name", &name)]) };
                 let focused = ui.memory(|m| m.has_focus(id));
                 let enter = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 // Discord's box, 8 px corners: black 12 % inside a 1 px edge
@@ -1982,7 +2134,7 @@ impl RustCord {
     /// away from a changed one (`PUT /users/@me/notes/{id}`).
     fn note_section(&self, ui: &mut Ui, t: &crate::style::Theme, user: &User, guild: Option<Id>) -> Option<String> {
         ui.add_space(24.0);
-        heading(ui, t, "Note (only visible to you)");
+        heading(ui, t, crate::i18n::tr("Note (only visible to you)"));
         ui.add_space(4.0);
         let saved = match self.api_results.get(&format!("note:{}", user.id)) {
             Some(Ok(v)) => v["note"].as_str().unwrap_or("").to_string(),
@@ -1990,7 +2142,7 @@ impl RustCord {
         };
         let nid = egui::Id::new(("profile_note", user.id.0));
         let mut text: String = ui.data(|d| d.get_temp(nid)).unwrap_or_else(|| saved.clone());
-        let hint = RichText::new("Click to add a note").font(FontId::new(14.0, egui::FontFamily::Name(crate::style::ITALIC.into()))).color(t.text_muted);
+        let hint = RichText::new(crate::i18n::tr("Click to add a note")).font(FontId::new(14.0, egui::FontFamily::Name(crate::style::ITALIC.into()))).color(t.text_muted);
         let te = egui::TextEdit::multiline(&mut text)
             .id(nid.with("edit"))
             .frame(false)
@@ -2043,7 +2195,7 @@ impl RustCord {
         inner.set_clip_rect(body.intersect(ui.clip_rect()));
         ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let out = self.profile_card(ui, card.width(), user, None, bg, None, CardKind::Panel, 2.0, &mut actions);
+            let out = self.profile_card(ui, card.width(), user, None, bg, None, CardKind::Panel, 2.0, &mut actions, None);
             view = out.view;
             full_profile |= out.expand || out.note_focus;
             if out.note_focus {
@@ -2072,7 +2224,7 @@ impl RustCord {
             if resp.hovered() { overlay(0.2) } else { overlay(0.12) },
             Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)),
         );
-        ui.painter().text(button.center(), Align2::CENTER_CENTER, "View Full Profile", crate::style::medium(16.0), t.header_primary);
+        ui.painter().text(button.center(), Align2::CENTER_CENTER, crate::i18n::tr("View Full Profile"), crate::style::medium(16.0), t.header_primary);
         full_profile |= resp.clicked();
         for a in actions {
             if let UiAction::Reveal(id, k) = a {
@@ -2137,7 +2289,7 @@ impl RustCord {
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(user.id, guild);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
-                    out = self.profile_card(ui, POPOUT_W + 2.0 * inset, &user, guild, bg, Some(&mut draft), CardKind::Popout, inset, &mut actions);
+                    out = self.profile_card(ui, POPOUT_W + 2.0 * inset, &user, guild, bg, Some(&mut draft), CardKind::Popout, inset, &mut actions, None);
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(rect, user.id, guild), rect));
@@ -2252,6 +2404,7 @@ impl RustCord {
             }
         } else if out.edit_profile {
             self.profile = None;
+            self.settings_tab = crate::app::SettingsTab::Profiles;
             self.settings_open = true;
         } else if !menu_open && self.profile_more.is_none() && ((area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape))) {
             self.profile = None;
@@ -2281,15 +2434,15 @@ impl RustCord {
             let plain = egui::TextFormat { font_id: FontId::proportional(16.0), color: t.header_secondary, line_height: Some(20.0), ..Default::default() };
             let strong = egui::TextFormat { font_id: FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), ..plain.clone() };
             let mut job = egui::text::LayoutJob::default();
-            job.append("Are you sure you want to remove ", 0.0, plain.clone());
+            job.append(crate::i18n::tr("Are you sure you want to remove "), 0.0, plain.clone());
             job.append(&name, 0.0, strong);
-            job.append(" from your friends?", 0.0, plain);
+            job.append(crate::i18n::tr(" from your friends?"), 0.0, plain);
             job.wrap.max_width = W - 48.0;
             let body = ui.fonts(|f| f.layout_job(job));
             let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
             let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
             let title = FontId::new(20.0, egui::FontFamily::Name(crate::style::STRONG.into()));
-            ui.painter().with_clip_rect(r.shrink2(vec2(24.0, 0.0)).with_max_x(r.right() - 56.0)).text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, format!("Remove '{name}'"), title, t.header_primary);
+            ui.painter().with_clip_rect(r.shrink2(vec2(24.0, 0.0)).with_max_x(r.right() - 56.0)).text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::trf("Remove '{name}'", &[("name", &name)]), title, t.header_primary);
             let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("remove_friend_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if xr.hovered() {
@@ -2303,13 +2456,13 @@ impl RustCord {
             let yes = no.translate(vec2(bw + 8.0, 0.0));
             let nr = ui.interact(no, egui::Id::new("remove_friend_cancel"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
-            ui.painter().text(no.center(), Align2::CENTER_CENTER, "Cancel", crate::style::medium(16.0), t.header_primary);
+            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), crate::style::medium(16.0), t.header_primary);
             cancel |= nr.clicked();
             // Discord's critical button (red-430, darker under the pointer).
             let yr = ui.interact(yes, egui::Id::new("remove_friend_ok"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let red = if yr.hovered() { Color32::from_rgb(0xb4, 0x22, 0x2c) } else { Color32::from_rgb(0xd2, 0x2d, 0x39) };
             ui.painter().rect(yes, 8.0, red, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
-            ui.painter().text(yes.center(), Align2::CENTER_CENTER, "Remove Friend", crate::style::medium(16.0), Color32::WHITE);
+            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Remove Friend"), crate::style::medium(16.0), Color32::WHITE);
             confirm |= yr.clicked();
         });
         // (Above the full profile, which keeps itself on top.)
@@ -2417,7 +2570,7 @@ impl RustCord {
                         }
                     }
                 };
-                if row(ui, "View Full Profile", false, None) {
+                if row(ui, crate::i18n::tr("View Full Profile"), false, None) {
                     pick = Some(Pick::View);
                 }
                 if !user.bot && row(ui, "Share Profile", false, None) {
@@ -2470,13 +2623,13 @@ impl RustCord {
                                     pick = Some(Pick::Copy(text, done));
                                 }
                             };
-                            copy(ui, "Copy User ID", user.id.to_string(), "User ID copied.");
-                            copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id), "Profile link copied.");
+                            copy(ui, "Copy User ID", user.id.to_string(), crate::i18n::tr("User ID copied."));
+                            copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id), crate::i18n::tr("Profile link copied."));
                             if user.avatar.is_some() {
-                                copy(ui, "Copy Avatar Image Link", user.avatar_animated(1024), "Avatar link copied.");
+                                copy(ui, "Copy Avatar Image Link", user.avatar_animated(1024), crate::i18n::tr("Avatar link copied."));
                             }
                             if let Some(b) = &banner {
-                                copy(ui, "Copy Banner Image Link", b.clone(), "Banner link copied.");
+                                copy(ui, "Copy Banner Image Link", b.clone(), crate::i18n::tr("Banner link copied."));
                             }
                         }
                     }
@@ -2525,7 +2678,7 @@ impl RustCord {
         let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce });
-        self.toast(if verb == "Replied" { "Reply sent." } else { "Reaction sent." }, false);
+        self.toast(if verb == "Replied" { crate::i18n::tr("Reply sent.") } else { crate::i18n::tr("Reaction sent.") }, false);
     }
 
     /// "Reply to status" where there's no message box on the card (the DM
@@ -2580,12 +2733,12 @@ impl RustCord {
     pub(crate) fn send_profile_invite(&mut self, user: Id, link: Result<String, String>) {
         let link = match link {
             Ok(link) => link,
-            Err(e) => return self.toast(format!("Couldn't create an invite: {e}"), true),
+            Err(e) => return self.toast(crate::i18n::trf("Couldn't create an invite: {error}", &[("error", &e)]), true),
         };
         let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce });
-        self.toast("Invite sent.", false);
+        self.toast(crate::i18n::tr("Invite sent."), false);
     }
 
     // ---- account menu (your own card + status) ------------------------------
@@ -2620,6 +2773,7 @@ impl RustCord {
         // One menu row: icon (or status dot), label, optional chevron.
         let row = |ui: &mut Ui, glyph: Option<&str>, dot: Option<&str>, label: &str, chevron: bool, color: Color32| -> egui::Response {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.hovered() {
                 ui.painter().rect_filled(r, 8.0, overlay(0.16));
             }
@@ -2629,7 +2783,7 @@ impl RustCord {
             if let Some(s) = dot {
                 paint_status_dot(ui, r.left_center() + vec2(16.0, 0.0), 5.0, s, Color32::TRANSPARENT);
             }
-            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, label, label14.clone(), color);
+            ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr(label), label14.clone(), color);
             if chevron {
                 super::paint_icon(ui.painter(), Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(16.0, 16.0)), icon::CHEVRON_SMALL_RIGHT, color);
             }
@@ -2670,11 +2824,11 @@ impl RustCord {
                 let room = (anchor.y - 8.0 - ctx.screen_rect().top() - 12.0).max(160.0);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
                     ScrollArea::vertical().id_salt("account_menu_scroll").max_height(room).min_scrolled_height(room).auto_shrink([true, true]).show(ui, |ui| {
-                        out = self.profile_card(ui, POPOUT_W, &me, None, bg, None, CardKind::Account, inset, &mut actions);
+                        out = self.profile_card(ui, POPOUT_W, &me, None, bg, None, CardKind::Account, inset, &mut actions, None);
                         Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 9.0, bottom: 22.0 }).show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 12.0;
                             group(ui, &mut |ui| {
-                                let r = row(ui, Some(icon::EDIT), None, "Edit Profile", false, subtle);
+                                let r = row(ui, Some(icon::EDIT), None, crate::i18n::tr("Edit Profile"), false, subtle);
                                 if r.clicked() {
                                     out.edit_profile = true;
                                 }
@@ -2711,7 +2865,7 @@ impl RustCord {
                                 // Discord's "560 Orbs" row: your balance; its flyout is the wallet.
                                 if let Some(n) = orbs {
                                     divider(ui);
-                                    let r = row(ui, Some(icon::ORBS), None, &format!("{} Orbs", group_thousands(n)), true, subtle);
+                                    let r = row(ui, Some(icon::ORBS), None, &crate::i18n::trf("{n} Orbs", &[("n", &group_thousands(n))]), true, subtle);
                                     if r.hovered() || r.clicked() {
                                         orbs_open = true;
                                         status_open = false;
@@ -2782,7 +2936,10 @@ impl RustCord {
                             ui.set_width(308.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
-                                ui.add_space(44.0);
+                                // The orb before the balance (#246: only its space was there).
+                                let (orb, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                super::paint_icon(ui.painter(), orb, icon::ORBS, t.header_primary);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(group_thousands(n)).font(FontId::new(32.0, egui::FontFamily::Name(crate::style::STRONG.into()))).color(t.header_primary));
                             });
                             ui.add_space(16.0);
@@ -2821,13 +2978,14 @@ impl RustCord {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             if status_open {
                                 for (s, label, hint) in [
-                                    ("online", "Online", ""),
-                                    ("idle", "Idle", ""),
-                                    ("dnd", "Do Not Disturb", "You will not receive desktop notifications"),
-                                    ("invisible", "Invisible", "You will appear offline"),
+                                    ("online", crate::i18n::tr("Online"), ""),
+                                    ("idle", crate::i18n::tr("Idle"), ""),
+                                    ("dnd", crate::i18n::tr("Do Not Disturb"), crate::i18n::tr("You will not receive desktop notifications")),
+                                    ("invisible", crate::i18n::tr("Invisible"), crate::i18n::tr("You will appear offline")),
                                 ] {
                                     let h = if hint.is_empty() { 36.0 } else { 52.0 };
                                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if resp.hovered() {
                                         ui.painter().rect_filled(r, 6.0, overlay(0.16));
                                     }
@@ -2889,7 +3047,7 @@ impl RustCord {
             self.badges_view = Some((my_badges, 0));
         } else if copy_id {
             ctx.copy_text(me.id.to_string());
-            self.toast("User ID copied.", false);
+            self.toast(crate::i18n::tr("User ID copied."), false);
             self.account_menu = None;
         } else if out.expand {
             self.account_menu = None;
@@ -2909,6 +3067,8 @@ impl RustCord {
             self.open_custom_status_dialog();
         } else if out.edit_profile {
             self.account_menu = None;
+            // Straight to Profiles, as Discord's Edit Profile does.
+            self.settings_tab = crate::app::SettingsTab::Profiles;
             self.settings_open = true;
         } else if (clicked_outside && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.account_menu = None;
@@ -2927,9 +3087,20 @@ impl RustCord {
             ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
         });
-        let (mut save, mut cancel, mut clear) = (false, ctx.input(|i| i.key_pressed(Key::Escape)), false);
+        // (Escape with the "Clear after" list open closes just the list.)
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open());
+        let (mut save, mut cancel, mut clear) = (false, escape, false);
         // (Before the field below can change it.)
         let unchanged = text == self.store.my_custom.as_ref().map(|c| c.text.as_str()).unwrap_or_default();
+        // "Clear after": what the dialog started on, kept while it's open
+        // (the pass it was last shown in tells a dialog opened anew).
+        let now = chrono::Local::now();
+        let clear_id = egui::Id::new("custom_status_clear_after");
+        let pass = ctx.cumulative_pass_nr();
+        let mut clear_after = ctx
+            .data(|d| d.get_temp::<(ClearAfter, u64)>(clear_id))
+            .filter(|(_, shown)| shown + 1 >= pass)
+            .map_or_else(|| ClearAfter::initial(self.store.my_custom.as_ref(), now), |(c, _)| c);
         let area = egui::Area::new(egui::Id::new("custom_status_dialog"))
             .order(Order::Tooltip)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -2942,9 +3113,9 @@ impl RustCord {
                     .inner_margin(Margin::symmetric(20.0, 18.0))
                     .show(ui, |ui| {
                         ui.set_width(400.0);
-                        ui.label(bold("Set a custom status").size(20.0).color(t.header_primary));
+                        ui.label(bold(crate::i18n::tr("Set a custom status")).size(20.0).color(t.header_primary));
                         ui.add_space(14.0);
-                        ui.label(bold(format!("What's cookin', {name}?")).size(13.0).color(t.header_secondary));
+                        ui.label(bold(crate::i18n::trf("What's cookin', {name}?", &[("name", &name)])).size(13.0).color(t.header_secondary));
                         ui.add_space(6.0);
                         Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -2960,29 +3131,43 @@ impl RustCord {
                                 let field = ui.add(
                                     TextEdit::singleline(&mut text)
                                         .frame(false)
-                                        .hint_text("Support has arrived!")
+                                        .hint_text(crate::i18n::tr("Support has arrived!"))
                                         .desired_width(ui.available_width() - 24.0)
                                         .char_limit(128),
                                 );
                                 field.request_focus();
                                 save |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                                 let (x, b) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if b.hovered() { t.header_primary } else { t.interactive_normal });
-                                clear |= b.on_hover_text("Clear status").clicked();
+                                clear |= b.on_hover_text(crate::i18n::tr("Clear status")).clicked();
                             });
                         });
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
+                            // Discord's "Clear after" dropdown, beside the buttons; its
+                            // first row only names it.
+                            super::select::Select::from_id_salt("custom_status_clear_after")
+                                .width(200.0)
+                                .height(6.0 * 40.0)
+                                .selected_text(clear_after.chosen_label(now))
+                                .show_ui(ui, |ui| {
+                                    super::select::note(ui, "Clear after");
+                                    for c in ClearAfter::ALL {
+                                        super::select::option_value(ui, &mut clear_after, c, c.option_label(now));
+                                    }
+                                });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                save |= ui.add(Button::new(bold("Save").size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).clicked();
-                                cancel |= ui.add(Button::new(RichText::new("Cancel").size(14.0).color(t.header_primary)).frame(false)).clicked();
+                                save |= ui.add(Button::new(bold(crate::i18n::tr("Save")).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                                cancel |= ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).size(14.0).color(t.header_primary)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                             });
                         });
                     });
             });
         // Clicking off the dialog closes it, unless a new status is typed in.
         cancel |= unchanged && super::pressed_outside(ctx, area.response.rect);
-        let st = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
+        // (The status picked, not "idle" for being away.)
+        let st = if self.store.chosen_status.is_empty() { "online".to_string() } else { self.store.chosen_status.clone() };
         if save {
             let now = self.store.my_custom.clone();
             let text = text.trim().to_string();
@@ -2991,13 +3176,15 @@ impl RustCord {
                 text,
                 emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
                 emoji_id: now.as_ref().and_then(|c| c.emoji_id),
-                expires_at_ms: None,
+                expires_at_ms: clear_after.end(chrono::Local::now()).and_then(|e| u64::try_from(e.timestamp_millis()).ok()),
+                label: None,
             });
             self.set_status(&st, cs);
         } else if clear {
             self.set_status(&st, None);
         } else if !cancel {
             self.custom_status_dialog = Some(text);
+            ctx.data_mut(|d| d.insert_temp(clear_id, (clear_after, pass)));
         }
     }
 
@@ -3111,7 +3298,7 @@ impl RustCord {
                 }
             }
             let x = Rect::from_min_size(pos2(modal.right() - 40.0, modal.top() + 8.0 + bar), vec2(32.0, 32.0));
-            let xr = ui.interact(x, egui::Id::new("full_profile_close"), Sense::click());
+            let xr = ui.interact(x, egui::Id::new("full_profile_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect(x, 8.0, if xr.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), t.header_primary);
             close |= xr.clicked();
@@ -3134,32 +3321,14 @@ impl RustCord {
                 let slot = ui.painter().add(egui::Shape::Noop);
                 let card = ui.scope(|ui| {
                     let inset = self.card_inset(user.id, guild);
-                    out = self.profile_card(ui, card_w, &user, guild, bg, None, CardKind::Full, inset, &mut actions);
+                    out = self.profile_card(ui, card_w, &user, guild, bg, None, CardKind::Full, inset, &mut actions, None);
                     // (Message / Friend / More are in the card, under the badges.)
                     Frame::none().inner_margin(Margin { left: 32.0, right: 24.0, top: 0.0, bottom: 32.0 }).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let accounts = profile.as_ref().map(|p| p.connected_accounts.clone()).unwrap_or_default();
-                        if !accounts.is_empty() || is_me {
-                            ui.add_space(24.0);
-                            heading(ui, &ct, "Connections");
-                            ui.add_space(12.0);
-                            for (i, a) in accounts.iter().enumerate() {
-                                if i > 0 {
-                                    ui.add_space(16.0);
-                                }
-                                connection_row(ui, &ct, a);
-                            }
-                            if !accounts.is_empty() {
-                                ui.add_space(16.0);
-                            }
-                            if is_me {
-                                let r = ui.add(egui::Label::new(RichText::new(format!("{}  Add Connection", icon::ADD)).font(icon_font(14.0)).color(ct.text_link)).selectable(false).sense(Sense::click()));
-                                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                    add_connection = true;
-                                }
-                            }
-                        }
-                        if !is_me {
+                        let accounts = profile.as_ref().map(|p| p.connected_accounts.as_slice()).unwrap_or_default();
+                        add_connection |= self.profile_connections(ui, &ct, accounts, is_me);
+                        // Streamer Mode's "personal information" covers your notes.
+                        if !is_me && !self.prefs.streaming_hides(|p| p.streamer_hide_personal) {
                             if let Some(note) = self.note_section(ui, &ct, &user, guild) {
                                 out.note = Some(note);
                             }
@@ -3190,22 +3359,22 @@ impl RustCord {
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
             let friends_n = profile.as_ref().map(|p| p.mutual_friends_count.unwrap_or(p.mutual_friends.len() as u32)).unwrap_or(0);
             let servers_n = profile.as_ref().map(|p| p.mutual_guilds.len()).unwrap_or(0);
-            let plural = |n: usize, one: &str, many: &str| match n {
-                0 => format!("No {many}"),
-                1 => format!("1 {one}"),
-                _ => format!("{n} {many}"),
+            let plural = |n: usize, none: &str, one: &str, many: &str| match n {
+                0 => crate::i18n::tr(none).to_string(),
+                1 => crate::i18n::tr(one).to_string(),
+                _ => crate::i18n::trf(many, &[("n", &n)]),
             };
             // Discord's tabs: Board (their game widgets) when they have any,
             // Activity, then the mutuals for other people.
             let has_board = profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
             let mut labels: Vec<(u8, String)> = Vec::new();
             if has_board {
-                labels.push((TAB_BOARD, "Board".to_string()));
+                labels.push((TAB_BOARD, crate::i18n::tr("Board").to_string()));
             }
-            labels.push((TAB_ACTIVITY, "Activity".to_string()));
+            labels.push((TAB_ACTIVITY, crate::i18n::tr("Activity").to_string()));
             if !is_me {
-                labels.push((TAB_FRIENDS, plural(friends_n as usize, "Mutual Friend", "Mutual Friends")));
-                labels.push((TAB_SERVERS, plural(servers_n, "Mutual Server", "Mutual Servers")));
+                labels.push((TAB_FRIENDS, plural(friends_n as usize, "No Mutual Friends", "1 Mutual Friend", "{n} Mutual Friends")));
+                labels.push((TAB_SERVERS, plural(servers_n, "No Mutual Servers", "1 Mutual Server", "{n} Mutual Servers")));
             }
             // Asked for the Board (or no tab yet) before the profile arrived:
             // keep that until RustCord knows what there is.
@@ -3251,15 +3420,15 @@ impl RustCord {
                         if let Some(p) = &profile {
                             self.board_ui(ui, &ct, p);
                         } else {
-                            ui.add_space(40.0);
-                            ui.vertical_centered(|ui| ui.spinner());
+                            // Stand-in cards until the profile arrives.
+                            super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
                         }
                     }
                     TAB_FRIENDS => {
                         let list = profile.as_ref().map(|p| p.mutual_friends.clone()).unwrap_or_default();
                         if list.is_empty() {
                             ui.add_space(60.0);
-                            ui.vertical_centered(|ui| ui.label(RichText::new("No mutual friends").size(15.0).color(t.text_muted)));
+                            ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("No mutual friends")).size(15.0).color(t.text_muted)));
                         }
                         // Discord's rows: 48 px (2 px apart), a 40 px avatar
                         // 4 px in, the name in 16 px medium and, when they
@@ -3302,7 +3471,7 @@ impl RustCord {
                         }
                     }
                     _ => {
-                        let acts: Vec<discord::model::Activity> = self.store.presences.get(&user.id).map(|p| p.activities.iter().filter(|a| a.kind != 4).cloned().collect()).unwrap_or_default();
+                        let acts: Vec<discord::model::Activity> = self.store.activities_of(user.id).iter().filter(|a| a.kind != 4).cloned().collect();
                         let recent: Vec<serde_json::Value> = match self.api_results.get(&format!("outbox:{}", user.id)) {
                             Some(Ok(v)) => v["entries"].as_array().cloned().unwrap_or_default(),
                             _ => Vec::new(),
@@ -3317,12 +3486,12 @@ impl RustCord {
                         if acts.is_empty() && recent.is_empty() {
                             ui.add_space((right.height() * 0.3).max(40.0));
                             ui.vertical_centered(|ui| {
-                                ui.label(bold(format!("{name} doesn’t have any activity to share here")).size(17.0).color(t.header_primary));
+                                ui.label(bold(crate::i18n::trf("{name} doesn’t have any activity to share here", &[("name", &name)])).size(17.0).color(t.header_primary));
                                 ui.add_space(6.0);
-                                ui.label(RichText::new("No activity shared yet – drop them a friendly hello to start chatting").size(14.0).color(t.text_normal));
+                                ui.label(RichText::new(crate::i18n::tr("No activity shared yet – drop them a friendly hello to start chatting")).size(14.0).color(t.text_normal));
                                 if !is_me {
                                     ui.add_space(16.0);
-                                    let b = Button::new(RichText::new(format!("{}  Message", icon::MESSAGE)).font(icon_font(14.0)).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0).min_size(vec2(0.0, 32.0));
+                                    let b = Button::new(RichText::new(format!("{}  {}", icon::MESSAGE, crate::i18n::tr("Message"))).font(icon_font(14.0)).color(t.header_primary)).fill(overlay(0.16)).rounding(8.0).min_size(vec2(0.0, 32.0));
                                     message |= ui.add(b).clicked();
                                 }
                             });
@@ -3396,6 +3565,108 @@ impl RustCord {
         }
     }
 
+    /// A big card's Connections (yours with "Add Connection", which returns
+    /// true when clicked).
+    fn profile_connections(&self, ui: &mut Ui, t: &crate::style::Theme, accounts: &[discord::model::ConnectedAccount], is_me: bool) -> bool {
+        // (Your own connected accounts are hidden by Streamer Mode, as its setting says.)
+        let hide_mine = is_me && self.prefs.streaming_hides(|p| p.streamer_hide_personal);
+        if (accounts.is_empty() && !is_me) || hide_mine {
+            return false;
+        }
+        ui.add_space(24.0);
+        heading(ui, t, "Connections");
+        ui.add_space(12.0);
+        for (i, a) in accounts.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(16.0);
+            }
+            connection_row(ui, t, a);
+        }
+        if !accounts.is_empty() {
+            ui.add_space(16.0);
+        }
+        if !is_me {
+            return false;
+        }
+        let r = ui.add(egui::Label::new(RichText::new(format!("{}  {}", icon::ADD, crate::i18n::tr("Add Connection"))).font(icon_font(14.0)).color(t.text_link)).selectable(false).sense(Sense::click()));
+        r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    /// Settings → Profiles' card: your full profile as it will look once
+    /// the draft is saved (`profile`, with its `banner` and `avatar`),
+    /// edited where it's drawn.
+    pub(super) fn profile_editor_card(&mut self, ui: &mut Ui, w: f32, profile: &mut discord::model::UserProfile, banner: Option<&str>, avatar: &str) {
+        let guild = self.profile_editor.guild;
+        let me = profile.user.id;
+        let can_name = guild.is_none_or(|g| self.store.guild_perms(g) & discord::model::permissions::CHANGE_NICKNAME != 0);
+        let can_bio = guild.is_none() || self.full_nitro();
+        let bio_hint = crate::i18n::tr(self.profile_editor.bio_hint());
+        // The card draws what's cached: for this pass, that's the draft's
+        // profile (moved in and back out, not copied).
+        let key = (me, guild);
+        let saved = self.profiles.insert(key, Ok(std::mem::take(profile)));
+        let effect = self.want_profile_effect(me, guild);
+        let ct = self.card_text_theme(me, guild);
+        let bg = self.popout_background(me, guild);
+        let mut draft = std::mem::take(&mut self.profile_editor.draft);
+        let mut actions = Vec::new();
+        let mut out = CardOut::default();
+        let mut add_connection = false;
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let card = ui.scope(|ui| {
+            let Some(Ok(shown)) = self.profiles.get(&key) else { return };
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut edit = CardEdit { draft: &mut draft, banner, avatar, can_name, can_bio, bio_hint };
+            let inset = self.card_inset(me, guild);
+            out = self.profile_card(ui, w, &shown.user, guild, bg, None, CardKind::Full, inset, &mut actions, Some(&mut edit));
+            Frame::none().inner_margin(Margin { left: 32.0, right: 24.0, top: 0.0, bottom: 24.0 }).show(ui, |ui| {
+                ui.set_width(w - 56.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add_connection = self.profile_connections(ui, &ct, &shown.connected_accounts, true);
+            });
+        });
+        let rect = card.response.rect;
+        let rounding = Rounding::same(16.0);
+        let fill = match self.card_theme(me, guild) {
+            Some(_) => self.card_shapes(rect, me, guild, rounding, 0.0, FULL_BANNER_H),
+            None => egui::Shape::rect_filled(rect, rounding, self.theme.surface_high),
+        };
+        ui.painter().set(slot, fill);
+        if let Some(sku) = effect {
+            let hovered = ui.rect_contains_pointer(rect);
+            self.paint_profile_effect(ui, rect, sku, 0, EDITOR_EFFECT_SLOT, hovered);
+        }
+        let shown = match saved {
+            Some(saved) => self.profiles.insert(key, saved),
+            None => self.profiles.remove(&key),
+        };
+        if let Some(Ok(shown)) = shown {
+            *profile = shown;
+        }
+        self.profile_editor.draft = draft;
+        for a in actions {
+            if let UiAction::Reveal(id, k) = a {
+                self.revealed.insert((id, k));
+            }
+        }
+        if let Some(at) = out.bio_emoji {
+            self.open_emoji_picker(crate::features::PickerTarget::ProfileBio, at);
+        }
+        if let Some(at) = out.tag_picker {
+            self.tag_picker = if self.tag_picker.is_some() { None } else { Some(at + vec2(0.0, 6.0)) };
+        }
+        self.tag_picker_ui(ui.ctx());
+        if let Some(badges) = out.badges {
+            self.badges_view = Some(badges);
+        }
+        if out.edit_status {
+            self.open_custom_status_dialog();
+        }
+        if add_connection {
+            self.settings_tab = crate::app::SettingsTab::Connections;
+        }
+    }
+
     /// Mutual server rows as Discord draws them: 48 px (2 px apart), a 40 px
     /// icon with 12 px corners 4 px in, the name in 16 px medium, their
     /// nickname there under it in 12 px. Returns a clicked server.
@@ -3403,7 +3674,7 @@ impl RustCord {
         let mut clicked = None;
         if list.is_empty() {
             ui.add_space(60.0);
-            ui.vertical_centered(|ui| ui.label(RichText::new("No servers in common").size(15.0).color(t.text_muted)));
+            ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("No servers in common")).size(15.0).color(t.text_muted)));
         }
         ui.spacing_mut().item_spacing.y = 2.0;
         for mg in list {
@@ -3467,11 +3738,11 @@ impl RustCord {
         for w in p.widgets.iter().filter(|w| !w.data.games.is_empty()) {
             let kind = w.data.kind.as_str();
             let title = match kind {
-                "favorite_games" if british() => "Favourite Game".to_string(),
-                "favorite_games" => "Favorite Game".to_string(),
-                "current_games" => "Games in Rotation".to_string(),
-                "played_games" => "Games I Like".to_string(),
-                "want_to_play_games" => "Want to Play".to_string(),
+                "favorite_games" if british() => crate::i18n::tr("Favourite Game").to_string(),
+                "favorite_games" => crate::i18n::tr("Favorite Game").to_string(),
+                "current_games" => crate::i18n::tr("Games in Rotation").to_string(),
+                "played_games" => crate::i18n::tr("Games I Like").to_string(),
+                "want_to_play_games" => crate::i18n::tr("Want to Play").to_string(),
                 other => other
                     .split('_')
                     .map(|w| {
@@ -3594,7 +3865,7 @@ impl RustCord {
             }
             // Close, over the banner.
             let x = Rect::from_center_size(pos2(banner.right() - 24.0, banner.top() + 24.0), vec2(30.0, 30.0));
-            let xr = ui.interact(x, egui::Id::new("bot_profile_close"), Sense::click());
+            let xr = ui.interact(x, egui::Id::new("bot_profile_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().circle_filled(x.center(), 15.0, Color32::from_black_alpha(if xr.hovered() { 190 } else { 140 }));
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), Color32::WHITE);
             close |= xr.clicked();
@@ -3609,14 +3880,14 @@ impl RustCord {
             paint_status_dot(ui, av.right_bottom() - vec2(18.0, 18.0), 12.0, self.store.dot_status(u.id), bg);
             // Message and Add App, right-aligned under the banner.
             let by = banner.bottom() + 14.0;
-            let add_g = ui.painter().layout_no_wrap(format!("{}  Add App", icon::ADD), icon_font(14.0), t.header_primary);
+            let add_g = ui.painter().layout_no_wrap(format!("{}  {}", icon::ADD, crate::i18n::tr("Add App")), icon_font(14.0), t.header_primary);
             let add_r = Rect::from_min_max(pos2(modal.right() - 24.0 - add_g.size().x - 28.0, by), pos2(modal.right() - 24.0, by + 34.0));
             let add_resp = ui.interact(add_r, egui::Id::new("bot_add_app"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(add_r, 8.0, overlay(if add_resp.hovered() { 0.24 } else { 0.16 }));
             ui.painter().galley(add_r.center() - add_g.size() / 2.0, add_g, t.header_primary);
             add_app = add_resp.clicked();
             let msg_r = Rect::from_min_max(pos2(add_r.left() - 8.0 - 34.0, by), pos2(add_r.left() - 8.0, by + 34.0));
-            let msg_resp = ui.interact(msg_r, egui::Id::new("bot_message"), Sense::click()).on_hover_text("Message").on_hover_cursor(egui::CursorIcon::PointingHand);
+            let msg_resp = ui.interact(msg_r, egui::Id::new("bot_message"), Sense::click()).on_hover_text(crate::i18n::tr("Message")).on_hover_cursor(egui::CursorIcon::PointingHand);
             ui.painter().rect_filled(msg_r, 8.0, overlay(if msg_resp.hovered() { 0.24 } else { 0.16 }));
             ui.painter().text(msg_r.center(), Align2::CENTER_CENTER, icon::MESSAGE, icon_font(15.0), t.header_primary);
             message = msg_resp.clicked();
@@ -3639,8 +3910,8 @@ impl RustCord {
             ui.label(RichText::new(handle).size(14.0).color(t.header_primary));
             ui.add_space(14.0);
             let servers_n = profile.as_ref().map(|p| p.mutual_guilds.len()).unwrap_or(0);
-            let servers_label = if servers_n == 1 { "1 Mutual Server".to_string() } else { format!("{servers_n} Mutual Servers") };
-            let labels = [(TAB_BIO, "Bio".to_string()), (TAB_SERVERS, servers_label)];
+            let servers_label = if servers_n == 1 { crate::i18n::tr("1 Mutual Server").to_string() } else { crate::i18n::trf("{n} Mutual Servers", &[("n", &servers_n)]) };
+            let labels = [(TAB_BIO, crate::i18n::tr("Bio").to_string()), (TAB_SERVERS, servers_label)];
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
                 for (kind, label) in labels.iter() {
@@ -3663,8 +3934,7 @@ impl RustCord {
             ScrollArea::vertical().id_salt("bot_profile_body").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(body.width());
                 if loading {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.spinner());
+                    super::chat_placeholder::text_rows(ui, 1, t.text_normal, 5);
                     return;
                 }
                 if tab == TAB_SERVERS {
@@ -3677,9 +3947,9 @@ impl RustCord {
                     self.render_markdown_sized(ui, &fake, bio, 14.0, t.text_normal, &mut actions);
                     ui.add_space(14.0);
                 }
-                ui.label(bold("Member Since").size(12.0).color(t.header_secondary));
+                ui.label(bold(crate::i18n::tr("Member Since")).size(12.0).color(t.header_secondary));
                 ui.add_space(2.0);
-                let mut since = short_date(u.id.timestamp_ms());
+                let mut since = short_date(u.id.timestamp_ms()).to_string();
                 let joined = profile.as_ref().and_then(|p| p.guild_member.as_ref()).and_then(|m| m.joined_at.as_deref()).and_then(|j| chrono::DateTime::parse_from_rfc3339(j).ok());
                 if let (Some(d), Some(gs)) = (joined, guild.and_then(|g| self.store.guilds.get(&g))) {
                     since = format!("{since}  •  {} {}", gs.guild.name, short_date(d.timestamp_millis().max(0) as u64));
@@ -3691,7 +3961,7 @@ impl RustCord {
                 guild_roles.sort_by_key(|r| std::cmp::Reverse(r.position));
                 if !guild_roles.is_empty() {
                     ui.add_space(14.0);
-                    ui.label(bold("Roles").size(12.0).color(t.header_secondary));
+                    ui.label(bold(crate::i18n::tr("Roles")).size(12.0).color(t.header_secondary));
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -3729,22 +3999,8 @@ impl RustCord {
     /// `PUT /users/@me/clan`. Shown right away; the gateway's USER_UPDATE
     /// confirms it.
     pub fn set_server_tag(&mut self, choice: Option<Id>) {
-        let (body, pg) = match choice {
-            Some(g) => {
-                // The server card if fetched, else the tag on the server itself.
-                let gp = self.guild_profiles.get(&g).and_then(|r| r.as_ref().ok());
-                let own = self.store.guilds.get(&g).and_then(|gs| gs.guild.profile.as_ref());
-                let pg = discord::model::PrimaryGuild {
-                    identity_guild_id: Some(g),
-                    identity_enabled: Some(true),
-                    tag: gp.and_then(|p| p.tag.clone()).or_else(|| own.and_then(|p| p.tag.clone())),
-                    badge: gp.and_then(|p| p.badge_hash.clone()).or_else(|| own.and_then(|p| p.badge.clone())),
-                };
-                (serde_json::json!({ "identity_guild_id": g.to_string(), "identity_enabled": true }), Some(pg))
-            }
-            None => (serde_json::json!({ "identity_guild_id": serde_json::Value::Null, "identity_enabled": false }), None),
-        };
-        self.api("set_server_tag", reqwest::Method::PUT, "/users/@me/clan", Some(body));
+        let pg = choice.map(|g| self.primary_guild_of(g));
+        self.api("set_server_tag", reqwest::Method::PUT, "/users/@me/clan", Some(super::profile_editor::server_tag_body(choice)));
         if let Some(me) = self.store.me.as_mut() {
             me.primary_guild = pg.clone();
             me.clan = pg;
@@ -3766,19 +4022,39 @@ impl RustCord {
         }
     }
 
-    /// Your server tag dropdown (own full profile): the servers you're in
-    /// that have a tag, and "None". Picking one is `PUT /users/@me/clan`.
+    /// Server `g`'s tag as you'd wear it: from its server card if fetched,
+    /// else from the server itself.
+    pub(super) fn primary_guild_of(&self, g: Id) -> discord::model::PrimaryGuild {
+        let gp = self.guild_profiles.get(&g).and_then(|r| r.as_ref().ok());
+        let own = self.store.guilds.get(&g).and_then(|gs| gs.guild.profile.as_ref());
+        discord::model::PrimaryGuild {
+            identity_guild_id: Some(g),
+            identity_enabled: Some(true),
+            tag: gp.and_then(|p| p.tag.clone()).or_else(|| own.and_then(|p| p.tag.clone())),
+            badge: gp.and_then(|p| p.badge_hash.clone()).or_else(|| own.and_then(|p| p.badge.clone())),
+        }
+    }
+
+    /// Your server tag dropdown (own full profile, and Settings → Profiles'
+    /// card, where it changes the draft): a search box, "No Server Tag",
+    /// then the servers you're in that have a tag. Picking one outside
+    /// Settings is `PUT /users/@me/clan`.
     fn tag_picker_ui(&mut self, ctx: &egui::Context) {
-        // A failed save: say so (the next USER_UPDATE or profile fetch fixes the chip).
-        if self.api_result("set_server_tag").is_some_and(|r| r.is_err()) {
+        // A failed change: say so (the next USER_UPDATE or profile fetch
+        // fixes the chip). A save in Settings → Profiles reads its own.
+        if !self.profile_editor.waits_for("set_server_tag") && self.api_result("set_server_tag").is_some_and(|r| r.is_err()) {
             if let Some(Err(e)) = self.api_take("set_server_tag") {
-                self.toast(format!("Couldn't change your server tag: {e}"), true);
+                self.toast(crate::i18n::trf("Couldn't change your server tag: {error}", &[("error", &e)]), true);
             }
         }
         let Some(at) = self.tag_picker else { return };
-        let Some(me) = self.store.me.clone() else { return };
+        let drafting = self.tag_picker_drafts();
+        let current = match self.store.me.as_ref() {
+            Some(_) if drafting => self.drafted_tag(),
+            Some(me) => me.server_tag_guild(),
+            None => return,
+        };
         let t = self.theme.clone();
-        let current = me.server_tag_guild();
         let candidates: Vec<Id> =
             self.store.guild_order.iter().copied().filter(|g| self.store.guilds.get(g).is_some_and(|gs| gs.guild.features.as_ref().is_some_and(|f| f.iter().any(|f| f == "GUILD_TAGS")))).collect();
         // Each server's tag text and badge come from its guild profile.
@@ -3790,15 +4066,21 @@ impl RustCord {
             }
         }
         let mut pick: Option<Option<Id>> = None;
+        let search_id = egui::Id::new("tag_picker_search");
+        let mut search: String = ctx.data(|d| d.get_temp(search_id)).unwrap_or_default();
         let area = egui::Area::new(egui::Id::new("tag_picker")).order(Order::Tooltip).fixed_pos(at).constrain(true).show(ctx, |ui| {
             Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(shadow()).inner_margin(6.0).show(ui, |ui| {
                 ui.set_width(260.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(bold("Server Tag").size(12.0).color(t.header_secondary));
+                Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, t.accent)).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                    ui.add(TextEdit::singleline(&mut search).frame(false).desired_width(ui.available_width()).hint_text(crate::i18n::tr("Search")));
+                });
                 ui.add_space(6.0);
+                let wanted = search.trim().to_lowercase();
                 ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     let row = |ui: &mut Ui, selected: bool| -> (Rect, egui::Response) {
                         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.hovered() || selected {
                             ui.painter().rect_filled(r, 6.0, overlay(if selected { 0.12 } else { 0.16 }));
                         }
@@ -3807,11 +4089,17 @@ impl RustCord {
                         }
                         (r, resp)
                     };
+                    let (r, resp) = row(ui, current.is_none());
+                    ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("No Server Tag"), FontId::new(14.0, egui::FontFamily::Name(crate::style::ITALIC.into())), t.text_muted);
+                    if resp.clicked() {
+                        pick = Some(None);
+                    }
                     for g in &candidates {
                         let Some(gs) = self.store.guilds.get(g) else { continue };
                         let gp = self.guild_profiles.get(g).and_then(|r| r.as_ref().ok());
                         let tag = gp.and_then(|p| p.tag.clone()).filter(|t| !t.is_empty());
-                        if gp.is_some() && tag.is_none() {
+                        let found = wanted.is_empty() || gs.guild.name.to_lowercase().contains(&wanted) || tag.as_ref().is_some_and(|t| t.to_lowercase().contains(&wanted));
+                        if (gp.is_some() && tag.is_none()) || !found {
                             continue;
                         }
                         let (r, resp) = row(ui, current == Some(*g));
@@ -3843,23 +4131,41 @@ impl RustCord {
                         }
                     }
                     if candidates.is_empty() {
-                        ui.label(RichText::new("None of your servers has a tag yet.").size(13.0).color(t.text_muted));
+                        ui.label(RichText::new(crate::i18n::tr("None of your servers has a tag yet.")).size(13.0).color(t.text_muted));
                         ui.add_space(6.0);
-                    }
-                    let (r, resp) = row(ui, current.is_none());
-                    ui.painter().text(r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "Don't show a tag", FontId::proportional(14.0), t.header_primary);
-                    if resp.clicked() {
-                        pick = Some(None);
                     }
                 });
             });
         });
         if let Some(choice) = pick {
             self.tag_picker = None;
-            self.set_server_tag(choice);
+            if drafting {
+                self.draft_tag(choice);
+            } else {
+                self.set_server_tag(choice);
+            }
         } else if ctx.input(|i| i.pointer.any_click()) && !ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| area.response.rect.contains(p) || (p - at).length() < 24.0) {
             self.tag_picker = None;
         }
+        // (The next opening starts with an empty search.)
+        if self.tag_picker.is_none() {
+            search.clear();
+        }
+        ctx.data_mut(|d| d.insert_temp(search_id, search));
+    }
+
+    /// Open the quick switcher, remembering the frame: the click or key that
+    /// opened it is not a click outside it.
+    pub fn open_switcher(&mut self, ctx: &egui::Context) {
+        // (Read before `data_mut`: asking the context for anything inside its
+        // closure waits on the lock that closure holds, and froze RustCord.)
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("switcher_opened"), pass);
+            // Each opening starts on the top result.
+            d.remove::<usize>(egui::Id::new(SWITCHER_SEL));
+        });
+        self.switcher = Some(String::new());
     }
 
     pub fn switcher_ui(&mut self, ctx: &egui::Context) {
@@ -3871,7 +4177,10 @@ impl RustCord {
         let mut items: Vec<(String, String, Option<String>, SwitchTo)> = Vec::new();
         for id in self.store.dm_list() {
             if let Some(c) = self.store.channels.get(&id) {
-                let avatar = (c.kind == channel_kind::DM).then(|| c.recipients.first().map(|u| u.avatar_or_default(64))).flatten();
+                let avatar = match c.kind {
+                    channel_kind::GROUP_DM => Some(super::group_dm_icon(ctx, c, 64)),
+                    _ => c.recipients.first().map(|u| u.avatar_or_default(64)),
+                };
                 items.push((self.store.label(c), "Direct Message".into(), avatar, SwitchTo::Channel(id)));
             }
         }
@@ -3899,24 +4208,44 @@ impl RustCord {
         egui::Window::new("switcher")
             .title_bar(false)
             .collapsible(false)
-            .resizable(false)
+            // As tall as its results (a fixed height of 0 squeezed the list
+            // to two rows).
+            .auto_sized()
+            .min_width(560.0)
+            .max_width(560.0)
             .anchor(Align2::CENTER_TOP, vec2(0.0, 90.0))
-            .fixed_size([560.0, 0.0])
             .frame(Frame::window(&ctx.style()).fill(t.bg_secondary).inner_margin(16.0).rounding(8.0))
             .show(ctx, |ui| {
-                ui.label(bold("Search for servers, channels or DMs").size(13.0).color(t.header_secondary));
+                ui.label(bold(crate::i18n::tr("Search for servers, channels or DMs")).size(13.0).color(t.header_secondary));
                 ui.add_space(6.0);
-                let r = ui.add(TextEdit::singleline(&mut query).hint_text("Where would you like to go?").desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
+                let r = ui.add(TextEdit::singleline(&mut query).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
                 r.request_focus();
+                // The highlighted result: ↑ / ↓ move it, as in Discord, and it
+                // goes back to the top when what you typed changes.
+                let sel_id = egui::Id::new(SWITCHER_SEL);
+                let mut sel = if r.changed() { 0 } else { ui.data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0) };
+                let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+                if down {
+                    sel += 1;
+                }
+                if up {
+                    sel = sel.saturating_sub(1);
+                }
+                sel = sel.min(items.len().saturating_sub(1));
+                ui.data_mut(|d| d.insert_temp(sel_id, sel));
                 if ui.input(|i| i.key_pressed(Key::Enter)) && !items.is_empty() {
-                    chosen = Some(0);
+                    chosen = Some(sel);
                 }
                 ui.add_space(8.0);
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (i, (label, sub, avatar, _)) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-                        if resp.hovered() || (i == 0 && !q.is_empty()) {
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.hovered() || (i == sel && (!q.is_empty() || sel > 0)) {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
+                        }
+                        if i == sel && (up || down) {
+                            resp.scroll_to_me(None);
                         }
                         let av = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(22.0, 22.0));
                         if avatar.is_some() || sub == "Direct Message" {
@@ -3925,7 +4254,7 @@ impl RustCord {
                             super::paint_hashtag(ui.painter(), Rect::from_center_size(av.center(), vec2(18.0, 18.0)), t.text_muted);
                         }
                         ui.painter().text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), t.header_primary);
-                        ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
+                        ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, crate::i18n::tr(sub), FontId::proportional(12.0), t.text_muted);
                         if resp.clicked() {
                             chosen = Some(i);
                         }
@@ -3941,6 +4270,7 @@ impl RustCord {
             });
 
         if let Some(i) = chosen {
+            self.close_switcher(ctx);
             match items.swap_remove(i).3 {
                 SwitchTo::Channel(id) => {
                     let guild = self.store.channels.get(&id).and_then(|c| c.guild_id);
@@ -3952,11 +4282,22 @@ impl RustCord {
             }
             return;
         }
-        if !close {
+        if close {
+            self.close_switcher(ctx);
+        } else {
             self.switcher = Some(query);
         }
     }
+
+    /// Closes the quick switcher, forgetting its highlighted result.
+    pub fn close_switcher(&mut self, ctx: &egui::Context) {
+        self.switcher = None;
+        ctx.data_mut(|d| d.remove::<usize>(egui::Id::new(SWITCHER_SEL)));
+    }
 }
+
+/// Where the quick switcher keeps its highlighted result.
+const SWITCHER_SEL: &str = "switcher_sel";
 
 /// 58020 -> "58,020" (Discord's en-GB number format).
 fn group_thousands(n: u64) -> String {
@@ -3989,7 +4330,7 @@ fn avatar_palette(ctx: &egui::Context, user: &User) -> Option<Color32> {
 /// 16 px line, in the subtle colour.
 fn heading(ui: &mut Ui, t: &crate::style::Theme, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, text, crate::style::medium(12.0), subtle(t));
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr(text), crate::style::medium(12.0), subtle(t));
 }
 
 /// What stands under a heading: 14 px on an 18 px line.
@@ -4020,20 +4361,20 @@ fn ago(secs: i64) -> (String, String) {
     const DAY: i64 = 86_400;
     let secs = secs.max(0);
     let nearest = |unit: i64| (secs as f64 / unit as f64).round() as i64;
-    let (n, short, long) = if secs < MINUTE {
-        (secs, "s", "second")
+    let (n, short, one, many) = if secs < MINUTE {
+        (secs, "{n}s ago", "{n} second ago", "{n} seconds ago")
     } else if secs < HOUR {
-        (nearest(MINUTE), "m", "minute")
+        (nearest(MINUTE), "{n}m ago", "{n} minute ago", "{n} minutes ago")
     } else if secs < 12 * HOUR {
-        (nearest(HOUR), "h", "hour")
+        (nearest(HOUR), "{n}h ago", "{n} hour ago", "{n} hours ago")
     } else if secs < 9 * DAY {
-        (nearest(DAY), "d", "day")
+        (nearest(DAY), "{n}d ago", "{n} day ago", "{n} days ago")
     } else if secs < 28 * DAY {
-        (nearest(7 * DAY), "w", "week")
+        (nearest(7 * DAY), "{n}w ago", "{n} week ago", "{n} weeks ago")
     } else {
-        (nearest(30 * DAY), "mo", "month")
+        (nearest(30 * DAY), "{n}mo ago", "{n} month ago", "{n} months ago")
     };
-    (format!("{n}{short} ago"), format!("{n} {long}{} ago", if n == 1 { "" } else { "s" }))
+    (crate::i18n::trf(short, &[("n", &n)]), crate::i18n::trf(if n == 1 { one } else { many }, &[("n", &n)]))
 }
 
 /// "Returning after 2 months" (days when it's under a month).
@@ -4043,8 +4384,13 @@ fn returning_after(last_played: chrono::DateTime<chrono::Utc>, now: chrono::Date
     if now.day() < last_played.day() {
         months -= 1;
     }
-    let (n, unit) = if months > 0 { (months as i64, "month") } else { ((now - last_played).num_days().max(0), "day") };
-    format!("Returning after {n} {unit}{}", if n == 1 { "" } else { "s" })
+    let (n, month) = if months > 0 { (months as i64, true) } else { ((now - last_played).num_days().max(0), false) };
+    match (month, n == 1) {
+        (true, true) => crate::i18n::tr("Returning after 1 month").to_string(),
+        (true, false) => crate::i18n::trf("Returning after {n} months", &[("n", &n)]),
+        (false, true) => crate::i18n::tr("Returning after 1 day").to_string(),
+        (false, false) => crate::i18n::trf("Returning after {n} days", &[("n", &n)]),
+    }
 }
 
 impl RustCord {
@@ -4057,7 +4403,7 @@ impl RustCord {
     /// entry's id.
     fn recent_activity_ui(&self, ui: &mut Ui, t: &crate::style::Theme, entries: &[serde_json::Value]) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new("Recent activity").font(crate::style::medium(12.0)).color(subtle(t)));
+        ui.label(RichText::new(crate::i18n::tr("Recent activity")).font(crate::style::medium(12.0)).color(subtle(t)));
         ui.add_space(8.0);
         let now = chrono::Utc::now();
         for e in entries {
@@ -4105,7 +4451,7 @@ impl RustCord {
                 if let (true, Some(c)) = (resp.hovered(), underline) {
                     ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, c));
                 }
-                if resp.clicked() {
+                if super::leaving::link_clicked(&resp, url) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             };
@@ -4132,7 +4478,7 @@ impl RustCord {
             // Discord's ⋯ (16 px, 12 px from the corner): for a song, "Play on Spotify".
             if let Some(track) = spotify.as_ref().and_then(|(track, _, _)| track.clone()) {
                 let dots = Rect::from_min_size(pos2(card.right() - 32.0, card.top() + 12.0), vec2(16.0, 16.0));
-                let resp = ui.interact(dots, egui::Id::new(("recent_more", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("More");
+                let resp = ui.interact(dots, egui::Id::new(("recent_more", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("More"));
                 super::paint_icon(ui.painter(), dots, icon::MORE, if resp.hovered() { t.header_primary } else { t.interactive_normal });
                 let menu_id = egui::Id::new("recent_activity_menu");
                 if resp.clicked() {
@@ -4167,14 +4513,14 @@ impl RustCord {
             let traits = e["traits"].as_array().map(Vec::as_slice).unwrap_or_default();
             let of = |kind: u64| traits.iter().find(|tr| tr["type"].as_u64() == Some(kind));
             if of(1).and_then(|tr| tr["first_time"].as_bool()) == Some(true) {
-                piece(Some(icon::SPROUT), "New Player", None);
+                piece(Some(icon::SPROUT), crate::i18n::tr("New Player"), None);
             }
             // A streak counts from three days, while the entry is under two days old.
             if let Some(n) = of(8).and_then(|tr| tr["streak_count_days"].as_u64()).filter(|n| *n >= 3 && age.is_some_and(|a| a <= 48 * 3600)) {
-                piece(Some(icon::BOLT), &format!("{n}x Streak"), Some(format!("{n}-day streak\nPlayed {n} days in a row")));
+                piece(Some(icon::BOLT), &crate::i18n::trf("{n}x Streak", &[("n", &n)]), Some(crate::i18n::trf("{n}-day streak\nPlayed {n} days in a row", &[("n", &n)])));
             }
             if of(9).and_then(|tr| tr["trending"].as_u64()).unwrap_or(0) > 0 {
-                piece(Some(icon::FLAME), "Trending", None);
+                piece(Some(icon::FLAME), crate::i18n::tr("Trending"), None);
             }
             if let Some(last) = of(5).and_then(|tr| tr["resurrected_last_played"].as_str()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
                 piece(None, &returning_after(last.with_timezone(&chrono::Utc), now), None);
@@ -4182,7 +4528,7 @@ impl RustCord {
             if of(6).and_then(|tr| tr["marathon"].as_bool()) == Some(true) {
                 let hours = (of(2).and_then(|tr| tr["duration_seconds"].as_f64()).unwrap_or(0.0) / 3600.0).round() as u64;
                 if hours > 0 {
-                    piece(Some(icon::BOLT), &format!("{hours}h Marathon"), Some(format!("Played for {hours}h")));
+                    piece(Some(icon::BOLT), &crate::i18n::trf("{hours}h Marathon", &[("hours", &hours)]), Some(crate::i18n::trf("Played for {hours}h", &[("hours", &hours)])));
                 }
             }
             ui.add_space(8.0);
@@ -4195,19 +4541,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_status_clear_after_like_discord() {
+        use chrono::TimeZone;
+        let now = chrono::Local.with_ymd_and_hms(2026, 12, 5, 15, 30, 0).unwrap();
+        let ms = |c: ClearAfter| c.end(now).map(|e| e.timestamp_millis() - now.timestamp_millis());
+        assert_eq!(ms(ClearAfter::Never), None);
+        assert_eq!(ms(ClearAfter::Minutes30), Some(30 * 60_000));
+        assert_eq!(ms(ClearAfter::Hours4), Some(4 * 3_600_000));
+        // "Today" is the same time tomorrow.
+        let tomorrow = ClearAfter::Today.end(now).unwrap();
+        assert_eq!(tomorrow.date_naive(), now.date_naive().succ_opt().unwrap());
+        assert_eq!(tomorrow.time(), now.time());
+
+        // Where the dialog starts.
+        let status = |end: Option<chrono::DateTime<chrono::Local>>| CustomStatus { text: "hi".into(), expires_at_ms: end.map(|e| e.timestamp_millis() as u64), ..Default::default() };
+        assert_eq!(ClearAfter::initial(None, now), ClearAfter::Today);
+        assert_eq!(ClearAfter::initial(Some(&status(None)), now), ClearAfter::Never);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::minutes(20)))), now), ClearAfter::Minutes30);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::minutes(45)))), now), ClearAfter::Hour1);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
+        assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
+
+    #[test]
     fn status_replies_quote_like_discord() {
         // Discord: `> -# *Replied to NAME's status*\n> STATUS\nINPUT`.
         assert_eq!(status_quote("Replied", "ferris", ".gg/example") + "nice", "> -# *Replied to ferris's status*\n> .gg/example\nnice");
         // An emoji-only status has nothing to quote.
         assert_eq!(status_quote("Reacted", "ferris", "") + "🔥", "> -# *Reacted to ferris's status*\n🔥");
-    }
-
-    #[test]
-    fn dates_follow_the_account_language() {
-        let d = chrono::NaiveDate::from_ymd_opt(2024, 10, 18).unwrap();
-        assert_eq!(short_date_in(d, false), "Oct 18, 2024");
-        assert_eq!(short_date_in(d, true), "18 Oct 2024");
-        assert_eq!(short_date_in(chrono::NaiveDate::from_ymd_opt(2019, 9, 16).unwrap(), true), "16 Sept 2019");
     }
 
     #[test]

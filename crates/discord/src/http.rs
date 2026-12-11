@@ -1,9 +1,13 @@
 //! Discord REST client with 429 handling.
+//!
+//! Discord's API is reached over a connection shaped like the browser RustCord
+//! names (see `fingerprint::browser_emulation`); everything else goes through
+//! an ordinary client.
 
-use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, UploadData, User, UserProfile};
+use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
-use reqwest::{Client, Method, StatusCode};
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -44,16 +48,38 @@ impl ApiError {
 
 #[derive(Clone)]
 pub struct Http {
-    /// Talks to discord.com with the web client's headers.
-    client: Client,
+    /// Talks to discord.com with the web client's headers, over the
+    /// browser's TLS handshake and HTTP/2 settings.
+    client: wreq::Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
-    plain: Client,
+    plain: reqwest::Client,
     /// The login token, shared by every copy of this client: when Discord
     /// replaces it (READY's `auth_token`), the copies that tasks already hold
     /// send the new one too, never the one Discord has just retired.
     token: std::sync::Arc<std::sync::RwLock<Option<String>>>,
+    /// Whether Discord still takes the login (see [`Http::login_refused`]).
+    login: std::sync::Arc<LoginState>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
     pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
+}
+
+/// What a client knows about its login, shared by its copies.
+#[derive(Default)]
+struct LoginState {
+    /// The gateway session is up (READY or RESUMED, and not dropped since):
+    /// any new login token Discord had for it has been taken by then.
+    live: std::sync::atomic::AtomicBool,
+    /// Discord refused the login: nothing more is sent with it.
+    refused: std::sync::atomic::AtomicBool,
+    /// Told once, when that happens.
+    on_refused: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// Discord's answer to a login it no longer takes: 401 with error code 0
+/// (`{"message": "401: Unauthorized", "code": 0}`). Other 401s ask for
+/// something first (a 2FA code: 60003) and leave the login as it is.
+fn is_dead_login(status: StatusCode, code: Option<u64>) -> bool {
+    status == StatusCode::UNAUTHORIZED && code == Some(0)
 }
 
 /// Percent-encode a query-string value.
@@ -114,6 +140,16 @@ fn log_path(path: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
+/// Log the first few 401s of a run: which request Discord refused the login
+/// on, and when (a login Discord ends shows here first). IDs are left out.
+fn note_unauthorized(method: &Method, path: &str, message: &str) {
+    static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 {
+        let shape: Vec<&str> = log_path(path).split('/').map(|p| if p.len() > 6 && p.bytes().all(|b| b.is_ascii_digit()) { ":id" } else { p }).collect();
+        log::warn!("http: Discord refused the login on {method} {}: {message}", shape.join("/"));
+    }
+}
+
 /// Endpoint path for closing a DM or leaving a group DM.
 pub fn leave_group_path(channel: Id, silent: bool) -> String {
     format!("/channels/{channel}?silent={silent}")
@@ -146,6 +182,11 @@ fn file_body(path: std::path::PathBuf) -> reqwest::Body {
 /// can carry a query string or a signed upload link).
 fn net_error(e: reqwest::Error) -> String {
     error_chain(&e.without_url())
+}
+
+/// [`net_error`] for a request to Discord's API.
+fn api_error(e: wreq::Error) -> String {
+    error_chain(&e.without_uri())
 }
 
 fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
@@ -243,7 +284,7 @@ pub fn rate_limit_count() -> u64 {
 /// A 429: count it, and hold its route (or, for Discord's global limit, every
 /// request) for as long as Discord asks; the caller then tries again. Says
 /// what Discord asked for.
-async fn rate_limited(route: &str, resp: reqwest::Response) -> String {
+async fn rate_limited(route: &str, resp: wreq::Response) -> String {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     // A 429 without Discord's JSON comes from the network in front of it
@@ -261,11 +302,11 @@ async fn rate_limited(route: &str, resp: reqwest::Response) -> String {
 
 /// Send `req` and read its answer, noting both in the Request Log. A 429
 /// holds the route and gives `None`: send it again.
-async fn answer(req: reqwest::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
+async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            let e = net_error(e);
+            let e = api_error(e);
             Sent::done(trace, None, 0, Some(e.clone()));
             return Err(anyhow!("couldn't reach Discord ({e})"));
         }
@@ -283,7 +324,7 @@ async fn answer(req: reqwest::RequestBuilder, route: &str, trace: &mut Option<Se
             Ok(Some((status, text)))
         }
         Err(e) => {
-            let e = net_error(e);
+            let e = api_error(e);
             Sent::done(trace, Some(status.as_u16()), 0, Some(e.clone()));
             Err(anyhow!("couldn't read Discord's answer ({e})"))
         }
@@ -359,30 +400,62 @@ fn discord_headers() -> reqwest::header::HeaderMap {
         }
     };
     put("x-super-properties", crate::fingerprint::super_properties());
-    put("x-discord-locale", crate::fingerprint::LOCALE.into());
-    put("x-discord-timezone", crate::fingerprint::TIMEZONE.into());
+    put("x-discord-locale", crate::fingerprint::discord_locale().into());
+    if let Some(zone) = crate::fingerprint::timezone() {
+        put("x-discord-timezone", zone);
+    }
     put("x-debug-options", crate::fingerprint::DEBUG_OPTIONS.into());
-    put("accept-language", crate::fingerprint::ACCEPT_LANGUAGE.into());
-    put("origin", "https://discord.com".into());
+    put("accept", "*/*".into());
+    put("accept-language", crate::fingerprint::accept_language());
+    // What the browser asks for (and the client unpacks).
+    put("accept-encoding", crate::fingerprint::accept_encoding().into());
     put("referer", "https://discord.com/channels/@me".into());
+    // What the browser adds to a page's own API calls (the web client's are
+    // XMLHttpRequests from discord.com to discord.com).
+    for (name, value) in crate::fingerprint::client_hints().into_iter().flatten() {
+        put(name, value);
+    }
+    put("sec-fetch-dest", "empty".into());
+    put("sec-fetch-mode", "cors".into());
+    put("sec-fetch-site", "same-origin".into());
+    if !cfg!(target_os = "macos") {
+        put("priority", "u=1, i".into());
+    }
     h
+}
+
+/// Log, once per run, which HTTP version Discord's API answers over (HTTP/2
+/// when the connection offered it, as a browser's does).
+fn note_http_version(version: reqwest::Version) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        log::info!("http: Discord's API answers over {version:?}");
+    }
+}
+
+/// A browser names the page's origin on same-origin requests that change
+/// something, not on reads.
+fn sends_origin(method: &Method) -> bool {
+    *method != Method::GET && *method != Method::HEAD
 }
 
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        let client = Client::builder()
-            .user_agent(crate::fingerprint::user_agent())
+        // (The emulation first: it sets the default headers, which RustCord's own replace.)
+        let client = wreq::Client::builder()
+            .emulation(crate::fingerprint::browser_emulation())
             .default_headers(discord_headers())
+            .user_agent(crate::fingerprint::user_agent())
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");
-        let plain = Client::builder()
+        let plain = reqwest::Client::builder()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), spotify: Default::default() }
+        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
     }
 
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
@@ -395,15 +468,76 @@ impl Http {
         self.token.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    /// The gateway session went up (READY, RESUMED) or down. Only a refusal
+    /// of a request sent while it was up counts: until READY, a 401 can just
+    /// mean Discord has retired the token READY is bringing a new one for.
+    pub fn set_session_live(&self, live: bool) {
+        self.login.live.store(live, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `f` runs once, when Discord refuses this client's login.
+    pub fn on_login_refused(&self, f: impl Fn() + Send + Sync + 'static) {
+        let _ = self.login.on_refused.set(Box::new(f));
+    }
+
+    /// Discord refused the login on a request (a plain 401): it has ended
+    /// the session, as it does after a logout elsewhere or a password
+    /// change. Discord web takes such a 401 the same way (its gateway closes
+    /// as on 4004). From then on this client sends nothing more with it:
+    /// requests fail at once, the way Discord would have answered them.
+    pub fn login_refused(&self) -> bool {
+        self.login.refused.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The `Authorization` value for a request about to be sent, and whether
+    /// the session was live then (see [`Http::set_session_live`]).
+    fn authorization(&self) -> Result<(Option<String>, bool)> {
+        if self.login_refused() {
+            return Err(ApiError { status: 401, code: Some(0), message: "401: Unauthorized".into() }.into());
+        }
+        Ok((self.token(), self.login.live.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// A request sent with `sent` (while the session was `live`) got Discord's
+    /// "401: Unauthorized". The login is over if it is still the one in use.
+    fn refused_with(&self, sent: Option<&str>, live: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !live || sent.is_none() || self.token().as_deref() != sent {
+            return;
+        }
+        if !self.login.refused.swap(true, Relaxed) {
+            log::warn!("http: Discord no longer takes this login; nothing more is sent with it");
+            if let Some(f) = self.login.on_refused.get() {
+                f();
+            }
+        }
+    }
+
     /// Client for non-Discord requests (themes, CDN files). Sends no token
     /// and none of the Discord headers: the only client that may be pointed
     /// at an address that came from someone else.
-    pub fn plain_client(&self) -> &Client {
+    pub fn plain_client(&self) -> &reqwest::Client {
         &self.plain
+    }
+
+    /// A request to Discord's API, with the headers a browser adds for it.
+    fn discord_request(&self, method: Method, url: &str) -> wreq::RequestBuilder {
+        let origin = sends_origin(&method);
+        let req = self.client.request(method, url);
+        if origin {
+            req.header("origin", "https://discord.com")
+        } else {
+            req
+        }
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         self.request_with(method, path, body, &[]).await
+    }
+
+    /// A request Discord challenged, sent again with the solved captcha.
+    pub async fn request_solved(&self, method: Method, path: &str, body: Value, captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
+        self.request_with(method, path, Some(body), &captcha_headers(Some(captcha))).await
     }
 
     /// `request` with extra headers (a solved captcha's answer).
@@ -421,10 +555,11 @@ impl Http {
         for attempt in 0..5 {
             let waiting = Instant::now();
             ratelimit::acquire(&route).await;
+            let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
-            let mut req = self.client.request(method.clone(), &url);
-            if let Some(token) = self.token() {
+            let mut req = self.discord_request(method.clone(), &url);
+            if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
             if let Some(locale) = account_locale() {
@@ -443,19 +578,20 @@ impl Http {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
                 Err(e) if method == Method::GET && attempt < 2 => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
                     log::warn!("GET {} failed ({e}), retrying", log_path(path));
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                     continue;
                 }
                 Err(e) => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
                     return Err(anyhow!("couldn't reach Discord ({e})"));
                 }
             };
             let status = resp.status();
+            note_http_version(resp.version());
             ratelimit::update(&route, resp.headers());
 
             if status == StatusCode::TOO_MANY_REQUESTS {
@@ -471,7 +607,7 @@ impl Http {
             let text = match resp.text().await {
                 Ok(t) => t,
                 Err(e) => {
-                    let e = net_error(e);
+                    let e = api_error(e);
                     Sent::done(&mut trace, Some(status.as_u16()), 0, Some(e.clone()));
                     return Err(anyhow!("couldn't read Discord's answer ({e})"));
                 }
@@ -489,6 +625,12 @@ impl Http {
                     message = format!("{message} ({})", fields.join("; "));
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
+                if status == StatusCode::UNAUTHORIZED {
+                    note_unauthorized(&method, path, &message);
+                }
+                if is_dead_login(status, code) {
+                    self.refused_with(token.as_deref(), live);
+                }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
             return Ok(if text.is_empty() {
@@ -503,7 +645,7 @@ impl Http {
     /// A multipart form POST (sticker and soundboard uploads): text `fields`
     /// plus one file part named `file`.
     pub async fn upload_form(&self, path: &str, fields: &[(String, String)], file: (String, Vec<u8>, String)) -> Result<Value> {
-        use reqwest::multipart::{Form, Part};
+        use wreq::multipart::{Form, Part};
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&Method::POST, path);
         guard::note(&Method::POST, path, None);
@@ -517,8 +659,9 @@ impl Http {
             }
             let (name, bytes, mime) = &file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
-            let mut req = self.client.post(&url).multipart(form).timeout(Duration::from_secs(120));
-            if let Some(token) = self.token() {
+            let (token, live) = self.authorization()?;
+            let mut req = self.discord_request(Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
+            if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
             let (status, text) = match answer(req, &route, &mut trace).await? {
@@ -533,6 +676,9 @@ impl Http {
                     message = format!("{message} ({})", fields.join("; "));
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
+                if is_dead_login(status, code) {
+                    self.refused_with(token.as_deref(), live);
+                }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
             return Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? });
@@ -543,8 +689,9 @@ impl Http {
     /// One request, no retries, answered whatever the status: (status, body).
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
-        let mut req = self.client.request(method.clone(), format!("{API_BASE}{path}"));
-        if let Some(token) = self.token() {
+        let (token, live) = self.authorization()?;
+        let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
+        if let Some(token) = &token {
             req = req.header("Authorization", token);
         }
         if let Some(locale) = account_locale() {
@@ -562,7 +709,13 @@ impl Http {
         guard::note(&method, path, body.as_ref());
         let mut trace = Sent::start(&method, path, Duration::ZERO);
         match answer(req, &route, &mut trace).await? {
-            Some((status, text)) => Ok((status.as_u16(), serde_json::from_str(&text).unwrap_or(Value::Null))),
+            Some((status, text)) => {
+                let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+                if is_dead_login(status, body["code"].as_u64()) {
+                    self.refused_with(token.as_deref(), live);
+                }
+                Ok((status.as_u16(), body))
+            }
             None => Ok((429, json!({ "message": "You are being rate limited." }))),
         }
     }
@@ -609,26 +762,32 @@ impl Http {
         )?)
     }
 
-    /// Ask for an upload address per file (`/attachments`), PUT each file
-    /// there, then send the message with the stored files' names. Discord
-    /// checks the sizes against this account's limit in this channel when
-    /// it hands out the addresses, before any file is sent.
+    /// Send a message whose files go to Discord's storage first.
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
-        let mut sizes = Vec::with_capacity(msg.uploads.len());
-        for u in &msg.uploads {
+        payload["attachments"] = Value::Array(self.store_files(msg.channel_id, &msg.uploads).await?);
+        Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)
+    }
+
+    /// Ask for an upload address per file (`/attachments`) and PUT each file
+    /// there: the `attachments` entries naming the stored files, in order
+    /// (ids "0", "1", …), for a message or a bot form. Discord checks the
+    /// sizes against this account's limit in this channel when it hands out
+    /// the addresses, before any file is sent.
+    pub async fn store_files(&self, channel: Id, uploads: &[Upload]) -> Result<Vec<Value>> {
+        let mut sizes = Vec::with_capacity(uploads.len());
+        for u in uploads {
             sizes.push(match &u.data {
                 UploadData::Memory(b) => b.len() as u64,
                 UploadData::Disk(p) => std::fs::metadata(p).map_err(|e| anyhow!("couldn't read {}: {e}", u.filename))?.len(),
             });
         }
-        let files: Vec<Value> = msg
-            .uploads
+        let files: Vec<Value> = uploads
             .iter()
             .zip(&sizes)
             .enumerate()
             .map(|(i, (u, size))| json!({ "filename": u.filename, "file_size": size, "id": i.to_string(), "is_clip": false }))
             .collect();
-        let slots = match self.request(Method::POST, &format!("/channels/{}/attachments", msg.channel_id), Some(json!({ "files": files }))).await {
+        let slots = match self.request(Method::POST, &format!("/channels/{channel}/attachments"), Some(json!({ "files": files }))).await {
             Ok(v) => v,
             Err(e) if ApiError::code_of(&e) == Some(FILE_TOO_LARGE) => {
                 let said = e.downcast_ref::<ApiError>().map(|a| a.message.clone()).unwrap_or_default();
@@ -637,11 +796,11 @@ impl Http {
             Err(e) => return Err(e),
         };
         let slots = slots["attachments"].as_array().cloned().unwrap_or_default();
-        if slots.len() != msg.uploads.len() {
+        if slots.len() != uploads.len() {
             return Err(anyhow!("Discord didn't accept the upload"));
         }
         let mut attachments = Vec::new();
-        for (i, ((u, slot), size)) in msg.uploads.iter().zip(&slots).zip(&sizes).enumerate() {
+        for (i, ((u, slot), size)) in uploads.iter().zip(&slots).zip(&sizes).enumerate() {
             let (Some(url), Some(stored)) = (slot["upload_url"].as_str(), slot["upload_filename"].as_str()) else {
                 return Err(anyhow!("Discord didn't say where to upload {}", u.filename));
             };
@@ -680,8 +839,7 @@ impl Http {
             }
             attachments.push(json!({ "id": i.to_string(), "filename": u.filename, "uploaded_filename": stored }));
         }
-        payload["attachments"] = Value::Array(attachments);
-        Ok(serde_json::from_value(self.request(Method::POST, path, Some(payload)).await?)?)
+        Ok(attachments)
     }
 
     pub async fn user_profile(&self, user: Id, guild: Option<Id>) -> Result<UserProfile> {
@@ -781,10 +939,14 @@ impl Http {
             .collect())
     }
 
-    /// Friend request by username (the Add Friend box).
-    pub async fn send_friend_request(&self, username: &str) -> Result<()> {
+    /// Friend request by username (the Add Friend box), with the answer to a
+    /// captcha Discord demanded for it: the same request again with the
+    /// answer's headers, as Discord's client retries any captcha-challenged one.
+    pub async fn send_friend_request(&self, username: &str, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<()> {
         let body = json!({ "username": username, "discriminator": null });
-        self.request_with(Method::POST, "/users/@me/relationships", Some(body), &[context_header("Add Friend")]).await?;
+        let mut extra = vec![context_header("Add Friend")];
+        extra.extend(captcha_headers(captcha));
+        self.request_with(Method::POST, "/users/@me/relationships", Some(body), &extra).await?;
         Ok(())
     }
 
@@ -793,9 +955,11 @@ impl Http {
         Ok(())
     }
 
-    /// Per-server settings (mute, hide muted channels…).
-    pub async fn guild_settings(&self, guild: Id, patch: Value) -> Result<()> {
-        self.request(Method::PATCH, &format!("/users/@me/guilds/{guild}/settings"), Some(patch)).await?;
+    /// Your own settings for servers (mutes, notifications, folded
+    /// categories…): `guilds` maps server ids to changes. One request for
+    /// all of them, as Discord's web client sends even a single change.
+    pub async fn guild_settings(&self, guilds: Value) -> Result<()> {
+        self.request(Method::PATCH, "/users/@me/guilds/settings", Some(json!({ "guilds": guilds }))).await?;
         Ok(())
     }
 
@@ -1092,7 +1256,8 @@ impl Http {
     /// End this session at Discord, the way its own client logs out: the token
     /// stops working everywhere. Nothing to do without a token.
     pub async fn logout(&self) -> Result<()> {
-        if self.token().is_none() {
+        // (A login Discord refused is over already.)
+        if self.token().is_none() || self.login_refused() {
             return Ok(());
         }
         self.request(Method::POST, "/auth/logout", Some(json!({ "provider": null, "voip_provider": null }))).await?;
@@ -1104,6 +1269,26 @@ impl Http {
 mod tests {
     use super::*;
 
+    /// Requests carry what a browser adds to a page's own API calls, and the
+    /// origin only on writes.
+    #[test]
+    fn requests_carry_a_browsers_headers() {
+        let h = discord_headers();
+        let get = |name: &str| h.get(name).and_then(|v| v.to_str().ok()).map(String::from);
+        assert_eq!(get("sec-fetch-site").as_deref(), Some("same-origin"));
+        assert_eq!(get("sec-fetch-mode").as_deref(), Some("cors"));
+        assert_eq!(get("sec-fetch-dest").as_deref(), Some("empty"));
+        assert!(get("origin").is_none());
+        if cfg!(windows) {
+            assert_eq!(get("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
+            assert_eq!(get("sec-ch-ua-mobile").as_deref(), Some("?0"));
+            assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Google Chrome\";v=\"")));
+            assert_eq!(get("priority").as_deref(), Some("u=1, i"));
+        }
+        assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));
+        assert!(!sends_origin(&Method::GET) && !sends_origin(&Method::HEAD));
+    }
+
     /// A token Discord replaced reaches the copies tasks already hold.
     #[test]
     fn replaced_token_reaches_every_copy() {
@@ -1113,6 +1298,39 @@ mod tests {
         assert_eq!(held.token().as_deref(), Some("new"));
         // Another session's client keeps its own.
         assert_eq!(Http::new(Some("other".into())).token().as_deref(), Some("other"));
+    }
+
+    /// Discord's plain 401 ends the login once the session is up, and from
+    /// then on nothing is sent with it (#153).
+    #[test]
+    fn a_refused_login_is_not_used_again() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let http = Http::new(Some("tok".into()));
+        let told = std::sync::Arc::new(AtomicU32::new(0));
+        let count = told.clone();
+        http.on_login_refused(move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        // Before READY: a retired token READY may be replacing. Not acted on.
+        let (sent, live) = http.authorization().unwrap();
+        http.refused_with(sent.as_deref(), live);
+        assert!(!http.login_refused());
+        // Sent with a token that has since been replaced: not this login's.
+        http.set_session_live(true);
+        http.refused_with(Some("older"), true);
+        assert!(!http.login_refused());
+        // Sent with this login while the session was up: it's over, once.
+        let (sent, live) = http.clone().authorization().unwrap();
+        http.refused_with(sent.as_deref(), live);
+        http.refused_with(sent.as_deref(), live);
+        assert!(http.login_refused() && http.clone().login_refused());
+        assert_eq!(told.load(Ordering::Relaxed), 1);
+        let e = http.authorization().unwrap_err();
+        assert_eq!(e.downcast_ref::<ApiError>().map(|a| (a.status, a.code)), Some((401, Some(0))));
+        // Only the plain 401 counts: a 2FA prompt leaves the login alone.
+        assert!(is_dead_login(StatusCode::UNAUTHORIZED, Some(0)));
+        assert!(!is_dead_login(StatusCode::UNAUTHORIZED, Some(60003)) && !is_dead_login(StatusCode::UNAUTHORIZED, None));
+        assert!(!is_dead_login(StatusCode::FORBIDDEN, Some(0)));
     }
 
     /// The request Discord web made for `hello has:forward has:sound
