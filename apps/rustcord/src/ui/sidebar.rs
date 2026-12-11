@@ -2242,7 +2242,11 @@ impl RustCord {
             }
             let fg = if selected { t.text_normal } else if resp.hovered() { t.interactive_hover } else { t.text_muted };
             ui.painter().text(pos2(inner.left() + 18.0, inner.center().y), Align2::CENTER_CENTER, glyph, icon_font(20.0), fg);
-            ui.painter().text(pos2(inner.left() + 40.0, inner.center().y), Align2::LEFT_CENTER, label, crate::style::medium(16.0), fg);
+            // Discord cuts the label with "…" before the badge (room for "99+") or the row's end.
+            let font = crate::style::medium(16.0);
+            let end = if badge > 0 { inner.right() - 44.0 } else { inner.right() - 8.0 };
+            let label = super::elide_text_emoji(ui, label, &font, end - (inner.left() + 40.0));
+            ui.painter().text(pos2(inner.left() + 40.0, inner.center().y), Align2::LEFT_CENTER, label, font, fg);
             mention_badge(ui, pos2(inner.right() - 24.0, inner.center().y), badge);
             if resp.clicked() {
                 open = Some(page);
