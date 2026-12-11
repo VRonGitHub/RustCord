@@ -297,9 +297,11 @@ fn capabilities(classic: bool) -> Option<u64> {
 /// "unknown", and Discord keeps the account's own), and its capabilities
 /// (see the module's table).
 fn identify(token: &str, presence: &Value, capabilities: Option<u64>) -> Value {
+    let mut props = crate::fingerprint::properties();
+    props["browser"] = json!("Discord Client");
     let mut d = json!({
         "token": token,
-        "properties": crate::fingerprint::properties(),
+        "properties": props,
         "presence": presence,
         "compress": false,
     });

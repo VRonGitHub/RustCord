@@ -1583,6 +1583,18 @@ impl RustCord {
                     if kind == CardKind::Account {
                         super::bot_badge(ui, t, &user);
                     }
+                    if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("profile")) {
+                        let color_by_status = e.settings.bool("colorMobileIndicator");
+                        if let Some(p) = self.store.presences.get(&user.id) {
+                            super::platform_indicators_ui(ui, &p.client_status, color_by_status, t.text_muted);
+                        } else if is_me && self.store.my_status != "offline" && self.store.my_status != "invisible" {
+                            let own = discord::model::ClientStatus {
+                                desktop: Some(self.store.my_status.clone()),
+                                ..Default::default()
+                            };
+                            super::platform_indicators_ui(ui, &own, color_by_status, t.text_muted);
+                        }
+                    }
                     if !badges.is_empty() || rustcord.is_some() {
                         // (A frame doesn't wrap by itself: start the next row when it won't fit.)
                         if ui.cursor().left() > ui.max_rect().left() + 1.0 && ui.available_size_before_wrap().x < badges_w {
