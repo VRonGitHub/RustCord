@@ -254,14 +254,14 @@ fn announce_video(
 pub(crate) fn decrypt_video(
     receivers: &mut Receivers,
     dave: &mut Dave,
-    user: u64,
-    frame: &[u8],
+    received: &crate::video_receive::Received,
     allow_prediction_during_recovery: bool,
 ) -> Option<Encoded> {
+    let user = received.user;
     if !dave.contains(user) {
         return None;
     }
-    let Ok(data) = dave.session.decrypt(user, davey::MediaType::VIDEO, frame) else {
+    let Ok(data) = dave.session.decrypt(user, davey::MediaType::VIDEO, &received.data) else {
         receivers.require_keyframe(user);
         return None;
     };
@@ -273,6 +273,7 @@ pub(crate) fn decrypt_video(
         user,
         data,
         keyframe,
+        rotation: received.rotation,
     })
 }
 
@@ -287,7 +288,7 @@ fn receive_stream_video(
 ) -> u64 {
     let mut dropped = 0;
     while let Some(received) = first.take().or_else(|| receivers.pop_timed()) {
-        let Some(frame) = decrypt_video(receivers, dave, received.user, &received.data, false) else {
+        let Some(frame) = decrypt_video(receivers, dave, &received, false) else {
             dropped += 1;
             continue;
         };
@@ -371,9 +372,9 @@ fn invalidate_stream(video: &mut Option<crate::screen::Video>, audio: &mut Optio
     }
 }
 
-/// The encoder for a share's system audio, when it has any.
-fn share_encoder(video: Option<&crate::screen::Video>) -> Result<Option<StreamAudio>, &'static str> {
-    if video.is_none_or(|video| video.audio.is_none()) {
+/// The encoder for a share's system audio, when it shares any.
+fn share_encoder(audio: bool) -> Result<Option<StreamAudio>, &'static str> {
+    if !audio {
         return Ok(None);
     }
     let mut encoder = Encoder::new(48_000, Channels::Stereo, Application::Audio)
@@ -389,9 +390,16 @@ fn share_encoder(video: Option<&crate::screen::Video>) -> Result<Option<StreamAu
     }))
 }
 
+/// The video op 12 announces for a share: its SSRCs and what it sends at most. Discord's
+/// clients send it again, with the same SSRCs, whenever the stream's quality changes.
+fn video_announcement(audio_ssrc: u32, video_ssrc: u32, rtx_ssrc: u32, settings: &crate::screen::Settings) -> Value {
+    let streams = json!([{"type":"video","rid":"100","ssrc":video_ssrc,"active":true,"quality":100,"rtx_ssrc":rtx_ssrc,"max_bitrate":settings.bit_rate(),"max_framerate":settings.fps,"max_resolution":{"type":"fixed","width":settings.width,"height":settings.height}}]);
+    json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":video_ssrc,"rtx_ssrc":rtx_ssrc,"streams":streams}})
+}
+
 /// Send your screen (`video`) or watch a stream (`sink`, `audio`) until stopped or failed.
-/// A capture arriving on `shares` (a new source or quality) replaces `video` and is announced
-/// on the same connection.
+/// Settings arriving on `changes` are what the share's capture switched to (another source,
+/// quality or system audio); the same connection announces them.
 ///
 /// `credentials.server` is the stream RTC server ID. Discord has not documented the
 /// stream MLS group mapping; the `rtc_server_id - 1` mapping is implementation evidence only.
@@ -405,7 +413,7 @@ pub(crate) async fn run_stream(
     emit: impl Fn(StreamStatus),
     url: String,
     allow_loopback: bool,
-    mut shares: Option<tokio::sync::mpsc::UnboundedReceiver<crate::screen::Video>>,
+    mut changes: Option<tokio::sync::mpsc::Receiver<crate::screen::Settings>>,
 ) -> Result<(), &'static str> {
     // Statistics: what RustCord receives (watching) or sends (streaming).
     let stats = sink
@@ -430,14 +438,14 @@ pub(crate) async fn run_stream(
     let mut watch = VideoWatch::new();
     let mut receive_tick = Instant::now();
     // Shared system audio: 20 ms stereo Opus frames on the stream's own audio SSRC.
-    let mut share_audio = share_encoder(video.as_ref())?;
+    let mut share_audio = share_encoder(video.as_ref().is_some_and(|video| video.settings.audio))?;
     // Audio has its own RTP sequence space; the video SSRC keeps `sequence`.
     let mut audio_encoded = [0u8; 1275];
     getrandom::fill(&mut audio_encoded[..2]).map_err(|_| "Stream random initialization failed")?;
     let mut audio_sequence = u16::from_be_bytes([audio_encoded[0], audio_encoded[1]]);
     let mut audio_timestamp = 0u32;
     let group = dave_group(credentials.server)?;
-    let mut _ready = video
+    let _ready = video
         .as_ref()
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
@@ -500,16 +508,7 @@ pub(crate) async fn run_stream(
     let mut packet = [0u8; MAX_PACKET + 1];
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut replacement: Option<crate::screen::Video> = None;
     loop {
-        if let Some(next) = replacement.take() {
-            share_audio = share_encoder(Some(&next))?;
-            rate = crate::video::Rate::new(next.settings.bit_rate(), Instant::now());
-            _ready = Some(StreamReady::new(next.ready.clone()));
-            video = Some(next);
-            // Announced again once secure, which also asks the encoder for a keyframe.
-            announced = false;
-        }
         // A transition must discard the rest of an access unit encrypted with the old
         // epoch before any further packet is sent, including between paced batches.
         if !announced
@@ -667,8 +666,7 @@ pub(crate) async fn run_stream(
                         if let Some(event) = soundshare_announcement(&mut share_audio, audio_ssrc) {
                             json_send(&mut ws, event).await?;
                         }
-                        let streams = json!([{"type":"video","rid":"100","ssrc":video_ssrc,"active":true,"quality":100,"rtx_ssrc":rtx_ssrc,"max_bitrate":video.settings.bit_rate(),"max_framerate":video.settings.fps,"max_resolution":{"type":"fixed","width":video.settings.width,"height":video.settings.height}}]);
-                        json_send(&mut ws, json!({"op":12,"d":{"audio_ssrc":audio_ssrc,"video_ssrc":video_ssrc,"rtx_ssrc":rtx_ssrc,"streams":streams}})).await?;
+                        json_send(&mut ws, video_announcement(audio_ssrc, video_ssrc, rtx_ssrc, &video.settings)).await?;
                         awaiting_keyframe = true;
                         video.keyframe.store(true, Ordering::Release);
                         video.ready.store(true, Ordering::Release);
@@ -787,11 +785,6 @@ pub(crate) async fn run_stream(
                 }
             }, if outgoing.is_empty() => {
                 let Some(frame) = frame else {
-                    // A replaced capture ends only after its replacement was queued.
-                    replacement = shares.as_mut().and_then(|shares| shares.try_recv().ok());
-                    if replacement.is_some() {
-                        continue;
-                    }
                     // Capture ended; its reason was recorded before the queue closed.
                     let failure = video.as_ref().and_then(|video| video.failure.get().copied());
                     return Err(failure.unwrap_or("Screen capture stopped"));
@@ -817,15 +810,30 @@ pub(crate) async fn run_stream(
                 outgoing_keyframe = frame.keyframe;
                 stats.frame();
             }
-            next = async {
-                match shares.as_mut() {
-                    Some(shares) => shares.recv().await,
+            change = async {
+                match changes.as_mut() {
+                    Some(changes) => changes.recv().await,
                     None => std::future::pending().await,
                 }
-            } => match next {
-                Some(next) => replacement = Some(next),
-                None => shares = None,
-            },
+            } => {
+                let Some(settings) = change else {
+                    changes = None;
+                    continue;
+                };
+                let Some(video) = video.as_mut() else { continue };
+                let before = std::mem::replace(&mut video.settings, settings);
+                // Starts at the new quality's rate, as a new stream does.
+                rate = crate::video::Rate::new(settings.bit_rate(), Instant::now());
+                video.bitrate.store(rate.target, Ordering::Release);
+                if settings.audio != before.audio {
+                    share_audio = share_encoder(settings.audio)?;
+                }
+                // Announced already: what changed is announced again (an unannounced stream
+                // announces it once secure).
+                if announced && (settings.width, settings.height, settings.fps) != (before.width, before.height, before.fps) {
+                    json_send(&mut ws, video_announcement(audio_ssrc, video_ssrc, rtx_ssrc, &settings)).await?;
+                }
+            }
             result = async {
                 match &udp {
                     Some(socket) => socket.recv(&mut packet).await,
@@ -914,6 +922,7 @@ pub(crate) async fn run_stream(
                     stats.bytes(length);
                     receive_reports.receive(rtp.ssrc, rtp.sequence, rtp.timestamp, received_at);
                 }
+                receivers.orient(rtp.ssrc, rtp.sequence, rtp.rotation);
                 let first = receivers.push_timed(rtp.ssrc, rtp.sequence, rtp.timestamp, rtp.marker, &rtp.payload);
                 stats.dropped(receive_stream_video(&mut receivers, &mut playout, &mut sync, &mut dave, first));
             }

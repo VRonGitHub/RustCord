@@ -6,6 +6,8 @@
 #[test]
 #[ignore = "opens a real camera"]
 fn a_camera_gives_a_preview_picture() {
+    // macOS: cameras are experimental there and off until switched on.
+    voice::set_macos_cameras(true);
     let cameras = voice::cameras();
     println!("cameras: {cameras:?}");
     let wanted = std::env::var("RUSTCORD_CAMERA").unwrap_or_default().to_lowercase();

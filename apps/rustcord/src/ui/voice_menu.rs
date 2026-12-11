@@ -19,8 +19,6 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 const MENU_W: f32 = 222.0;
 const SUB_W: f32 = 188.0;
 const PAD: f32 = 8.0;
-/// Discord's slider / radio / checkbox blurple.
-pub const BLURPLE: Color32 = Color32::from_rgb(88, 101, 242);
 /// Discord's red for muted / deafened controls.
 pub const MUTED_RED: Color32 = Color32::from_rgb(218, 62, 68);
 pub const CHEVRON_UP: &str = "\u{E70E}";
@@ -88,7 +86,6 @@ enum Act {
     Invite,
     ShowNonVideo,
     StreamSettings,
-    StreamInfo,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamFullscreen(Id),
@@ -143,6 +140,7 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
 fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::Response {
     let (label, sub) = (crate::i18n::tr(label), crate::i18n::tr(sub));
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    super::a11y(&resp, egui::WidgetType::Button, label);
     let fg = row_bg(ui, t, row, resp.hovered() || open);
     if open && !resp.hovered() {
         ui.painter().rect_filled(row, 4.0, hover_fill());
@@ -185,7 +183,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), fg);
     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(18.0, 18.0));
     if checked {
-        ui.painter().rect_filled(b, 4.0, BLURPLE);
+        ui.painter().rect_filled(b, 4.0, t.accent);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         ui.painter().rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, t.interactive_normal));
@@ -201,7 +199,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Respo
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
     let c = pos2(row.right() - 18.0, row.center().y);
     if selected {
-        ui.painter().circle_filled(c, 9.0, BLURPLE);
+        ui.painter().circle_filled(c, 9.0, t.accent);
         ui.painter().circle_filled(c, 3.5, Color32::WHITE);
     } else {
         ui.painter().circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
@@ -255,7 +253,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
     let x = travel.left() + frac * travel.width();
     let p = ui.painter();
     p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
-    p.rect_filled(bar.with_max_x(x), 2.0, BLURPLE);
+    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
@@ -378,7 +376,6 @@ impl RustCord {
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
         let show_non_video = self.voice_ui.prefs.show_non_video;
-        let stream_info = !self.voice_ui.prefs.hide_stream_info;
         let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
         let can_invite = call_channel
@@ -561,9 +558,6 @@ impl RustCord {
                                 acts.push(Act::StreamVolume(streamer, v, done));
                             }
                             separator(ui, &t);
-                            if check_row(ui, &t, "Show Stream Info", stream_info).clicked() {
-                                acts.push(Act::StreamInfo);
-                            }
                             if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
                                 acts.push(Act::StreamFullscreen(streamer));
                             }
@@ -818,10 +812,6 @@ impl RustCord {
                 Act::StreamSettings => {
                     self.open_share_picker();
                     close = true;
-                }
-                Act::StreamInfo => {
-                    self.voice_ui.prefs.hide_stream_info = !self.voice_ui.prefs.hide_stream_info;
-                    self.voice_ui.changed();
                 }
                 Act::ShowNonVideo => {
                     self.voice_ui.prefs.show_non_video = !self.voice_ui.prefs.show_non_video;

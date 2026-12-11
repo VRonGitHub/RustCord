@@ -152,7 +152,7 @@ async fn exchange() {
         stats: Arc::default(),
     };
     let sender_url = url.clone();
-    let (shares_tx, shares) = tokio::sync::mpsc::unbounded_channel();
+    let (changes_tx, changes) = tokio::sync::mpsc::channel(1);
     let (sender_status, mut sender_statuses) = tokio::sync::mpsc::unbounded_channel();
     let sender = tokio::spawn(async move {
         run_stream(
@@ -166,7 +166,7 @@ async fn exchange() {
             },
             sender_url,
             true,
-            Some(shares),
+            Some(changes),
         )
         .await
     });
@@ -425,23 +425,12 @@ async fn exchange() {
         (picture.width, picture.height, picture.rgba.len()),
         (320, 240, 320 * 240 * 4)
     );
-    // A new source or quality mid-stream: the old capture ends, the connection stays and
-    // announces the new one.
-    let (new_frames_tx, new_frames) = tokio::sync::mpsc::channel(3);
-    shares_tx
-        .send(Video {
-            settings: Settings { source: SourceId::Window(2), width: 640, height: 480, fps: 15, cursor: false, audio: false },
-            frames: new_frames,
-            ready: Arc::new(AtomicBool::new(false)),
-            keyframe: Arc::new(AtomicBool::new(true)),
-            bitrate: Arc::new(AtomicU32::new(2_000_000)),
-            audio: None,
-            audio_epoch: Arc::new(AtomicU64::new(0)),
-            failure: Arc::new(OnceLock::new()),
-            stats: Arc::default(),
-        })
+    // Another source and quality mid-stream: the same connection announces them again, with
+    // the same SSRCs, and the capture's frames carry on.
+    changes_tx
+        .send(Settings { source: SourceId::Window(2), width: 640, height: 480, fps: 15, cursor: false, audio: false })
+        .await
         .unwrap();
-    drop(frames_tx);
     let announcement = loop {
         let value: Value = serde_json::from_str(message(&mut send_ws).await.to_text().unwrap()).unwrap();
         if value["op"] == 12 {
@@ -449,14 +438,14 @@ async fn exchange() {
         }
         assert_eq!(value["op"], 5);
     };
-    assert_eq!(announcement["d"]["video_ssrc"], 51);
-    assert_eq!(announcement["d"]["streams"][0]["max_resolution"]["width"], 640);
-    assert_eq!(announcement["d"]["streams"][0]["max_framerate"], 15);
+    assert_eq!((announcement["d"]["audio_ssrc"].as_u64(), announcement["d"]["video_ssrc"].as_u64()), (Some(41), Some(51)));
+    let stream = &announcement["d"]["streams"][0];
+    assert_eq!((&stream["max_resolution"]["width"], &stream["max_resolution"]["height"], &stream["max_framerate"]), (&json!(640), &json!(480), &json!(15)));
     let new_timestamp = 90_000_000;
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                let _ = new_frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp: new_timestamp, keyframe: true });
+                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp: new_timestamp, keyframe: true });
             }
             result = send_udp.recv_from(&mut packet) => {
                 let (length, _) = result.unwrap();

@@ -4,6 +4,7 @@ description = "Rencord: RustCord's native client-mod system (plugins + theme tra
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 chrono = "0.4"

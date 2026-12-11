@@ -9,6 +9,7 @@ use crate::app::RustCord;
 use crate::style::{icon, icon_font, overlay, rgba, Theme};
 use crate::voice_call::{HANG_UP, VOICE_GREEN};
 use discord::model::{permissions, Id, User};
+use std::rc::Rc;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Order, Rect, Rounding, Sense, Stroke, Ui, Vec2};
 
 const MIC_OFF: &str = "\u{F781}";
@@ -23,14 +24,18 @@ const TILE_GAP: f32 = 12.0;
 /// keep white text readable (picked by user ID, so they stay put).
 const TILE_COLORS: [u32; 8] = [0x3d4f9f, 0x2e7470, 0x6d3f86, 0x8a5130, 0x2f6497, 0x5d6e2e, 0x96405f, 0x4b5470];
 
-/// One person in the call (or their stream), as a tile shows them.
-#[derive(Clone)]
-struct Tile {
-    id: Id,
+/// Who a tile shows. A live person's own tile and their stream's share it.
+struct Person {
     user: Option<User>,
     name: String,
     color: Color32,
     banner: Option<String>,
+}
+
+/// One person in the call (or their stream), as a tile shows them.
+struct Tile {
+    id: Id,
+    person: Rc<Person>,
     muted: bool,
     deafened: bool,
     /// Muted / deafened by a moderator.
@@ -50,7 +55,19 @@ struct Tile {
 
 /// A person's tile, followed by their stream's own while they're live, as in Discord.
 fn tiles_of(person: Tile, live: bool) -> impl Iterator<Item = Tile> {
-    let stream = live.then(|| Tile { screen: true, muted: false, deafened: false, speaking: false, ..person.clone() });
+    let stream = live.then(|| Tile {
+        id: person.id,
+        person: Rc::clone(&person.person),
+        muted: false,
+        deafened: false,
+        server: false,
+        speaking: false,
+        screen: true,
+        stream_preview: None,
+        preview: None,
+        me: person.me,
+        ringing: person.ringing,
+    });
     std::iter::once(person).chain(stream)
 }
 
@@ -327,7 +344,8 @@ impl RustCord {
             .flat_map(|(id, ringing)| {
                 let user = if Some(id) == me { self.store.me.clone() } else { self.store.users.get(&id).cloned() };
                 let nick = self.store.nick_in(gid, Some(channel), id);
-                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| crate::i18n::tr("Loading…").into());
+                // (Empty until their name arrives: the tile shows a stand-in bar.)
+                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
                 let profile = self.profiles.get(&(id, gid)).or_else(|| self.profiles.get(&(id, None))).and_then(|r| r.as_ref().ok());
                 let color = profile
                     .and_then(|p| p.theme_colors().map(|(a, _)| a).or_else(|| p.accent_color()))
@@ -341,7 +359,8 @@ impl RustCord {
                 let me_tile = Some(id) == me;
                 let live = !ringing && if me_tile { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming || self.watching.iter().any(|w| w.channel == channel && w.streamer == id) };
                 let speaking = !ringing && self.is_speaking(id);
-                tiles_of(Tile { id, user, name, color, banner, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing }, live)
+                let person = Rc::new(Person { user, name, color, banner });
+                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing }, live)
             })
             .collect()
     }
@@ -393,7 +412,7 @@ impl RustCord {
         }
         // Small calls: fetch profiles for their colours and banners.
         if tiles.len() <= 8 {
-            self.profiles_wanted.borrow_mut().extend(tiles.iter().filter(|t| t.user.is_some()).map(|t| (t.id, gid)));
+            self.profiles_wanted.borrow_mut().extend(tiles.iter().filter(|t| t.person.user.is_some()).map(|t| (t.id, gid)));
         }
         let alone = tiles.iter().filter(|t| !t.screen).count() <= 1;
         // Room under a lone tile for "Invite to Voice".
@@ -455,7 +474,7 @@ impl RustCord {
                 // A camera: onto the stage, as in Discord (its menu still has Profile).
                 TileClick::Camera => self.focus_camera(tile.id),
                 TileClick::Profile => {
-                    if let Some(user) = tile.user.clone() {
+                    if let Some(user) = tile.person.user.clone() {
                         self.open_profile(user, gid, at + vec2(12.0, -60.0));
                     }
                 }
@@ -701,7 +720,7 @@ impl RustCord {
                     }
                     ui.painter().rect_filled(track, 3.0, overlay(0.2));
                     let fill_h = track.height() * v / 2.0;
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, super::voice_menu::BLURPLE);
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, t.accent);
                     ui.painter().circle_filled(pos2(track.center().x, track.bottom() - fill_h), 8.0, Color32::WHITE);
                     ui.painter().text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, format!("{:.0}%", v * 100.0), FontId::proportional(12.0), t.text_normal);
                     (v, tr.drag_stopped() || tr.clicked())
@@ -725,6 +744,7 @@ impl RustCord {
 fn square_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Color32, glyph: &str, color: Color32, tip: &str) -> egui::Response {
     let tip = crate::i18n::tr(tip);
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, tip);
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, icon_font(20.0), color);
     resp.on_hover_text(tip)
@@ -770,11 +790,12 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
     let resp = ui.interact(rect, egui::Id::new(("call_tile", tile.id.0, tile.screen)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let r = 14.0;
     let p = ui.painter_at(rect.expand(2.0));
-    gradient_rrect(&p, rect, r, tile.color.lerp_to_gamma(Color32::BLACK, 0.32), tile.color.lerp_to_gamma(Color32::BLACK, 0.62));
+    let person = &tile.person;
+    gradient_rrect(&p, rect, r, person.color.lerp_to_gamma(Color32::BLACK, 0.32), person.color.lerp_to_gamma(Color32::BLACK, 0.62));
     if let Some(url) = &tile.stream_preview {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
-    } else if let Some(url) = &tile.banner {
+    } else if let Some(url) = &person.banner {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(120));
     }
@@ -796,7 +817,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         }
         // A thin dark ring keeps light avatars off light tiles.
         p.circle_filled(av.center(), size / 2.0 + 3.0, Color32::from_black_alpha(70));
-        paint_avatar(ui, av, tile.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &tile.name);
+        paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &person.name);
         if s > 0.0 {
             p.circle_stroke(av.center(), size / 2.0 + 3.0, Stroke::new(3.0_f32, VOICE_GREEN.gamma_multiply(s)));
         }
@@ -836,7 +857,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
     // Name pill, bottom-left.
     let font = FontId::proportional(13.0);
     let mark = if tile.deafened { Some(crate::style::icon::DEAFENED) } else if tile.muted { Some(MIC_OFF) } else { None };
-    let name_w = p.layout_no_wrap(tile.name.clone(), font.clone(), Color32::WHITE).size().x;
+    let name_w = if person.name.is_empty() { 64.0 } else { p.layout_no_wrap(person.name.clone(), font.clone(), Color32::WHITE).size().x };
     let pill_w = (name_w + 20.0 + if mark.is_some() { 20.0 } else { 0.0 }).min(rect.width() - 20.0);
     let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 34.0), vec2(pill_w, 24.0));
     p.rect_filled(pill, 8.0, Color32::from_black_alpha(150));
@@ -846,9 +867,13 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         p.text(pos2(x + 7.0, pill.center().y), Align2::CENTER_CENTER, glyph, icon_font(13.0), c);
         x += 20.0;
     }
+    if person.name.is_empty() {
+        super::chat_placeholder::name_bar(ui, pos2(x, pill.center().y), name_w, Color32::WHITE);
+        return resp;
+    }
     let clip = ui.painter_at(pill.shrink2(vec2(6.0, 0.0)));
-    paint_text_emoji(ui, &clip, pos2(x, pill.center().y), &tile.name, font, Color32::WHITE);
-    resp.on_hover_text(&tile.name)
+    paint_text_emoji(ui, &clip, pos2(x, pill.center().y), &person.name, font, Color32::WHITE);
+    resp.on_hover_text(&person.name)
 }
 
 #[cfg(test)]
@@ -871,12 +896,14 @@ mod tests {
 
     #[test]
     fn a_live_person_has_a_camera_tile_and_a_stream_tile() {
-        let person = Tile { id: Id(5), user: None, name: "a".into(), color: Color32::BLACK, banner: None, muted: true, deafened: false, server: false, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false };
-        assert_eq!(tiles_of(person.clone(), false).count(), 1);
-        let tiles: Vec<Tile> = tiles_of(person, true).collect();
+        let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, banner: None });
+        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false };
+        assert_eq!(tiles_of(tile(), false).count(), 1);
+        let tiles: Vec<Tile> = tiles_of(tile(), true).collect();
         assert_eq!(tiles.iter().map(|t| t.screen).collect::<Vec<_>>(), [false, true]);
         assert!(tiles[0].muted && tiles[0].speaking);
-        assert!(!tiles[1].muted && !tiles[1].speaking, "the stream's tile has no voice marks");
+        assert!(!tiles[1].muted && !tiles[1].server && !tiles[1].speaking, "the stream's tile has no voice marks");
+        assert!(Rc::ptr_eq(&tiles[0].person, &tiles[1].person), "one copy of who they are");
     }
 
     #[test]

@@ -26,7 +26,6 @@ pub const MANAGE_EVENTS: u64 = 1 << 33;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const CREATE_EVENTS: u64 = 1 << 44;
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 /// The banner at the top of the channel list (Discord's proportions).
@@ -389,7 +388,7 @@ fn input_look(ui: &mut Ui, t: &Theme) {
     }
     w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border_subtle);
     w.hovered.bg_stroke = Stroke::new(1.0_f32, t.interactive_muted);
-    w.open.bg_stroke = Stroke::new(1.0_f32, BRAND);
+    w.open.bg_stroke = Stroke::new(1.0_f32, t.accent);
 }
 
 /// A dark, rounded text input like Discord's forms.
@@ -413,7 +412,7 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
             )
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, BRAND));
+        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.accent));
     }
     out.inner
 }
@@ -1174,7 +1173,7 @@ impl RustCord {
                                     .margin(vec2(0.0, 8.0)),
                             );
                             if resp.has_focus() {
-                                ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, BRAND));
+                                ui.painter().rect_stroke(sr, 8.0, Stroke::new(1.0_f32, t.accent));
                             }
                             if resp.changed() {
                                 m.edited = Some(Instant::now());
@@ -1378,7 +1377,7 @@ impl RustCord {
                                         let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
                                         let cur = *p == m.page;
                                         if cur {
-                                            ui.painter().circle_filled(r.center(), 13.0, BRAND);
+                                            ui.painter().circle_filled(r.center(), 13.0, t.accent);
                                         } else if resp.hovered() {
                                             ui.painter().circle_filled(r.center(), 13.0, t.bg_hover);
                                         }
@@ -1528,10 +1527,10 @@ impl RustCord {
 
                 match &products {
                     None => {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            ui.spinner();
-                        });
+                        // Stand-in cards (260+ wide, 250 tall, 14 apart) until the shop arrives.
+                        let (gap, w) = (14.0, ui.available_width());
+                        let cols = ((w + gap) / (260.0 + gap)).floor().max(1.0);
+                        super::chat_placeholder::tiles(ui, t.text_normal, vec2((w - gap * (cols - 1.0)) / cols, 250.0), gap, cols as usize, 8.0);
                     }
                     Some(list) if !list.is_empty() => {
                         let gap = 14.0;
@@ -1561,7 +1560,7 @@ impl RustCord {
                                     tp.text(pos2(r.left() + 14.0, r.bottom() - 22.0), Align2::LEFT_CENTER, price, strong(15.0), t.header_primary);
                                 }
                                 let b = Rect::from_min_size(pos2(r.right() - 84.0, r.bottom() - 36.0), vec2(72.0, 28.0));
-                                p.rect_filled(b, 6.0, if resp.hovered() { BRAND.lerp_to_gamma(Color32::BLACK, 0.12) } else { BRAND });
+                                p.rect_filled(b, 6.0, if resp.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
                                 p.text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View"), strong(13.0), Color32::WHITE);
                                 if resp.on_hover_text(crate::i18n::tr("Opens the shop on discord.com")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     open_web = true;
@@ -1605,7 +1604,7 @@ impl RustCord {
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.add_space(left - ui.max_rect().left());
-                            if button(ui, "Set Up on discord.com", BRAND, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
+                            if button(ui, "Set Up on discord.com", t.accent, Color32::WHITE, vec2(200.0, 38.0), true).clicked() {
                                 open_web = true;
                             }
                         });
@@ -1666,7 +1665,7 @@ impl RustCord {
                     ui.painter().vline(x, (bar.center().y - 10.0)..=(bar.center().y + 10.0), Stroke::new(1.0_f32, t.border_subtle));
                     let b = Rect::from_min_size(pos2(x + 14.0, bar.center().y - 15.0), vec2(112.0, 30.0));
                     let br = ui.interact(b, egui::Id::new("events_create_btn"), Sense::click());
-                    ui.painter().rect_filled(b, 8.0, if br.hovered() { BRAND.lerp_to_gamma(Color32::BLACK, 0.12) } else { BRAND });
+                    ui.painter().rect_filled(b, 8.0, if br.hovered() { t.accent.lerp_to_gamma(Color32::BLACK, 0.12) } else { t.accent });
                     ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Create Event"), strong(13.5), Color32::WHITE);
                     if br.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         pop.create = default_draft;
@@ -1732,7 +1731,7 @@ impl RustCord {
                 for (i, label) in ["Location", "Event Info", "Review"].into_iter().enumerate() {
                     let x = bar.left() + 16.0 + i as f32 * (seg_w + 8.0);
                     let s = Rect::from_min_size(pos2(x, bar.top() + 16.0), vec2(seg_w, 4.0));
-                    ui.painter().rect_filled(s, 2.0, if i as u8 <= d.step { BRAND } else { overlay(0.2) });
+                    ui.painter().rect_filled(s, 2.0, if i as u8 <= d.step { t.accent } else { overlay(0.2) });
                     let c = if i as u8 == d.step { t.header_primary } else { t.text_muted };
                     ui.painter().text(pos2(x, bar.top() + 34.0), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(12.5), c);
                 }
@@ -1762,10 +1761,10 @@ impl RustCord {
                                     ui.painter().rect_filled(row, 8.0, if sel { overlay(0.12) } else { overlay(0.06) });
                                 }
                                 let c = pos2(row.left() + 18.0, row.top() + 18.0);
-                                let ring = if !enabled { t.interactive_muted } else if sel { BRAND } else { t.interactive_normal };
+                                let ring = if !enabled { t.interactive_muted } else if sel { t.accent } else { t.interactive_normal };
                                 ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, ring));
                                 if sel {
-                                    ui.painter().circle_filled(c, 9.0, BRAND);
+                                    ui.painter().circle_filled(c, 9.0, t.accent);
                                     ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                                 }
                                 let fg = if enabled { t.header_primary } else { t.interactive_muted };
@@ -1880,7 +1879,7 @@ impl RustCord {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let last = d.step == 2;
                             let label = if last && creating { "Creating…" } else if last { "Create Event" } else { "Next" };
-                            if button(ui, label, BRAND, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
+                            if button(ui, label, t.accent, Color32::WHITE, vec2(if last { 130.0 } else { 96.0 }, 38.0), problem.is_none() && !creating).clicked() {
                                 if last {
                                     d.error = None;
                                     submit = d.body();
