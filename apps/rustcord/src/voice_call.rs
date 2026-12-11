@@ -221,6 +221,14 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
+    /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
+    pub stream_preset: u8,
+    /// Custom's Screen Resolution (720, 1080, 1440, or 0 for Source) and Frame Rate.
+    pub stream_resolution: u32,
+    pub stream_fps: u32,
+    /// Go Live's "Mute stream audio": share the picture without the computer's sound.
+    pub mute_stream_audio: bool,
 }
 
 impl Default for VoicePrefs {
@@ -254,6 +262,10 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            stream_preset: crate::golive::PRESET_GAMING,
+            stream_resolution: 720,
+            stream_fps: 30,
+            mute_stream_audio: false,
         }
     }
 }
@@ -314,7 +326,7 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     fn path() -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().join("voice.json"))
+        crate::paths::config_dir().map(|d| d.join("voice.json"))
     }
 
     /// Saved preferences, applied to the voice engine at once.
@@ -703,10 +715,21 @@ impl RustCord {
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
     /// activities with others" is off. Only sends when something changed.
+    ///
+    /// Any program on the PC can connect and change its activity as often as it
+    /// likes, and each change can mean API requests (its name, its pictures) and a
+    /// presence update. So, as Discord's own client does, at most 5 updates go out
+    /// in 20 seconds (a change past that goes out when the limit allows, see
+    /// `rpc_tick`), with the 4 games that connected last.
     pub fn sync_rpc_presence(&mut self) {
+        const RPC_SENDS: usize = 5;
+        const RPC_WINDOW: Duration = Duration::from_secs(20);
+        const MAX_GAMES: usize = 4;
         let share = self.discord_setting("show_current_game", true);
-        let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
+        now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {
+            self.rpc_due = None;
             return;
         }
         // Nothing to clear on a fresh session.
@@ -714,8 +737,27 @@ impl RustCord {
             self.rpc_sent = Some(now);
             return;
         }
+        let at = Instant::now();
+        while self.rpc_sends.front().is_some_and(|sent| at.duration_since(*sent) >= RPC_WINDOW) {
+            self.rpc_sends.pop_front();
+        }
+        if self.rpc_sends.len() >= RPC_SENDS {
+            let due = self.rpc_sends[0] + RPC_WINDOW;
+            self.rpc_due = Some(due);
+            self.ctx.request_repaint_after(due.saturating_duration_since(at));
+            return;
+        }
+        self.rpc_sends.push_back(at);
+        self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
         self.backend.send(Command::RpcActivities(now));
+    }
+
+    /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
+    pub fn rpc_tick(&mut self) {
+        if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.sync_rpc_presence();
+        }
     }
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
@@ -769,6 +811,8 @@ impl RustCord {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
+        // (Picking a voice channel is using Discord, for being away.)
+        crate::presence::active();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
@@ -828,6 +872,8 @@ impl RustCord {
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             return;
         }
+        // (Leaving one is too.)
+        crate::presence::active();
         log::info!("voice: leaving channel {}", v.channel);
         self.voice_cue(crate::audio::Cue::Leave);
         self.backend.send(Command::VoiceDisconnect);
@@ -1101,6 +1147,10 @@ impl RustCord {
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {
+                // (Talking in a call is using Discord, for being away.)
+                if speaking && self.store.me_id().is_some_and(|me| me.0 == user_id) {
+                    crate::presence::active();
+                }
                 if speaking {
                     v.speaking.insert(user_id);
                 } else {

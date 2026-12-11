@@ -1,5 +1,6 @@
 //! Settings → Experimental: RustCord features still being tried out, each
-//! with its own switch. Spam Warnings starts on; the rest start off.
+//! with its own switch. Spam Warnings starts on; the rest start off. Cameras
+//! on macOS shows on macOS only.
 
 use crate::app::RustCord;
 use crate::style::Theme;
@@ -31,6 +32,15 @@ impl RustCord {
         if let Some(v) = super::settings::toggle_row(ui, t, "Sync Frequently Used emoji", desc, ex.emoji_sync) {
             self.prefs.experiments.emoji_sync = v;
             changed = true;
+        }
+
+        if cfg!(target_os = "macos") {
+            let desc = "Lets RustCord use your Mac's cameras: built-in, USB and Continuity Camera (your iPhone). Pick one in Voice & Video → Camera, then turn it on in a call with the camera button. New and not yet tried on a real Mac, so it may not work. macOS asks for camera access the first time.";
+            if let Some(v) = super::settings::toggle_row(ui, t, "Cameras on macOS", desc, ex.macos_cameras) {
+                self.prefs.experiments.macos_cameras = v;
+                self.forget_camera_devices();
+                changed = true;
+            }
         }
 
         let desc = "Records every request RustCord sends (to Discord's API, Spotify, and for pictures and media) and lists them live in a window you can keep open while you use RustCord, with how many went out in the last minute. Kept in memory only, never saved, and forgotten when switched off.";

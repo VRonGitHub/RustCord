@@ -26,7 +26,7 @@ pub fn file(demo: bool) -> Option<PathBuf> {
     if demo || std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
         return None;
     }
-    crate::accounts::config_dir().map(|d| d.join("window.json"))
+    crate::paths::config_dir().map(|d| d.join("window.json"))
 }
 
 pub fn load(file: Option<&Path>) -> Option<Placement> {

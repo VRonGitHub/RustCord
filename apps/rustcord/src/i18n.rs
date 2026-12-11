@@ -57,6 +57,11 @@ pub fn set_locale(locale: &str) {
     }
 }
 
+/// RustCord's language: a Discord locale ("zh-TW"), "en-US" for English.
+pub fn locale() -> &'static str {
+    LOCALES.get(CURRENT.load(Ordering::Relaxed)).copied().unwrap_or("en-US")
+}
+
 /// `english` in RustCord's language (as it is, where there's no translation).
 pub fn tr(english: &str) -> &str {
     tr_in(CURRENT.load(Ordering::Relaxed), english)

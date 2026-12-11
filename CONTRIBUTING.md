@@ -37,9 +37,12 @@ cargo clippy --workspace   # lints
 Use demo mode for UI work: it needs no account and comes with servers, channels, messages and
 embeds to try things on. Debug builds also turn on the developer switches (`RUSTCORD_DEV_*`, `RUSTCORD_DUMP_*`).
 
-Every pull request is built and tested on Linux and macOS by GitHub Actions
-([linux.yml](.github/workflows/linux.yml), [macos.yml](.github/workflows/macos.yml)). A first
-pull request from a new contributor waits until the maintainer approves its run.
+Build failing? The README lists the [usual causes and their fixes](README.md#build-problems).
+
+Every pull request is built and tested on Windows, Linux and macOS by GitHub Actions
+([windows.yml](.github/workflows/windows.yml), [linux.yml](.github/workflows/linux.yml),
+[macos.yml](.github/workflows/macos.yml)). A first pull request from a new contributor waits
+until the maintainer approves its run.
 
 ## What RustCord cares about
 

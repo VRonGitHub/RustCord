@@ -17,6 +17,7 @@
   "Automatically move members to this channel and mute them when they have been idle for longer than the inactive time-out. This does not affect browsers.": "Automatically move members to this channel and mute them when they have been idle for longer than the inactive timeout. This does not affect browsers.",
   "Cancelled": "Canceled",
   "Change saturation of colours, enable high-contrast mode and more": "Change saturation of colors, enable high-contrast mode, and more",
+  "Changes the look and feel of all of RustCord. Your colour theme stays as it is.": "Changes the look and feel of all of RustCord. Your color theme stays as it is.",
   "Changing just the badge won’t remove the Server Tag from members.": "Changing just the badge won't remove the Server Tag from members.",
   "Choose Colour": "Choose Color",
   "Choose how you would like role colours to be displayed.": "Choose how you would like role colors to be displayed.",
