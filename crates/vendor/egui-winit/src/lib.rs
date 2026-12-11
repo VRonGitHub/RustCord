@@ -521,10 +521,18 @@ impl State {
     }
 
     pub fn on_mouse_motion(&mut self, delta: (f64, f64)) {
-        self.egui_input.events.push(egui::Event::MouseMoved(Vec2 {
+        let delta = Vec2 {
             x: delta.0 as f32,
             y: delta.1 as f32,
-        }));
+        };
+        // RustCord: raw motion wakes no frame (see eframe's `device_event`), so
+        // between frames it is added up rather than queued move by move (egui
+        // adds the deltas up within a frame anyway).
+        if let Some(egui::Event::MouseMoved(last)) = self.egui_input.events.last_mut() {
+            *last += delta;
+        } else {
+            self.egui_input.events.push(egui::Event::MouseMoved(delta));
+        }
     }
 
     /// Call this when there is a new [`accesskit::ActionRequest`].
@@ -764,11 +772,13 @@ impl State {
                     self.egui_input.events.push(egui::Event::Copy);
                     return;
                 } else if is_paste_command(self.egui_input.modifiers, active_key) {
-                    if let Some(contents) = self.clipboard.get() {
-                        let contents = contents.replace("\r\n", "\n");
-                        if !contents.is_empty() {
-                            self.egui_input.events.push(egui::Event::Paste(contents));
-                        }
+                    let contents = self.clipboard.get().map(|c| c.replace("\r\n", "\n")).unwrap_or_default();
+                    // RustCord: off Windows, a paste with no text on the clipboard
+                    // (a picture, files) is still reported, as an empty paste, so
+                    // the app can read the clipboard itself; text boxes ignore an
+                    // empty paste. Windows watches the keys instead.
+                    if !contents.is_empty() || !cfg!(windows) {
+                        self.egui_input.events.push(egui::Event::Paste(contents));
                     }
                     return;
                 }

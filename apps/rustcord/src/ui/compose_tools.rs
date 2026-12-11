@@ -10,15 +10,14 @@ use crate::app::RustCord;
 use crate::features::{CommandDraft, PickedEmoji, PickerTarget, PollDraft, ScheduleDraft, ThreadDraft};
 use crate::style::{icon, icon_font, overlay, Theme};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
-use discord::model::{Id, Message, Poll};
+use discord::model::{channel_kind, Id, Message, Poll};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, ComboBox, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke,
+    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke,
     TextEdit, Ui,
 };
 use reqwest::Method;
 use serde_json::{json, Value};
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
@@ -42,15 +41,15 @@ fn shadow() -> Shadow {
     Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
 }
 
-/// "9:00 AM" (menus) — or "09:00" with the 24-hour clock on.
+/// "9:00 AM", or as the language and Settings → Time format write it.
 fn clock_upper(t: &DateTime<Local>) -> String {
-    if super::hour24() { t.format("%H:%M").to_string() } else { t.format("%-I:%M %p").to_string() }
+    crate::dates::format(t, crate::dates::Format::Time)
 }
 
-/// "6 November at 1:00 pm", for the bar above the composer.
+/// "November 6 at 1:00 PM", for the bar above the composer.
 pub(super) fn schedule_label(t: &DateTime<Local>) -> String {
-    let time = if super::hour24() { t.format("%H:%M").to_string() } else { t.format("%-I:%M %P").to_string() };
-    format!("{} at {time}", t.format("%-d %B"))
+    let date = crate::dates::format(t, crate::dates::Format::LongDayMonth);
+    crate::i18n::trf("{date} at {time}", &[("date", &date), ("time", &clock_upper(t))])
 }
 
 /// Discord's quick picks: the next 9 AM and 1 PM, and Monday 9 AM.
@@ -61,7 +60,7 @@ fn schedule_presets(now: DateTime<Local>) -> Vec<(String, DateTime<Local>)> {
     for h in [9, 13] {
         let (day, label) = if now.hour() < h { (today, "Today") } else { (today + Duration::days(1), "Tomorrow") };
         if let Some(t) = at(day, h) {
-            out.push((format!("{label} at {}", clock_upper(&t)), t));
+            out.push((crate::i18n::trf("{day} at {time}", &[("day", &crate::i18n::tr(label)), ("time", &clock_upper(&t))]), t));
         }
     }
     let ahead = match 7 - today.weekday().num_days_from_monday() {
@@ -70,7 +69,7 @@ fn schedule_presets(now: DateTime<Local>) -> Vec<(String, DateTime<Local>)> {
     };
     if let Some(t) = at(today + Duration::days(ahead as i64), 9) {
         if !out.iter().any(|(_, o)| *o == t) {
-            out.push((format!("Monday at {}", clock_upper(&t)), t));
+            out.push((crate::i18n::trf("Monday at {time}", &[("time", &clock_upper(&t))]), t));
         }
     }
     out
@@ -113,6 +112,7 @@ pub(super) fn paint_apps(p: &egui::Painter, c: Pos2, color: Color32) {
 
 /// A Discord menu row: glyph, label, optional chevron. Returns the response.
 fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: bool, width: f32) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let hot = resp.hovered();
     if hot {
@@ -152,7 +152,7 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
             )
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, BRAND));
+        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.accent));
     }
     out.inner
 }
@@ -169,15 +169,15 @@ fn input_look(ui: &mut Ui, t: &Theme) {
     }
     w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border_subtle);
     w.hovered.bg_stroke = Stroke::new(1.0_f32, t.interactive_muted);
-    w.open.bg_stroke = Stroke::new(1.0_f32, BRAND);
+    w.open.bg_stroke = Stroke::new(1.0_f32, t.accent);
 }
 
 fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), t.text_normal);
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), FontId::proportional(14.0), t.text_normal);
     let (r, resp) = ui.allocate_exact_size(vec2(26.0 + g.size().x, 24.0), Sense::click());
     let b = Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(20.0, 20.0));
     if *on {
-        ui.painter().rect_filled(b, 5.0, BRAND);
+        ui.painter().rect_filled(b, 5.0, t.accent);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         ui.painter().rect_stroke(b, 5.0, Stroke::new(1.5_f32, if resp.hovered() { t.interactive_hover } else { t.interactive_normal }));
@@ -194,7 +194,7 @@ fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
     ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
     resp
 }
 
@@ -223,7 +223,7 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().min;
-                ui.label(RichText::new(title).font(strong(20.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(20.0)).color(t.header_primary));
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(26.0, 26.0));
                 let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
@@ -236,31 +236,69 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
 }
 
 fn section_label(ui: &mut Ui, t: &Theme, text: &str) {
+    let text = crate::i18n::tr(text);
     ui.label(RichText::new(text).font(strong(14.0)).color(t.header_primary));
     ui.add_space(8.0);
+}
+
+/// `name` cut to `max` characters with "..." after, as Discord web cuts a
+/// default thread name.
+fn cut_thread_name(name: &str, max: usize) -> String {
+    match name.char_indices().nth(max) {
+        Some((end, _)) => format!("{}...", &name[..end]),
+        None => name.to_string(),
+    }
+}
+
+/// Discord web's default thread name from a message's text: the first
+/// line, trimmed, without leading spaces, "#" or "-", then as many whole
+/// words (with the spaces and punctuation after them) as fit in 40
+/// characters. A first word longer than that is cut with "...".
+fn thread_name_from_text(text: &str) -> String {
+    // Discord's word separators: white space and these.
+    const PUNCTUATION: &str = "!@#$%^&*()_-+={}[]:\";'<>?,./";
+    let is_separator = |c: char| c.is_whitespace() || PUNCTUATION.contains(c);
+    let line = text.split('\n').next().unwrap_or("").trim().trim_start_matches([' ', '#', '-']);
+    // Runs of word and separator characters, a word first (maybe empty).
+    let (mut end, mut len, mut in_word, mut run_len) = (0, 0, true, 0);
+    let mut first_run = true;
+    for (i, c) in line.char_indices() {
+        if is_separator(c) == in_word {
+            // A run ends at `i`: keep it if it fits (the first always).
+            if !first_run && len + run_len > 40 {
+                return cut_thread_name(&line[..end], 40);
+            }
+            (end, len, first_run, in_word, run_len) = (i, len + run_len, false, !in_word, 0);
+        }
+        run_len += 1;
+    }
+    if first_run || len + run_len <= 40 {
+        end = line.len();
+    }
+    cut_thread_name(&line[..end], 40)
 }
 
 /// "23h left" / "3d left" / "Poll closed".
 fn time_left(poll: &Poll) -> String {
     if poll.finalized() {
-        return "Poll closed".into();
+        return crate::i18n::tr("Poll closed").into();
     }
     let Some(end) = poll.expiry.as_deref().and_then(|e| chrono::DateTime::parse_from_rfc3339(e).ok()) else { return String::new() };
     let left = end.with_timezone(&Local) - Local::now();
     if left.num_seconds() <= 0 {
-        "Poll closed".into()
+        crate::i18n::tr("Poll closed").into()
     } else if left.num_days() >= 1 {
-        format!("{}d left", left.num_days())
+        crate::i18n::trf("{n}d left", &[("n", &left.num_days())])
     } else if left.num_hours() >= 1 {
-        format!("{}h left", left.num_hours())
+        crate::i18n::trf("{n}h left", &[("n", &left.num_hours())])
     } else {
-        format!("{}m left", left.num_minutes().max(1))
+        crate::i18n::trf("{n}m left", &[("n", &left.num_minutes().max(1))])
     }
 }
 
 fn emoji_json(e: &PickedEmoji) -> Value {
     match e {
-        PickedEmoji::Unicode(s) => json!({ "name": s }),
+        PickedEmoji::Unicode(s) => json!({ "name": crate::emoji::qualified(s) }),
         PickedEmoji::Custom { id, name, animated } => json!({ "id": id.to_string(), "name": name, "animated": animated }),
     }
 }
@@ -344,11 +382,11 @@ fn command_entries(index: &Value) -> Vec<CommandEntry> {
 /// Discord's built-in commands: they only change your message's text.
 fn builtin_commands() -> Vec<CommandEntry> {
     [
-        ("shrug", "Appends ¯\\_(ツ)_/¯ to your message."),
-        ("tableflip", "Appends (╯°□°)╯︵ ┻━┻ to your message."),
-        ("unflip", "Appends ┬─┬ノ( º _ ºノ) to your message."),
-        ("me", "Displays text with emphasis."),
-        ("spoiler", "Marks your message as a spoiler."),
+        ("shrug", crate::i18n::tr("Appends ¯\\_(ツ)_/¯ to your message.")),
+        ("tableflip", crate::i18n::tr("Appends (╯°□°)╯︵ ┻━┻ to your message.")),
+        ("unflip", crate::i18n::tr("Appends ┬─┬ノ( º _ ºノ) to your message.")),
+        ("me", crate::i18n::tr("Displays text with emphasis.")),
+        ("spoiler", crate::i18n::tr("Marks your message as a spoiler.")),
     ]
     .into_iter()
     .map(|(name, desc)| {
@@ -408,23 +446,23 @@ fn connection_commands(connections: &Value, playlists: Option<&Result<Value, Str
                 path: path.iter().map(|s| s.to_string()).collect(),
                 description,
             };
-            out.push(entry(&["username"], Some(&a.name), format!("Your {platform} username: {}", a.name)));
+            out.push(entry(&["username"], Some(&a.name), crate::i18n::trf("Your {platform} username: {name}", &[("platform", &platform), ("name", &a.name)])));
             if let Some(link) = a.link() {
-                out.push(entry(&["profile"], Some(&link), format!("A link to your {platform} profile")));
+                out.push(entry(&["profile"], Some(&link), crate::i18n::trf("A link to your {platform} profile", &[("platform", &platform)])));
             }
             if a.kind == "spotify" {
                 match playlists {
                     Some(Ok(list)) => {
                         let list: Vec<(&str, &str)> = list.as_array().into_iter().flatten().filter_map(|p| Some((p.get(0)?.as_str()?, p.get(1)?.as_str()?))).collect();
                         if list.is_empty() {
-                            out.push(entry(&["playlist"], None, "No public playlists on your Spotify profile".into()));
+                            out.push(entry(&["playlist"], None, crate::i18n::tr("No public playlists on your Spotify profile").into()));
                         }
                         for (name, url) in list {
-                            out.push(entry(&["playlist", name], Some(url), "A link to this playlist".into()));
+                            out.push(entry(&["playlist", name], Some(url), crate::i18n::tr("A link to this playlist").into()));
                         }
                     }
-                    Some(Err(e)) => out.push(entry(&["playlist"], None, format!("Couldn't load your playlists: {e}"))),
-                    None => out.push(entry(&["playlist"], None, "Loading your playlists…".into())),
+                    Some(Err(e)) => out.push(entry(&["playlist"], None, crate::i18n::trf("Couldn't load your playlists: {error}", &[("error", &e)]))),
+                    None => out.push(entry(&["playlist"], None, crate::i18n::tr("Loading your playlists…").into())),
                 }
             }
         }
@@ -593,7 +631,7 @@ impl RustCord {
         match pick {
             Some(Pick::Upload) => self.pick_files(ch),
             Some(Pick::Thread) => {
-                self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false });
+                self.compose.new_thread = Some(ThreadDraft { channel: ch, name: String::new(), message: String::new(), private: false, from: None, location: "Plus Button" });
             }
             Some(Pick::Poll) => {
                 self.compose.poll = Some(PollDraft { channel: ch, question: String::new(), answers: vec![(String::new(), None), (String::new(), None)], hours: 24, multi: false });
@@ -627,13 +665,13 @@ impl RustCord {
             .inner_margin(Margin::symmetric(14.0, 7.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Scheduling message for {}", schedule_label(&at))).size(14.0).color(t.text_normal));
+                    ui.label(RichText::new(crate::i18n::trf("Scheduling message for {when}", &[("when", &schedule_label(&at))])).size(14.0).color(t.text_normal));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().circle_filled(r.center(), 8.0, if resp.hovered() { t.interactive_hover } else { t.interactive_normal });
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(8.0), t.bg_secondary);
-                        clear = resp.on_hover_text("Cancel scheduling").clicked();
+                        clear = resp.on_hover_text(crate::i18n::tr("Cancel scheduling")).clicked();
                     });
                 });
             });
@@ -646,7 +684,7 @@ impl RustCord {
     pub(super) fn send_scheduled(&mut self, ch: Id, text: String) {
         let Some((_, at)) = self.compose.schedule.take() else { return };
         if at <= Local::now() {
-            self.toast("That time has already passed.", true);
+            self.toast(crate::i18n::tr("That time has already passed."), true);
             return;
         }
         let content = self.expand_shortcodes(&text, ch);
@@ -671,7 +709,7 @@ impl RustCord {
                     ui.set_width(half);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new("Date").font(strong(14.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr("Date")).font(strong(14.0)).color(t.header_primary));
                         ui.label(RichText::new("*").font(strong(14.0)).color(t.danger));
                     });
                     ui.add_space(8.0);
@@ -688,19 +726,19 @@ impl RustCord {
                     ui.set_width(half);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new("Time").font(strong(14.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr("Time")).font(strong(14.0)).color(t.header_primary));
                         ui.label(RichText::new("*").font(strong(14.0)).color(t.danger));
                     });
                     ui.add_space(8.0);
                     let fmt = |m: u32| {
                         let tt = chrono::NaiveTime::from_hms_opt(m / 60, m % 60, 0).unwrap_or_default();
-                        if super::hour24() { tt.format("%H:%M").to_string() } else { tt.format("%I:%M %P").to_string() }
+                        crate::dates::format(&NaiveDate::default().and_time(tt), crate::dates::Format::Time)
                     };
                     ui.scope(|ui| {
                         input_look(ui, &t);
-                        ComboBox::from_id_salt("schedule_time").width(half - 24.0).selected_text(RichText::new(fmt(d.minutes)).size(15.0)).height(260.0).show_ui(ui, |ui| {
+                        crate::ui::select::Select::from_id_salt("schedule_time").width(half - 24.0).selected_text(RichText::new(fmt(d.minutes)).size(15.0)).height(260.0).show_ui(ui, |ui| {
                             for m in (0..1440).step_by(15) {
-                                ui.selectable_value(&mut d.minutes, m, fmt(m));
+                                crate::ui::select::option_value(ui, &mut d.minutes, m, fmt(m));
                             }
                         });
                     });
@@ -711,7 +749,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let w = (ui.available_width() - 12.0) / 2.0;
                 cancel = button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(w, 38.0), true).clicked();
-                set = button(ui, "Set Schedule", BRAND, Color32::WHITE, vec2(w, 38.0), true).clicked();
+                set = button(ui, "Set Schedule", t.accent, Color32::WHITE, vec2(w, 38.0), true).clicked();
             });
         });
         if set {
@@ -721,7 +759,7 @@ impl RustCord {
                     self.compose.schedule = Some((d.channel, at));
                     return;
                 }
-                _ => self.toast("Pick a time in the future.", true),
+                _ => self.toast(crate::i18n::tr("Pick a time in the future."), true),
             }
         }
         if open && !cancel {
@@ -773,7 +811,7 @@ impl RustCord {
                                     ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(17.0), c);
                                 }
                             }
-                            if eresp.on_hover_text("Add an emoji").clicked() {
+                            if eresp.on_hover_text(crate::i18n::tr("Add an emoji")).clicked() {
                                 pick_emoji = Some((i, er.right_bottom()));
                             }
                             ui.add(
@@ -781,7 +819,7 @@ impl RustCord {
                                     .id(egui::Id::new(("poll_answer", i)))
                                     .frame(false)
                                     .desired_width(full - 24.0 - 24.0 - 16.0)
-                                    .hint_text(RichText::new("Type your answer").color(t.text_muted))
+                                    .hint_text(RichText::new(crate::i18n::tr("Type your answer")).color(t.text_muted))
                                     .font(FontId::proportional(15.0))
                                     .text_color(t.text_normal)
                                     .char_limit(55),
@@ -790,7 +828,7 @@ impl RustCord {
                             let tresp = tresp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             let c = if tresp.hovered() { t.danger } else { t.interactive_normal };
                             ui.painter().text(tr.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(15.0), c);
-                            if tresp.on_hover_text("Remove answer").clicked() {
+                            if tresp.on_hover_text(crate::i18n::tr("Remove answer")).clicked() {
                                 remove = Some(i);
                             }
                         });
@@ -810,7 +848,7 @@ impl RustCord {
             if d.answers.len() < 10 {
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let g = ui.painter().layout_no_wrap("Add another answer".into(), strong(14.0), t.header_primary);
+                    let g = ui.painter().layout_no_wrap(crate::i18n::tr("Add another answer").into(), strong(14.0), t.header_primary);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 36.0), Sense::click());
                     ui.painter().rect_filled(r, 8.0, if resp.hovered() { overlay(0.2) } else { overlay(0.12) });
                     ui.painter().text(pos2(r.left() + 18.0, r.center().y), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), t.header_primary);
@@ -822,12 +860,12 @@ impl RustCord {
             }
             ui.add_space(16.0);
             section_label(ui, &t, "Duration");
-            let label = POLL_HOURS.iter().find(|(h, _)| *h == d.hours).map(|(_, l)| *l).unwrap_or("24 hours");
+            let label = POLL_HOURS.iter().find(|(h, _)| *h == d.hours).map(|(_, l)| crate::i18n::tr(l)).unwrap_or(crate::i18n::tr("24 hours"));
             ui.scope(|ui| {
                 input_look(ui, &t);
-                ComboBox::from_id_salt("poll_duration").width(ui.available_width() - 8.0).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
+                crate::ui::select::Select::from_id_salt("poll_duration").width(ui.available_width() - 8.0).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
                     for (h, l) in POLL_HOURS {
-                        ui.selectable_value(&mut d.hours, *h, *l);
+                        crate::ui::select::option_value(ui, &mut d.hours, *h, crate::i18n::tr(l));
                     }
                 });
             });
@@ -836,7 +874,7 @@ impl RustCord {
                 checkbox(ui, &t, &mut d.multi, "Allow Multiple Answers");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ready = !d.question.trim().is_empty() && d.answers.iter().filter(|(a, _)| !a.trim().is_empty()).count() >= 1 && !busy;
-                    post = button(ui, if busy { "Posting…" } else { "Post" }, BRAND, Color32::WHITE, vec2(80.0, 38.0), ready).clicked();
+                    post = button(ui, if busy { "Posting…" } else { "Post" }, t.accent, Color32::WHITE, vec2(80.0, 38.0), ready).clicked();
                 });
             });
         });
@@ -874,19 +912,50 @@ impl RustCord {
         }
     }
 
-    /// Vote (or take your votes back with an empty list).
+    /// Vote (or take your votes back with an empty list): shown at once,
+    /// put back if Discord refuses.
     pub(super) fn vote_poll(&mut self, ch: Id, msg: Id, answers: Vec<u32>) {
-        if let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) {
-            let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
-            for a in mine.iter().filter(|a| !answers.contains(a)) {
-                poll.apply_vote(*a, false, true);
-            }
-            for a in answers.iter().filter(|a| !mine.contains(a)) {
-                poll.apply_vote(*a, true, true);
+        let before = self.set_poll_answers(ch, msg, &answers);
+        self.poll_undo.push((ch, msg, before));
+        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
+        self.api(&format!("poll:vote:{msg}"), Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
+    }
+
+    /// Make `answers` your votes in a poll here; gives back the ones before.
+    fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
+        let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) else { return Vec::new() };
+        let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
+        for a in mine.iter().filter(|a| !answers.contains(a)) {
+            poll.apply_vote(*a, false, true);
+        }
+        for a in answers.iter().filter(|a| !mine.contains(a)) {
+            poll.apply_vote(*a, true, true);
+        }
+        mine
+    }
+
+    /// Discord's answers to poll votes: a refused vote goes back to the
+    /// answers before it (and any later vote on that poll is left to the
+    /// gateway's own vote events).
+    fn poll_votes_answered(&mut self) {
+        let mut i = 0;
+        while i < self.poll_undo.len() {
+            let (ch, msg, _) = self.poll_undo[i];
+            // The oldest vote on a poll is the one answered first.
+            let first = self.poll_undo.iter().position(|(_, m, _)| *m == msg) == Some(i);
+            match first.then(|| self.api_take(&format!("poll:vote:{msg}"))).flatten() {
+                None => i += 1,
+                Some(Ok(_)) => {
+                    self.poll_undo.remove(i);
+                }
+                Some(Err(e)) => {
+                    let (_, _, before) = self.poll_undo.remove(i);
+                    self.poll_undo.retain(|(_, m, _)| *m != msg);
+                    self.set_poll_answers(ch, msg, &before);
+                    self.toast(crate::i18n::trf("Couldn't vote: {error}", &[("error", &e)]), true);
+                }
             }
         }
-        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
-        self.api("poll:vote", Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
     }
 
     /// A poll in a message, Discord's card: question, answers to pick (then
@@ -897,7 +966,7 @@ impl RustCord {
         let res_id = egui::Id::new(("poll_res", m.id.0));
         let mut sel: Vec<u32> = ui.data(|d| d.get_temp(sel_id).unwrap_or_default());
         let mut peek = ui.data(|d| d.get_temp::<bool>(res_id).unwrap_or(false));
-        let closed = poll.finalized() || time_left(poll) == "Poll closed";
+        let closed = poll.finalized() || time_left(poll) == crate::i18n::tr("Poll closed");
         let voted = poll.voted();
         let results = voted || closed || peek;
         let total = poll.total_votes();
@@ -913,7 +982,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(RichText::new(poll.question.text.as_deref().unwrap_or("")).font(strong(17.0)).color(t.header_primary)).wrap());
                 ui.add_space(4.0);
-                let sub = if poll.allow_multiselect { "Select one or more answers" } else { "Select one answer" };
+                let sub = if poll.allow_multiselect { crate::i18n::tr("Select one or more answers") } else { crate::i18n::tr("Select one answer") };
                 ui.label(RichText::new(sub).size(13.0).color(t.text_muted));
                 ui.add_space(12.0);
                 for (i, a) in poll.answers.iter().enumerate() {
@@ -930,16 +999,16 @@ impl RustCord {
                         let pct = if total == 0 { 0.0 } else { votes as f32 / total as f32 };
                         if pct > 0.0 {
                             let fill = Rect::from_min_size(row.min, vec2(row.width() * pct, row.height()));
-                            let c = if mine { BRAND.gamma_multiply(0.45) } else if closed && votes == top { overlay(0.18) } else { overlay(0.1) };
+                            let c = if mine { t.accent.gamma_multiply(0.45) } else if closed && votes == top { overlay(0.18) } else { overlay(0.1) };
                             p.rect_filled(fill, 8.0, c);
                         }
                         if mine {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, BRAND));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
                         }
                     } else {
                         p.rect_filled(row, 8.0, if resp.hovered() { overlay(0.1) } else { overlay(0.05) });
                         if picked {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, BRAND));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
                         }
                     }
                     let mut x = row.left() + 14.0;
@@ -953,11 +1022,11 @@ impl RustCord {
                     if results {
                         let pct = if total == 0 { 0 } else { (votes as f32 * 100.0 / total as f32).round() as u32 };
                         let r = ui.painter().text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, format!("{pct}%"), strong(14.0), t.header_primary);
-                        let label = if votes == 1 { "1 vote".to_string() } else { format!("{votes} votes") };
+                        let label = if votes == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &votes)]) };
                         let r2 = ui.painter().text(pos2(r.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), t.text_muted);
                         if mine {
                             let c = pos2(r2.left() - 14.0, row.center().y);
-                            ui.painter().circle_filled(c, 8.0, BRAND);
+                            ui.painter().circle_filled(c, 8.0, t.accent);
                             ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(8.0), Color32::WHITE);
                         }
                     } else {
@@ -965,13 +1034,13 @@ impl RustCord {
                         if poll.allow_multiselect {
                             let b = Rect::from_center_size(c, vec2(18.0, 18.0));
                             if picked {
-                                ui.painter().rect_filled(b, 4.0, BRAND);
+                                ui.painter().rect_filled(b, 4.0, t.accent);
                                 ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                             } else {
                                 ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
                             }
                         } else if picked {
-                            ui.painter().circle_filled(c, 9.0, BRAND);
+                            ui.painter().circle_filled(c, 9.0, t.accent);
                             ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                         } else {
                             ui.painter().circle_stroke(c, 8.5, Stroke::new(1.5_f32, t.interactive_normal));
@@ -990,7 +1059,7 @@ impl RustCord {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let votes = if total == 1 { "1 vote".to_string() } else { format!("{total} votes") };
+                    let votes = if total == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &total)]) };
                     let left = time_left(poll);
                     let info = if left.is_empty() { votes } else { format!("{votes}  •  {left}") };
                     ui.label(RichText::new(info).size(13.0).color(t.text_muted));
@@ -1005,7 +1074,7 @@ impl RustCord {
                     };
                     if let Some(l) = link {
                         ui.label(RichText::new("•").size(13.0).color(t.text_muted));
-                        let r = ui.add(egui::Label::new(RichText::new(l).size(13.0).color(t.text_normal)).selectable(false).sense(Sense::click()));
+                        let r = ui.add(egui::Label::new(RichText::new(crate::i18n::tr(l)).size(13.0).color(t.text_normal)).selectable(false).sense(Sense::click()));
                         let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
                         if r.hovered() {
                             ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0_f32, t.text_normal));
@@ -1021,7 +1090,7 @@ impl RustCord {
                     }
                     if !results {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if button(ui, "Vote", BRAND, Color32::WHITE, vec2(72.0, 34.0), !sel.is_empty()).clicked() {
+                            if button(ui, "Vote", t.accent, Color32::WHITE, vec2(72.0, 34.0), !sel.is_empty()).clicked() {
                                 actions.push(UiAction::PollVote { channel: m.channel_id, msg: m.id, answers: sel.clone() });
                                 sel.clear();
                                 peek = false;
@@ -1043,14 +1112,17 @@ impl RustCord {
         let Some(mut d) = self.compose.new_thread.take() else { return };
         let t = self.theme.clone();
         let busy = self.api_busy("thread:create");
-        let channel = self.store.channels.get(&d.channel).cloned();
-        let can_private = channel.as_ref().is_some_and(|c| c.kind == 0 && self.store.channel_perms(c).map_or(true, |p| p & CREATE_PRIVATE_THREADS != 0));
+        let channel = self.store.channels.get(&d.channel);
+        // (A thread started from a message is always public, as in Discord.)
+        let can_private = d.from.is_none() && channel.is_some_and(|c| c.kind == channel_kind::GUILD_TEXT && self.store.channel_perms(c).map_or(true, |p| p & CREATE_PRIVATE_THREADS != 0));
+        let announcement = channel.is_some_and(|c| c.kind == channel_kind::GUILD_ANNOUNCEMENT);
+        let archive_after = channel.and_then(|c| c.default_auto_archive_duration).unwrap_or(4320);
         let mut close = false;
         let mut submit = false;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         ui.painter().text(pos2(head.left() + 22.0, head.center().y), Align2::CENTER_CENTER, GLYPH_THREAD, icon_font(18.0), t.interactive_normal);
-        ui.painter().text(pos2(head.left() + 42.0, head.center().y), Align2::LEFT_CENTER, "New Thread", strong(16.0), t.header_primary);
+        ui.painter().text(pos2(head.left() + 42.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("New Thread"), strong(16.0), t.header_primary);
         let x = Rect::from_center_size(pos2(head.right() - 24.0, head.center().y), vec2(28.0, 28.0));
         let xr = ui.interact(x, egui::Id::new("new_thread_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
@@ -1064,8 +1136,14 @@ impl RustCord {
             ui.painter().circle_filled(c.center(), 32.0, overlay(0.12));
             ui.painter().text(c.center(), Align2::CENTER_CENTER, GLYPH_THREAD, icon_font(28.0), t.header_primary);
             ui.add_space(16.0);
-            section_label(ui, &t, "Thread Name");
-            form_input(ui, &t, &mut d.name, "New Thread", 100, egui::Id::new("new_thread_name"));
+            // From a message the name is optional: the empty box shows the
+            // name it will get.
+            section_label(ui, &t, if d.from.is_some() { "Thread Name (Optional)" } else { "Thread Name" });
+            let hint = match &d.from {
+                Some((_, default)) if !default.is_empty() => default.as_str(),
+                _ => crate::i18n::tr("New Thread"),
+            };
+            form_input(ui, &t, &mut d.name, hint, 100, egui::Id::new("new_thread_name"));
             if can_private {
                 ui.add_space(20.0);
                 section_label(ui, &t, "Private Thread");
@@ -1082,7 +1160,7 @@ impl RustCord {
                             .frame(false)
                             .desired_rows(1)
                             .desired_width(ui.available_width() - 30.0)
-                            .hint_text(RichText::new(if busy { "Creating thread…" } else { "Enter a message to start the conversation!" }).color(t.text_muted))
+                            .hint_text(RichText::new(if busy { crate::i18n::tr("Creating thread…") } else { crate::i18n::tr("Enter a message to start the conversation!") }).color(t.text_muted))
                             .font(FontId::proportional(15.0))
                             .text_color(t.text_normal),
                     );
@@ -1095,21 +1173,46 @@ impl RustCord {
             submit = enter && !busy && !d.message.trim().is_empty();
         });
         if submit {
-            let name = match d.name.trim() {
-                "" => d.message.trim().chars().take(40).collect::<String>(),
-                n => n.to_string(),
+            let name = match (d.name.trim(), &d.from) {
+                // Started from a message: Discord's name for it.
+                ("", Some((_, default))) if !default.is_empty() => default.clone(),
+                ("", Some(_)) => crate::i18n::tr("Thread").to_string(),
+                ("", None) => d.message.trim().chars().take(40).collect::<String>(),
+                (n, _) => n.to_string(),
             };
+            // Discord web's body, from a message or not: private, an
+            // announcement thread under an announcement channel, else
+            // public; archived after the channel's default.
             let body = json!({
                 "name": name,
-                "type": if d.private { 12 } else { 11 },
-                "auto_archive_duration": 4320,
-                "location": "Plus Button",
+                "type": if d.private { channel_kind::PRIVATE_THREAD } else if announcement { channel_kind::ANNOUNCEMENT_THREAD } else { channel_kind::PUBLIC_THREAD },
+                "auto_archive_duration": archive_after,
+                "location": d.location,
             });
-            self.api("thread:create", Method::POST, format!("/channels/{}/threads", d.channel), Some(body));
+            let path = match &d.from {
+                Some((msg, _)) => format!("/channels/{}/messages/{msg}/threads", d.channel),
+                None => format!("/channels/{}/threads", d.channel),
+            };
+            self.api("thread:create", Method::POST, path, Some(body));
         }
         if !close && !ui.input(|i| i.key_pressed(Key::Escape)) {
             self.compose.new_thread = Some(d);
         }
+    }
+
+    /// The name Discord web gives a thread started from `m` when none is
+    /// typed: the first embed's title, else the poll's question, else the
+    /// start of the message's first line (see [`thread_name_from_text`]).
+    pub(super) fn default_thread_name(&self, m: &Message) -> String {
+        // A forward's words are in its snapshot.
+        let content = if m.is_forward() { &m.message_snapshots[0].message } else { m };
+        if let Some(title) = content.embeds.first().and_then(|e| e.title.as_deref()).filter(|t| !t.is_empty()) {
+            return cut_thread_name(title, 40);
+        }
+        if let Some(question) = m.poll.as_ref().and_then(|p| p.question.text.as_deref()).filter(|q| !q.is_empty()) {
+            return cut_thread_name(question, 80);
+        }
+        thread_name_from_text(&self.plain_mentions(content, &content.content))
     }
 
     // ---- apps / slash commands ----------------------------------------------
@@ -1245,10 +1348,10 @@ impl RustCord {
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, "/", strong(14.0), t.bg_tertiary);
                     }
                     None => {
-                        ui.painter().circle_filled(r.center(), 12.0, BRAND);
+                        ui.painter().circle_filled(r.center(), 12.0, t.accent);
                     }
                 }
-                if resp.on_hover_text(app).clicked() {
+                if resp.on_hover_text(crate::i18n::tr(app)).clicked() {
                     app_filter = if active { None } else { Some(app.clone()) };
                 }
                 y += 40.0;
@@ -1261,11 +1364,11 @@ impl RustCord {
                 if shown.is_empty() {
                     ui.add_space(20.0);
                     let msg = if loading {
-                        "Loading commands…".to_string()
+                        crate::i18n::tr("Loading commands…").to_string()
                     } else if let Some(e) = &error {
-                        format!("Couldn't load commands: {e}")
+                        crate::i18n::trf("Couldn't load commands: {error}", &[("error", &e)])
                     } else {
-                        "No commands match that".to_string()
+                        crate::i18n::tr("No commands match that").to_string()
                     };
                     ui.label(RichText::new(msg).size(14.0).color(t.text_muted));
                 }
@@ -1274,7 +1377,7 @@ impl RustCord {
                     if e.app != last_app {
                         last_app = e.app.clone();
                         ui.add_space(6.0);
-                        ui.label(RichText::new(&e.app).font(strong(12.0)).color(t.header_secondary));
+                        ui.label(RichText::new(crate::i18n::tr(&e.app)).font(strong(12.0)).color(t.header_secondary));
                         ui.add_space(4.0);
                     }
                     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
@@ -1302,7 +1405,7 @@ impl RustCord {
                             ui.painter().text(ic.center(), Align2::CENTER_CENTER, "/", strong(13.0), t.bg_secondary);
                         }
                         None => {
-                            ui.painter().circle_filled(ic.center(), 12.0, BRAND);
+                            ui.painter().circle_filled(ic.center(), 12.0, t.accent);
                         }
                     }
                     let p = ui.painter_at(row);
@@ -1316,7 +1419,7 @@ impl RustCord {
                         x = chip.right() + 4.0;
                     }
                     p.text(pos2(ic.right() + 12.0, row.top() + 35.0), Align2::LEFT_CENTER, &e.description, FontId::proportional(12.5), t.text_muted);
-                    p.text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, &e.app, FontId::proportional(12.0), t.text_muted);
+                    p.text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, crate::i18n::tr(&e.app), FontId::proportional(12.0), t.text_muted);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         chosen = Some((e.cmd.clone(), e.app.clone(), e.path.clone()));
                     }
@@ -1404,9 +1507,9 @@ impl RustCord {
                     ui.label(RichText::new(&label).font(strong(15.0)).color(t.header_primary));
                     ui.label(RichText::new(format!("— {}", d.app_name)).size(13.0).color(t.text_muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        run = button(ui, "Send", BRAND, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
-                        let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click()));
-                        cancel = x.on_hover_text("Cancel").clicked();
+                        run = button(ui, "Send", t.accent, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
+                        let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        cancel = x.on_hover_text(crate::i18n::tr("Cancel")).clicked();
                     });
                 });
                 for def in &defs {
@@ -1433,9 +1536,9 @@ impl RustCord {
                             .unwrap_or_default();
                         let combo = |ui: &mut Ui, list: &[(String, String)], value: &mut String, salt: &str| {
                             let shown = list.iter().find(|(v, _)| v == value).map(|(_, n)| n.clone()).unwrap_or_else(|| hint.clone());
-                            ComboBox::from_id_salt((salt, name.as_str())).width(ui.available_width() - 8.0).selected_text(shown).height(240.0).show_ui(ui, |ui| {
+                            crate::ui::select::Select::from_id_salt((salt, name.as_str())).width(ui.available_width() - 8.0).selected_text(shown).height(240.0).show_ui(ui, |ui| {
                                 for (v, n) in list {
-                                    ui.selectable_value(value, v.clone(), n.as_str());
+                                    crate::ui::select::option_value(ui, value, v.clone(), n.as_str());
                                 }
                             });
                         };
@@ -1451,9 +1554,9 @@ impl RustCord {
                         } else if kind == 8 {
                             combo(ui, &roles, value, "cmd_role");
                         } else if kind == 11 {
-                            ui.label(RichText::new("File options aren't supported yet").size(13.0).color(t.text_muted));
+                            ui.label(RichText::new(crate::i18n::tr("File options aren't supported yet")).size(13.0).color(t.text_muted));
                         } else {
-                            let hint = if matches!(kind, 6 | 9) { format!("{hint} (user ID or username)") } else { hint.clone() };
+                            let hint = if matches!(kind, 6 | 9) { crate::i18n::trf("{hint} (user ID or username)", &[("hint", &hint)]) } else { hint.clone() };
                             let r = ui.add(
                                 TextEdit::singleline(value)
                                     .desired_width(ui.available_width())
@@ -1488,13 +1591,13 @@ impl RustCord {
                 "unflip" => join("┬─┬ノ( º _ ºノ)"),
                 "me" if !msg.is_empty() => format!("_{msg}_"),
                 "spoiler" if !msg.is_empty() => format!("||{msg}||"),
-                _ => return Err("Fill in message first.".into()),
+                _ => return Err(crate::i18n::tr("Fill in message first.").into()),
             };
             self.send_message(d.channel, text);
             return Ok(());
         }
         let guild = self.store.channels.get(&d.channel).and_then(|c| c.guild_id);
-        let session_id = self.store.session_id.clone().ok_or("Not connected yet, try again in a moment.")?;
+        let session_id = self.store.session_id.clone().ok_or(crate::i18n::tr("Not connected yet, try again in a moment."))?;
         let mut opts = Vec::new();
         for def in option_defs(&d.cmd, &d.path) {
             let name = def["name"].as_str().unwrap_or("");
@@ -1502,13 +1605,13 @@ impl RustCord {
             let raw = d.values.iter().find(|(n, _)| n == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
             let Some(v) = raw else {
                 if def["required"].as_bool().unwrap_or(false) {
-                    return Err(format!("Fill in {name} first."));
+                    return Err(crate::i18n::trf("Fill in {name} first.", &[("name", &name)]));
                 }
                 continue;
             };
             let value = match kind {
-                4 => json!(v.parse::<i64>().map_err(|_| format!("{name} needs a whole number."))?),
-                10 => json!(v.parse::<f64>().map_err(|_| format!("{name} needs a number."))?),
+                4 => json!(v.parse::<i64>().map_err(|_| crate::i18n::trf("{name} needs a whole number.", &[("name", &name)]))?),
+                10 => json!(v.parse::<f64>().map_err(|_| crate::i18n::trf("{name} needs a number.", &[("name", &name)]))?),
                 5 => json!(v == "true"),
                 6 | 9 => {
                     let id = v.trim_start_matches("<@").trim_start_matches('!').trim_end_matches('>').trim_start_matches('@');
@@ -1517,7 +1620,7 @@ impl RustCord {
                     } else {
                         let lower = id.to_lowercase();
                         let found = self.store.users.values().find(|u| u.username.to_lowercase() == lower || u.display_name().to_lowercase() == lower);
-                        json!(found.map(|u| u.id.to_string()).ok_or(format!("Couldn't find a user called {id}."))?)
+                        json!(found.map(|u| u.id.to_string()).ok_or(crate::i18n::trf("Couldn't find a user called {id}.", &[("id", &id)]))?)
                     }
                 }
                 _ if !def["choices"].is_null() => def["choices"]
@@ -1568,25 +1671,25 @@ impl RustCord {
         if let Some(r) = self.api_take("poll:create") {
             match r {
                 Ok(_) => self.compose.poll = None,
-                Err(e) => self.toast(format!("Couldn't post the poll: {e}"), true),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't post the poll: {error}", &[("error", &e)]), true),
             }
         }
-        if let Some(Err(e)) = self.api_take("poll:vote") {
-            self.toast(format!("Couldn't vote: {e}"), true);
+        if !self.poll_undo.is_empty() {
+            self.poll_votes_answered();
         }
         if let Some(Err(e)) = self.api_take("sticker:send") {
-            self.toast(format!("Couldn't send the sticker: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't send the sticker: {error}", &[("error", &e)]), true);
         }
         if let Some(Err(e)) = self.api_take("cmd:run") {
-            self.toast(format!("Couldn't run the command: {e}"), true);
+            self.toast(crate::i18n::trf("Couldn't run the command: {error}", &[("error", &e)]), true);
         }
         if let Some(r) = self.api_take("sched:create") {
             match r {
                 Ok(_) => {
                     let when: String = self.ctx.data(|d| d.get_temp(egui::Id::new("sched_label")).unwrap_or_default());
-                    self.toast(format!("Message scheduled for {when}."), false);
+                    self.toast(crate::i18n::trf("Message scheduled for {when}.", &[("when", &when)]), false);
                 }
-                Err(e) => self.toast(format!("Couldn't schedule the message: {e}"), true),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't schedule the message: {error}", &[("error", &e)]), true),
             }
         }
         if let Some(r) = self.api_take("thread:create") {
@@ -1599,7 +1702,7 @@ impl RustCord {
                         self.send_message(id, text);
                     }
                 }
-                Err(e) => self.toast(format!("Couldn't create the thread: {e}"), true),
+                Err(e) => self.toast(crate::i18n::trf("Couldn't create the thread: {error}", &[("error", &e)]), true),
             }
         }
     }
@@ -1611,6 +1714,18 @@ mod tests {
 
     fn labels(list: &[CommandEntry], q: &str) -> Vec<String> {
         list.iter().filter(|e| entry_matches(e, q)).map(|e| e.label()).collect()
+    }
+
+    #[test]
+    fn default_thread_names_match_discord_web() {
+        // (Expected values from Discord web's own function, run on the same text.)
+        assert_eq!(thread_name_from_text("Hello world, this is a fairly long message that goes on"), "Hello world, this is a fairly long ");
+        assert_eq!(thread_name_from_text("## Release notes: version 2.0 is out today!\nmore"), "Release notes: version 2.0 is out today!");
+        assert_eq!(thread_name_from_text("Supercalifragilisticexpialidocious-and-even-longer-words"), "Supercalifragilisticexpialidocious-and-");
+        assert_eq!(thread_name_from_text("short one"), "short one");
+        assert_eq!(thread_name_from_text("!wow"), "!wow");
+        assert_eq!(thread_name_from_text(&"a".repeat(45)), format!("{}...", "a".repeat(40)));
+        assert_eq!(cut_thread_name("Poll?", 80), "Poll?");
     }
 
     #[test]
