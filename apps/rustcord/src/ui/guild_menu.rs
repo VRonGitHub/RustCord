@@ -79,6 +79,14 @@ pub enum GuildAct {
     CopyId,
 }
 
+/// Something a server folder's menu row does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FolderAct {
+    MarkRead,
+    Move(GuildMove),
+    CloseAll,
+}
+
 /// A dialog opened from a server menu.
 #[derive(Clone)]
 pub enum GuildDialog {
@@ -133,6 +141,7 @@ impl RustCord {
         self.server_menu = None;
         self.channel_menu = None;
         self.dm_menu = None;
+        self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
     }
@@ -157,6 +166,70 @@ impl RustCord {
         }
         if let Some(act) = picked {
             self.guild_act(g, act);
+        }
+    }
+
+    /// Right-click on a server folder (closed or open).
+    pub fn open_folder_menu(&mut self, folder: u64, at: Pos2) {
+        self.server_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.guild_menu = None;
+        self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Discord's folder context menu (web: Mark Folder as Read | Move to... |
+    /// Folder Settings, Close All Folders; read 2026-12-11). Folder Settings
+    /// (name and colour) isn't built yet.
+    pub fn folder_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((f, at, opened)) = self.folder_menu else { return };
+        let Some(folder) = self.store.folders.iter().find(|x| x.id == Some(f)) else {
+            self.folder_menu = None;
+            return;
+        };
+        let unread = folder.guild_ids.iter().any(|g| self.store.guild_has_unread(*g) || self.store.guild_mentions(*g) > 0);
+        let mut rows: Vec<Row<FolderAct>> = vec![Row::Item { glyph: None, label: "Mark Folder as Read".into(), sub: None, act: FolderAct::MarkRead, danger: false, enabled: unread }];
+        // (Only when there is somewhere to move it.)
+        if self.store.folders.len() > 1 {
+            let first = self.store.folders.first().is_some_and(|x| x.id == Some(f));
+            let last = self.store.folders.last().is_some_and(|x| x.id == Some(f));
+            rows.push(Row::Sep);
+            rows.push(Row::Sub {
+                glyph: None,
+                label: "Move to...".into(),
+                sub: None,
+                rows: vec![
+                    Row::Item { glyph: None, label: "First in List".into(), sub: None, act: FolderAct::Move(GuildMove::First), danger: false, enabled: !first },
+                    Row::Item { glyph: None, label: "Last in List".into(), sub: None, act: FolderAct::Move(GuildMove::Last), danger: false, enabled: !last },
+                ],
+            });
+        }
+        if !self.expanded_folders.is_empty() {
+            rows.push(Row::Sep);
+            rows.push(item(None, "Close All Folders", FolderAct::CloseAll));
+        }
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("folder_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.folder_menu = None;
+        }
+        match picked {
+            Some(FolderAct::MarkRead) => {
+                let guilds = self.store.folders.iter().find(|x| x.id == Some(f)).map(|x| x.guild_ids.clone()).unwrap_or_default();
+                self.mark_guilds_read(&guilds);
+            }
+            Some(FolderAct::Move(to)) => self.move_folder(f, to),
+            Some(FolderAct::CloseAll) => {
+                self.expanded_folders.clear();
+                crate::features::save_open_folders(self.config_dir.as_deref(), &self.expanded_folders);
+            }
+            None => {}
         }
     }
 
@@ -452,6 +525,7 @@ impl RustCord {
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
+        self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
         for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
             match self.api_take(tag) {

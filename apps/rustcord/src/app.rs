@@ -388,6 +388,8 @@ pub struct RustCord {
     pub moderation: crate::ui::moderation::ModState,
     /// The server icon's right-click menu: server, where, frame it opened.
     pub guild_menu: Option<(Id, egui::Pos2, u64)>,
+    /// A server folder's right-click menu: folder id, where, frame it opened.
+    pub folder_menu: Option<(u64, egui::Pos2, u64)>,
     /// A server channel's right-click menu: (channel, where, frame opened).
     pub channel_menu: Option<(Id, egui::Pos2, u64)>,
     /// A dialog opened from a server menu (Notification Settings, Privacy…).
@@ -771,6 +773,7 @@ impl RustCord {
             server_menu: None,
             moderation: Default::default(),
             guild_menu: None,
+            folder_menu: None,
             channel_menu: None,
             guild_dialog: None,
             server_dialog: None,

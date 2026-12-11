@@ -596,6 +596,7 @@ impl RustCord {
         let mut read_all = false;
         // A server icon right-clicked: Discord's server context menu.
         let mut guild_menu_at: Option<(Id, egui::Pos2)> = None;
+        let mut folder_menu_at: Option<(u64, egui::Pos2)> = None;
         let mut dm_menu_at: Option<(Id, egui::Pos2)> = None;
         // Dragging a server to move it: each icon's place, for the drop.
         let mut drops: Vec<(Rect, RailDrop)> = Vec::new();
@@ -790,6 +791,9 @@ impl RustCord {
                         if r.clicked() {
                             toggle_folder = Some(fid);
                         }
+                        if r.secondary_clicked() {
+                            folder_menu_at = Some((fid, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
+                        }
                         for g in ids {
                             let shown = next_row(ui);
                             let (url, gname) = if shown { icon_for(&self.store, *g) } else { (None, String::new()) };
@@ -846,6 +850,9 @@ impl RustCord {
                         let r = if dragging { r } else { rail_tip(r, &t, &fname) };
                         if r.clicked() {
                             toggle_folder = Some(fid);
+                        }
+                        if r.secondary_clicked() {
+                            folder_menu_at = Some((fid, r.interact_pointer_pos().unwrap_or(r.rect.right_top())));
                         }
                     }
                 }
@@ -907,6 +914,9 @@ impl RustCord {
         }
         if let Some((g, at)) = guild_menu_at {
             self.open_guild_menu(g, at);
+        }
+        if let Some((f, at)) = folder_menu_at {
+            self.open_folder_menu(f, at);
         }
         if let Some((dm, at)) = dm_menu_at {
             self.open_dm_menu(dm, at);
