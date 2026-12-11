@@ -156,6 +156,13 @@ impl RustCord {
         self.camera.devices_rx = Some(rx);
     }
 
+    /// Forget the camera list, so it is listed again when next shown (cameras on macOS
+    /// were turned on or off).
+    pub fn forget_camera_devices(&mut self) {
+        self.camera.devices = None;
+        self.camera.devices_rx = None;
+    }
+
     pub fn camera_listing(&self) -> bool {
         self.camera.devices.is_none()
     }
@@ -258,7 +265,7 @@ impl RustCord {
                 }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(Color32::from_rgb(88, 101, 242)).rounding(8.0).min_size(vec2(0.0, 38.0)));
+                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(0.0, 38.0)));
                     turn_on = go.clicked();
                     ui.add_space(8.0);
                     if ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
