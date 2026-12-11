@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// Biggest frame we accept (activities are a few hundred bytes).
+/// Biggest frame RustCord accepts (activities are a few hundred bytes).
 const MAX_FRAME: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -27,7 +27,7 @@ pub enum RpcEvent {
     Closed { socket: u64 },
 }
 
-/// The user READY reports to games (set once we're logged in).
+/// The user READY reports to games (set once you're logged in).
 pub type SharedUser = Arc<Mutex<Value>>;
 
 #[cfg(windows)]
@@ -378,20 +378,6 @@ pub fn spotify_same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-/// Your presence with the games' activities added (none while invisible).
-pub fn compose(base: &Value, extra: &[Value]) -> Value {
-    let mut p = base.clone();
-    if p["status"].as_str() == Some("invisible") || extra.is_empty() {
-        return p;
-    }
-    if let Some(list) = p["activities"].as_array_mut() {
-        list.extend(extra.iter().cloned());
-    } else {
-        p["activities"] = Value::Array(extra.to_vec());
-    }
-    p
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,16 +450,6 @@ mod tests {
         assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/w"]));
         assert_eq!(g["flags"], 1);
         assert_eq!(image_urls(&a), vec!["https://example.com/a.png".to_string()]);
-    }
-
-    #[test]
-    fn presence_keeps_custom_status_and_hides_games_when_invisible() {
-        let base = json!({ "status": "online", "since": 0, "activities": [{ "type": 4, "name": "Custom Status" }], "afk": false });
-        let game = json!({ "type": 0, "name": "Game" });
-        let p = compose(&base, &[game.clone()]);
-        assert_eq!(p["activities"].as_array().unwrap().len(), 2);
-        let inv = json!({ "status": "invisible", "since": 0, "activities": [], "afk": false });
-        assert_eq!(compose(&inv, &[game])["activities"].as_array().unwrap().len(), 0);
     }
 
     #[tokio::test]

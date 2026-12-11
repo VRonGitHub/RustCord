@@ -3,8 +3,10 @@
 //! Discord themes are CSS, and most of what they change is a set of CSS custom
 //! properties (`--background-primary`, `--text-normal`, …). RustCord has no
 //! CSS engine, but it can read those variables, resolve `var()`, `calc()`,
-//! `hsl()` and friends, and map the results onto its native palette. Layout
-//! rules (sizes, fonts, backgrounds images) can't be translated.
+//! `hsl()` and friends, and map the results onto its native palette. The
+//! font a theme names is read too (`font-family`, `--font-primary`) and
+//! looked up among the PC's fonts by the app. Layout rules (sizes,
+//! background images) can't be translated.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -58,6 +60,7 @@ pub struct Translation {
     pub mapped: Vec<Mapped>,
     pub variables_found: usize,
     pub warnings: Vec<String>,
+    pub fonts: Fonts,
 }
 
 /// URLs from `@import` rules, for the client to fetch and prepend.
@@ -83,7 +86,7 @@ pub fn extract_imports(css: &str) -> Vec<String> {
 pub fn translate(css: &str) -> Translation {
     let css = strip_comments(css);
     let vars = collect_vars(&css);
-    let mut t = Translation { variables_found: vars.len(), ..Default::default() };
+    let mut t = Translation { variables_found: vars.len(), fonts: collect_fonts(&css, &vars), ..Default::default() };
 
     for (slot, label, candidates) in SLOTS {
         for var in *candidates {
@@ -125,9 +128,9 @@ fn is_root_like(selector: &str) -> bool {
     dark_or_global && !light_only
 }
 
-/// Custom properties declared in root-like rule blocks. Later wins.
-fn collect_vars(css: &str) -> HashMap<String, String> {
-    let mut vars = HashMap::new();
+/// Calls `f(selector, declarations)` for every innermost rule block, in
+/// order (the rules inside `@media` and the like included).
+fn each_rule(css: &str, mut f: impl FnMut(&str, &str)) {
     let bytes = css.as_bytes();
     let mut i = 0;
     let mut selector_start = 0;
@@ -141,18 +144,7 @@ fn collect_vars(css: &str) -> HashMap<String, String> {
                     j += 1;
                 }
                 if j < bytes.len() && bytes[j] == b'}' {
-                    let selector = &css[selector_start..i];
-                    if is_root_like(selector) {
-                        for decl in css[body_start..j].split(';') {
-                            if let Some((name, value)) = decl.split_once(':') {
-                                let name = name.trim();
-                                if name.starts_with("--") {
-                                    let value = value.trim().trim_end_matches("!important").trim();
-                                    vars.insert(name.to_string(), value.to_string());
-                                }
-                            }
-                        }
-                    }
+                    f(&css[selector_start..i], &css[body_start..j]);
                     i = j + 1;
                     selector_start = i;
                     continue;
@@ -165,7 +157,81 @@ fn collect_vars(css: &str) -> HashMap<String, String> {
         }
         i += 1;
     }
+}
+
+/// A rule's declarations: (property, value without `!important`).
+fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
+    body.split(';').filter_map(|decl| decl.split_once(':')).map(|(name, value)| (name.trim(), value.trim().trim_end_matches("!important").trim()))
+}
+
+/// Custom properties declared in root-like rule blocks. Later wins.
+fn collect_vars(css: &str) -> HashMap<String, String> {
+    let mut vars = HashMap::new();
+    each_rule(css, |selector, body| {
+        if is_root_like(selector) {
+            for (name, value) in declarations(body).filter(|(name, _)| name.starts_with("--")) {
+                vars.insert(name.to_string(), value.to_string());
+            }
+        }
+    });
     vars
+}
+
+/// The fonts a theme asks for, as `font-family` lists in CSS order, before
+/// anything is looked up. Empty: RustCord's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fonts {
+    /// The text font.
+    pub text: Vec<String>,
+    /// Code blocks and `inline code` (`--font-code`).
+    pub code: Vec<String>,
+}
+
+/// The theme's fonts. `* { font-family }` sets every element's font and
+/// wins; then `--font-primary` (`--font-display` without it), the one
+/// Discord's own rules use; a `font-family` on `html`, `body` or `:root` comes
+/// last, as Discord's rules set most elements' font over it.
+fn collect_fonts(css: &str, vars: &HashMap<String, String>) -> Fonts {
+    let (mut every, mut root) = (None, None);
+    each_rule(css, |selector, body| {
+        let every_element = selector.split(',').map(str::trim).any(|s| s == "*" || s.ends_with(" *"));
+        if !every_element && !is_root_like(selector) {
+            return;
+        }
+        for (_, value) in declarations(body).filter(|(name, _)| name.eq_ignore_ascii_case("font-family")) {
+            *(if every_element { &mut every } else { &mut root }) = Some(value.to_string());
+        }
+    });
+    let var = |names: &[&str]| names.iter().find_map(|n| vars.get(*n)).cloned();
+    let list = |value: Option<String>| value.map(|v| families(&resolve(&v, vars, 0))).unwrap_or_default();
+    Fonts { text: list(every.or_else(|| var(&["--font-primary", "--font-display"])).or(root)), code: list(var(&["--font-code"])) }
+}
+
+/// `"Fira Sans", Arial, sans-serif` → its families, unquoted. At most 16,
+/// each at most 64 bytes long (a font's name, not a paragraph).
+fn families(list: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push = |name: &str| {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !name.is_empty() && name.len() <= 64 && out.len() < 16 {
+            out.push(name);
+        }
+    };
+    let (mut current, mut quote) = (String::new(), None);
+    for c in list.chars() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => current.push(c),
+            (None, '"' | '\'') => quote = Some(c),
+            (None, ',') => {
+                push(&current);
+                current.clear();
+            }
+            (None, c) => current.push(c),
+        }
+    }
+    push(&current);
+    out
 }
 
 /// Index of the ')' matching the '(' just before `start`.
@@ -552,5 +618,27 @@ mod tests {
         assert_eq!(t.palette.get("accent"), Some([255, 0, 255, 255]));
         assert_eq!(t.palette.get("bg_tertiary"), Some([1, 2, 3, 255]));
         assert_eq!(t.palette.get("bg_secondary"), None, "light-only rules are ignored");
+        assert_eq!(t.fonts, Fonts::default(), "no font named");
+    }
+
+    #[test]
+    fn reads_the_font_a_theme_names() {
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // The QuickCSS of issue #45.
+        let t = translate(r#"* { font-family: "FreeSerif", Helvetica, Arial, sans-serif; }"#);
+        assert_eq!(t.fonts.text, list(&["FreeSerif", "Helvetica", "Arial", "sans-serif"]));
+        // Discord's own variables, through var() and with !important.
+        let t = translate(":root { --my-font: 'Fira Sans'; --font-primary: var(--my-font), sans-serif !important; --font-code: Consolas; }");
+        assert_eq!((t.fonts.text, t.fonts.code), (list(&["Fira Sans", "sans-serif"]), list(&["Consolas"])));
+        // `*` wins over --font-primary, which wins over body; later wins.
+        let t = translate("body { font-family: A; } :root { --font-primary: B; } * { font-family: C; } * { font-family: D; }");
+        assert_eq!(t.fonts.text, list(&["D"]));
+        let t = translate("body { font-family: A; } .theme-light { --font-primary: B; }");
+        assert_eq!(t.fonts.text, list(&["A"]));
+        // Rules for other elements don't set RustCord's font.
+        assert!(translate(".message { font-family: A; } h1 { font-family: B }").fonts.text.is_empty());
+        // Names stay names: whitespace folded, the absurd dropped.
+        assert_eq!(families(&format!("  Comic   Sans MS ,, {} ", "x".repeat(65))), list(&["Comic Sans MS"]));
+        assert_eq!(families(&"a,".repeat(40)).len(), 16);
     }
 }

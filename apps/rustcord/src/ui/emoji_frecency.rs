@@ -155,7 +155,7 @@ impl RustCord {
             let sent = std::mem::take(&mut self.compose.emoji_sent);
             match r {
                 Ok(v) if v["out_of_date"].as_bool() == Some(true) => {
-                    // Changed elsewhere meanwhile: fetch it, ours go on top, try again.
+                    // Changed elsewhere meanwhile: fetch it, RustCord's go on top, try again.
                     log::info!("emoji frecency: changed elsewhere, merging");
                     self.compose.frecency_at = None;
                     self.want_frecency();

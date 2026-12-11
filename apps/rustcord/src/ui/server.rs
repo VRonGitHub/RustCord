@@ -4,6 +4,7 @@
 use crate::app::RustCord;
 use super::guild_menu::GuildAct;
 use crate::backend::Command;
+use crate::i18n::{tr, trf};
 use crate::features::ServerDialog;
 use crate::style::{bold, icon, icon_font, overlay};
 use discord::model::{channel_kind, permissions, Id};
@@ -96,7 +97,7 @@ impl RustCord {
                             super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), vec2(18.0, 18.0)), glyph, color);
                             // Long labels end in "…" before the checkbox, as Discord's do.
                             let room = if check.is_some() { 44.0 } else { 12.0 };
-                            let mut job = egui::text::LayoutJob::simple_singleline(label.to_owned(), medium14.clone(), color);
+                            let mut job = egui::text::LayoutJob::simple_singleline(tr(label).to_owned(), medium14.clone(), color);
                             job.wrap = egui::text::TextWrapping { max_width: (r.width() - 32.0 - room).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
                             let g = ui.painter().layout_job(job);
                             ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, color);
@@ -133,7 +134,7 @@ impl RustCord {
                             }
                             let p = ui.painter();
                             let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
-                            p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, "Server Tag", medium14.clone(), color);
+                            p.text(pos2(r.left() + 8.0 + chip_w + 8.0, r.center().y), Align2::LEFT_CENTER, tr("Server Tag"), medium14.clone(), color);
                             tag_page |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         }
                         sep(ui);
@@ -247,35 +248,35 @@ impl RustCord {
                     if is_text {
                         ui.add_space(10.0);
                         field(ui, &t, "CHANNEL TOPIC");
-                        ui.add(TextEdit::multiline(topic).desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text("Let everyone know how to use this channel!"));
+                        ui.add(TextEdit::multiline(topic).desired_width(f32::INFINITY).desired_rows(3).char_limit(1024).hint_text(tr("Let everyone know how to use this channel!")));
                         ui.add_space(10.0);
                         field(ui, &t, "SLOWMODE");
                         ui.horizontal_wrapped(|ui| {
                             for (secs, label) in SLOWMODE {
-                                if ui.selectable_label(*slowmode == *secs, *label).clicked() {
+                                if ui.selectable_label(*slowmode == *secs, tr(label)).clicked() {
                                     *slowmode = *secs;
                                 }
                             }
                         });
                         ui.add_space(10.0);
-                        ui.checkbox(nsfw, "Age-Restricted Channel");
+                        ui.checkbox(nsfw, tr("Age-Restricted Channel"));
                     }
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         if *confirm_delete {
-                            ui.label(RichText::new("Delete this channel for good?").color(t.danger));
-                            if ui.add(Button::new(bold("Delete").color(Color32::WHITE)).fill(t.danger)).clicked() {
+                            ui.label(RichText::new(tr("Delete this channel for good?")).color(t.danger));
+                            if ui.add(Button::new(bold(tr("Delete")).color(Color32::WHITE)).fill(t.danger)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.backend.send(Command::DeleteChannel(channel));
                                 done = true;
                             }
-                            if ui.button("Keep it").clicked() {
+                            if ui.button(tr("Keep it")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 *confirm_delete = false;
                             }
-                        } else if ui.add(Button::new(RichText::new("Delete Channel").color(t.danger)).frame(false)).clicked() {
+                        } else if ui.add(Button::new(RichText::new(tr("Delete Channel")).color(t.danger)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             *confirm_delete = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Button::new(bold("Save Changes").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).clicked() {
+                            if ui.add(Button::new(bold(tr("Save Changes")).color(Color32::WHITE)).fill(t.accent).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 let mut patch = json!({ "name": name.trim() });
                                 if is_text {
                                     patch["topic"] = json!(topic.trim());
@@ -285,7 +286,7 @@ impl RustCord {
                                 self.backend.send(Command::EditChannel { channel, patch });
                                 done = true;
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 done = true;
                             }
                         });
@@ -318,90 +319,18 @@ impl RustCord {
                     done = true;
                 }
             }
-            ServerDialog::Nickname { guild, nick, pronouns, bio } => {
-                let guild = *guild;
-                let me = self.store.me_id();
-                // The server's own pronouns and bio are Nitro perks.
-                let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
-                // Without Change Nickname the box stays, greyed out, as in Discord.
-                let can_nick = self.store.guild_perms(guild) & permissions::CHANGE_NICKNAME != 0;
-                let profile = me.and_then(|me| self.profiles.get(&(me, Some(guild)))).and_then(|p| p.as_ref().ok()).and_then(|p| p.guild_member_profile.clone());
-                let loaded = me.is_some_and(|me| self.profiles.contains_key(&(me, Some(guild))));
-                if pronouns.is_none() && loaded {
-                    *pronouns = Some(profile.as_ref().and_then(|p| p.pronouns.clone()).unwrap_or_default());
-                    *bio = Some(profile.as_ref().and_then(|p| p.bio.clone()).unwrap_or_default());
-                }
-                let (was_pronouns, was_bio) = (profile.as_ref().and_then(|p| p.pronouns.clone()).unwrap_or_default(), profile.as_ref().and_then(|p| p.bio.clone()).unwrap_or_default());
-                // Clicking off closes it only while nothing is changed.
-                let now = me.and_then(|me| self.store.members.get(&(guild, me))).and_then(|m| m.nick.as_deref()).unwrap_or_default();
-                let unchanged = now == nick.as_str() && pronouns.as_ref().is_none_or(|p| *p == was_pronouns) && bio.as_ref().is_none_or(|b| *b == was_bio);
-                let off = modal(ctx, &t, "Edit Per-server Profile", |ui| {
-                    field(ui, &t, "SERVER NICKNAME");
-                    ui.add_enabled(can_nick, TextEdit::singleline(nick).desired_width(f32::INFINITY).char_limit(32).margin(vec2(8.0, 6.0)).hint_text("Your name in this server"));
-                    if !can_nick {
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("You don't have permission to change your nickname in this server.").size(12.0).color(t.text_muted));
-                    }
-                    if nitro {
-                        if let (Some(p), Some(b)) = (pronouns.as_mut(), bio.as_mut()) {
-                            ui.add_space(12.0);
-                            field(ui, &t, "PRONOUNS");
-                            ui.add(TextEdit::singleline(p).desired_width(f32::INFINITY).char_limit(40).margin(vec2(8.0, 6.0)).hint_text("Add your pronouns"));
-                            ui.add_space(12.0);
-                            field(ui, &t, "ABOUT ME");
-                            ui.add(TextEdit::multiline(b).desired_width(f32::INFINITY).desired_rows(4).char_limit(190).hint_text("You can use markdown and links if you'd like."));
-                        } else {
-                            ui.add_space(8.0);
-                            ui.spinner();
-                        }
-                    }
-                    ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold("Save").color(Color32::WHITE)).fill(t.accent).rounding(6.0)).clicked() {
-                            let mut body = json!({});
-                            if can_nick {
-                                // An empty nickname clears it.
-                                let n = nick.trim();
-                                body["nick"] = json!((!n.is_empty()).then_some(n));
-                            }
-                            if let (true, Some(p), Some(b)) = (nitro, pronouns.as_ref(), bio.as_ref()) {
-                                if *p != was_pronouns {
-                                    body["pronouns"] = json!(p.trim());
-                                }
-                                if *b != was_bio {
-                                    body["bio"] = json!(b.trim());
-                                }
-                            }
-                            if let Some(me) = me {
-                                // Fresh copy next time the profile is shown.
-                                self.profiles.remove(&(me, Some(guild)));
-                                self.profile_requested.remove(&(me, Some(guild)));
-                            }
-                            // (Nothing to save when only the greyed-out nickname is there.)
-                            if body.as_object().is_some_and(|b| !b.is_empty()) {
-                                self.api("pp:save", reqwest::Method::PATCH, format!("/guilds/{guild}/members/@me"), Some(body));
-                            }
-                            done = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            done = true;
-                        }
-                    });
-                });
-                done |= off && unchanged;
-            }
             ServerDialog::LeaveServer { guild } => {
                 let guild = *guild;
                 let name = self.store.guilds.get(&guild).map(|g| g.guild.name.clone()).unwrap_or_default();
-                let off = modal(ctx, &t, &format!("Leave '{name}'"), |ui| {
-                    ui.label(RichText::new("You won't be able to rejoin this server unless you are re-invited.").color(t.text_normal));
+                let off = modal(ctx, &t, &trf("Leave '{name}'", &[("name", &name)]), |ui| {
+                    ui.label(RichText::new(tr("You won't be able to rejoin this server unless you are re-invited.")).color(t.text_normal));
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold("Leave Server").color(Color32::WHITE)).fill(t.danger).rounding(6.0)).clicked() {
+                        if ui.add(Button::new(bold(tr("Leave Server")).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.backend.send(Command::LeaveGuild(guild));
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             done = true;
                         }
                     });
@@ -413,14 +342,14 @@ impl RustCord {
                 let Some(name) = self.store.channels.get(&channel).map(crate::store::Store::channel_label) else { return };
                 let (title, what) = if category { ("Delete Category", name) } else { ("Delete Channel", format!("#{name}")) };
                 let off = modal(ctx, &t, title, |ui| {
-                    ui.label(RichText::new(format!("Are you sure you want to delete {what}? This cannot be undone.")).color(t.text_normal));
+                    ui.label(RichText::new(trf("Are you sure you want to delete {what}? This cannot be undone.", &[("what", &what)])).color(t.text_normal));
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new(bold(title).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).clicked() {
+                        if ui.add(Button::new(bold(tr(title)).color(Color32::WHITE)).fill(t.danger).rounding(6.0)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.backend.send(Command::DeleteChannel(channel));
                             done = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             done = true;
                         }
                     });
@@ -447,7 +376,6 @@ fn create_channel_dialog(
     private: &mut bool,
     create: &mut bool,
 ) -> bool {
-    const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
     let strong = |s: f32| FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     dim(ctx, 170);
@@ -465,19 +393,19 @@ fn create_channel_dialog(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Title, "in <category>", close.
                 let top = ui.cursor().min;
-                ui.label(RichText::new(if category { "Create Category" } else { "Create Channel" }).font(strong(20.0)).color(t.header_primary));
+                ui.label(RichText::new(if category { tr("Create Category") } else { tr("Create Channel") }).font(strong(20.0)).color(t.header_primary));
                 if let Some(p) = parent.filter(|_| !category) {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("in {p}")).size(14.0).color(t.text_muted));
+                    ui.label(RichText::new(trf("in {p}", &[("p", &p)])).size(14.0).color(t.text_muted));
                 }
                 let x = Rect::from_center_size(pos2(top.x + 412.0 - 10.0, top.y + 12.0), vec2(24.0, 24.0));
-                let xr = ui.interact(x, egui::Id::new("create_channel_close"), Sense::click());
+                let xr = ui.interact(x, egui::Id::new("create_channel_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 close |= xr.clicked();
                 ui.add_space(24.0);
 
                 if !category {
-                    ui.label(RichText::new("Channel Type").font(strong(16.0)).color(t.header_primary));
+                    ui.label(RichText::new(tr("Channel Type")).font(strong(16.0)).color(t.header_primary));
                     ui.add_space(12.0);
                     for (k, title, desc) in [
                         (0u8, "Text", "Send messages, images, GIFs, emoji, opinions and puns"),
@@ -487,9 +415,9 @@ fn create_channel_dialog(
                         let (row, resp) = ui.allocate_exact_size(vec2(412.0, 58.0), Sense::click());
                         let sel = *kind == k;
                         let c = pos2(row.left() + 10.0, row.top() + 14.0);
-                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { BRAND } else { t.interactive_normal }));
+                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { t.accent } else { t.interactive_normal }));
                         if sel {
-                            ui.painter().circle_filled(c, 9.0, BRAND);
+                            ui.painter().circle_filled(c, 9.0, t.accent);
                             ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                         }
                         let ix = row.left() + 42.0;
@@ -499,8 +427,8 @@ fn create_channel_dialog(
                             0 => super::paint_hashtag(ui.painter(), glyph_rect, fg),
                             k => super::paint_icon(ui.painter(), glyph_rect, super::channel_icon(k), fg),
                         }
-                        ui.painter().text(pos2(ix + 14.0, c.y), Align2::LEFT_CENTER, title, strong(16.0), fg);
-                        ui.painter().text(pos2(row.left() + 32.0, c.y + 23.0), Align2::LEFT_CENTER, desc, FontId::proportional(14.0), t.text_muted);
+                        ui.painter().text(pos2(ix + 14.0, c.y), Align2::LEFT_CENTER, tr(title), strong(16.0), fg);
+                        ui.painter().text(pos2(row.left() + 32.0, c.y + 23.0), Align2::LEFT_CENTER, tr(desc), FontId::proportional(14.0), t.text_muted);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             *kind = k;
                         }
@@ -508,13 +436,13 @@ fn create_channel_dialog(
                     ui.add_space(10.0);
                 }
 
-                ui.label(RichText::new(if category { "Category Name" } else { "Channel Name" }).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(if category { tr("Category Name") } else { tr("Channel Name") }).font(strong(16.0)).color(t.header_primary));
                 ui.add_space(10.0);
                 let id = egui::Id::new("create_channel_name");
                 let focused = ui.memory(|m| m.has_focus(id));
                 Frame::none()
                     .fill(Color32::from_black_alpha(46))
-                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { BRAND } else { overlay(0.2) }))
+                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { t.accent } else { overlay(0.2) }))
                     .rounding(8.0)
                     .inner_margin(Margin { left: 12.0, right: 12.0, top: 9.0, bottom: 9.0 })
                     .show(ui, |ui| {
@@ -533,7 +461,7 @@ fn create_channel_dialog(
                                     .frame(false)
                                     .desired_width(ui.available_width())
                                     .font(FontId::proportional(16.0))
-                                    .hint_text(if category { "New Category" } else if *kind == 2 { "New Voice Channel" } else { "new-channel" }),
+                                    .hint_text(if category { tr("New Category") } else if *kind == 2 { tr("New Voice Channel") } else { tr("new-channel") }),
                             );
                             if !focused && name.is_empty() {
                                 r.request_focus();
@@ -551,7 +479,7 @@ fn create_channel_dialog(
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("\u{E72E}").font(icon_font(14.0)).color(t.header_primary));
                     ui.add_space(4.0);
-                    ui.label(RichText::new(if category { "Private Category" } else { "Private Channel" }).font(strong(15.0)).color(t.header_primary));
+                    ui.label(RichText::new(if category { tr("Private Category") } else { tr("Private Channel") }).font(strong(15.0)).color(t.header_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         super::toggle_switch(ui, private, t);
                     });
@@ -562,18 +490,18 @@ fn create_channel_dialog(
                 } else {
                     "Only selected members and roles will be able to view this channel."
                 };
-                ui.add(egui::Label::new(RichText::new(desc).size(13.0).color(t.text_muted)).wrap());
+                ui.add(egui::Label::new(RichText::new(tr(desc)).size(13.0).color(t.text_muted)).wrap());
                 ui.add_space(24.0);
 
                 // Cancel / Create.
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let w = (412.0 - 8.0) / 2.0;
-                    let cancel = Button::new(RichText::new("Cancel").font(strong(15.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(w, 40.0));
+                    let cancel = Button::new(RichText::new(tr("Cancel")).font(strong(15.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(w, 40.0));
                     close |= ui.add(cancel).clicked();
                     let ok = !name.trim().is_empty();
-                    let fill = if ok { BRAND } else { BRAND.gamma_multiply(0.5) };
-                    let label = if category { "Create Category" } else { "Create Channel" };
+                    let fill = if ok { t.accent } else { t.accent.gamma_multiply(0.5) };
+                    let label = if category { tr("Create Category") } else { tr("Create Channel") };
                     let b = Button::new(RichText::new(label).font(strong(15.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(w, 40.0));
                     *create |= ui.add_enabled(ok, b).clicked();
                 });
@@ -584,7 +512,7 @@ fn create_channel_dialog(
 
 /// Small section label above a field.
 fn field(ui: &mut Ui, t: &crate::style::Theme, label: &str) {
-    ui.label(bold(label).size(12.0).color(t.header_secondary));
+    ui.label(bold(tr(label)).size(12.0).color(t.header_secondary));
     ui.add_space(4.0);
 }
 
@@ -612,7 +540,7 @@ fn modal(ctx: &egui::Context, t: &crate::style::Theme, title: &str, body: impl F
             .inner_margin(Margin::symmetric(20.0, 18.0))
             .show(ui, |ui| {
                 ui.set_width(440.0);
-                ui.label(bold(title).size(20.0).color(t.header_primary));
+                ui.label(bold(tr(title)).size(20.0).color(t.header_primary));
                 ui.add_space(14.0);
                 body(ui);
             });

@@ -4,6 +4,7 @@
 
 use super::{bold_font, btn, help, input, link, title, vstr, Act, Btn, Theme, KICK_MEMBERS, MANAGE_GUILD};
 use crate::app::RustCord;
+use crate::i18n::{tr, trf};
 use crate::style::{bold, icon, icon_font, overlay};
 use crate::ui::moderation::{member_search_tag, unix_of};
 use discord::model::{Id, User};
@@ -54,11 +55,10 @@ fn join_method(e: &Value) -> (&str, &'static str) {
     }
 }
 
-/// "19 days ago" over "3 Nov 2026, 22:29".
+/// "19 days ago" over "Nov 3, 2026, 10:29 PM" (Discord's Members table).
 fn when(unix: i64) -> (String, String) {
-    let Some(dt) = chrono::DateTime::from_timestamp(unix, 0) else { return (String::new(), String::new()) };
-    let local = dt.with_timezone(&chrono::Local);
-    let date = format!("{}, {}", local.format("%-d %b %Y"), local.format(crate::ui::time_fmt()));
+    let Some(local) = crate::dates::local(unix) else { return (String::new(), String::new()) };
+    let date = crate::dates::format(&local, crate::dates::Format::ShortMonthDateTime);
     (crate::ui::relative_time(unix - chrono::Utc::now().timestamp()), date)
 }
 
@@ -85,7 +85,7 @@ impl RustCord {
         // "Recent Members", Prune on the right (Discord: Kick Members and Manage Server).
         let can_prune = self.store.has_perm(g, KICK_MEMBERS) && self.store.has_perm(g, MANAGE_GUILD);
         ui.horizontal(|ui| {
-            ui.label(bold("Recent Members").size(16.0).color(t.header_primary));
+            ui.label(bold(tr("Recent Members")).size(16.0).color(t.header_primary));
             if can_prune {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if btn(ui, t, Btn::Secondary, "Prune", true).clicked() {
@@ -114,13 +114,10 @@ impl RustCord {
 
         match self.api_result(&tag) {
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Loading…").color(t.text_muted));
-                });
+                crate::ui::chat_placeholder::user_rows(ui, 1, t.text_normal, 32.0, false);
             }
             Some(Err(e)) => {
-                ui.label(RichText::new(format!("Couldn't load the members: {e}")).color(t.danger));
+                ui.label(RichText::new(trf("Couldn't load the members: {e}", &[("e", &e)])).color(t.danger));
                 ui.add_space(8.0);
                 search |= btn(ui, t, Btn::Secondary, "Try Again", true).clicked();
             }
@@ -135,7 +132,7 @@ impl RustCord {
                     self.ss_member_table(ui, t, acts, g, list);
                     ui.add_space(16.0);
                     let n = list.len();
-                    help(ui, t, &format!("Showing {n} member{}", if n == 1 { "" } else { "s" }));
+                    help(ui, t, &trf(if n == 1 { "Showing 1 member" } else { "Showing {n} members" }, &[("n", &n)]));
                     let total = v["total_result_count"].as_u64().unwrap_or(0) as usize;
                     if total > n && st.limit < MAX {
                         ui.add_space(4.0);
@@ -165,13 +162,14 @@ impl RustCord {
         let (head, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
         let cols = columns(head.left(), w);
         for (x, text) in [(head.left() + 8.0, "NAME"), (cols[0], "MEMBER SINCE"), (cols[1], "JOINED DISCORD"), (cols[2], "JOIN METHOD"), (cols[3], "ROLES")] {
-            ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, text, bold_font(12.0), t.text_muted);
+            ui.painter().text(pos2(x, head.center().y), Align2::LEFT_CENTER, tr(text), bold_font(12.0), t.text_muted);
         }
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
 
         let mut menu: Option<(User, Pos2)> = None;
         for e in list {
             let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             // Parsed only when on screen: the list can be a thousand long.
             if !ui.is_rect_visible(row) {
                 continue;
@@ -194,7 +192,7 @@ impl RustCord {
             p.text(pos2(av.right() + 12.0, y - 9.0), Align2::LEFT_CENTER, name, bold_font(14.0), t.header_primary);
             let under = p.text(pos2(av.right() + 12.0, y + 9.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(12.0), t.text_muted);
             if unix_of(&m["communication_disabled_until"]).is_some_and(|until| until > now) {
-                p.text(pos2(under.right() + 6.0, y + 9.0), Align2::LEFT_CENTER, "Timed out", FontId::proportional(12.0), t.danger);
+                p.text(pos2(under.right() + 6.0, y + 9.0), Align2::LEFT_CENTER, tr("Timed out"), FontId::proportional(12.0), t.danger);
             }
 
             // Member Since / Joined Discord (from the account's ID).
@@ -205,7 +203,7 @@ impl RustCord {
             let (ago, date) = when((user.id.timestamp_ms() / 1000) as i64);
             cell(ui, t, col(1), cols[1], y, &ago, &date);
             let (what, detail) = join_method(e);
-            cell(ui, t, col(2), cols[2], y, what, detail);
+            cell(ui, t, col(2), cols[2], y, tr(what), tr(detail));
 
             // Roles, highest first, as Discord's chips; "+N" for what doesn't fit.
             let ids: Vec<Id> = m["roles"].as_array().into_iter().flatten().filter_map(Id::from_value).collect();
@@ -232,7 +230,7 @@ impl RustCord {
 
             // More Options (…): the member menu.
             let more = Rect::from_center_size(pos2(row.right() - 20.0, y), vec2(32.0, 32.0));
-            let b = ui.interact(more, egui::Id::new(("ss_member_more", g.0, user.id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("More Options");
+            let b = ui.interact(more, egui::Id::new(("ss_member_more", g.0, user.id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tr("More Options"));
             if b.hovered() {
                 ui.painter().rect_filled(more, 6.0, overlay(0.12));
             }

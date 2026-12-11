@@ -37,6 +37,8 @@ pub struct CustomStatus {
     pub emoji_id: Option<Id>,
     pub emoji_name: Option<String>,
     pub expires_at_ms: Option<u64>,
+    /// Field 6, a label Discord sets on some statuses (presence carries it).
+    pub label: Option<String>,
 }
 
 /// One entry of the account's favourites (field 15): a pinned DM / group DM,
@@ -71,7 +73,7 @@ pub struct UserSettings {
     /// "online" | "idle" | "dnd" | "invisible"
     pub status: String,
     pub custom_status: Option<CustomStatus>,
-    /// Raw field-11 body, so patches keep fields we don't understand.
+    /// Raw field-11 body, so patches keep fields RustCord doesn't understand.
     status_wire: Vec<u8>,
     /// Nitro client theme: a custom gradient's colours ("#0016ff", …), in order.
     pub client_theme_colors: Vec<String>,
@@ -87,6 +89,13 @@ pub struct UserSettings {
 }
 
 impl UserSettings {
+    /// Notifications → "Push Notification Inactive Timeout" (voice_and_video
+    /// field 6), in seconds: after this long unused, Discord marks the session
+    /// afk and pushes to your phone. 60 when unset, as in Discord web.
+    pub fn afk_timeout(&self) -> u32 {
+        self.raw.uint(&[5, 6]).map_or(60, |s| u32::try_from(s).unwrap_or(u32::MAX))
+    }
+
     /// For tests / demo data (no raw status bytes to preserve). The server list is
     /// stored raw as well, so it can be rearranged.
     pub fn new(folders: Vec<Folder>, status: &str, custom_status: Option<CustomStatus>) -> Self {
@@ -285,6 +294,7 @@ fn decode_custom_status(bytes: &[u8]) -> Result<CustomStatus, DecodeError> {
             2 => cs.emoji_id = Some(Id(f.fixed64()?)).filter(|id| id.0 != 0),
             3 => cs.emoji_name = Some(String::from_utf8_lossy(f.message()?).into_owned()).filter(|s| !s.is_empty()),
             4 => cs.expires_at_ms = Some(f.fixed64()?).filter(|v| *v != 0),
+            6 => cs.label = Some(string_value(f.message()?)?),
             _ => {}
         }
     }
@@ -762,7 +772,7 @@ impl RawSettings {
     /// byte of the server list (field 14) is kept. Returns the patch for
     /// `PATCH /users/@me/settings-proto/1`, or `None` when nothing changes.
     pub fn move_guild(&mut self, guild: Id, to: GuildMove) -> Result<Option<String>, DecodeError> {
-        if matches!(to, GuildMove::Before(target) | GuildMove::After(target) if target == guild) {
+        if matches!(to, GuildMove::Before(target) | GuildMove::After(target) | GuildMove::Combine(target, _) if target == guild) {
             return Ok(None);
         }
         let (list, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
@@ -818,6 +828,17 @@ impl RawSettings {
                     None => entries.insert(0, loose()),
                 }
             }
+            GuildMove::Combine(target, id) => {
+                let at = entries.iter().position(|(f, _)| f.guild_ids.contains(&target));
+                if at.is_some_and(|at| entries[at].0.id.is_some()) {
+                    return Ok(None);
+                }
+                let entry = new_folder(id, vec![target, guild]);
+                match at {
+                    Some(at) => entries[at] = entry,
+                    None => entries.insert(0, entry),
+                }
+            }
         }
         Ok(self.store_server_list(entries, &rest))
     }
@@ -835,7 +856,8 @@ impl RawSettings {
         let at = match to {
             GuildMove::First => Some(0),
             GuildMove::Last => Some(entries.len()),
-            GuildMove::Folder(_) => None,
+            // (Folders don't nest.)
+            GuildMove::Folder(_) | GuildMove::Combine(..) => None,
             GuildMove::BeforeFolder(id) | GuildMove::AfterFolder(id) => entries.iter().position(|(f, _)| f.id == Some(id)).map(|at| at + after),
             GuildMove::Before(g) | GuildMove::After(g) => match entries.iter().position(|(f, _)| f.guild_ids.contains(&g)) {
                 Some(at) => Some(at + after),
@@ -849,38 +871,32 @@ impl RawSettings {
         Ok(self.store_server_list(entries, &rest))
     }
 
-    /// Update a server folder's name and tint colour (field 3 and field 4), keeping its
-    /// servers, id, and any unknown bytes untouched. Returns the patch for
-    /// `PATCH /users/@me/settings-proto/1`, or `None` when nothing changes.
-    pub fn edit_folder(&mut self, folder: u64, name: Option<String>, color: Option<u32>) -> Result<Option<String>, DecodeError> {
+    /// Folder Settings: give a folder a new name and colour, keeping its servers, its id
+    /// and any other bytes. Like Discord's client, an empty name and no colour (the
+    /// default) are left out. Returns the patch for `PATCH /users/@me/settings-proto/1`,
+    /// or `None` when nothing changes.
+    pub fn edit_folder(&mut self, folder: u64, name: &str, color: Option<u32>) -> Result<Option<String>, DecodeError> {
         let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
         let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
-        let clean_name: Option<String> = name
-            .map(|n| n.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>())
-            .map(|n| n.trim().chars().take(100).collect::<String>())
-            .filter(|n| !n.is_empty());
-        let clean_color = color.map(|c| c & 0xff_ffff);
-        entries[at].1 = with_folder_meta(&entries[at].1, clean_name.as_deref(), clean_color)?;
-        entries[at].0.name = clean_name;
-        entries[at].0.color = clean_color;
-        Ok(self.store_server_list(entries, &rest))
-    }
-
-    /// Dissolve a server folder, turning its servers back into standalone entries at the
-    /// folder's position. Returns the patch for `PATCH /users/@me/settings-proto/1`, or
-    /// `None` when the folder does not exist.
-    pub fn remove_folder(&mut self, folder: u64) -> Result<Option<String>, DecodeError> {
-        let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
-        let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
-        let (removed, _) = entries.remove(at);
-        let loose = removed.guild_ids.into_iter().map(|guild| {
-            let mut body = Vec::new();
-            message(1, &guild.0.to_le_bytes(), &mut body);
-            let mut raw = Vec::new();
-            message(1, &body, &mut raw);
-            (Folder { id: None, name: None, color: None, guild_ids: vec![guild] }, raw)
-        });
-        entries.splice(at..at, loose);
+        let color = color.map(|c| c & 0xff_ffff);
+        let entry = fields(&entries[at].1)?.into_iter().next().ok_or(DecodeError)?;
+        let mut body = Vec::new();
+        for sub in fields(entry.message()?)? {
+            if sub.number != 3 && sub.number != 4 {
+                body.extend_from_slice(sub.raw);
+            }
+        }
+        if !name.is_empty() {
+            string_field(3, name, &mut body);
+        }
+        if let Some(color) = color {
+            let mut wrapped = vec![1 << 3];
+            write_varint(u64::from(color), &mut wrapped);
+            message(4, &wrapped, &mut body);
+        }
+        let mut raw = Vec::new();
+        message(1, &body, &mut raw);
+        entries[at] = (decode_folder(&body)?, raw);
         Ok(self.store_server_list(entries, &rest))
     }
 
@@ -921,6 +937,8 @@ pub enum GuildMove {
     /// Just above / below this server, inside its folder if it is in one.
     Before(Id),
     After(Id),
+    /// Onto this loose server: the two make a new folder with the given id.
+    Combine(Id, u64),
 }
 
 /// A server-list entry: a folder (or loose server), decoded, and its raw bytes.
@@ -940,6 +958,20 @@ fn server_list(body: &[u8]) -> Result<(Vec<ListEntry>, Vec<u8>), DecodeError> {
     Ok((entries, rest))
 }
 
+/// A server-list entry for a new, unnamed folder.
+fn new_folder(id: u64, guild_ids: Vec<Id>) -> ListEntry {
+    let mut body = Vec::new();
+    let packed: Vec<u8> = guild_ids.iter().flat_map(|g| g.0.to_le_bytes()).collect();
+    message(1, &packed, &mut body);
+    // The id is a wrapped integer: field 1 of a message.
+    let mut wrapped = vec![1 << 3];
+    write_varint(id, &mut wrapped);
+    message(2, &wrapped, &mut body);
+    let mut raw = Vec::new();
+    message(1, &body, &mut raw);
+    (Folder { id: Some(id), name: None, color: None, guild_ids }, raw)
+}
+
 /// One server-list entry (`raw`: field 1 of the list, a folder) with its servers replaced
 /// by `ids`, keeping the folder's other fields (id, name, colour).
 fn with_guilds(raw: &[u8], ids: &[Id]) -> Result<Vec<u8>, DecodeError> {
@@ -951,29 +983,6 @@ fn with_guilds(raw: &[u8], ids: &[Id]) -> Result<Vec<u8>, DecodeError> {
         if sub.number != 1 {
             body.extend_from_slice(sub.raw);
         }
-    }
-    let mut out = Vec::new();
-    message(1, &body, &mut out);
-    Ok(out)
-}
-
-/// One server-list entry (`raw`: field 1 of the list, a folder) with its name (field 3) and
-/// colour (field 4) replaced, keeping its servers, id, and any other bytes.
-fn with_folder_meta(raw: &[u8], name: Option<&str>, color: Option<u32>) -> Result<Vec<u8>, DecodeError> {
-    let entry = fields(raw)?.into_iter().next().ok_or(DecodeError)?;
-    let mut body = Vec::new();
-    for sub in fields(entry.message()?)? {
-        if sub.number != 3 && sub.number != 4 {
-            body.extend_from_slice(sub.raw);
-        }
-    }
-    if let Some(name) = name.filter(|n| !n.is_empty()) {
-        string_field(3, name, &mut body);
-    }
-    if let Some(color) = color {
-        let mut w = vec![1 << 3];
-        write_varint(u64::from(color & 0xff_ffff), &mut w);
-        message(4, &w, &mut body);
     }
     let mut out = Vec::new();
     message(1, &body, &mut out);
@@ -1079,6 +1088,19 @@ mod move_tests {
     }
 
     #[test]
+    fn dropping_a_server_on_a_loose_one_makes_a_folder() {
+        let mut s = settings(&[folder(&[1], None, None), folder(&[2], None, None), folder(&[3], None, None)]);
+        s.move_guild(Id(3), GuildMove::Combine(Id(1), 42)).unwrap();
+        assert_eq!(ids(&s), vec![(Some(42), vec![1, 3]), (None, vec![2])]);
+        // Onto itself, or a server already in a folder: nothing.
+        assert!(s.move_guild(Id(2), GuildMove::Combine(Id(2), 7)).unwrap().is_none());
+        assert!(s.move_guild(Id(2), GuildMove::Combine(Id(1), 7)).unwrap().is_none());
+        // A newly joined target isn't stored yet: its folder goes on top.
+        s.move_guild(Id(2), GuildMove::Combine(Id(77), 7)).unwrap();
+        assert_eq!(ids(&s), vec![(Some(7), vec![77, 2]), (Some(42), vec![1, 3])]);
+    }
+
+    #[test]
     fn drags_folders() {
         let mut s = settings(&[folder(&[1], None, None), folder(&[3, 4], Some(9), Some("F")), folder(&[5], Some(8), Some("G")), folder(&[2], None, None)]);
         let section11 = s.sections.get(&11).cloned();
@@ -1101,43 +1123,33 @@ mod move_tests {
     }
 
     #[test]
-    fn edits_folder_name_and_color() {
-        let mut body = Vec::new();
-        message(1, &10u64.to_le_bytes(), &mut body);
-        let mut id_wrap = vec![1 << 3];
-        write_varint(9, &mut id_wrap);
-        message(2, &id_wrap, &mut body);
-        string_field(3, "Old", &mut body);
+    fn folder_settings_rename_and_recolour() {
+        // A folder with a field RustCord doesn't know, which must survive.
+        let mut entry = folder(&[3, 4], Some(9), Some("Old"));
+        let mut body = fields(&entry).unwrap()[0].message().unwrap().to_vec();
         message(99, b"keep", &mut body);
-        let mut entry = Vec::new();
+        entry.clear();
         message(1, &body, &mut entry);
-
         let mut s = settings(&[folder(&[1], None, None), entry]);
-        assert!(s.edit_folder(9, Some("  Games\nZone  ".into()), Some(0x5865F2)).unwrap().is_some());
-        let f = &s.folders()[1];
-        assert_eq!(f.id, Some(9));
-        assert_eq!(f.guild_ids, vec![Id(10)]);
-        assert_eq!(f.name.as_deref(), Some("Games Zone"));
-        assert_eq!(f.color, Some(0x5865F2));
-
-        // Identical metadata produces no patch; unknown folder produces no patch.
-        assert!(s.edit_folder(9, Some("Games Zone".into()), Some(0x5865F2)).unwrap().is_none());
-        assert!(s.edit_folder(999, Some("Nope".into()), None).unwrap().is_none());
-
-        // Clearing both name and color works.
-        assert!(s.edit_folder(9, Some("   ".into()), None).unwrap().is_some());
-        assert_eq!(s.folders()[1].name, None);
-        assert_eq!(s.folders()[1].color, None);
-    }
-
-    #[test]
-    fn removes_folder_unpacking_guilds() {
-        let mut s = settings(&[folder(&[1], None, None), folder(&[3, 4], Some(9), Some("F")), folder(&[5], Some(8), Some("G"))]);
         let section11 = s.sections.get(&11).cloned();
-        assert!(s.remove_folder(9).unwrap().is_some());
-        assert_eq!(ids(&s), vec![(None, vec![1]), (None, vec![3]), (None, vec![4]), (Some(8), vec![5])]);
+
+        assert!(s.edit_folder(9, "Games", Some(0x1abc9c)).unwrap().is_some());
+        let f = &s.folders()[1];
+        assert_eq!((f.id, f.name.as_deref(), f.color), (Some(9), Some("Games"), Some(0x1abc9c)));
+        assert_eq!(f.guild_ids, vec![Id(3), Id(4)]);
+        let raw = s.sections.get(&14).unwrap();
+        assert!(raw.windows(4).any(|w| w == b"keep"));
         assert_eq!(s.sections.get(&11).cloned(), section11);
-        assert!(s.remove_folder(9).unwrap().is_none());
+
+        // The same again changes nothing; an unknown folder neither.
+        assert!(s.edit_folder(9, "Games", Some(0x1abc9c)).unwrap().is_none());
+        assert!(s.edit_folder(7, "Nope", None).unwrap().is_none());
+
+        // An empty name and the default colour leave both fields out.
+        assert!(s.edit_folder(9, "", None).unwrap().is_some());
+        let f = &s.folders()[1];
+        assert_eq!((f.name.as_deref(), f.color), (None, None));
+        assert_eq!(ids(&s), vec![(None, vec![1]), (Some(9), vec![3, 4])]);
     }
 }
 
@@ -1283,7 +1295,7 @@ pub struct Frecency {
     pub reaction_emoji: std::collections::BTreeMap<String, Uses>,
     /// Favourite emoji, in their order (the same keys).
     pub favorite_emoji: Vec<String>,
-    /// Raw field-2 body (`FavoriteGIFs`), so patches keep what we don't read.
+    /// Raw field-2 body (`FavoriteGIFs`), so patches keep what RustCord doesn't read.
     gifs_wire: Vec<u8>,
 }
 
@@ -1638,7 +1650,7 @@ mod frecency_tests {
         let mut gifs = Vec::new();
         message(1, &gif_entry("https://tenor.com/a", "https://media.tenor.com/a.mp4", 1), &mut gifs);
         message(1, &gif_entry("https://tenor.com/b", "https://media.tenor.com/b.mp4", 2), &mut gifs);
-        // hide_tooltip + a field we don't know: both must survive patches.
+        // hide_tooltip + a field RustCord doesn't know: both must survive patches.
         gifs.extend_from_slice(&[2 << 3, 1]);
         message(9, b"future", &mut gifs);
         let mut stickers = Vec::new();
@@ -1662,7 +1674,7 @@ mod frecency_tests {
         message(1, &version, &mut wire);
         message(2, &gifs, &mut wire);
         message(4, &stickers, &mut wire);
-        message(6, b"emoji frecency we never touch", &mut wire);
+        message(6, b"emoji frecency RustCord never touches", &mut wire);
         (wire, gifs)
     }
 

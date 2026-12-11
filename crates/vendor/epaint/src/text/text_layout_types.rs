@@ -639,9 +639,9 @@ pub struct Glyph {
     /// left: the character then starts at its glyph's right edge.
     pub bidi_level: u8,
 
-    /// RustCord: part of a shaped cluster that isn't placed on the pixel grid
-    /// yet (that happens once its row is in visual order): `pos.x` is still the
-    /// exact pen position and `uv_rect` isn't shifted to it.
+    /// RustCord: part of a right-to-left shaped cluster that isn't placed on
+    /// the pixel grid yet (that happens once its row is in visual order):
+    /// `pos.x` is still the exact pen position and `uv_rect` isn't shifted to it.
     pub(crate) unsnapped: bool,
 }
 
