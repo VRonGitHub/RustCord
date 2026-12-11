@@ -5,7 +5,8 @@
 //
 // RustCord changes: RustCord's source list (cloaked and desktop windows skipped), frame
 // buffers recycled from the encoder, one-frame thumbnails, a failed system-audio loopback
-// no longer ends the share, the pointer is drawn into frames instead of by Windows.
+// no longer ends the share, the pointer is drawn into frames instead of by Windows, and
+// whole screens go through Desktop Duplication on Windows 10 (duplication_windows.rs).
 //! Windows Graphics Capture of one monitor or window (via `windows-capture`).
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
@@ -25,11 +26,19 @@ use windows_capture::{
     },
     window::Window,
 };
+// windows-capture's own `windows` (a later version than the crate's), whose
+// Direct3D 11 objects its frames come in.
+use windows_capture_d3d::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+    ID3D11Texture2D,
+};
 
 #[path = "audio_windows.rs"]
 mod audio;
 #[path = "cursor_windows.rs"]
 mod cursor;
+#[path = "duplication_windows.rs"]
+mod duplication;
 
 const MAX_SOURCES: usize = 64;
 const MAX_NAME_BYTES: usize = 256;
@@ -183,73 +192,54 @@ struct Flags {
     pointer: Option<cursor::Pointer>,
 }
 
-struct Handler(Flags);
-
-impl GraphicsCaptureApiHandler for Handler {
-    type Flags = Flags;
-    type Error = &'static str;
-
-    fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self(context.flags))
+impl Flags {
+    /// Whether a picture that just arrived should go out: the frame rate allows it and the
+    /// encoder took the last one. A `true` holds the encoder's slot until `deliver`.
+    fn due(&mut self) -> bool {
+        let now = Instant::now();
+        if now + Duration::from_millis(2) < self.next_frame
+            || self.pending.swap(true, Ordering::AcqRel)
+        {
+            return false;
+        }
+        self.next_frame = (self.next_frame + self.interval).max(now + self.interval / 2);
+        true
     }
 
-    fn on_frame_arrived(
+    /// Hands on a BGRA picture whose rows lie `stride` bytes apart, with the pointer drawn
+    /// in. An error ends the capture.
+    fn deliver(
         &mut self,
-        frame: &mut Frame,
-        control: InternalCaptureControl,
-    ) -> Result<(), Self::Error> {
-        if self.0.stop.load(Ordering::Acquire) {
-            control.stop();
-            return Ok(());
+        source: &[u8],
+        stride: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(), &'static str> {
+        let delivered = self.copy_out(source, stride, width, height);
+        if delivered.is_err() {
+            self.stop.store(true, Ordering::Release);
         }
-        let now = Instant::now();
-        if now + Duration::from_millis(2) < self.0.next_frame
-            || self.0.pending.swap(true, Ordering::AcqRel)
-        {
-            return Ok(());
-        }
-        self.0.next_frame = (self.0.next_frame + self.0.interval).max(now + self.0.interval / 2);
-        let (width, height) = (frame.width(), frame.height());
-        let Some(row_bytes) = (width as usize).checked_mul(4) else {
-            self.0.stop.store(true, Ordering::Release);
-            control.stop();
-            return Err("Captured frame dimensions are invalid");
-        };
-        let Some(data_len) = row_bytes.checked_mul(height as usize) else {
-            self.0.stop.store(true, Ordering::Release);
-            control.stop();
-            return Err("Captured frame dimensions are invalid");
-        };
-        if width == 0
-            || height == 0
-            || width > MAX_FRAME_WIDTH
-            || height > MAX_FRAME_HEIGHT
-            || data_len > MAX_RAW_BYTES
-        {
-            self.0.stop.store(true, Ordering::Release);
-            control.stop();
-            return Err("Captured frame exceeds the 4K limit");
-        }
-        let mut buffer = frame.buffer().map_err(|_| {
-            self.0.stop.store(true, Ordering::Release);
-            "Captured frame could not be read"
-        })?;
-        let stride = buffer.row_pitch() as usize;
-        let Some(source_len) = stride.checked_mul(height as usize) else {
-            self.0.stop.store(true, Ordering::Release);
-            return Err("Captured frame stride is invalid");
-        };
+        delivered
+    }
+
+    fn copy_out(
+        &mut self,
+        source: &[u8],
+        stride: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(), &'static str> {
+        let (row_bytes, data_len) = frame_bytes(width, height)?;
+        let source_len = stride
+            .checked_mul(height as usize)
+            .ok_or("Captured frame stride is invalid")?;
         if stride < row_bytes || source_len > MAX_RAW_BYTES {
-            self.0.stop.store(true, Ordering::Release);
             return Err("Captured frame stride exceeds the 4K limit");
         }
-        let source = buffer.as_raw_buffer();
         if source.len() < source_len {
-            self.0.stop.store(true, Ordering::Release);
             return Err("Captured frame buffer is incomplete");
         }
         let mut data = self
-            .0
             .recycle
             .as_ref()
             .and_then(|recycle| recycle.try_recv().ok())
@@ -259,11 +249,10 @@ impl GraphicsCaptureApiHandler for Handler {
         for row in source[..source_len].chunks_exact(stride) {
             data.extend_from_slice(&row[..row_bytes]);
         }
-        if let Some(pointer) = &mut self.0.pointer {
+        if let Some(pointer) = &mut self.pointer {
             pointer.draw(&mut data, width, height);
         }
         if self
-            .0
             .frames
             .try_send(RawFrame {
                 width,
@@ -273,23 +262,172 @@ impl GraphicsCaptureApiHandler for Handler {
             })
             .is_err()
         {
-            self.0.pending.store(false, Ordering::Release);
+            self.pending.store(false, Ordering::Release);
         }
-        if self.0.once {
+        Ok(())
+    }
+}
+
+/// A frame's row length and size in bytes, within the 4K limit.
+fn frame_bytes(width: u32, height: u32) -> Result<(usize, usize), &'static str> {
+    let row_bytes = (width as usize)
+        .checked_mul(4)
+        .ok_or("Captured frame dimensions are invalid")?;
+    let data_len = row_bytes
+        .checked_mul(height as usize)
+        .ok_or("Captured frame dimensions are invalid")?;
+    // 4K's pixels in any shape: a screen turned to portrait is taller than 2160.
+    if width == 0 || height == 0 || data_len > MAX_RAW_BYTES {
+        return Err("Captured frame exceeds the 4K limit");
+    }
+    Ok((row_bytes, data_len))
+}
+
+struct Handler {
+    flags: Flags,
+    /// The processor-readable copy of the frames, kept while they keep their size and
+    /// format: `Frame::buffer` makes one the size of the frame for every frame (8 MB at
+    /// 1080p, 33 MB at 4K) and drops it, and Direct3D 11 frees what is dropped only
+    /// later (#276). The Desktop Duplication path keeps one the same way.
+    staging: Option<Staging>,
+}
+
+struct Staging {
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    format: i32,
+}
+
+impl Handler {
+    /// Copies the frame into the staging texture and hands it on.
+    #[allow(unsafe_code)] // Direct3D 11 calls on the frame's own device and context.
+    fn read(&mut self, frame: &Frame, width: u32, height: u32) -> Result<(), &'static str> {
+        const UNREADABLE: &str = "Captured frame could not be read";
+        let format = frame.desc().Format.0;
+        let reusable = self.staging.as_ref().is_some_and(|staging| {
+            (staging.width, staging.height, staging.format) == (width, height, format)
+        });
+        if !reusable {
+            self.staging = None;
+            let mut desc = *frame.desc();
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.SampleDesc.Count = 1;
+            desc.SampleDesc.Quality = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: a plain staging texture description, for the frame's own device.
+            unsafe { frame.device().CreateTexture2D(&desc, None, Some(&mut texture)) }
+                .map_err(|_| UNREADABLE)?;
+            let texture = texture.ok_or(UNREADABLE)?;
+            self.staging = Some(Staging {
+                texture,
+                width,
+                height,
+                format,
+            });
+        }
+        let staging = &self.staging.as_ref().ok_or(UNREADABLE)?.texture;
+        let context = frame.device_context();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures are the frame's device's, of the same size and format, and
+        // the staging one isn't mapped (each Map below has its Unmap).
+        unsafe {
+            context.CopyResource(staging, frame.as_raw_texture());
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|_| UNREADABLE)?;
+        let stride = mapped.RowPitch as usize;
+        let delivered = if mapped.pData.is_null() {
+            Err(UNREADABLE)
+        } else {
+            // SAFETY: Map gives `RowPitch` readable bytes for each of the texture's rows,
+            // until the Unmap below.
+            let source = unsafe {
+                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
+            };
+            self.flags.deliver(source, stride, width, height)
+        };
+        // SAFETY: mapped above. Then the work is sent on (Direct3D 11 frees what was
+        // released only when its context is flushed).
+        unsafe {
+            context.Unmap(staging, 0);
+            context.Flush();
+        }
+        delivered
+    }
+}
+
+impl GraphicsCaptureApiHandler for Handler {
+    type Flags = Flags;
+    type Error = &'static str;
+
+    fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
+        Ok(Self {
+            flags: context.flags,
+            staging: None,
+        })
+    }
+
+    fn on_frame_arrived(
+        &mut self,
+        frame: &mut Frame,
+        control: InternalCaptureControl,
+    ) -> Result<(), Self::Error> {
+        if self.flags.stop.load(Ordering::Acquire) {
+            control.stop();
+            return Ok(());
+        }
+        if !self.flags.due() {
+            return Ok(());
+        }
+        let (width, height) = (frame.width(), frame.height());
+        if let Err(error) = frame_bytes(width, height) {
+            self.flags.stop.store(true, Ordering::Release);
+            control.stop();
+            return Err(error);
+        }
+        if let Err(error) = self.read(frame, width, height) {
+            self.flags.stop.store(true, Ordering::Release);
+            return Err(error);
+        }
+        if self.flags.once {
             control.stop();
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        self.0.stop.store(true, Ordering::Release);
+        self.flags.stop.store(true, Ordering::Release);
         Ok(())
     }
 }
 
 pub(crate) struct Capture {
-    control: Option<CaptureControl<Handler, &'static str>>,
+    started: Option<Started>,
     audio: Option<audio::Audio>,
+}
+
+/// A running capture, through either of Windows' two ways.
+enum Started {
+    Graphics(CaptureControl<Handler, &'static str>),
+    Duplication(duplication::Duplication),
+}
+
+impl Started {
+    fn stop(self) {
+        match self {
+            Started::Graphics(control) => {
+                let _ = control.stop();
+            }
+            // Dropping it ends its thread.
+            Started::Duplication(duplication) => drop(duplication),
+        }
+    }
 }
 
 /// What one capture session needs besides its settings.
@@ -338,16 +476,24 @@ impl Capture {
             once: false,
             pointer: None,
         };
-        let control = match settings.source {
-            SourceId::Display(id) => start_item(find_monitor(id)?, settings.cursor, flags, &cancel),
-            SourceId::Window(id) => start_item(find_window(id)?, settings.cursor, flags, &cancel),
+        let started = match settings.source {
+            SourceId::Display(id) => {
+                start_display(find_monitor(id)?, settings.cursor, flags, &cancel)
+            }
+            SourceId::Window(id) => {
+                start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Started::Graphics)
+            }
             SourceId::Camera(_) => Err("A camera is not a screen source"),
         }?;
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
-        let audio = audio.and_then(|send| audio::Audio::start(send, ready, audio_epoch).ok());
+        let audio = audio.and_then(|send| {
+            audio::Audio::start(send, ready, audio_epoch)
+                .inspect_err(|error| log::warn!("Go Live: sharing without system audio ({error})"))
+                .ok()
+        });
         Ok(Capture {
-            control: Some(control),
+            started: Some(started),
             audio,
         })
     }
@@ -388,6 +534,39 @@ impl Item for Window {
     fn pointer_target(&self) -> cursor::Target {
         cursor::Target::Window(windows::Win32::Foundation::HWND(self.as_raw_hwnd()))
     }
+}
+
+/// A whole screen. On Windows 10 it goes through Desktop Duplication, as Windows Graphics
+/// Capture draws a border around it there that nothing turns off; Windows Graphics Capture
+/// takes over where Desktop Duplication can't be used.
+fn start_display(
+    monitor: Monitor,
+    cursor: bool,
+    mut flags: Flags,
+    cancel: &AtomicBool,
+) -> Result<Started, &'static str> {
+    if !GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
+        let Some((width, height)) = monitor.dimensions() else {
+            return Err("Selected source dimensions are unavailable");
+        };
+        if width == 0 || height == 0 || width > MAX_SOURCE_WIDTH || height > MAX_SOURCE_HEIGHT {
+            return Err("Selected source exceeds the capture limit");
+        }
+        flags.pointer = cursor.then(|| cursor::Pointer::new(monitor.pointer_target()));
+        let screen = windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor());
+        match duplication::start(screen, flags) {
+            Ok(duplication) => return Ok(Started::Duplication(duplication)),
+            Err(refused) => {
+                let (reason, returned) = *refused;
+                log::info!(
+                    "Go Live: Desktop Duplication unavailable ({reason}), using Windows Graphics Capture"
+                );
+                flags = returned;
+                flags.pointer = None;
+            }
+        }
+    }
+    start_item(monitor, cursor, flags, cancel).map(Started::Graphics)
 }
 
 fn start_item<T: Item>(
@@ -456,23 +635,25 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         pointer: None,
     };
     let cancel = AtomicBool::new(false);
-    let control = match id {
-        SourceId::Display(id) => start_item(find_monitor(id).ok()?, false, flags, &cancel),
-        SourceId::Window(id) => start_item(find_window(id).ok()?, false, flags, &cancel),
+    let started = match id {
+        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, flags, &cancel),
+        SourceId::Window(id) => {
+            start_item(find_window(id).ok()?, false, flags, &cancel).map(Started::Graphics)
+        }
         SourceId::Camera(_) => return None,
     }
     .ok()?;
     let frame = frames.recv_timeout(Duration::from_millis(500)).ok();
     stop.store(true, Ordering::Release);
-    let _ = control.stop();
+    started.stop();
     frame
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
         self.audio.take();
-        if let Some(control) = self.control.take() {
-            let _ = control.stop();
+        if let Some(started) = self.started.take() {
+            started.stop();
         }
     }
 }
@@ -578,6 +759,133 @@ fn start_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_flags(
+        once: bool,
+        fps: u32,
+    ) -> (Flags, Receiver<RawFrame>, Arc<AtomicBool>) {
+        let (frames, received) = std::sync::mpsc::sync_channel(1);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flags = Flags {
+            frames,
+            recycle: None,
+            stop: stop.clone(),
+            pending: Arc::new(AtomicBool::new(false)),
+            next_frame: Instant::now(),
+            interval: Duration::from_secs(1) / fps,
+            once,
+            pointer: None,
+        };
+        (flags, received, stop)
+    }
+
+    /// Desktop Duplication (Windows 10's way for a whole screen) against Windows Graphics
+    /// Capture, on this PC's main screen (on Windows 10, Windows draws its capture border
+    /// around it for a moment):
+    /// `cargo test -p voice --lib -- --ignored --nocapture desktop_duplication`.
+    #[test]
+    #[ignore]
+    fn desktop_duplication_matches_graphics_capture() {
+        let monitor = Monitor::primary().unwrap();
+        let screen = windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor());
+
+        // Both ways at once, compared frame by frame: whatever moves on the screen (a video, a
+        // clock) differs between two pictures taken apart, so the closest pair counts.
+        let differing = |a: &RawFrame, b: &RawFrame| {
+            let n = (a.data.as_chunks::<4>().0.iter())
+                .zip(b.data.as_chunks::<4>().0)
+                .filter(|(x, y)| x[..3].iter().zip(&y[..3]).any(|(p, q)| p.abs_diff(*q) > 8))
+                .count();
+            n as f64 / f64::from(a.width * a.height)
+        };
+        let (flags, duplicated, _) = test_flags(false, 10);
+        let duplicated_pending = flags.pending.clone();
+        let started = Instant::now();
+        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
+        let (flags, captured, _) = test_flags(false, 10);
+        let captured_pending = flags.pending.clone();
+        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
+        let mut last_duplicated: Option<RawFrame> = None;
+        let mut last_captured: Option<RawFrame> = None;
+        let mut closest = f64::MAX;
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            let mut new = false;
+            if let Ok(frame) = duplicated.recv_timeout(Duration::from_millis(5)) {
+                if last_duplicated.is_none() {
+                    println!("first duplicated picture after {:?}", started.elapsed());
+                }
+                last_duplicated = Some(frame);
+                duplicated_pending.store(false, Ordering::Release);
+                new = true;
+            }
+            if let Ok(frame) = captured.try_recv() {
+                last_captured = Some(frame);
+                captured_pending.store(false, Ordering::Release);
+                new = true;
+            }
+            if let (true, Some(a), Some(b)) = (new, &last_duplicated, &last_captured) {
+                assert_eq!((a.width, a.height), (b.width, b.height));
+                closest = closest.min(differing(a, b));
+            }
+        }
+        drop(duplication);
+        let _ = control.stop();
+        let picture = last_duplicated.expect("no duplicated picture");
+        let size = (monitor.width().unwrap(), monitor.height().unwrap());
+        assert_eq!((picture.width, picture.height), size);
+        let lit = picture.data.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]);
+        assert!(lit, "a black picture");
+        println!(
+            "{}x{}: closest pair differs in {:.3}% of pixels",
+            picture.width,
+            picture.height,
+            closest * 100.0
+        );
+        assert!(closest < 0.02, "the pictures differ in {:.1}% of pixels", closest * 100.0);
+
+        // A thumbnail: one picture, then the thread ends by itself.
+        let (flags, received, _) = test_flags(true, 30);
+        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
+        assert!(received.recv_timeout(Duration::from_millis(500)).is_ok());
+        let ending = Instant::now();
+        drop(duplication);
+        assert!(ending.elapsed() < Duration::from_millis(200));
+
+        // A screen that can't be duplicated hands the flags back, and Windows Graphics
+        // Capture shares with them instead.
+        let (flags, received, _) = test_flags(true, 30);
+        let gone = windows::Win32::Graphics::Gdi::HMONITOR(std::ptr::dangling_mut());
+        let Err(refused) = duplication::start(gone, flags) else {
+            panic!("a screen that doesn't exist was duplicated");
+        };
+        let (reason, flags) = *refused;
+        assert_eq!(reason, "the screen is gone");
+        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
+        assert!(received.recv_timeout(Duration::from_secs(1)).is_ok());
+        let _ = control.stop();
+
+        // A running share: pictures keep coming at the frame rate while the screen changes,
+        // the pointer is drawn in, and stopping is quick.
+        let (mut flags, received, stop) = test_flags(false, 30);
+        flags.pointer = Some(cursor::Pointer::new(monitor.pointer_target()));
+        let pending = flags.pending.clone();
+        let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
+        let mut count = 0;
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if received.recv_timeout(Duration::from_millis(50)).is_ok() {
+                count += 1;
+                pending.store(false, Ordering::Release);
+            }
+        }
+        let stopping = Instant::now();
+        drop(duplication);
+        println!("{count} pictures in 2 s; stopped in {:?}", stopping.elapsed());
+        assert!(count >= 1);
+        assert!(stopping.elapsed() < Duration::from_millis(500));
+        assert!(!stop.load(Ordering::Acquire), "the share ended by itself");
+    }
 
     #[test]
     fn source_names_end_on_utf8_boundaries() {

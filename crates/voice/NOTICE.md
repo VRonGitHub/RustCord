@@ -15,7 +15,7 @@ Every adapted file keeps an attribution header naming its source.
 | `src/stream_tests.rs` | `crates/discord-voice/src/test_stream.rs` | Loopback sender/viewer exchange adapted (RGBA output, statuses); capture-failure test added; the 45 s rekey-timeout variant not ported |
 | `src/screen.rs` | `crates/discord-voice/src/screen.rs`, `crates/client-core/src/screen.rs` (`Settings`) | Windows only; RustCord quality presets (720p/1080p/1440p/source, 15/30/60 fps) with Discord-like bitrates (4 Mbit/s 720p30 ... 15 at 1440p60, 20 at 4K60); 5 s keyframe interval; demand-driven 1280-wide preview converted in parallel; raw frame buffers recycled; an oversized encoded picture is dropped (next one a keyframe) instead of abandoning the hardware encoder; stream statistics; Serein's pacing, keyframe, bitrate and encoder fallback |
 | `src/screen/capture_windows.rs` | `crates/discord-voice/src/screen/capture_windows.rs`, `screen/capture.rs` | RustCord source IDs; cloaked and desktop windows skipped; buffers reused; one-frame thumbnails; system audio is best effort |
-| `src/screen/audio_windows.rs` | `crates/discord-voice/src/screen/audio_windows.rs` | Diagnostics removed; a failed loopback ends only the shared audio |
+| `src/screen/audio_windows.rs` | `crates/discord-voice/src/screen/audio_windows.rs`; its capture for Windows 10 (one loopback per application, mixed) from Serein commit `1143a8e` (PR #901) as of `90e3584` | Diagnostics removed; a failed capture ends only the shared audio, and its cause is logged; no window-only capture |
 | `src/screen/convert.rs` | `crates/discord-voice/src/screen/convert.rs` | Direct path for unscaled sources (identical output, no interpolation); up to 8 row bands |
 | `src/video_encode_windows.rs` | `crates/discord-voice/src/video_encode_windows.rs`, `video_encode.rs` (`Config`) | Screen sharing only (no camera profile or I420 entry point); caller-chosen keyframe interval; half-second rate-control buffer; oversized pictures reported separately |
 | `src/video_decode_windows.rs` | `crates/platform/src/video/live_windows.rs`, `crates/platform/src/video/media_foundation.rs` (`dxgi_manager`, `Runtime`) | RustCord's Media Foundation H.264 decoder for watched streams: low-latency mode and worker threads, DXVA through a Direct3D 11 device with a reused staging texture for read-back (Media Foundation's own read-back as fallback), output buffers reused, borrowed NV12 planes instead of copies |
@@ -48,7 +48,8 @@ RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/settings.rs` (au
 preferences, device list, mic test), `src/stream_mix.rs` (watched-stream audio in the call
 mix), `src/stats.rs` (Go Live statistics), `src/health.rs` (call health counters),
 `src/agc.rs` (microphone gain), `src/echo.rs` (echo cancellation), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
-(soundboard decoding), `src/screen/camera_windows.rs` (camera capture) and
+(voice message and soundboard decoding), `src/screen/camera_windows.rs` (camera capture),
+`src/screen/camera_macos.rs` (experimental camera capture on macOS) and
 `src/screen/cursor_windows.rs` (the pointer in captured frames).
 
 `vendor/hpke-rs/src/serein_sha3.rs` is also compiled into this crate (`src/lib.rs` includes
@@ -123,6 +124,9 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
 | windows-core, windows-future (Windows only) | 0.61.2, 0.2.1 | MIT OR Apache-2.0 |
 | openh264 (Go Live decoding and encoder fallback, as in Serein) | 0.9.8 | BSD-2-Clause (Ralf Biedert); openh264-sys2 0.9.8 compiles Cisco's bundled OpenH264 sources, BSD-2-Clause (Copyright (c) 2013, Cisco Systems); its SIMD helpers wide 1.7.1 and safe_arch 1.2.0 are Zlib OR Apache-2.0 OR MIT; build-time nasm-rs 0.3.2 is MIT OR Apache-2.0 (assembly is used only when `nasm` is installed) |
+| objc2, objc2-foundation, block2 (cameras on macOS; already in the macOS graph through cpal and the window crates) | 0.6.5, 0.3.2, 0.6.2 | MIT |
+| dispatch2 (cameras on macOS; already in the macOS graph through the window crates) | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
+| objc2-av-foundation, objc2-core-media, objc2-core-video (cameras on macOS) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
 | windows-capture (Go Live screen capture, Windows only) | 2.0.1 | MIT (NiiightmareXD); pulls windows 0.62.2, windows-future 0.3.2, parking_lot, rayon and thiserror, all MIT OR Apache-2.0 |
 | rayon (Go Live picture conversion; already pulled by windows-capture and openmls) | 1.12.0 | MIT OR Apache-2.0 |
 | socket2 (Go Live UDP buffer sizes; already pulled by tokio) | 0.6.5 | MIT OR Apache-2.0 |

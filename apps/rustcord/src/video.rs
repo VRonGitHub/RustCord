@@ -662,19 +662,21 @@ pub fn install(ctx: &egui::Context) {
             let job = rx.lock().ok().and_then(|r| r.recv().ok());
             let Some((key, bytes)) = job else { return };
             let file = key.clone();
-            let result = if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-                // Lottie (Discord's own stickers): JSON drawn frame by frame.
-                decode_lottie(&bytes, &key)
-            } else if bytes.starts_with(b"GIF8") {
-                decode_gif(&bytes, decode_limits(&key))
-            } else if bytes.starts_with(b"\x89PNG") {
-                // Avatar decorations and profile effects: animated PNG (APNG).
-                decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
-            } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-                decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
-            } else {
-                decode_mp4(&bytes, decode_limits(&key))
-            };
+            let result = crate::net_images::survive_panic("animation", || {
+                if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                    // Lottie (Discord's own stickers): JSON drawn frame by frame.
+                    decode_lottie(&bytes, &key)
+                } else if bytes.starts_with(b"GIF8") {
+                    decode_gif(&bytes, decode_limits(&key))
+                } else if bytes.starts_with(b"\x89PNG") {
+                    // Avatar decorations and profile effects: animated PNG (APNG).
+                    decode_apng(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+                    decode_webp(&bytes, decode_limits_within(&key, EFFECT_MAX))
+                } else {
+                    decode_mp4(&bytes, decode_limits(&key))
+                }
+            });
             let state = match result {
                 Ok(clip) => {
                     let size = clip.frames.first().map(|f| f.size).or_else(|| clip.packed.size()).unwrap_or_default();
@@ -1080,6 +1082,133 @@ pub fn mp4_frames(bytes: &[u8], scale: &dyn Fn(&FrameRows) -> ColorImage, on_fra
 pub enum MediaSrc<'a> {
     Bytes(&'a [u8]),
     Url(&'a str),
+}
+
+/// The audio track Discord plays (#71). Chromium plays the first audio track
+/// an MP4 marks enabled (tkhd), else the first one. RustCord asked Media
+/// Foundation for its first audio stream, but Media Foundation ignores that
+/// flag and lists an MP4's tracks last first, so that was the file's last
+/// audio track (in a clip with mic, game and system sound on separate tracks,
+/// often the mic). A file with several audio tracks is read for the right one.
+#[cfg(windows)]
+unsafe fn audio_stream_to_play(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, src: MediaSrc) -> u32 {
+    use windows::Win32::Media::MediaFoundation::*;
+    let first = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    let is_audio = |i: u32| reader.GetNativeMediaType(i, 0).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Audio);
+    let streams = (0..64u32).take_while(|&i| reader.GetStreamSelection(i).is_ok()).count();
+    if (0..streams as u32).filter(|&i| is_audio(i)).count() < 2 {
+        return first;
+    }
+    let target = match src {
+        MediaSrc::Bytes(b) => enabled_audio_track(&mut |at, len| Some(b.get(at as usize..)?.iter().take(len).copied().collect())),
+        MediaSrc::Url(u) if u.starts_with("https://") || u.starts_with("http://") => enabled_audio_track_at(u),
+        // A downloaded copy on disk.
+        MediaSrc::Url(path) => std::fs::File::open(path).ok().and_then(|mut f| {
+            use std::io::{Read, Seek};
+            enabled_audio_track(&mut |at, len| {
+                f.seek(std::io::SeekFrom::Start(at)).ok()?;
+                let mut buf = Vec::new();
+                (&mut f).take(len as u64).read_to_end(&mut buf).ok()?;
+                Some(buf)
+            })
+        }),
+    };
+    let Some((pos, traks, rate)) = target else { return first };
+    // Last first; only when the counts and the track's rate agree with that.
+    let ix = (traks - 1 - pos) as u32;
+    let same = traks == streams
+        && is_audio(ix)
+        && reader.GetNativeMediaType(ix, 0).and_then(|t| t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)).is_ok_and(|r| r == rate);
+    if same {
+        ix
+    } else {
+        first
+    }
+}
+
+/// [`enabled_audio_track`] of a video on the web, read with range requests
+/// (only its box headers and `moov`). A server that won't serve ranges gives up.
+#[cfg(windows)]
+fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
+    enabled_audio_track(&mut |at, len| {
+        rt.block_on(async {
+            let range = format!("bytes={at}-{}", at + len.max(1) as u64 - 1);
+            let r = client.get(url).header(reqwest::header::RANGE, range).send().await.ok()?;
+            (r.status() == reqwest::StatusCode::PARTIAL_CONTENT).then_some(())?;
+            r.bytes().await.ok().map(|b| b.to_vec())
+        })
+    })
+}
+
+/// The audio track Chromium plays in an MP4/MOV (the first one its `tkhd`
+/// marks enabled, else the first), as (its place among all the tracks, the
+/// number of tracks, its sample rate). Some only for a file with several
+/// audio tracks. `read(at, len)` gives up to `len` bytes of the file.
+#[cfg(windows)]
+fn enabled_audio_track(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<(usize, usize, u32)> {
+    // Find `moov` among the top-level boxes (it can come after `mdat`); real
+    // files have a handful, so a file of thousands of tiny ones isn't walked.
+    let mut at = 0u64;
+    let mut moov = None;
+    for _ in 0..64 {
+        let h = read(at, 16)?;
+        let size = u32::from_be_bytes(h.get(0..4)?.try_into().ok()?) as u64;
+        let (size, head) = if size == 1 { (u64::from_be_bytes(h.get(8..16)?.try_into().ok()?), 16) } else { (size, 8) };
+        if size < head {
+            return None; // 0 ("to the end") or broken: no moov after it
+        }
+        if h.get(4..8)? == b"moov" {
+            if size > 64 << 20 {
+                return None;
+            }
+            moov = Some(read(at + head, (size - head) as usize)?);
+            break;
+        }
+        at = at.checked_add(size)?;
+    }
+    let moov = moov?;
+    // Each audio track's (enabled, place among all tracks, sample rate).
+    let traks: Vec<&[u8]> = mp4_boxes(&moov).filter(|(t, _)| t == b"trak").map(|(_, b)| b).collect();
+    let child = |name: &[u8; 4], of: &[u8]| mp4_boxes(of).find(|(t, _)| t == name).map(|(_, b)| b.to_vec());
+    let mut audio = Vec::new();
+    for (pos, trak) in traks.iter().enumerate() {
+        let Some(mdia) = child(b"mdia", trak) else { continue };
+        if !child(b"hdlr", &mdia).is_some_and(|h| h.get(8..12) == Some(&b"soun"[..])) {
+            continue;
+        }
+        // mdhd: version, flags, two times (32 or 64 bits), then the timescale: the sample rate.
+        let Some(mdhd) = child(b"mdhd", &mdia) else { continue };
+        let at = if mdhd.first() == Some(&1) { 20 } else { 12 };
+        let Some(rate) = mdhd.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_be_bytes) else { continue };
+        // tkhd: version, then 24 bits of flags; bit 0 is "enabled".
+        let enabled = child(b"tkhd", trak).and_then(|t| t.get(3).copied()).is_some_and(|f| f & 1 != 0);
+        audio.push((enabled, pos, rate));
+    }
+    if audio.len() < 2 {
+        return None;
+    }
+    audio.iter().find(|(enabled, ..)| *enabled).or(audio.first()).map(|&(_, pos, rate)| (pos, traks.len(), rate))
+}
+
+/// The boxes directly inside `data`: (type, contents).
+#[cfg(windows)]
+fn mp4_boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    let mut at = 0usize;
+    std::iter::from_fn(move || {
+        let h = data.get(at..at.checked_add(8)?)?;
+        let size = u32::from_be_bytes(h[0..4].try_into().ok()?) as usize;
+        let (size, head) = match size {
+            1 => (usize::try_from(u64::from_be_bytes(data.get(at + 8..at + 16)?.try_into().ok()?)).ok()?, 16),
+            0 => (data.len() - at, 8),
+            s => (s, 8),
+        };
+        let body = data.get(at + head..at.checked_add(size)?)?;
+        let kind = h[4..8].try_into().ok()?;
+        at += size.max(head);
+        Some((kind, body))
+    })
 }
 
 /// A reader for `src`; bytes are read through `loan` (see [`Loan`]).
@@ -1554,16 +1683,17 @@ fn read_frames(
 
 /// A video's sound, decoded by Media Foundation (every AAC flavour, MP3,
 /// AC-3…) as it is needed: `on_format` gets (channels, sample rate) once,
-/// then `on_chunk` each block of interleaved samples until it returns false.
-/// `seek` is asked before every block for a position to jump to (100 ns);
-/// at the end it is polled until it gives one (a replay) or `on_chunk`
-/// (called with an empty block) says stop. `Ok(false)`: no audio track.
+/// then `on_chunk` each block of interleaved samples, with the time it
+/// starts at (100 ns), until it returns false. `seek` is asked before
+/// every block for a position to jump to (100 ns); at the end it is polled
+/// until it gives one (a replay) or `on_chunk` (called with an empty block)
+/// says stop. `Ok(false)`: no audio track.
 #[cfg(windows)]
 pub fn mp4_audio_stream(
     src: MediaSrc,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_format: &mut dyn FnMut(u16, u32),
-    on_chunk: &mut dyn FnMut(Vec<f32>) -> bool,
+    on_chunk: &mut dyn FnMut(i64, Vec<f32>) -> bool,
 ) -> Result<bool, String> {
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -1574,7 +1704,7 @@ pub fn mp4_audio_stream(
         let loan = Loan::of(src);
         let result = (|| -> Result<bool, String> {
             let reader = open_reader(src, &loan, None)?;
-            let ix = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+            let ix = audio_stream_to_play(&reader, src);
             // Only the sound: don't decode pictures along the way.
             let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false);
             if reader.SetStreamSelection(ix, true).is_err() {
@@ -1603,15 +1733,16 @@ pub fn mp4_audio_stream(
                 }
                 if ended {
                     // Wait for a replay (or to be told to stop).
-                    if !on_chunk(Vec::new()) {
+                    if !on_chunk(0, Vec::new()) {
                         return Ok(true);
                     }
                     std::thread::sleep(std::time::Duration::from_millis(30));
                     continue;
                 }
                 let mut flags = 0u32;
+                let mut ts = 0i64;
                 let mut sample: Option<IMFSample> = None;
-                reader.ReadSample(ix, 0, None, Some(&mut flags), None, Some(&mut sample)).map_err(e)?;
+                reader.ReadSample(ix, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).map_err(e)?;
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     ended = true;
                     continue;
@@ -1624,7 +1755,7 @@ pub fn mp4_audio_stream(
                 let data = std::slice::from_raw_parts(ptr, len as usize);
                 let pcm: Vec<f32> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
                 let _ = buf.Unlock();
-                if !on_chunk(pcm) {
+                if !on_chunk(ts, pcm) {
                     return Ok(true);
                 }
             }
@@ -1714,7 +1845,7 @@ fn decode_mp4(_bytes: &[u8], _limits: (usize, usize, usize)) -> Result<Clip, Str
 /// their timing.
 fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = limited(image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?)?;
     let mut out = Collected::expecting(gif_frame_count(bytes), max_frames * 3, max_frames);
     for f in decoder.into_frames().take(max_frames * 3) {
         let f = f.map_err(|e| e.to_string())?;
@@ -1731,6 +1862,26 @@ fn decode_gif(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -
         out.push(scale_within(w, h, buf.into_raw(), max_w, max_h), ms);
     }
     out.into_clip(max_frames)
+}
+
+/// The most pixels an animation's canvas may have (16.7 million, e.g.
+/// 4096 × 4096). A file's header says how big its canvas is, and the decoder
+/// allocates it before the first frame: a GIF of a few bytes can claim
+/// 65535 × 65535, 17 GB. A bigger animation shows as its first frame only
+/// (the still loader has its own limits).
+const MAX_CANVAS_PIXELS: u64 = 4096 * 4096;
+
+/// `decoder`, or an error if its header claims a canvas over
+/// [`MAX_CANVAS_PIXELS`] or past what a still may take
+/// ([`crate::net_images::picture_limits`], which it then also keeps to while
+/// decoding frames).
+fn limited<D: image::ImageDecoder>(mut decoder: D) -> Result<D, String> {
+    let (w, h) = decoder.dimensions();
+    if u64::from(w) * u64::from(h) > MAX_CANVAS_PIXELS {
+        return Err(format!("the animation is too big to play ({w}x{h})"));
+    }
+    decoder.set_limits(crate::net_images::picture_limits()).map_err(|e| e.to_string())?;
+    Ok(decoder)
 }
 
 /// Frames from an `AnimationDecoder` (APNG, animated WebP), at full size up to
@@ -1789,18 +1940,19 @@ fn decode_lottie(bytes: &[u8], key: &str) -> Result<Clip, String> {
 /// Animated PNG. A plain PNG comes out as a one-frame clip.
 fn decode_apng(bytes: &[u8], limits: (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(bytes), crate::net_images::picture_limits()).map_err(|e| e.to_string())?;
     if !decoder.is_apng().map_err(|e| e.to_string())? {
         let img = crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())?.into_rgba8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         return Ok(Clip { frames: vec![Arc::new(scale_within(w, h, img.into_raw(), limits.0, limits.1))], packed: Frames::default(), ends_ms: vec![1000] });
     }
+    let decoder = limited(decoder)?;
     decode_frames(decoder.apng().map_err(|e| e.to_string())?.into_frames(), apng_frame_count(bytes), limits)
 }
 
 fn decode_webp(bytes: &[u8], limits: (usize, usize, usize)) -> Result<Clip, String> {
     use image::AnimationDecoder;
-    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let decoder = limited(image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?)?;
     decode_frames(decoder.into_frames(), webp_frame_count(bytes), limits)
 }
 
@@ -2045,6 +2197,26 @@ fn triangle_taps(from: usize, to: usize) -> Vec<(usize, Vec<f32>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Files whose audio tracks each have their own sample rate, one track
+    /// marked enabled: that one plays, like in Discord. The last file also has
+    /// a video track first and rates out of order (16, 48, 8, 32 kHz).
+    #[cfg(windows)]
+    #[test]
+    fn the_enabled_audio_track_is_the_one_played() {
+        use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_VERSION};
+        let rate_played = |bytes: &[u8]| unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).unwrap();
+            let src = MediaSrc::Bytes(bytes);
+            let reader = open_reader(src, &Loan::of(src), None).unwrap();
+            let ix = audio_stream_to_play(&reader, src);
+            reader.GetNativeMediaType(ix, 0).unwrap().GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap()
+        };
+        assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4")), 22050);
+        assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-second-enabled.mp4")), 44100);
+        assert_eq!(rate_played(include_bytes!("../testdata/video-and-four-audio-tracks-third-enabled.mp4")), 48000);
+    }
 
     #[test]
     fn see_through_frames_keep_their_alpha() {

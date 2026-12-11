@@ -31,7 +31,8 @@
             cargoBuildFlags = [ "-p" "rustcord" ];
             doCheck = false;
 
-            nativeBuildInputs = with pkgs; [ pkg-config cmake nasm wrapGAppsHook3 ];
+            # bindgenHook: libclang for BoringSSL's bindings (Discord's traffic uses Chrome's TLS).
+            nativeBuildInputs = with pkgs; [ pkg-config cmake nasm rustPlatform.bindgenHook wrapGAppsHook3 ];
             buildInputs = runtimeLibs ++ (with pkgs; [
               glib
               gtk3

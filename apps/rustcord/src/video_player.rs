@@ -4,8 +4,9 @@
 //! range requests for seeking), so playback starts without waiting for a
 //! download and the file is never held in RustCord's memory. The picture is
 //! decoded at real speed on one thread, the sound on another as the audio
-//! output asks for it; play / pause, seeking, mute and a window-filling
-//! mode are driven from the chat.
+//! output asks for it, and kept in step with the picture by its timestamps;
+//! play / pause, seeking, mute and a window-filling mode are driven from the
+//! chat.
 //!
 //! One video plays at a time, like Discord.
 
@@ -21,6 +22,11 @@ const MAX_W: usize = 1280;
 const MAX_H: usize = 720;
 /// Decoded sound waiting to be played: this many blocks at most (~0.5 s).
 const AUDIO_QUEUE: usize = 24;
+/// How far the sound may be from the picture (seconds) before it is put back in step.
+const SYNC_SLACK: f64 = 0.15;
+
+/// A block of decoded sound: (seek generation, where it starts in the video in seconds, samples).
+type Block = (u64, f64, Vec<f32>);
 
 #[derive(Default)]
 struct Shared {
@@ -34,7 +40,7 @@ struct Shared {
     started: bool,
     error: Option<String>,
     /// The sound, once its format is known: (channels, rate, blocks).
-    audio: Option<(u16, u32, Receiver<(u64, Vec<f32>)>)>,
+    audio: Option<(u16, u32, Receiver<Block>)>,
 }
 
 #[derive(Default)]
@@ -48,6 +54,24 @@ struct Ctl {
     /// Where the sound should resume: (seconds, generation). Set when the
     /// picture has caught up with a seek, so the two restart together.
     audio_seek: Mutex<Option<(f64, u64)>>,
+    /// The picture's clock while it runs: at this instant it was at this
+    /// position (seconds). The sound keeps itself in step with it. `None`
+    /// while the picture isn't running (loading, paused, seeking, finished).
+    clock: Mutex<Option<(Instant, f64)>>,
+}
+
+impl Ctl {
+    /// Where the picture is now (seconds), while it is running.
+    fn picture_now(&self) -> Option<f64> {
+        let (at, secs) = (*self.clock.lock().ok()?)?;
+        Some(secs + at.elapsed().as_secs_f64())
+    }
+
+    fn set_clock(&self, clock: Option<(Instant, f64)>) {
+        if let Ok(mut c) = self.clock.lock() {
+            *c = clock;
+        }
+    }
 }
 
 pub struct VideoState {
@@ -83,15 +107,55 @@ fn fit(frame: &crate::video::FrameRows) -> ColorImage {
     crate::video::fit_within(frame, MAX_W, MAX_H)
 }
 
+/// What to do with the next block of sound.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// In step: play it.
+    Play,
+    /// The picture is this far (seconds) past the block's start: play only what comes after.
+    Skip(f64),
+    /// The block is ahead of the picture: silence until its time.
+    Wait,
+}
+
+/// `behind`: how far the picture is past the block's start (seconds; negative: the block is still to come).
+/// Within [`SYNC_SLACK`] the sound simply plays on. Further off, it is put back in step exactly, and
+/// `exact` says such a correction is under way (or the sound is just starting): then any gap is closed.
+fn step(behind: f64, exact: bool) -> Step {
+    let slack = if exact { 0.0 } else { SYNC_SLACK };
+    if behind > slack {
+        Step::Skip(behind)
+    } else if behind < -slack {
+        Step::Wait
+    } else {
+        Step::Play
+    }
+}
+
 /// The video's sound as an audio source: blocks arrive from the decoding
 /// thread; silence while none is ready (never blocking the audio output),
-/// and blocks decoded before the latest seek are skipped.
+/// and blocks decoded before the latest seek are skipped. It also keeps the
+/// sound in step with the picture: what the picture has already passed is
+/// cut, and a block that is ahead of it waits for its time.
 struct StreamSource {
-    rx: Receiver<(u64, Vec<f32>)>,
+    rx: Receiver<Block>,
     ctl: Arc<Ctl>,
     current: std::vec::IntoIter<f32>,
     channels: rodio::ChannelCount,
     rate: rodio::SampleRate,
+    /// A block that is ahead of the picture, kept until its time.
+    held: Option<Block>,
+    /// The sound is being put back in step exactly (see [`step`]).
+    exact: bool,
+    /// The generation of the sound playing.
+    gen: u64,
+}
+
+impl StreamSource {
+    /// A moment of silence, in whole frames so the channels stay in step.
+    fn silence(&self) -> std::vec::IntoIter<f32> {
+        vec![0.0; self.channels.get() as usize * 256].into_iter()
+    }
 }
 
 impl Iterator for StreamSource {
@@ -102,17 +166,43 @@ impl Iterator for StreamSource {
             if let Some(s) = self.current.next() {
                 return Some(s);
             }
-            match self.rx.try_recv() {
-                Ok((gen, block)) => {
-                    if gen == self.ctl.audio_gen.load(Ordering::Relaxed) {
-                        self.current = block.into_iter();
+            let (gen, at, mut block) = match self.held.take() {
+                Some(b) => b,
+                None => match self.rx.try_recv() {
+                    Ok(b) => b,
+                    // Nothing decoded yet: a moment of silence.
+                    Err(TryRecvError::Empty) => {
+                        self.current = self.silence();
+                        continue;
                     }
-                }
-                // Nothing decoded yet: a moment of silence, in whole frames
-                // so the channels stay in step.
-                Err(TryRecvError::Empty) => self.current = vec![0.0; self.channels.get() as usize * 256].into_iter(),
-                Err(TryRecvError::Disconnected) => return None,
+                    Err(TryRecvError::Disconnected) => return None,
+                },
+            };
+            if gen != self.ctl.audio_gen.load(Ordering::Relaxed) {
+                continue;
             }
+            // The sound restarts (a seek): line it up exactly.
+            if gen != self.gen {
+                self.gen = gen;
+                self.exact = true;
+            }
+            // (No clock: the picture isn't running, the sound plays as it comes.)
+            match self.ctl.picture_now().map_or(Step::Play, |now| step(now - at, self.exact)) {
+                Step::Play => {}
+                Step::Skip(secs) => {
+                    let frames = (secs * self.rate.get() as f64) as usize;
+                    block.drain(..frames.saturating_mul(self.channels.get() as usize).min(block.len()));
+                }
+                Step::Wait => {
+                    self.exact = true;
+                    self.held = Some((gen, at, block));
+                    self.current = self.silence();
+                    continue;
+                }
+            }
+            // A block cut whole: the next ones are cut too, until one reaches the picture.
+            self.exact = block.is_empty();
+            self.current = block.into_iter();
         }
     }
 }
@@ -178,7 +268,7 @@ impl VideoPlayer {
         }
         if let Some((channels, rate, rx)) = sound {
             if let (Some(channels), Some(rate)) = (std::num::NonZero::new(channels), std::num::NonZero::new(rate)) {
-                let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate };
+                let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
                 match audio.open_source_sink(source) {
                     Ok(sink) => {
                         sink.set_volume(if self.muted { 0.0 } else { 1.0 });
@@ -196,8 +286,17 @@ impl VideoPlayer {
                 self.audio_started = true;
                 sink.play();
             }
-            if finished && !sink.is_paused() {
-                sink.pause();
+            // follow the videos state every frame, not just on the edges
+            // otherwise a replay/seek after the end gets repaused by the stale finished flag and never resumes
+            if self.audio_started {
+                let want_paused = paused || finished;
+                if want_paused != sink.is_paused() {
+                    if want_paused {
+                        sink.pause();
+                    } else {
+                        sink.play();
+                    }
+                }
             }
         }
     }
@@ -206,6 +305,10 @@ impl VideoPlayer {
     pub fn toggle(&mut self) {
         let finished = self.shared.lock().map(|s| s.finished).unwrap_or(false);
         if finished {
+            // clear it now so pump() doesnt repause the sound in the gap before the video thread notices the seek
+            if let Ok(mut s) = self.shared.lock() {
+                s.finished = false;
+            }
             self.seek_to(0.0);
             self.ctl.paused.store(false, Ordering::Relaxed);
             if let Some(s) = &self.sink {
@@ -215,6 +318,11 @@ impl VideoPlayer {
         }
         let paused = !self.ctl.paused.load(Ordering::Relaxed);
         self.ctl.paused.store(paused, Ordering::Relaxed);
+        // The picture's clock stops with it (a new one starts at the next
+        // frame shown).
+        if paused {
+            self.ctl.set_clock(None);
+        }
         if let Some(s) = self.sink.as_ref().filter(|_| self.audio_started) {
             if paused {
                 s.pause();
@@ -251,7 +359,7 @@ impl VideoPlayer {
 
 /// Where downloaded copies go when a video can't be streamed.
 fn temp_dir() -> Option<std::path::PathBuf> {
-    Some(directories::ProjectDirs::from("dev", "RustCord", "RustCord")?.cache_dir().join("video-tmp"))
+    Some(crate::paths::cache_dir()?.join("video-tmp"))
 }
 
 /// Remove leftover downloaded copies (at start, and before a new one).
@@ -315,11 +423,11 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
                     clear_temp();
-                    source = download_to_file(url, &ctl.stop).map_err(|e| format!("Couldn't load the video: {e}"))?;
+                    source = download_to_file(url, &ctl.stop).map_err(|e| crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]))?;
                     audio_running = false;
                     continue;
                 }
-                return Err(format!("Couldn't play the video: {e}"));
+                return Err(crate::i18n::trf("Couldn't play the video: {e}", &[("e", &e)]));
             }
         }
         if ctl.stop.load(Ordering::Relaxed) {
@@ -330,6 +438,7 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
             s.finished = true;
             s.loading = false;
         }
+        ctl.set_clock(None);
         ctx.request_repaint();
         loop {
             if ctl.stop.load(Ordering::Relaxed) {
@@ -351,7 +460,7 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
 #[cfg(windows)]
 fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     let _ = std::thread::Builder::new().name("rustcord-video-audio".into()).spawn(move || {
-        let (tx, rx) = sync_channel::<(u64, Vec<f32>)>(AUDIO_QUEUE);
+        let (tx, rx) = sync_channel::<Block>(AUDIO_QUEUE);
         let mut rx = Some(rx);
         let gen = std::cell::Cell::new(ctl.audio_gen.load(Ordering::Relaxed));
         let stopped = || ctl.stop.load(Ordering::Relaxed);
@@ -365,7 +474,7 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
                 s.audio = Some((channels, rate, rx));
             }
         };
-        let send = |tx: &SyncSender<(u64, Vec<f32>)>, mut block: (u64, Vec<f32>)| -> bool {
+        let send = |tx: &SyncSender<Block>, mut block: Block| -> bool {
             // Wait for room without blocking for good (stop / seek stay prompt).
             loop {
                 if stopped() {
@@ -385,17 +494,17 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
                 }
             }
         };
-        let mut on_chunk = |pcm: Vec<f32>| {
+        let mut on_chunk = |ts: i64, pcm: Vec<f32>| {
             if stopped() {
                 return false;
             }
             if pcm.is_empty() {
                 return true;
             }
-            send(&tx, (gen.get(), pcm))
+            send(&tx, (gen.get(), ts as f64 / 10_000_000.0, pcm))
         };
         if let Err(e) = crate::video::mp4_audio_stream(crate::video::MediaSrc::Url(&source), &mut seek, &mut on_format, &mut on_chunk) {
-            log::debug!("video: no sound ({e})");
+            log::warn!("video: no sound ({e})");
         }
     });
 }
@@ -418,6 +527,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
     let mut seek = || {
         let s = ctl.seek.lock().ok()?.take()?;
         clock.set(None);
+        ctl.set_clock(None);
         skip_until.set(s);
         sync_audio.set(true);
         Some((s * 10_000_000.0) as i64)
@@ -459,6 +569,10 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
             }
             std::thread::sleep((due - t0.elapsed().min(due)).min(Duration::from_millis(15)));
         }
+        // The sound follows this clock (not while paused: it is paused too).
+        if let Ok(mut c) = ctl.clock.lock() {
+            *c = (!ctl.paused.load(Ordering::Relaxed)).then_some((t0, s0));
+        }
         if let Ok(mut s) = shared.lock() {
             s.loading = false;
             s.started = true;
@@ -480,7 +594,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
 
 #[cfg(not(windows))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
-    Err("Videos play on Windows only for now.".into())
+    Err(crate::i18n::tr("Videos play on Windows only for now.").into())
 }
 
 /// Is this attachment a video Discord would play inline?
@@ -499,5 +613,65 @@ pub fn fmt_time(secs: f64) -> String {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     } else {
         format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mono sound at 100 samples a second, fed from `rx`.
+    fn source(rx: Receiver<Block>, ctl: &Arc<Ctl>) -> StreamSource {
+        let one = std::num::NonZero::new(1).unwrap();
+        let rate = std::num::NonZero::new(100).unwrap();
+        StreamSource { rx, ctl: ctl.clone(), current: Vec::new().into_iter(), channels: one, rate, held: None, exact: true, gen: 0 }
+    }
+
+    #[test]
+    fn sound_close_to_the_picture_plays_on_and_further_off_is_put_back_in_step() {
+        assert_eq!(step(0.1, false), Step::Play);
+        assert_eq!(step(-0.1, false), Step::Play);
+        assert_eq!(step(0.5, false), Step::Skip(0.5));
+        assert_eq!(step(-0.5, false), Step::Wait);
+        // While a correction is under way, any gap is closed.
+        assert_eq!(step(0.01, true), Step::Skip(0.01));
+        assert_eq!(step(-0.01, true), Step::Wait);
+        assert_eq!(step(0.0, true), Step::Play);
+    }
+
+    #[test]
+    fn a_sound_that_is_ready_late_starts_where_the_picture_is() {
+        let (tx, rx) = sync_channel::<Block>(16);
+        let ctl = Arc::new(Ctl::default());
+        ctl.set_clock(Some((Instant::now(), 35.0)));
+        for i in 0..5 {
+            tx.send((0, i as f64 * 10.0, vec![(i + 1) as f32; 1000])).unwrap();
+        }
+        let mut src = source(rx, &ctl);
+        // The three blocks before the picture are cut whole, the one it is in from where it is.
+        assert_eq!(src.next(), Some(4.0));
+        let next = src.by_ref().take(1000).find(|s| *s != 4.0);
+        // The block at 40 s waits for the picture.
+        assert_eq!(next, Some(0.0));
+    }
+
+    #[test]
+    fn with_no_clock_the_sound_plays_as_it_comes() {
+        let (tx, rx) = sync_channel::<Block>(16);
+        let ctl = Arc::new(Ctl::default());
+        for i in 0..5 {
+            tx.send((0, i as f64 * 10.0, vec![(i + 1) as f32; 1000])).unwrap();
+        }
+        assert_eq!(source(rx, &ctl).next(), Some(1.0));
+    }
+
+    #[test]
+    fn sound_from_before_a_seek_is_dropped() {
+        let (tx, rx) = sync_channel::<Block>(16);
+        let ctl = Arc::new(Ctl::default());
+        ctl.audio_gen.store(1, Ordering::Relaxed);
+        tx.send((0, 0.0, vec![1.0; 100])).unwrap();
+        tx.send((1, 0.0, vec![2.0; 100])).unwrap();
+        assert_eq!(source(rx, &ctl).next(), Some(2.0));
     }
 }
