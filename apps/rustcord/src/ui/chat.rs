@@ -50,6 +50,8 @@ pub enum UiAction {
     VideoToggle(String),
     VideoSeek(String, f32),
     VideoMute,
+    /// The video's volume slider moved (`done`: let go, so it's saved).
+    VideoVolume { volume: f32, done: bool },
     VideoFullscreen,
     /// Open the provider's player (YouTube, Spotify…) over an embed.
     PlayEmbed { key: crate::embed_view::Key, channel: Id, src: String, bg: Color32 },
@@ -1287,7 +1289,7 @@ impl RustCord {
                         v.stop();
                     }
                     self.video_channel = self.current_channel;
-                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, false));
+                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, false, self.prefs.media_volume));
                 }
             },
             UiAction::VideoSeek(url, f) => {
@@ -1298,6 +1300,18 @@ impl RustCord {
             UiAction::VideoMute => {
                 if let Some(p) = &mut self.video_player {
                     p.toggle_mute();
+                }
+            }
+            UiAction::VideoVolume { volume, done } => {
+                if let Some(p) = &mut self.video_player {
+                    p.set_volume(volume);
+                }
+                // The next video starts at it too (a slider at the bottom is a mute, not a volume).
+                if volume > 0.0 {
+                    self.prefs.media_volume = volume.clamp(0.0, 1.0);
+                }
+                if done {
+                    self.save_prefs();
                 }
             }
             UiAction::VideoFullscreen => {

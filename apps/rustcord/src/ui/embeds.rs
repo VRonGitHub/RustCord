@@ -617,10 +617,12 @@ impl RustCord {
                 actions.push(UiAction::VideoFullscreen);
             }
             let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
-            painter.text(c, Align2::CENTER_CENTER, if p.muted { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
+            let silent = p.muted || p.volume <= 0.0;
+            painter.text(c, Align2::CENTER_CENTER, if silent { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
             if clicked {
                 actions.push(UiAction::VideoMute);
             }
+            Self::video_volume_slider(ui, &painter, id, Rect::from_center_size(c, vec2(32.0, 32.0)), bar.top(), if p.muted { 0.0 } else { p.volume }, actions);
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
             let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
@@ -667,6 +669,50 @@ impl RustCord {
         // A click on the picture itself plays / pauses.
         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| !bar.contains(pos)) {
             actions.push(UiAction::VideoToggle(url.to_string()));
+        }
+    }
+
+    /// Discord's volume slider over the speaker button: while the pointer is on
+    /// the button or the slider (and 150 ms after it leaves), a dark pill stands
+    /// on the control bar with a rail that fills in blurple from the bottom.
+    /// (Discord: 72 px rail, 4 / 8 px padding, black at 68 %, 8 px corners,
+    /// a 10 px grabber.)
+    fn video_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui::Id, button: Rect, bar_top: f32, volume: f32, actions: &mut Vec<UiAction>) {
+        const HIDE_AFTER: f64 = 0.15;
+        let pill = Rect::from_min_max(pos2(button.center().x - 7.0, bar_top - 88.0), pos2(button.center().x + 7.0, bar_top));
+        let rail = pill.shrink2(vec2(4.0, 8.0));
+        let slider_id = id.with("volume");
+        let shown_id = id.with("volume_shown");
+        let now = ui.input(|i| i.time);
+        let dragging = ui.ctx().is_being_dragged(slider_id);
+        let pointer_on = ui.rect_contains_pointer(button) || ui.rect_contains_pointer(pill.expand(6.0)) || dragging;
+        let last_on: Option<f64> = ui.ctx().data(|d| d.get_temp(shown_id));
+        if pointer_on {
+            ui.ctx().data_mut(|d| d.insert_temp(shown_id, now));
+        } else if let Some(at) = last_on.filter(|at| now - at < HIDE_AFTER) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HIDE_AFTER - (now - at)));
+        } else {
+            return;
+        }
+        let at = |y: f32| ((rail.bottom() - y) / rail.height()).clamp(0.0, 1.0);
+        let r = ui.interact(pill, slider_id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+        let shown = match r.interact_pointer_pos().filter(|_| r.dragged() || r.clicked()) {
+            Some(pos) => at(pos.y),
+            None => volume,
+        };
+        painter.rect_filled(pill, 7.0, Color32::from_black_alpha(173));
+        painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
+        let filled = Rect::from_min_max(pos2(rail.left(), rail.bottom() - rail.height() * shown), rail.max);
+        if shown > 0.0 {
+            painter.rect_filled(filled, 3.0, BRAND);
+        }
+        if r.hovered() || dragging {
+            painter.circle_filled(pos2(rail.center().x, filled.top()), 5.0, BRAND);
+        }
+        if let Some(pos) = r.interact_pointer_pos() {
+            if r.dragged() || r.clicked() || r.drag_stopped() {
+                actions.push(UiAction::VideoVolume { volume: at(pos.y), done: r.clicked() || r.drag_stopped() });
+            }
         }
     }
 
