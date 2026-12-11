@@ -152,6 +152,7 @@ async fn exchange() {
         stats: Arc::default(),
     };
     let sender_url = url.clone();
+    let (changes_tx, changes) = tokio::sync::mpsc::channel(1);
     let (sender_status, mut sender_statuses) = tokio::sync::mpsc::unbounded_channel();
     let sender = tokio::spawn(async move {
         run_stream(
@@ -165,6 +166,7 @@ async fn exchange() {
             },
             sender_url,
             true,
+            Some(changes),
         )
         .await
     });
@@ -187,6 +189,7 @@ async fn exchange() {
             },
             url,
             true,
+            None,
         )
         .await
     });
@@ -422,6 +425,36 @@ async fn exchange() {
         (picture.width, picture.height, picture.rgba.len()),
         (320, 240, 320 * 240 * 4)
     );
+    // Another source and quality mid-stream: the same connection announces them again, with
+    // the same SSRCs, and the capture's frames carry on.
+    changes_tx
+        .send(Settings { source: SourceId::Window(2), width: 640, height: 480, fps: 15, cursor: false, audio: false })
+        .await
+        .unwrap();
+    let announcement = loop {
+        let value: Value = serde_json::from_str(message(&mut send_ws).await.to_text().unwrap()).unwrap();
+        if value["op"] == 12 {
+            break value;
+        }
+        assert_eq!(value["op"], 5);
+    };
+    assert_eq!((announcement["d"]["audio_ssrc"].as_u64(), announcement["d"]["video_ssrc"].as_u64()), (Some(41), Some(51)));
+    let stream = &announcement["d"]["streams"][0];
+    assert_eq!((&stream["max_resolution"]["width"], &stream["max_resolution"]["height"], &stream["max_framerate"]), (&json!(640), &json!(480), &json!(15)));
+    let new_timestamp = 90_000_000;
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let _ = frames_tx.try_send(EncodedFrame { data: encoded.clone(), timestamp: new_timestamp, keyframe: true });
+            }
+            result = send_udp.recv_from(&mut packet) => {
+                let (length, _) = result.unwrap();
+                if length != 8 && transport.open(&packet[..length]).is_some_and(|rtp| rtp.payload_type == 101 && rtp.timestamp == new_timestamp) {
+                    break;
+                }
+            }
+        }
+    }
     send_ws.close(None).await.unwrap();
     view_ws.close(None).await.unwrap();
     assert_eq!(
@@ -479,6 +512,7 @@ async fn capture_failure_ends_the_stream_with_its_reason() {
         |_| {},
         url,
         true,
+        None,
     ));
     let (tcp, _) = listener.accept().await.unwrap();
     let _ws = tokio_tungstenite::accept_async(tcp).await.unwrap();

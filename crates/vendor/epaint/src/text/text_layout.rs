@@ -56,9 +56,6 @@ struct Paragraph {
 
     /// In case of an empty paragraph ("\n"), use this as height.
     pub empty_paragraph_height: f32,
-
-    /// RustCord: paragraph base bidi level (0 = LTR, 1 = RTL).
-    pub base_level: u8,
 }
 
 impl Paragraph {
@@ -68,7 +65,6 @@ impl Paragraph {
             section_index_at_start,
             glyphs: vec![],
             empty_paragraph_height: 0.0,
-            base_level: 0,
         }
     }
 }
@@ -105,8 +101,7 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
     let point_scale = PointScale::new(fonts.pixels_per_point());
 
     let mut elided = false;
-    let mut row_base_levels = vec![];
-    let mut rows = rows_from_paragraphs(paragraphs, &job, &mut elided, &mut row_base_levels);
+    let mut rows = rows_from_paragraphs(paragraphs, &job, &mut elided);
     if elided {
         if let Some(last_row) = rows.last_mut() {
             replace_last_glyph_with_overflow_character(fonts, &job, last_row);
@@ -115,35 +110,24 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
             }
         }
     }
-    for (row, base_level) in rows.iter_mut().zip(row_base_levels.iter().copied()) {
-        reorder_bidi_row(point_scale, row, base_level);
+    for row in &mut rows {
+        reorder_bidi_row(point_scale, row);
     }
 
-    let wrap_width = job.wrap.max_width;
-    let justify = job.justify && wrap_width.is_finite();
+    let justify = job.justify && job.wrap.max_width.is_finite();
 
-    if justify || job.halign != Align::LEFT || (wrap_width.is_finite() && row_base_levels.iter().any(|&l| l % 2 == 1)) {
+    if justify || job.halign != Align::LEFT {
         let num_rows = rows.len();
-        for (i, (row, base_level)) in rows.iter_mut().zip(row_base_levels.iter().copied()).enumerate() {
+        for (i, row) in rows.iter_mut().enumerate() {
             let is_last_row = i + 1 == num_rows;
             let justify_row = justify && !row.ends_with_newline && !is_last_row;
-            if job.halign == Align::LEFT && wrap_width.is_finite() && base_level % 2 == 1 {
-                // `Align::RIGHT` anchors the row at x = 0 (`[-width, 0]`); shift by `wrap_width` into `[0, wrap_width]`.
-                halign_and_justify_row(point_scale, row, Align::RIGHT, wrap_width, false);
-                for glyph in &mut row.glyphs {
-                    glyph.pos.x = point_scale.round_to_pixel(glyph.pos.x + wrap_width);
-                }
-                row.rect.min.x += wrap_width;
-                row.rect.max.x += wrap_width;
-            } else if justify_row || job.halign != Align::LEFT {
-                halign_and_justify_row(
-                    point_scale,
-                    row,
-                    job.halign,
-                    wrap_width,
-                    justify_row,
-                );
-            }
+            halign_and_justify_row(
+                point_scale,
+                row,
+                job.halign,
+                job.wrap.max_width,
+                justify_row,
+            );
         }
     }
 
@@ -374,23 +358,12 @@ fn layout_shaped_run(
     Some(end)
 }
 
-fn bidi_mirror(c: char) -> Option<char> {
-    Some(match c {
-        '(' => ')', ')' => '(',
-        '[' => ']', ']' => '[',
-        '{' => '}', '}' => '{',
-        '<' => '>', '>' => '<',
-        '«' => '»', '»' => '«',
-        '‹' => '›', '›' => '‹',
-        _ => return None,
-    })
-}
-
 /// RustCord: the Unicode bidirectional algorithm over a paragraph that has
-/// right-to-left text, auto-detecting the paragraph's base direction from its
-/// first strong directional character (UAX #9 P2/P3, like Telegram): each glyph
-/// gets its level, for [`reorder_bidi_row`]. Other paragraphs keep level 0 and
-/// cost one compare per character.
+/// right-to-left text, with a left-to-right base direction as Discord's
+/// messages have (no `dir`): each glyph gets its level, for
+/// [`reorder_bidi_row`], and brackets inside right-to-left text are drawn
+/// mirrored, as browsers do (rule L4). Other paragraphs keep level 0 and cost
+/// one compare per character.
 fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph) {
     use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
     let rtl = |c: char| c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI);
@@ -398,22 +371,37 @@ fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut P
         return;
     }
     let text: String = paragraph.glyphs.iter().map(|g| g.chr).collect();
-    let info = unicode_bidi::BidiInfo::new(&text, None);
-    paragraph.base_level = info.paragraphs.first().map_or(0, |p| p.level.number());
+    let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
     for (glyph, (byte, _)) in paragraph.glyphs.iter_mut().zip(text.char_indices()) {
         glyph.bidi_level = info.levels[byte].number();
-        if glyph.is_rtl() {
-            if let Some(mirrored) = bidi_mirror(glyph.chr) {
-                if let Some(section) = job.sections.get(glyph.section_index as usize) {
-                    let font = fonts.font(&section.format.font_id);
-                    let (_, info) = font.font_impl_and_glyph_info(mirrored);
-                    glyph.uv_rect = info.uv_rect;
-                    glyph.advance_width = info.advance_width;
-                    glyph.unsnapped = true;
-                }
-            }
-        }
+        let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
+        let Some(section) = job.sections.get(glyph.section_index as usize) else { continue };
+        let (_, mirrored) = fonts.font(&section.format.font_id).font_impl_and_glyph_info(mirrored);
+        glyph.uv_rect = mirrored.uv_rect;
+        glyph.advance_width = mirrored.advance_width;
+        // Placed on the pixel grid again when the row is put in visual order.
+        glyph.unsnapped = true;
     }
+}
+
+/// RustCord: the other half of a bracket pair (Unicode's Bidi_Mirroring_Glyph,
+/// for the brackets people type).
+fn mirror(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{AB}' => '\u{BB}',
+        '\u{BB}' => '\u{AB}',
+        '\u{2039}' => '\u{203A}',
+        '\u{203A}' => '\u{2039}',
+        _ => return None,
+    })
 }
 
 /// RustCord: puts a row with right-to-left text in visual order (rules L1
@@ -422,13 +410,13 @@ fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut P
 /// stretch keeps its spacing (kerning) and moves by whole pixels; other
 /// glyphs go one after another, shaped clusters to the nearest third of a
 /// pixel so joined letters meet.
-fn reorder_bidi_row(point_scale: PointScale, row: &mut Row, base_level: u8) {
+fn reorder_bidi_row(point_scale: PointScale, row: &mut Row) {
     if !row.glyphs.iter().any(Glyph::is_rtl) {
         return;
     }
     // L1: whitespace that ends the row takes the paragraph's level.
     for glyph in row.glyphs.iter_mut().rev().take_while(|g| g.chr.is_whitespace()) {
-        glyph.bidi_level = base_level;
+        glyph.bidi_level = 0;
     }
     let levels: Vec<unicode_bidi::Level> = row
         .glyphs
@@ -470,14 +458,12 @@ fn rows_from_paragraphs(
     paragraphs: Vec<Paragraph>,
     job: &LayoutJob,
     elided: &mut bool,
-    row_base_levels: &mut Vec<u8>,
 ) -> Vec<Row> {
     let num_paragraphs = paragraphs.len();
 
     let mut rows = vec![];
 
     for (i, paragraph) in paragraphs.into_iter().enumerate() {
-        let base_level = paragraph.base_level;
         if job.wrap.max_rows <= rows.len() {
             *elided = true;
             break;
@@ -512,9 +498,6 @@ fn rows_from_paragraphs(
                 line_break(&paragraph, job, &mut rows, elided);
                 rows.last_mut().unwrap().ends_with_newline = !is_last_paragraph;
             }
-        }
-        while row_base_levels.len() < rows.len() {
-            row_base_levels.push(base_level);
         }
     }
 

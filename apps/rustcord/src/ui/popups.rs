@@ -103,10 +103,9 @@ impl RustCord {
                         size.x
                     }
                     None => {
-                        ui.add_space(80.0);
-                        ui.spinner();
-                        ui.add_space(80.0);
-                        200.0
+                        // A stand-in picture until it arrives.
+                        super::chat_placeholder::block(ui, vec2(320.0, 240.0), t.text_normal, 6.0);
+                        320.0
                     }
                 };
                 ui.add_space(8.0);
@@ -120,7 +119,7 @@ impl RustCord {
                     if open.hovered() {
                         ui.painter().hline(open.rect.x_range(), open.rect.bottom(), Stroke::new(1.0_f32, t.header_primary));
                     }
-                    if open.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if super::leaving::link_clicked(&open.on_hover_cursor(egui::CursorIcon::PointingHand), &v.link) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&v.link));
                     }
                     let copy = ui.add(Label::new(RichText::new(crate::i18n::tr("Copy Link")).size(14.0).color(t.header_primary)).selectable(false).sense(Sense::click()));
@@ -161,7 +160,7 @@ impl RustCord {
         let reacting = matches!(picker.target, PickerTarget::React { .. });
         // Over Channel Settings and its dialogs (`server_settings_ui` keeps it
         // just above the tag dialog).
-        let order = if matches!(picker.target, PickerTarget::Settings { .. }) { Order::Tooltip } else { Order::Foreground };
+        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
         // Its lists: your frecency settings and the server's top emoji.
         let guild = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
@@ -205,7 +204,9 @@ impl RustCord {
         } else if area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1 {
             self.emoji_picker = None;
             // (So a dialog underneath doesn't take the same click as its own.)
-            ctx.data_mut(|d| d.insert_temp(dismissed_id(), ctx.cumulative_pass_nr()));
+            // (Read before data_mut: asking the context inside its own lock froze RustCord, #282.)
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(dismissed_id(), pass));
         } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             // (Taken, so it doesn't also close the dialog underneath.)
             self.emoji_picker = None;
@@ -407,9 +408,7 @@ impl RustCord {
                                 return;
                             }
                             None => {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| ui.spinner());
-                                ui.add_space(40.0);
+                                Frame::none().inner_margin(16.0).show(ui, |ui| super::chat_placeholder::text_rows(ui, 1, t.text_normal, 4));
                                 return;
                             }
                         };
@@ -681,9 +680,9 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     match &kind {
                         StickerKind::Loading => {
-                            ui.add_space(34.0);
-                            ui.vertical_centered(|ui| ui.spinner());
-                            ui.add_space(34.0);
+                            ui.add_space(16.0);
+                            ui.vertical_centered(|ui| super::chat_placeholder::block(ui, vec2(96.0, 96.0), t.text_normal, 8.0));
+                            ui.add_space(16.0);
                         }
                         StickerKind::Unavailable => {
                             Frame::none().inner_margin(PAD).show(ui, |ui| {

@@ -38,7 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
+use wreq::ws::message::Message as WsMessage;
 
 pub const GATEWAY_URL: &str = "wss://gateway.discord.gg";
 
@@ -368,7 +368,7 @@ fn inflate(z: &mut flate2::Decompress, input: &[u8]) -> Option<String> {
 /// None while a compressed message is still arriving in pieces.
 fn message_text(msg: WsMessage, z: &mut flate2::Decompress, buf: &mut Vec<u8>) -> Result<Option<String>, String> {
     match msg {
-        WsMessage::Text(t) => Ok(Some(t)),
+        WsMessage::Text(t) => Ok(Some(t.as_str().to_owned())),
         WsMessage::Binary(b) => {
             let text = if buf.is_empty() && b.ends_with(&ZLIB_SUFFIX) {
                 // A whole message (nearly always): no copy of it.
@@ -605,25 +605,29 @@ async fn session<F>(
 where
     F: Fn(GatewayEvent) + Send + Sync,
 {
-    // Big accounts get a READY of tens of MB without compression.
-    let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-    config.max_message_size = Some(256 << 20);
-    config.max_frame_size = Some(256 << 20);
-    // Opened like the web client's socket: same user agent and origin as
-    // every REST request, not a bare handshake that no browser makes.
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-    use tokio_tungstenite::tungstenite::http::HeaderValue;
-    let mut request = match url.into_client_request() {
-        Ok(r) => r,
-        Err(e) => return SessionEnd::Reconnect(format!("bad gateway address: {e}")),
+    // Opened like the web client's socket: over the browser's TLS handshake,
+    // with the same user agent and origin as every REST request, and with
+    // the headers in the browser's order, not a bare handshake that no
+    // browser makes.
+    let client = match wreq::Client::builder().emulation(crate::fingerprint::browser_emulation()).build() {
+        Ok(c) => c,
+        Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
     };
+    // Big accounts get a READY of tens of MB without compression.
+    let mut request = client.websocket(url).max_message_size(256 << 20).max_frame_size(256 << 20);
     for (name, value) in crate::fingerprint::websocket_headers() {
-        if let Ok(v) = HeaderValue::from_str(&value) {
-            request.headers_mut().insert(name, v);
-        }
+        request = request.header(name, value);
     }
-    let ws = match tokio_tungstenite::connect_async_with_config(request, Some(config), false).await {
-        Ok((ws, _)) => ws,
+    let mut order = wreq::header::OrigHeaderMap::with_capacity(crate::fingerprint::WEBSOCKET_HEADER_ORDER.len());
+    for name in crate::fingerprint::WEBSOCKET_HEADER_ORDER {
+        order.insert(name);
+    }
+    let request = request.orig_headers(order);
+    let ws = match request.send().await {
+        Ok(answer) => match answer.into_websocket().await {
+            Ok(ws) => ws,
+            Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
+        },
         Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
     };
     let (mut tx, mut rx) = ws.split();
@@ -672,7 +676,7 @@ where
             identify(&st.token, &st.presence.local, capabilities)
         }
     };
-    if tx.send(WsMessage::Text(hello_reply.to_string())).await.is_err() {
+    if tx.send(WsMessage::text(hello_reply.to_string())).await.is_err() {
         return SessionEnd::Reconnect("failed to identify".into());
     }
     // (When a login is refused, the log shows how long after this Discord answered.)
@@ -691,7 +695,7 @@ where
                 match st.presence.release(Instant::now()) {
                     Some(op3) if connected => {
                         if let Some(text) = st.presence_out(&op3) {
-                            let _ = tx.send(WsMessage::Text(text)).await;
+                            let _ = tx.send(WsMessage::text(text)).await;
                         }
                     }
                     _ => {}
@@ -704,7 +708,7 @@ where
                 }
                 acked = false;
                 let hb = json!({ "op": 1, "d": st.seq });
-                if tx.send(WsMessage::Text(hb.to_string())).await.is_err() {
+                if tx.send(WsMessage::text(hb.to_string())).await.is_err() {
                     return SessionEnd::Reconnect("failed to send heartbeat".into());
                 }
                 next_heartbeat = Instant::now() + Duration::from_millis(interval);
@@ -764,12 +768,12 @@ where
                                 // (After READY the app says what your presence is now.)
                                 if name == "RESUMED" {
                                     if let Some(text) = st.presence.resend(Instant::now()).and_then(|op3| st.presence_out(&op3)) {
-                                        let _ = tx.send(WsMessage::Text(text)).await;
+                                        let _ = tx.send(WsMessage::text(text)).await;
                                     }
                                 }
                                 for v in std::mem::take(&mut st.pending) {
                                     if let Some(text) = st.outgoing(&v) {
-                                        let _ = tx.send(WsMessage::Text(text)).await;
+                                        let _ = tx.send(WsMessage::text(text)).await;
                                     }
                                 }
                             }
@@ -777,7 +781,7 @@ where
                         }
                         1 => {
                             let hb = json!({ "op": 1, "d": st.seq });
-                            let _ = tx.send(WsMessage::Text(hb.to_string())).await;
+                            let _ = tx.send(WsMessage::text(hb.to_string())).await;
                         }
                         7 => return SessionEnd::Reconnect("server asked to reconnect".into()),
                         9 => {
@@ -828,7 +832,7 @@ where
                 Some(GatewayCommand::Send(v)) => {
                     if connected {
                         if let Some(text) = st.outgoing(&v) {
-                            let _ = tx.send(WsMessage::Text(text)).await;
+                            let _ = tx.send(WsMessage::text(text)).await;
                         }
                     } else {
                         st.queue(v);
@@ -836,7 +840,7 @@ where
                 }
                 Some(GatewayCommand::Presence(p)) => {
                     if let Some(text) = st.presence.update(p, connected, Instant::now()).and_then(|op3| st.presence_out(&op3)) {
-                        let _ = tx.send(WsMessage::Text(text)).await;
+                        let _ = tx.send(WsMessage::text(text)).await;
                     }
                 }
                 Some(GatewayCommand::Shutdown) | None => {
@@ -957,12 +961,12 @@ mod tests {
 
         let mut z = flate2::Decompress::new(true);
         let mut buf = Vec::new();
-        let a = message_text(WsMessage::Binary(first), &mut z, &mut buf).unwrap().unwrap();
+        let a = message_text(WsMessage::Binary(first.into()), &mut z, &mut buf).unwrap().unwrap();
         assert!(a.contains("heartbeat_interval"));
         // The second message split over two frames.
         let (p1, p2) = second.split_at(second.len() / 2);
-        assert_eq!(message_text(WsMessage::Binary(p1.to_vec()), &mut z, &mut buf).unwrap(), None);
-        let b = message_text(WsMessage::Binary(p2.to_vec()), &mut z, &mut buf).unwrap().unwrap();
+        assert_eq!(message_text(WsMessage::Binary(p1.to_vec().into()), &mut z, &mut buf).unwrap(), None);
+        let b = message_text(WsMessage::Binary(p2.to_vec().into()), &mut z, &mut buf).unwrap().unwrap();
         assert!(b.contains("READY"));
     }
 
