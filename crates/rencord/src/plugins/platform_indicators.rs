@@ -11,7 +11,7 @@ impl Plugin for PlatformIndicators {
             id: "PlatformIndicators",
             name: "PlatformIndicators",
             description: "Shows which devices people are online from: desktop, mobile, web or console.",
-            authors: &["RustCord"],
+            authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("PlatformIndicators"),
             default_enabled: false,
         }

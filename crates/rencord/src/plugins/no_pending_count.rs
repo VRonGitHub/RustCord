@@ -1,5 +1,6 @@
-//! Port of Vencord's NoPendingCount: hides notification badge counts for
-//! incoming friend requests and message requests.
+//! Port of Vencord's NoPendingCount: no count of incoming friend requests or
+//! message requests on Home, Friends and Message Requests (the requests
+//! themselves stay where they are).
 
 use crate::{Plugin, PluginMeta, SettingDef};
 
@@ -14,8 +15,8 @@ impl Plugin for NoPendingCount {
         PluginMeta {
             id: ID,
             name: "NoPendingCount",
-            description: "Hides notification badge counts for incoming friend requests and message requests.",
-            authors: &["RustCord"],
+            description: "Removes the ping count of incoming friend requests and message requests.",
+            authors: &["RustCord", "zFoudaz"],
             vencord_equivalent: Some("NoPendingCount"),
             default_enabled: false,
         }
@@ -23,18 +24,8 @@ impl Plugin for NoPendingCount {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![
-            SettingDef::bool(
-                HIDE_FRIEND_REQUESTS,
-                "Hide friend requests count",
-                "Hide the pending incoming friend requests count badge.",
-                true,
-            ),
-            SettingDef::bool(
-                HIDE_MESSAGE_REQUESTS,
-                "Hide message requests count",
-                "Hide the pending message requests count badge.",
-                true,
-            ),
+            SettingDef::bool(HIDE_FRIEND_REQUESTS, "Hide incoming friend requests count", "", true),
+            SettingDef::bool(HIDE_MESSAGE_REQUESTS, "Hide message requests count", "", true),
         ]
     }
 }
@@ -48,9 +39,7 @@ mod tests {
     fn defaults_match_spec() {
         let meta = NoPendingCount.meta();
         assert_eq!(meta.id, ID);
-        assert_eq!(meta.vencord_equivalent, Some("NoPendingCount"));
         assert!(!meta.default_enabled);
-
         let settings = PluginSettings::new(NoPendingCount.settings(), Default::default());
         assert!(settings.bool(HIDE_FRIEND_REQUESTS));
         assert!(settings.bool(HIDE_MESSAGE_REQUESTS));

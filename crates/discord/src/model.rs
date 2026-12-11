@@ -460,9 +460,11 @@ pub struct Nameplate {
     pub asset: String,
     pub palette: Option<String>,
     pub label: Option<String>,
+    /// The shop item it is.
+    pub sku_id: Option<Id>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct DisplayNameStyle {
     pub font_id: u32,
@@ -534,6 +536,18 @@ pub struct ProfileMeta {
     pub accent_color: Option<u32>,
     pub theme_colors: Option<Vec<u32>>,
     pub profile_effect: Option<ProfileEffectRef>,
+    /// The collectibles the profile wears (its effect and frame).
+    pub collectibles: Option<Vec<ProfileCollectible>>,
+}
+
+/// One of a profile's collectibles: the shop item and its kind (1 an effect,
+/// 3 a frame).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProfileCollectible {
+    pub sku_id: Id,
+    #[serde(rename = "type")]
+    pub kind: u32,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -552,6 +566,9 @@ pub struct ProfileMember {
     pub joined_at: Option<String>,
     /// The display name style they set for this server (replaces their own there).
     pub display_name_styles: Option<DisplayNameStyle>,
+    /// Their picture and decoration for this server.
+    pub avatar: Option<String>,
+    pub avatar_decoration_data: Option<AvatarDecoration>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1116,6 +1133,15 @@ pub struct Channel {
     pub default_sort_order: Option<u8>,
     /// Forum channels: the reaction offered on every post.
     pub default_reaction_emoji: Option<DefaultReaction>,
+    /// Forum channels: 0 not set, 1 list, 2 gallery.
+    pub default_forum_layout: Option<u8>,
+    /// Forum channels: how the tag filter matches, "match_some" or "match_all".
+    pub default_tag_setting: Option<String>,
+    /// Forum channels: slowmode, in seconds, for messages in new posts.
+    pub default_thread_rate_limit_per_user: Option<u32>,
+    /// Minutes without activity after which new threads and posts leave the
+    /// channel list (60, 1440, 4320 or 10080).
+    pub default_auto_archive_duration: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1128,7 +1154,11 @@ pub struct DefaultReaction {
 impl Channel {
     pub const FLAG_PINNED: u32 = 1 << 1;
     pub const FLAG_REQUIRE_TAG: u32 = 1 << 4;
+    /// Media channels: no download button on the media.
+    pub const FLAG_HIDE_MEDIA_DOWNLOADS: u32 = 1 << 15;
     pub const FLAG_OBFUSCATED: u32 = 1 << 17;
+    /// "Spoiler Channel": its content stays hidden until you choose to view it.
+    pub const FLAG_SPOILER: u32 = 1 << 21;
 
     /// A thread that has been archived (it leaves the channel list).
     pub fn archived(&self) -> bool {
@@ -1184,6 +1214,10 @@ pub struct Attachment {
     /// The picture's description (alt text), when its sender wrote one.
     #[serde(default)]
     pub description: Option<String>,
+    /// A voice message's length.
+    pub duration_secs: Option<f32>,
+    /// A voice message's loudness over time: up to 256 bytes, base64.
+    pub waveform: Option<String>,
 }
 
 impl Attachment {
@@ -1630,6 +1664,11 @@ impl Message {
             .unwrap_or_else(|| self.author.display_name())
     }
 
+    /// Discord's IS_VOICE_MESSAGE flag: one audio attachment with a waveform, and no text.
+    pub fn is_voice_message(&self) -> bool {
+        self.flags & (1 << 13) != 0
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -1777,6 +1816,19 @@ mod poll_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn a_voice_message_carries_its_length_and_waveform() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "flags": 8192,
+            "attachments": [{ "id": "1", "filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 4.5, "waveform": "AP8=" }]
+        }))
+        .unwrap();
+        assert!(m.is_voice_message());
+        assert_eq!(m.attachments[0].duration_secs, Some(4.5));
+        assert_eq!(m.attachments[0].waveform.as_deref(), Some("AP8="));
+        assert!(!Message::default().is_voice_message());
+    }
 
     #[test]
     fn activity_pictures_only_come_through_known_places() {

@@ -69,7 +69,24 @@ fn gif_base(uri: &str) -> Option<&str> {
 /// first frame: a still.
 pub struct FastImages {
     cache: Arc<Mutex<HashMap<String, Decoded>>>,
-    jobs: Mutex<std::sync::mpsc::Sender<(String, Arc<[u8]>)>>,
+    jobs: Jobs,
+}
+
+/// Pictures waiting to be decoded. The smallest file goes first: an avatar
+/// or emoji (a few KB) no longer waits behind big pictures and banners that
+/// take a hundred times longer, as it did first come, first served.
+type Jobs = Arc<(Mutex<Vec<(String, Arc<[u8]>)>>, std::sync::Condvar)>;
+
+/// The next picture to decode (the smallest), waiting for one if none is queued.
+fn next_job(jobs: &Jobs) -> (String, Arc<[u8]>) {
+    let (queue, ready) = &**jobs;
+    let mut q = queue.lock().expect("decode queue");
+    loop {
+        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].1.len()) {
+            return q.swap_remove(i);
+        }
+        q = ready.wait(q).expect("decode queue");
+    }
 }
 
 enum Decoded {
@@ -120,42 +137,60 @@ pub fn shared_bytes(bytes: egui::load::Bytes) -> Arc<[u8]> {
     }
 }
 
-/// Decode a downloaded picture, refusing anything absurdly large: a small
-/// file can claim a huge size ("decompression bomb") and take gigabytes.
-pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+/// The most memory one decode may take: a small file can claim a huge size
+/// ("decompression bomb") and take gigabytes.
+pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What RustCord decodes at most (stills and each animation frame).
+pub fn picture_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits
+}
+
+/// Decode a downloaded picture, refusing anything absurdly large (see
+/// [`picture_limits`]).
+pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(picture_limits());
     reader.decode()
+}
+
+/// `decode`'s result, or `Err` if it panicked: a decoder thread lives on
+/// after a file that trips a bug in a decoder, instead of leaving every
+/// picture after it loading forever.
+pub fn survive_panic<T>(what: &str, decode: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or_else(|_| {
+        log::warn!("{what}: the decoder crashed on a file, which is skipped");
+        Err(format!("{what} decoder crashed"))
+    })
 }
 
 impl FastImages {
     pub fn install(ctx: &egui::Context) {
         let cache: Arc<Mutex<HashMap<String, Decoded>>> = Default::default();
         let _ = DECODED.set(cache.clone());
-        let (tx, rx) = std::sync::mpsc::channel::<(String, Arc<[u8]>)>();
-        let rx = Arc::new(Mutex::new(rx));
+        let jobs: Jobs = Default::default();
         for i in 0..2 {
-            let (rx, cache, ctx) = (rx.clone(), cache.clone(), ctx.clone());
+            let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
-                let job = rx.lock().ok().and_then(|r| r.recv().ok());
-                let Some((uri, bytes)) = job else { return };
-                let decoded = match decode_limited(&bytes) {
-                    Ok(img) => {
-                        let rgba = img.into_rgba8();
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        // An avatar: its dominant colour, for profiles without a banner.
-                        if crate::palette::wants(&uri) {
-                            if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
-                                crate::palette::remember(&uri, c);
-                            }
+                let (uri, bytes) = next_job(&jobs);
+                let decoded = survive_panic("picture", || {
+                    let rgba = decode_limited(&bytes).map_err(|e| e.to_string())?.into_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    // An avatar: its dominant colour, for profiles without a banner.
+                    if crate::palette::wants(&uri) {
+                        if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
+                            crate::palette::remember(&uri, c);
                         }
-                        Decoded::Ready(Arc::new(rgba_into_image(size, rgba.into_raw())), Instant::now())
                     }
-                    Err(e) => Decoded::Failed(e.to_string()),
+                    Ok(rgba_into_image(size, rgba.into_raw()))
+                });
+                let decoded = match decoded {
+                    Ok(image) => Decoded::Ready(Arc::new(image), Instant::now()),
+                    Err(e) => Decoded::Failed(e),
                 };
                 if let Ok(mut c) = cache.lock() {
                     if matches!(c.get(&uri), Some(Decoded::Pending)) {
@@ -168,7 +203,7 @@ impl FastImages {
                 ctx.request_repaint();
             });
         }
-        ctx.add_image_loader(Arc::new(Self { cache, jobs: Mutex::new(tx) }));
+        ctx.add_image_loader(Arc::new(Self { cache, jobs }));
     }
 }
 
@@ -198,7 +233,9 @@ impl ImageLoader for FastImages {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
-                let _ = self.jobs.lock().expect("jobs").send((uri.to_string(), shared_bytes(bytes)));
+                let (queue, ready) = &*self.jobs;
+                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes)));
+                ready.notify_one();
                 Ok(ImagePoll::Pending { size: None })
             }
         }
@@ -259,12 +296,23 @@ impl LruTextures {
     /// Free textures that haven't been drawn lately, and the decoded
     /// animations behind them.
     fn sweep(&self, ctx: &egui::Context) {
-        {
+        // Time with no picture drawn at all (the window hidden in the tray or
+        // minimised, or idle without a repaint) doesn't count toward a
+        // texture's age: otherwise the first frame back freed everything on
+        // screen, and every avatar and picture loaded again.
+        let paused = {
             let mut last = self.last_sweep.lock().expect("sweep");
-            if last.elapsed() < Duration::from_secs(5) {
+            let gap = last.elapsed();
+            if gap < Duration::from_secs(5) {
                 return;
             }
             *last = Instant::now();
+            gap.saturating_sub(Duration::from_secs(10))
+        };
+        if !paused.is_zero() {
+            for tex in self.cache.lock().expect("textures").values_mut() {
+                tex.used += paused;
+            }
         }
         drop_stale_decoded();
         crate::video::release_idle();
@@ -522,7 +570,7 @@ pub fn log_url(url: &str) -> &str {
 /// Forget every picture kept on disk (logging out: they belong to the account
 /// that left). The folder itself stays, the running loader writes into it.
 pub fn clear_disk() {
-    let Some(dir) = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join(DISK_DIR)) else { return };
+    let Some(dir) = crate::paths::cache_dir().map(|d| d.join(DISK_DIR)) else { return };
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let _ = std::fs::remove_file(e.path());
@@ -601,7 +649,7 @@ impl NetImages {
             .redirect(discord::http::https_only_redirects())
             .build()
             .expect("image client");
-        let root = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().to_path_buf());
+        let root = crate::paths::cache_dir();
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
             let old = root.map(|r| r.join("img-v1"));
@@ -770,5 +818,20 @@ impl BytesLoader for NetImages {
             .lock()
             .map(|c| c.values().map(|e| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 }).sum())
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod decode_order_tests {
+    use super::*;
+
+    #[test]
+    fn the_smallest_picture_is_decoded_first() {
+        let jobs: Jobs = Default::default();
+        for (name, size) in [("banner", 900), ("avatar", 9), ("picture", 90)] {
+            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size])));
+        }
+        let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
+        assert_eq!(order, ["avatar", "picture", "banner"]);
     }
 }

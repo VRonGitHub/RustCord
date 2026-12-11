@@ -74,13 +74,13 @@ impl RustCord {
                         ui.add(egui::Label::new(RichText::new(&w.text).size(13.0).color(t.text_normal)).wrap());
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            let got = egui::Button::new(RichText::new("Got it").font(crate::style::medium(13.0)).color(Color32::BLACK)).fill(AMBER).rounding(6.0);
+                            let got = egui::Button::new(RichText::new(crate::i18n::tr("Got it")).font(crate::style::medium(13.0)).color(Color32::BLACK)).fill(AMBER).rounding(6.0);
                             if ui.add(got).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 dismiss = Some(w.kind);
                             }
                             let quiet = ui
-                                .add(egui::Label::new(RichText::new("Don't warn me about this again").size(12.0).color(t.text_muted)).sense(Sense::click()))
-                                .on_hover_text("For the rest of this session. Spam Warnings can be switched off in Settings → Experimental.")
+                                .add(egui::Label::new(RichText::new(crate::i18n::tr("Don't warn me about this again")).size(12.0).color(t.text_muted)).sense(Sense::click()))
+                                .on_hover_text(crate::i18n::tr("For the rest of this session. Spam Warnings can be switched off in Settings → Experimental."))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand);
                             if quiet.clicked() {
                                 mute = Some(w.kind);

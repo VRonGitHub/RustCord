@@ -85,8 +85,8 @@ fn describe(p: &ProcessInfo, main: bool) -> String {
         return "RustCord".into();
     }
     match p.name.to_ascii_lowercase().as_str() {
-        "msedgewebview2.exe" => "Embedded browser (WebView2)".into(),
-        "rustcord.exe" => "RustCord helper".into(),
+        "msedgewebview2.exe" => crate::i18n::tr("Embedded browser (WebView2)").into(),
+        "rustcord.exe" => crate::i18n::tr("RustCord helper").into(),
         _ => p.name.clone(),
     }
 }
@@ -125,15 +125,15 @@ impl ProcessViewer {
 fn tile(ui: &mut Ui, t: &Theme, rect: Rect, value: &str, label: &str, hint: &str) {
     ui.painter().rect(rect, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
     ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 26.0), Align2::LEFT_CENTER, value, strong(22.0), t.header_primary);
-    ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 52.0), Align2::LEFT_CENTER, label, medium(13.0), t.text_muted);
-    ui.interact(rect, ui.id().with(("pv_tile", label)), Sense::hover()).on_hover_text(hint);
+    ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 52.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(13.0), t.text_muted);
+    ui.interact(rect, ui.id().with(("pv_tile", label)), Sense::hover()).on_hover_text(crate::i18n::tr(hint));
 }
 
 /// The last minute of `values` as a filled line, newest on the right, the
 /// scale's top (`ceiling`) labelled.
 fn graph(ui: &mut Ui, t: &Theme, rect: Rect, title: &str, values: &VecDeque<f32>, ceiling: f32, top_label: &str, color: Color32) {
     ui.painter().rect(rect, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
-    ui.painter().text(pos2(rect.left() + 12.0, rect.top() + 16.0), Align2::LEFT_CENTER, title, medium(13.0), t.text_muted);
+    ui.painter().text(pos2(rect.left() + 12.0, rect.top() + 16.0), Align2::LEFT_CENTER, crate::i18n::tr(title), medium(13.0), t.text_muted);
     ui.painter().text(pos2(rect.right() - 12.0, rect.top() + 16.0), Align2::RIGHT_CENTER, top_label, FontId::proportional(12.0), t.text_muted);
     let plot = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 30.0), pos2(rect.right() - 12.0, rect.bottom() - 10.0));
     ui.painter().hline(plot.x_range(), plot.bottom(), Stroke::new(1.0_f32, t.border_subtle));
@@ -169,9 +169,9 @@ impl RustCord {
         ui.ctx().request_repaint_after(SAMPLE_EVERY);
         let pv = &self.process_viewer;
 
-        ui.label(RichText::new("Process Viewer").font(strong(20.0)).color(t.header_primary));
+        ui.label(RichText::new(crate::i18n::tr("Process Viewer")).font(strong(20.0)).color(t.header_primary));
         ui.add_space(4.0);
-        ui.add(egui::Label::new(RichText::new("What RustCord is using right now: its own process and any helpers it has started. Updated every second while this page is open.").size(14.0).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("What RustCord is using right now: its own process and any helpers it has started. Updated every second while this page is open.")).size(14.0).color(t.text_muted)).wrap());
         ui.add_space(16.0);
 
         let total_memory: u64 = pv.processes.iter().map(memory).sum();
@@ -185,8 +185,8 @@ impl RustCord {
         let (row, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
         let w = (width - gap * 3.0) / 4.0;
         let tiles = [
-            (mb(total_memory), "Memory", format!("RAM only RustCord is using. This is the figure {MONITOR} shows.")),
-            (mb(total_in_ram), "In RAM, with shared", format!("Everything of RustCord's that is in RAM, including program files and fonts that {SYSTEM} shares with other apps.")),
+            (mb(total_memory), "Memory", crate::i18n::trf("RAM only RustCord is using. This is the figure {monitor} shows.", &[("monitor", &crate::i18n::tr(MONITOR))])),
+            (mb(total_in_ram), "In RAM, with shared", crate::i18n::trf("Everything of RustCord's that is in RAM, including program files and fonts that {system} shares with other apps.", &[("system", &crate::i18n::tr(SYSTEM))])),
             (percent(total_cpu), "Processor", "Share of the whole processor used over the last second.".to_string()),
             (threads.to_string(), "Threads", "Threads across RustCord and its helpers.".to_string()),
         ];
@@ -208,17 +208,17 @@ impl RustCord {
         ui.add_space(20.0);
 
         // ---- the processes ----
-        ui.label(RichText::new("Processes").font(strong(16.0)).color(t.header_primary));
+        ui.label(RichText::new(crate::i18n::tr("Processes")).font(strong(16.0)).color(t.header_primary));
         ui.add_space(8.0);
         // Columns: name (the rest), then right-aligned figures.
         let columns = [("PID", 70.0), ("Processor", 86.0), ("Memory", 92.0), ("Threads", 72.0)];
         let figures: f32 = columns.iter().map(|c| c.1).sum();
         let (head, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
-        ui.painter().text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, "Name", strong(12.0), t.text_muted);
+        ui.painter().text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Name"), strong(12.0), t.text_muted);
         let mut x = head.right() - 12.0 - figures;
         for (label, w) in columns {
             x += w;
-            ui.painter().text(pos2(x, head.center().y), Align2::RIGHT_CENTER, label, strong(12.0), t.text_muted);
+            ui.painter().text(pos2(x, head.center().y), Align2::RIGHT_CENTER, crate::i18n::tr(label), strong(12.0), t.text_muted);
         }
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         for (i, p) in pv.processes.iter().enumerate() {
@@ -237,23 +237,29 @@ impl RustCord {
                 x += w;
                 ui.painter().text(pos2(x, r.center().y), Align2::RIGHT_CENTER, text, FontId::proportional(14.0), t.text_normal);
             }
-            resp.on_hover_text(format!("{}\nIn RAM with shared: {}\nReserved (commit): {}\nHandles: {}", p.name, mb(p.working_set), mb(p.committed), p.handles));
+            resp.on_hover_text(crate::i18n::trf("{name}\nIn RAM with shared: {shared}\nReserved (commit): {commit}\nHandles: {handles}", &[("name", &p.name), ("shared", &mb(p.working_set)), ("commit", &mb(p.committed)), ("handles", &p.handles)]));
             ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         }
         if pv.processes.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new("Process details aren't available on this system.").size(14.0).color(t.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("Process details aren't available on this system.")).size(14.0).color(t.text_muted));
         }
         ui.add_space(20.0);
 
         // ---- RustCord itself, in more detail ----
         if let Some(me) = pv.processes.first() {
-            ui.label(RichText::new("RustCord in detail").font(strong(16.0)).color(t.header_primary));
+            ui.label(RichText::new(crate::i18n::tr("RustCord in detail")).font(strong(16.0)).color(t.header_primary));
             ui.add_space(8.0);
             let up = ui.input(|i| i.time) as u64;
-            let uptime = if up >= 3600 { format!("{} h {} min", up / 3600, up % 3600 / 60) } else if up >= 60 { format!("{} min {} s", up / 60, up % 60) } else { format!("{up} s") };
+            let uptime = if up >= 3600 {
+                crate::i18n::trf("{h} h {m} min", &[("h", &(up / 3600)), ("m", &(up % 3600 / 60))])
+            } else if up >= 60 {
+                crate::i18n::trf("{m} min {s} s", &[("m", &(up / 60)), ("s", &(up % 60))])
+            } else {
+                crate::i18n::trf("{s} s", &[("s", &up)])
+            };
             let rows = [
-                ("Reserved memory (commit)", mb(me.committed), format!("Memory {SYSTEM} has set aside for RustCord, whether it is in RAM or not.")),
+                ("Reserved memory (commit)", mb(me.committed), crate::i18n::trf("Memory {system} has set aside for RustCord, whether it is in RAM or not.", &[("system", &crate::i18n::tr(SYSTEM))])),
                 ("Most in RAM since it started", mb(me.peak_working_set), "The highest the \"In RAM, with shared\" figure has been.".to_string()),
                 ("Processor time used", format!("{:.1} s", me.cpu_seconds), "Total processor time since RustCord started.".to_string()),
                 ("Handles", me.handles.to_string(), "Open files, connections and other system objects.".to_string()),
@@ -261,11 +267,11 @@ impl RustCord {
             ];
             for (label, value, hint) in rows {
                 let (r, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
-                ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), t.text_normal);
+                ui.painter().text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(14.0), t.text_normal);
                 ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, value, medium(14.0), t.header_primary);
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, t.border_subtle));
                 if !hint.is_empty() {
-                    resp.on_hover_text(hint);
+                    resp.on_hover_text(crate::i18n::tr(&hint));
                 }
             }
             ui.add_space(20.0);
@@ -275,16 +281,16 @@ impl RustCord {
         let mut free = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = vec2(14.0, 4.0);
-            let button =egui::Button::new(RichText::new("Free unused memory").font(medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(0.0, 32.0));
+            let button =egui::Button::new(RichText::new(crate::i18n::tr("Free unused memory")).font(medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(0.0, 32.0));
             free = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
             ui.add_space(8.0);
             if let Some((freed, _)) = pv.freed.filter(|(_, at)| at.elapsed() < Duration::from_secs(8)) {
-                let text = if freed > 0 { format!("Handed {freed} MB back to {SYSTEM}.") } else { "Nothing more to hand back.".to_string() };
+                let text = if freed > 0 { crate::i18n::trf("Handed {freed} MB back to {system}.", &[("freed", &freed), ("system", &crate::i18n::tr(SYSTEM))]) } else { crate::i18n::tr("Nothing more to hand back.").to_string() };
                 ui.label(RichText::new(text).size(14.0).color(t.text_muted));
             }
         });
         ui.add_space(6.0);
-        ui.add(egui::Label::new(RichText::new(format!("Hands memory RustCord isn't using back to {SYSTEM}. RustCord also does this by itself when it has been quiet for a while.")).size(13.0).color(t.text_muted)).wrap());
+        ui.add(egui::Label::new(RichText::new(crate::i18n::trf("Hands memory RustCord isn't using back to {system}. RustCord also does this by itself when it has been quiet for a while.", &[("system", &crate::i18n::tr(SYSTEM))])).size(13.0).color(t.text_muted)).wrap());
         if free {
             let before = crate::diagnostics::working_set_mb() as i64;
             crate::diagnostics::release_unused_memory();

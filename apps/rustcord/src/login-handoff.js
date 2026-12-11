@@ -84,6 +84,17 @@
     diag("page request after sign-in: " + String(method || "GET").toUpperCase() + " " + shape(url) + " (" + since() + ")");
     return true;
   };
+  // The browser's languages and time zone, which Discord's page sends with
+  // the login (system_locale, Accept-Language, X-Discord-Timezone): RustCord's
+  // own requests send the same, or Discord sees the login change hands
+  // (#153). Language tags, a zone name and the account's language only.
+  const env = extra => {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+      window.ipc.postMessage("env:" + capability + JSON.stringify(Object.assign({ languages: [...navigator.languages], zone }, extra)));
+    } catch {}
+  };
+  env({});
   diag("page loaded: " + location.pathname);
   // How the page presents itself to Discord (and to its captcha): the browser
   // the user agent names, and the one the client hints name. Nothing personal.
@@ -110,6 +121,9 @@
       // UPDATE_PASSWORD, which web asks for once connected): names only.
       const actions = Array.isArray(data.required_actions) ? data.required_actions.filter(a => /^[A-Z_]{1,48}$/.test(a)) : [];
       if (actions.length) diag("Discord's login answer lists required actions: " + actions.join(", "));
+      // The account's language, which web's requests carry from here on.
+      const locale = data.user_settings && data.user_settings.locale;
+      if (!delivered && typeof locale === "string") env({ locale });
       return deliver(data.token, "login answer");
     }
     if (typeof data.suspended_user_token === "string") {
