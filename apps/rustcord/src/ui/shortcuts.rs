@@ -2,11 +2,13 @@
 //! Discord's "Keyboard Combos" dialog, Ctrl + / or ⌘ / on macOS) and the
 //! app-wide keys themselves. Ctrl on Windows and Linux is ⌘ on macOS.
 
-use crate::app::{RustCord, Screen};
+use crate::app::{RustCord, Screen, FAVORITES};
 use crate::style::{overlay, Theme};
+use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, load::Bytes, pos2, vec2, Align2, Color32, CursorIcon, FontId, ImageSource, Key, Modifiers, Order, Rect, Rounding, Sense, Stroke, Ui,
 };
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 pub const MAC: bool = cfg!(target_os = "macos");
@@ -71,8 +73,15 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     (
         "Navigation",
         &[
+            not_mac("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]),
+            not_mac("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]),
             not_mac("Navigate forward and backward in page history", &[&[K::Alt, K::Left], &[K::Alt, K::Right]]),
             mac("Navigate forward and backward in page history", &[&[K::Mod, K::Text("[")], &[K::Mod, K::Text("]")]]),
+            not_mac("Navigate between unread channels", &[&[K::Alt, K::Shift, K::Up], &[K::Alt, K::Shift, K::Down]]),
+            not_mac(
+                "Navigate between unread channels with mentions",
+                &[&[K::Mod, K::Shift, K::Alt, K::Up], &[K::Mod, K::Shift, K::Alt, K::Down]],
+            ),
             all("Toggle QuickSwitcher", &[&[K::Mod, K::Text("K")]]),
         ],
     ),
@@ -177,6 +186,14 @@ pub(crate) enum Action {
     Mute,
     Deafen,
     CloseWindow,
+    /// Discord's Ctrl + Alt + ↑ / ↓: the server above / below (`true`: below).
+    Server(bool),
+    /// Alt + ↑ / ↓: the channel above / below.
+    Channel(bool),
+    /// Alt + Shift + ↑ / ↓: the next unread channel up / down.
+    Unread(bool),
+    /// Ctrl + Shift + Alt + ↑ / ↓: the next channel that mentions you.
+    Mention(bool),
 }
 
 impl Action {
@@ -192,9 +209,21 @@ impl Action {
 }
 
 /// The app-wide action for a key press, if any. Never with Alt held (except
-/// Discord's Alt + ← / → off macOS), so AltGr letters still type and the
+/// Discord's Alt + arrow keys off macOS), so AltGr letters still type and the
 /// text box keeps Ctrl's text-editing keys on macOS.
 pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
+    // Discord's servers, channels, unread channels and channels with
+    // mentions: ↑ / ↓ with Alt and Ctrl / Shift. (AltGr, Ctrl + Alt here,
+    // types nothing with the arrows, so these stay safe.)
+    if !mac && m.alt && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+        let down = key == Key::ArrowDown;
+        return Some(match (m.ctrl, m.shift) {
+            (true, false) => Action::Server(down),
+            (false, false) => Action::Channel(down),
+            (false, true) => Action::Unread(down),
+            (true, true) => Action::Mention(down),
+        });
+    }
     if !mac && m.alt && !m.ctrl && !m.shift {
         return match key {
             Key::ArrowLeft => Some(Action::Back),
@@ -262,6 +291,157 @@ fn other_dialog_up(ctx: &egui::Context) -> bool {
 const ARROW_KEYS: [Key; 4] = [Key::ArrowLeft, Key::ArrowDown, Key::ArrowUp, Key::ArrowRight];
 
 impl RustCord {
+    /// The channels the navigation keys step through in a place (a server,
+    /// the Favourites server, or Home's DMs), top to bottom as its list shows
+    /// them: text channels and joined threads, a folded category's only while
+    /// unread or open. The open channel counts whatever its kind.
+    fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
+        use crate::store::ChannelRow;
+        let open = |id: Id| Some(id) == self.current_channel;
+        let text = |id: Id| open(id) || self.store.channels.get(&id).is_some_and(|c| channel_kind::is_text(c.kind));
+        let shown = |id: Id, category: Option<Id>| {
+            !category.is_some_and(|p| self.collapsed.contains(&p)) || open(id) || self.store.is_unread(id) || self.store.mentions(id) > 0
+        };
+        match place {
+            None => self.store.dm_list(),
+            Some(FAVORITES) => self.store.favorite_channels().into_iter().filter(|f| !f.category && text(f.id)).map(|f| f.id).collect(),
+            Some(g) => self
+                .store
+                .channel_rows(g)
+                .into_iter()
+                .filter_map(|r| match r {
+                    ChannelRow::Channel { id, parent, .. } => (text(id) && self.store.can_open_unasked(id) && shown(id, parent)).then_some(id),
+                    ChannelRow::Thread { id, category, .. } => shown(id, category).then_some(id),
+                    ChannelRow::Category { .. } => None,
+                })
+                .collect(),
+        }
+    }
+
+    /// Whether Home's Friends page is what's open.
+    fn on_friends(&self) -> bool {
+        self.current_guild.is_none() && self.current_channel.is_none() && !self.requests_open && self.store_page.is_none()
+    }
+
+    /// Opens a channel of `place` for the navigation keys, or Home's Friends
+    /// page (`None`).
+    fn nav_to(&mut self, place: Option<Id>, channel: Option<Id>) {
+        self.guild_pages.open = None;
+        self.current_guild = place;
+        self.select_channel(channel);
+        if channel.is_none() {
+            self.friends_open = true;
+            self.requests_open = false;
+            self.store_page = None;
+            // Home (and the next start) comes back to Friends, as in Discord.
+            self.last_channel.remove(&None);
+        }
+    }
+
+    /// Discord's Alt + ↑ / ↓: the channel above or below the open one, round
+    /// the list (Home's starts with Friends, then your DMs).
+    fn step_channel(&mut self, down: bool) {
+        let place = self.current_guild;
+        let mut list: Vec<Option<Id>> = Vec::new();
+        if place.is_none() {
+            list.push(None);
+        }
+        list.extend(self.nav_channels(place).into_iter().map(Some));
+        let n = list.len();
+        if n == 0 {
+            return;
+        }
+        let at = if self.on_friends() { Some(0) } else { self.current_channel.and_then(|c| list.iter().position(|x| *x == Some(c))) };
+        let next = match (at, down) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        if at != Some(next) {
+            self.nav_to(place, list[next]);
+        }
+    }
+
+    /// The servers as the rail shows them: the ones in no folder on top,
+    /// then each folder's.
+    fn rail_guilds(&self) -> Vec<Id> {
+        let in_folders: Vec<Id> = self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();
+        let placed: HashSet<Id> = in_folders.iter().copied().collect();
+        let mut order: Vec<Id> = self.store.guild_order.iter().copied().filter(|g| !placed.contains(g)).collect();
+        order.extend(in_folders);
+        order
+    }
+
+    /// The rail's places top to bottom: Home (`None`), the Favourites server
+    /// if it shows, then the servers.
+    fn rail_places(&self) -> Vec<Option<Id>> {
+        let mut places = vec![None];
+        if self.store.has_favorites_server() {
+            places.push(Some(FAVORITES));
+        }
+        places.extend(self.rail_guilds().into_iter().map(Some));
+        places
+    }
+
+    /// Discord's Ctrl + Alt + ↑ / ↓: the place above or below in the rail,
+    /// round from the last server back to Home.
+    fn step_server(&mut self, down: bool) {
+        let places = self.rail_places();
+        let n = places.len();
+        let at = places.iter().position(|p| *p == self.current_guild);
+        let next = match (at, down) {
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        if at != Some(next) {
+            self.guild_pages.open = None;
+            self.select_guild(places[next]);
+        }
+    }
+
+    /// Discord's Alt + Shift + ↑ / ↓ (`mentions`: with Ctrl too): the next
+    /// unread channel (or one that mentions you) down or up. As Discord does:
+    /// the rest of the open place's list first, then every other place in
+    /// the rail's order (Favourites, Home, the servers) round to the open
+    /// one's start, skipping muted servers unless for mentions.
+    fn step_unread(&mut self, down: bool, mentions: bool) {
+        let here = self.current_guild;
+        let hit = |c: Id| Some(c) != self.current_channel && (self.store.mentions(c) > 0 || !mentions && self.store.is_unread(c));
+        let mut places = self.rail_places();
+        if places.len() > 1 && places[1] == Some(FAVORITES) {
+            places.swap(0, 1);
+        }
+        if !down {
+            places.reverse();
+        }
+        let start = places.iter().position(|p| *p == here).unwrap_or(0);
+        let n = places.len();
+        for k in 0..=n {
+            let place = places[(start + k) % n];
+            if place != here && place.is_some_and(|g| g != FAVORITES && !mentions && self.store.guild_muted(g)) {
+                continue;
+            }
+            let mut list = self.nav_channels(place);
+            if !down {
+                list.reverse();
+            }
+            // The open place's channels after the open one first (none when
+            // going up from a channel not in the list, as in Discord).
+            let from = match (k, self.current_channel.and_then(|c| list.iter().position(|x| *x == c))) {
+                (0, Some(i)) => i + 1,
+                (0, None) if !down => list.len(),
+                _ => 0,
+            };
+            if let Some(&c) = list[from..].iter().find(|&&c| hit(c)) {
+                self.nav_to(place, Some(c));
+                return;
+            }
+        }
+    }
+
     fn focus_search(&self, ctx: &egui::Context) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
@@ -284,7 +464,7 @@ impl RustCord {
 
     fn open_keyboard_combos(&mut self, ctx: &egui::Context) {
         self.shortcuts_open = true;
-        self.switcher = None;
+        self.close_switcher(ctx);
         // Keys belong to the dialog now, not to a text box behind it.
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
@@ -343,7 +523,7 @@ impl RustCord {
                 Action::Reload => self.refresh(ctx),
                 Action::QuickSwitcher => {
                     if self.switcher.is_some() {
-                        self.switcher = None;
+                        self.close_switcher(ctx);
                     } else if !other_dialog_up(ctx) {
                         self.shortcuts_open = false;
                         self.open_switcher(ctx);
@@ -354,7 +534,7 @@ impl RustCord {
                         self.close_settings(ctx);
                     } else if !other_dialog_up(ctx) {
                         self.shortcuts_open = false;
-                        self.switcher = None;
+                        self.close_switcher(ctx);
                         self.settings_open = true;
                     }
                 }
@@ -369,6 +549,15 @@ impl RustCord {
                 Action::Back | Action::Forward => {
                     if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
                         self.navigate_history(act == Action::Forward);
+                    }
+                }
+                Action::Server(down) | Action::Channel(down) | Action::Unread(down) | Action::Mention(down) => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                        match act {
+                            Action::Server(_) => self.step_server(down),
+                            Action::Channel(_) => self.step_channel(down),
+                            _ => self.step_unread(down, matches!(act, Action::Mention(_))),
+                        }
                     }
                 }
                 Action::ZoomIn => self.zoom_to(ctx, zoom_step(self.prefs.zoom, 0.1)),
@@ -763,6 +952,13 @@ mod tests {
         assert_eq!(action(Key::K, ctrl_mac, true), None);
         assert_eq!(action(Key::K, altgr, false), None);
         assert_eq!(action(Key::ArrowLeft, altgr, false), None);
+        // Discord's channel and server keys (off macOS, where Alt + arrows edit text).
+        assert_eq!(action(Key::ArrowUp, alt, false), Some(Action::Channel(false)));
+        assert_eq!(action(Key::ArrowDown, alt, false), Some(Action::Channel(true)));
+        assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..alt }, false), Some(Action::Unread(true)));
+        assert_eq!(action(Key::ArrowUp, altgr, false), Some(Action::Server(false)));
+        assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..altgr }, false), Some(Action::Mention(true)));
+        assert_eq!(action(Key::ArrowDown, alt, true), None);
     }
 
     #[test]

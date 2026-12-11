@@ -7,12 +7,15 @@
 // RustCord changes: runs as RustCord's share worker, so its preview (only while the
 // application shows it), statistics and log replace Serein's status label and diagnostics;
 // a native X11 session lists its monitors first and the whole desktop is sized from the root
-// window; a failed audio capture ends only the shared audio; the portal pick is made before
-// going live (`Pick`), kept by a thread of its own and shared by every capture of the share.
+// window; a failed audio capture ends only the shared audio, which is captured only while the
+// share's settings ask for it; the portal pick is made before going live (`Pick`), kept by a
+// thread of its own and shared by every capture of the share; a running share changes its
+// source, quality or sound in place (`Change`), going back to what it showed when the new one
+// can't start; freed picture buffers are handed back to the system when the share ends.
 //! Linux ownership: one portal session and one bounded media pipeline, no recorder.
 use super::{
-    AudioChunk, EncodedFrame, MAX_ENCODED_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH, NativeSource,
-    Shared, SourceId, audio_linux, encoder,
+    AudioChunk, Change, EncodedFrame, MAX_ENCODED_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH,
+    NativeSource, Settings, Shared, SourceId, audio_linux, encoder,
     gstreamer::{self as capture, Capture, Gpu, Mode},
     portal::{self, Portal},
 };
@@ -286,8 +289,11 @@ pub(super) fn x11_layout() -> Option<X11Layout> {
     use x11_dl::{xlib::Xlib, xrandr::Xrandr};
     let xlib = Xlib::open().ok()?;
     let mut monitors = Vec::new();
-    // SAFETY: a private display connection, opened and closed here; every pointer XRandR
-    // returns is checked for null and freed with its matching function before closing.
+    // SAFETY: a private display connection, opened and closed here and used by this thread
+    // only (winit has already made Xlib thread-safe: its own connection opens first, with
+    // XInitThreads). Every pointer Xlib and XRandR return is checked for null before use; the
+    // monitor array is read within the `count` XRandR reports, and it and each atom name are
+    // freed with their matching functions before the connection closes.
     let (width, height) = unsafe {
         let display = (xlib.XOpenDisplay)(std::ptr::null());
         if display.is_null() {
@@ -360,31 +366,27 @@ fn order_monitors(monitors: &mut Vec<X11Monitor>) {
     monitors.dedup_by_key(|monitor| monitor.region);
 }
 
-/// Each monitor, then (with more than one) all of them together.
+/// Each monitor under its output's name (as Windows lists monitors under theirs), then (with
+/// more than one) all of them together. The application names the whole desktop in its own
+/// language: its id is `x11-desktop`.
 fn x11_sources(layout: X11Layout) -> Vec<NativeSource> {
     let mut sources: Vec<NativeSource> = layout
         .monitors
         .iter()
         .enumerate()
-        .map(|(index, monitor)| {
-            let mut name = format!("Screen {}", index + 1);
-            if !monitor.name.is_empty() {
-                name.push_str(&format!(" · {}", monitor.name));
-            }
-            NativeSource {
-                id: SourceId::Display(monitor.region.pack()),
-                name,
-            }
+        .map(|(index, monitor)| NativeSource {
+            id: SourceId::Display(monitor.region.pack()),
+            name: if monitor.name.is_empty() {
+                format!("Screen {}", index + 1)
+            } else {
+                monitor.name.clone()
+            },
         })
         .collect();
     if sources.len() != 1 {
         sources.push(NativeSource {
             id: SourceId::X11Desktop,
-            name: if sources.is_empty() {
-                "Entire screen".into()
-            } else {
-                "All screens".into()
-            },
+            name: "Entire Screen".into(),
         });
     }
     sources
@@ -436,328 +438,526 @@ fn pipewire_source(
     Ok(source)
 }
 
+/// What a share shows: the quality's bound and the source, and for a portal source the
+/// desktop's pick. Made when the share starts and for every change.
+struct Target {
+    bound: Settings,
+    /// A native X11 session's monitor; `None` (without a pick) is its whole desktop.
+    region: Option<X11Region>,
+    /// The desktop's pick; `None` for a native X11 source, captured without a portal.
+    pick: Option<Pick>,
+}
+
+impl Target {
+    fn new(bound: Settings, pick: Option<Pick>) -> Result<Self, &'static str> {
+        let x11 = x11_session();
+        let region = match bound.source {
+            SourceId::Display(packed) if x11 => X11Region::unpack(packed),
+            _ => None,
+        };
+        if x11 && (bound.source == SourceId::X11Desktop || region.is_some()) {
+            if region
+                .is_some_and(|region| !x11_layout().is_some_and(|layout| layout.contains(region)))
+            {
+                return Err(MOVED);
+            }
+            return Ok(Self {
+                bound,
+                region,
+                pick: None,
+            });
+        }
+        match pick {
+            _ if bound.source != SourceId::Portal => Err("Choose what to share again"),
+            Some(pick) if pick.portal().is_closed() => Err(portal::STOPPED),
+            Some(pick) => Ok(Self {
+                bound,
+                region: None,
+                pick: Some(pick),
+            }),
+            None => Err("Choose what to share again"),
+        }
+    }
+
+    fn portal(&self) -> Option<&Portal> {
+        self.pick.as_ref().map(Pick::portal)
+    }
+}
+
+/// What lasts for the whole share, whatever it shows: its clock, its preview and its sound.
+struct Session<'a> {
+    shared: &'a Shared,
+    send: &'a tokio::sync::mpsc::Sender<EncodedFrame>,
+    /// RTP timestamps count from the start of the share, across changes of what it shows.
+    origin: Instant,
+    publisher: Publisher,
+    /// The transport's queue for the share's sound; capturing it runs only while asked for.
+    audio_send: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    audio: Option<audio_linux::Worker>,
+}
+
+impl Session<'_> {
+    /// Capture other applications' sound while `wanted`; stop capturing it otherwise.
+    fn set_audio(&mut self, wanted: bool) {
+        if !wanted {
+            // Joins the capture thread, which then disconnects from the sound server.
+            self.audio = None;
+            return;
+        }
+        if self.audio.is_some() {
+            return;
+        }
+        let Some(send) = self.audio_send.clone() else {
+            return;
+        };
+        let shared = self.shared;
+        match audio_linux::Worker::start(
+            send,
+            shared.stop.clone(),
+            shared.ready.clone(),
+            shared.audio_epoch.clone(),
+        ) {
+            Ok(worker) => self.audio = Some(worker),
+            Err(error) => log::warn!("go live: sharing without audio: {error}"),
+        }
+    }
+}
+
+/// A change whose capture hasn't started yet, and what the share showed before it.
+struct Trying {
+    reply: std::sync::mpsc::SyncSender<Result<(), &'static str>>,
+    previous: Target,
+}
+
+/// How capturing one target ended.
+enum Outcome {
+    /// The share stopped.
+    Stopped,
+    /// Something else, or another quality or sound, is to be shared.
+    Change(Change),
+    /// No encoder could start.
+    Unavailable,
+}
+
+const NO_ENCODER: &str = "No screen encoder could start; check PipeWire, the screen-sharing portal and GStreamer's plugins";
+
 /// Capture, scale and encode until the share stops, the desktop ends it, or no encoder works.
+/// A change (another source, quality or sound) stops the running capture and starts the new
+/// one; when that can't start, the share goes back to what it showed before.
 pub(super) fn run(
     shared: &Shared,
     send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     audio_send: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    changes: &std::sync::mpsc::Receiver<Change>,
 ) -> Result<(), &'static str> {
-    let Shared {
-        settings: bound,
-        pick,
-        stop,
-        ready,
-        keyframe,
-        bitrate,
-        audio_epoch,
-        preview,
-        preview_wanted,
-    } = shared;
-    let bound = *bound;
-    let x11 = x11_session();
-    let region = match bound.source {
-        SourceId::Display(packed) if x11 => X11Region::unpack(packed),
-        _ => None,
-    };
-    let direct = x11 && (bound.source == SourceId::X11Desktop || region.is_some());
-    if !direct && bound.source != SourceId::Portal {
-        return Err("Choose what to share again");
-    }
-    if region.is_some_and(|region| !x11_layout().is_some_and(|layout| layout.contains(region))) {
-        return Err(MOVED);
-    }
+    let bound = shared.settings;
     gst::init().map_err(|_| "Screen sharing needs GStreamer, which couldn't start")?;
     // The desktop's choice, made before going live; or asked for now.
-    let pick = match pick {
-        _ if direct => None,
-        Some(pick) => Some(pick.clone()),
-        None => Some(Pick::open(bound.cursor, stop.clone())?.ok_or(portal::CANCELLED)?),
+    let pick = match &shared.pick {
+        None if bound.source == SourceId::Portal => {
+            Some(Pick::open(bound.cursor, shared.stop.clone())?.ok_or(portal::CANCELLED)?)
+        }
+        pick => pick.clone(),
     };
+    let mut target = Target::new(bound, pick)?;
     // This runtime belongs to the share's worker thread, never the render thread.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|_| "Couldn't start screen capture")?;
-    runtime.block_on(async move {
-        let portal = pick.as_ref().map(Pick::portal);
-        // The quality chose a bound before the pick; size the picture to the picked stream,
-        // never upscaling it. The portal's optional `size` is in compositor (logical)
-        // coordinates and xdg-desktop-portal-hyprland omits it, so it is only a first guess:
-        // the source's negotiated caps, in pixels, decide below.
-        let mut source_size = portal.and_then(|portal| portal.size);
-        let mut settings = source_size.map_or(bound, |(width, height)| bound.fitted_to(width, height));
-        // Whether `source_size` came from the caps, so later changes are window resizes.
-        let mut measured = false;
-        let origin = Instant::now();
-        let mut publisher = Publisher::new(preview.clone());
-        let mut audio = match audio_send {
-            Some(send) => match audio_linux::Worker::start(send, stop.clone(), ready.clone(), audio_epoch.clone()) {
-                Ok(worker) => Some(worker),
-                Err(error) => {
-                    log::warn!("go live: sharing without audio: {error}");
-                    None
+    let mut session = Session {
+        shared,
+        send,
+        origin: Instant::now(),
+        publisher: Publisher::new(shared.preview.clone()),
+        audio_send,
+        audio: None,
+    };
+    session.set_audio(target.bound.audio);
+    let mut trying: Option<Trying> = None;
+    let result = runtime.block_on(async {
+        loop {
+            let ended = match capture_target(&mut session, &target, &mut trying, changes).await {
+                Ok(Outcome::Stopped) => return Ok(()),
+                Ok(Outcome::Change((settings, pick, reply))) => {
+                    match Target::new(settings, pick) {
+                        Ok(next) => {
+                            log::info!(
+                                "go live: changing to {}x{} at {} fps",
+                                settings.width,
+                                settings.height,
+                                settings.fps
+                            );
+                            let previous = std::mem::replace(&mut target, next);
+                            // Going back from a change that never started means going back to
+                            // what showed before it.
+                            let previous = trying
+                                .take()
+                                .map_or(previous, |superseded| superseded.previous);
+                            trying = Some(Trying { reply, previous });
+                            // The old capture's sound is left behind.
+                            shared.audio_epoch.fetch_add(1, Ordering::AcqRel);
+                            session.set_audio(target.bound.audio);
+                        }
+                        // What runs carries on.
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                        }
+                    }
+                    continue;
                 }
-            },
-            None => None,
+                Ok(Outcome::Unavailable) => NO_ENCODER,
+                Err(error) => error,
+            };
+            // A change that couldn't start goes back to what was shared; anything else ends
+            // the share.
+            let Some(Trying { reply, previous }) = trying.take() else {
+                return Err(ended);
+            };
+            log::warn!("go live: the change couldn't start: {ended}");
+            let _ = reply.send(Err(ended));
+            target = previous;
+            shared.audio_epoch.fetch_add(1, Ordering::AcqRel);
+            session.set_audio(target.bound.audio);
+        }
+    });
+    shared.ready.store(false, Ordering::Release);
+    // Release the pick (the desktop's session ends with its last holder: the application's
+    // source, or this capture if it asked the desktop itself) before waiting for a possibly
+    // blocked sound server.
+    drop(trying);
+    drop(target);
+    drop(session);
+    drop(runtime);
+    release_memory();
+    result
+}
+
+/// Capture `target` until the share stops, a change arrives, the desktop ends the share or no
+/// encoder works. A change being tried is answered once its capture has started.
+async fn capture_target(
+    session: &mut Session<'_>,
+    target: &Target,
+    trying: &mut Option<Trying>,
+    changes: &std::sync::mpsc::Receiver<Change>,
+) -> Result<Outcome, &'static str> {
+    let (shared, send) = (session.shared, session.send);
+    let Shared {
+        stop,
+        ready,
+        keyframe,
+        bitrate,
+        preview,
+        preview_wanted,
+        ..
+    } = shared;
+    let bound = target.bound;
+    let portal = target.portal();
+    let direct = portal.is_none();
+    // The quality chose a bound before the pick; size the picture to the picked stream,
+    // never upscaling it. The portal's optional `size` is in compositor (logical)
+    // coordinates and xdg-desktop-portal-hyprland omits it, so it is only a first guess:
+    // the source's negotiated caps, in pixels, decide below.
+    let mut source_size = portal.and_then(|portal| portal.size);
+    let mut settings = source_size.map_or(bound, |(width, height)| bound.fitted_to(width, height));
+    // Whether `source_size` came from the caps, so later changes are window resizes.
+    let mut measured = false;
+    let gpu = gpu();
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let modes = Mode::order(gpu, copy_first(gpu, &desktop));
+    let mut mode_index = 0;
+    while let Some(&mode) = modes.get(mode_index) {
+        mode_index += 1;
+        if direct && mode.shares_gl_frames() {
+            continue;
+        }
+        if stop.load(Ordering::Acquire) || send.is_closed() {
+            return Ok(Outcome::Stopped);
+        }
+        if let Ok(change) = changes.try_recv() {
+            return Ok(Outcome::Change(change));
+        }
+        if portal.is_some_and(Portal::is_closed) {
+            return Err(portal::STOPPED);
+        }
+        // Each pipeline gets a fresh PipeWire connection within the approved session.
+        let mut remote = None;
+        let source = match portal {
+            Some(portal) => {
+                pipewire_source(portal, remote.insert(portal.open_remote(stop).await?))?
+            }
+            None => x11_source(settings.cursor, target.region)?,
         };
-        let result = async {
-            let gpu = gpu();
-            let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-            let modes = Mode::order(gpu, copy_first(gpu, &desktop));
-            let mut mode_index = 0;
-            while let Some(&mode) = modes.get(mode_index) {
-                mode_index += 1;
-                if direct && mode.shares_gl_frames() {
-                    continue;
+        let probe = source.clone();
+        // Weak: the pipeline must never keep the frame queue open after capture ends.
+        let capacity = send.downgrade();
+        let stats = preview.stats.clone();
+        keyframe.store(true, Ordering::Release);
+        let mut active_bitrate = bitrate
+            .load(Ordering::Acquire)
+            .clamp(250_000, settings.bit_rate());
+        let Ok(pipeline) = Capture::new(
+            settings,
+            mode,
+            active_bitrate,
+            source,
+            stop.clone(),
+            ready.clone(),
+            keyframe.clone(),
+            move || {
+                // Dropped before the encoder while the transport is behind, so the
+                // encoder never references a picture the viewer did not get.
+                let room = capacity.upgrade().is_some_and(|send| send.capacity() > 0);
+                if !room {
+                    stats.dropped(1);
                 }
-                if stop.load(Ordering::Acquire) || send.is_closed() {
-                    return Ok(());
+                room
+            },
+        ) else {
+            log::info!("go live: {} is unavailable", mode.label());
+            continue;
+        };
+        log::info!(
+            "go live: capturing {}x{} at {} fps with {}",
+            settings.width,
+            settings.height,
+            settings.fps,
+            mode.label()
+        );
+        // The change being tried has started: what was shared before it is let go.
+        if let Some(Trying { reply, .. }) = trying.take() {
+            let _ = reply.send(Ok(()));
+        }
+        preview
+            .stats
+            .set_size(settings.width as usize, settings.height as usize);
+        let mut software = None;
+        let mut waiting_keyframe = true;
+        let mut first_frame = None;
+        let mut first_preview = Some(Instant::now());
+        let mut last_wanted = Instant::now();
+        let mut preview_open = true;
+        let mut resized: Option<((u32, u32), Instant)> = None;
+        loop {
+            if stop.load(Ordering::Acquire) || send.is_closed() {
+                return Ok(Outcome::Stopped);
+            }
+            // The old capture ends before the new one starts.
+            if let Ok(change) = changes.try_recv() {
+                return Ok(Outcome::Change(change));
+            }
+            if portal.is_some_and(Portal::is_closed) {
+                return Err(portal::STOPPED);
+            }
+            // The audio is an extra, not the share itself: if its capture ends, the
+            // video goes on.
+            if let Some(Some(ended)) = session.audio.as_mut().map(audio_linux::Worker::result) {
+                if let Err(error) = ended {
+                    log::warn!("go live: shared audio stopped: {error}");
                 }
-                if portal.is_some_and(Portal::is_closed) {
-                    return Err(portal::STOPPED);
+                session.audio = None;
+            }
+            // Checked before failure: an encoder that rejected the provisional bound
+            // (e.g. 2160p over a 2048-pixel hardware limit) is retried at the picked
+            // stream's size instead of being skipped for the next mode. Modes that apply
+            // crops fit the shown window, known once a buffer arrives; a failure during
+            // negotiation never delivers one, so it falls back to the stream's caps.
+            // One failure snapshot decides both the retry size and the exit below.
+            let failed = pipeline.failed();
+            let negotiated = if direct {
+                None
+            } else if mode.applies_crop() {
+                pipeline
+                    .visible_size()
+                    .or_else(|| negotiated_size(&probe).filter(|_| failed))
+            } else {
+                negotiated_size(&probe)
+            };
+            if negotiated.is_some() && negotiated == source_size {
+                measured = true;
+            }
+            if let Some(size) = negotiated.filter(|&size| Some(size) != source_size) {
+                if resized.is_none_or(|(pending, _)| pending != size) {
+                    resized = Some((size, Instant::now()));
                 }
-                // Each pipeline gets a fresh PipeWire connection within the approved session.
-                let mut remote = None;
-                let source = match portal {
-                    Some(portal) => pipewire_source(portal, remote.insert(portal.open_remote(stop).await?))?,
-                    None => x11_source(settings.cursor, region)?,
-                };
-                let probe = source.clone();
-                // Weak: the pipeline must never keep the frame queue open after capture ends.
-                let capacity = send.downgrade();
-                let stats = preview.stats.clone();
-                keyframe.store(true, Ordering::Release);
-                let mut active_bitrate = bitrate.load(Ordering::Acquire).clamp(250_000, settings.bit_rate());
-                let Ok(pipeline) = Capture::new(
-                    settings,
-                    mode,
-                    active_bitrate,
-                    source,
-                    stop.clone(),
-                    ready.clone(),
-                    keyframe.clone(),
-                    move || {
-                        // Dropped before the encoder while the transport is behind, so the
-                        // encoder never references a picture the viewer did not get.
-                        let room = capacity.upgrade().is_some_and(|send| send.capacity() > 0);
-                        if !room {
-                            stats.dropped(1);
-                        }
-                        room
-                    },
-                ) else {
-                    log::info!("go live: {} is unavailable", mode.label());
-                    continue;
-                };
-                log::info!(
-                    "go live: capturing {}x{} at {} fps with {}",
-                    settings.width,
-                    settings.height,
-                    settings.fps,
-                    mode.label()
-                );
-                preview.stats.set_size(settings.width as usize, settings.height as usize);
-                let mut software = None;
-                let mut waiting_keyframe = true;
-                let mut first_frame = None;
-                let mut first_preview = Some(Instant::now());
-                let mut last_wanted = Instant::now();
-                let mut preview_open = true;
-                let mut resized: Option<((u32, u32), Instant)> = None;
-                loop {
-                    if stop.load(Ordering::Acquire) || send.is_closed() {
-                        return Ok(());
-                    }
-                    if portal.is_some_and(Portal::is_closed) {
-                        return Err(portal::STOPPED);
-                    }
-                    // The audio is an extra, not the share itself: if its capture ends, the
-                    // video goes on.
-                    if let Some(Some(ended)) = audio.as_mut().map(audio_linux::Worker::result) {
-                        if let Err(error) = ended {
-                            log::warn!("go live: shared audio stopped: {error}");
-                        }
-                        audio = None;
-                    }
-                    // Checked before failure: an encoder that rejected the provisional bound
-                    // (e.g. 2160p over a 2048-pixel hardware limit) is retried at the picked
-                    // stream's size instead of being skipped for the next mode. Modes that apply
-                    // crops fit the shown window, known once a buffer arrives; a failure during
-                    // negotiation never delivers one, so it falls back to the stream's caps.
-                    // One failure snapshot decides both the retry size and the exit below.
-                    let failed = pipeline.failed();
-                    let negotiated = if direct {
-                        None
-                    } else if mode.applies_crop() {
-                        pipeline.visible_size().or_else(|| negotiated_size(&probe).filter(|_| failed))
-                    } else {
-                        negotiated_size(&probe)
-                    };
-                    if negotiated.is_some() && negotiated == source_size {
-                        measured = true;
-                    }
-                    if let Some(size) = negotiated.filter(|&size| Some(size) != source_size) {
-                        if resized.is_none_or(|(pending, _)| pending != size) {
-                            resized = Some((size, Instant::now()));
-                        }
-                        // The first measurement, or one from a failed pipeline, applies at once;
-                        // a resized window must settle so a drag does not restart the encoder on
-                        // every step.
-                        if !measured || failed || resized.is_some_and(|(_, at)| at.elapsed() >= RESIZE_SETTLE) {
-                            measured = true;
-                            source_size = Some(size);
-                            let fitted = bound.fitted_to(size.0, size.1);
-                            if (fitted.width, fitted.height) != (settings.width, settings.height) {
-                                // Reopen the same mode at the stream's size, with a fresh
-                                // PipeWire remote and the approved portal.
-                                settings = fitted;
-                                mode_index -= 1;
-                                break;
-                            }
-                        }
-                    } else {
-                        resized = None;
-                    }
-                    if failed {
-                        log::warn!("go live: {} failed", mode.label());
+                // The first measurement, or one from a failed pipeline, applies at once;
+                // a resized window must settle so a drag does not restart the encoder on
+                // every step.
+                if !measured
+                    || failed
+                    || resized.is_some_and(|(_, at)| at.elapsed() >= RESIZE_SETTLE)
+                {
+                    measured = true;
+                    source_size = Some(size);
+                    let fitted = bound.fitted_to(size.0, size.1);
+                    if (fitted.width, fitted.height) != (settings.width, settings.height) {
+                        // Reopen the same mode at the stream's size, with a fresh
+                        // PipeWire remote and the approved portal.
+                        settings = fitted;
+                        mode_index -= 1;
                         break;
                     }
-                    let target = bitrate.load(Ordering::Acquire).clamp(250_000, settings.bit_rate());
-                    // Let startup/recovery reach its deadline: changing targets must not
-                    // repeatedly restart a failing encoder before the fallback can run.
-                    if target != active_bitrate && !waiting_keyframe {
-                        if mode != Mode::Software && pipeline.set_bitrate(target) {
-                            active_bitrate = target;
-                        } else if super::software_rate_change(active_bitrate, target) {
-                            // Restarts cost an IDR, so only large moves apply. Older plugins
-                            // cannot change rate while playing: reopen the same mode with a
-                            // fresh PipeWire remote, keeping the approved portal.
-                            if mode != Mode::Software {
-                                mode_index -= 1;
-                                break;
+                }
+            } else {
+                resized = None;
+            }
+            if failed {
+                log::warn!("go live: {} failed", mode.label());
+                break;
+            }
+            let wanted = bitrate
+                .load(Ordering::Acquire)
+                .clamp(250_000, settings.bit_rate());
+            // Let startup/recovery reach its deadline: changing targets must not
+            // repeatedly restart a failing encoder before the fallback can run.
+            if wanted != active_bitrate && !waiting_keyframe {
+                if mode != Mode::Software && pipeline.set_bitrate(wanted) {
+                    active_bitrate = wanted;
+                } else if super::software_rate_change(active_bitrate, wanted) {
+                    // Restarts cost an IDR, so only large moves apply. Older plugins
+                    // cannot change rate while playing: reopen the same mode with a
+                    // fresh PipeWire remote, keeping the approved portal.
+                    if mode != Mode::Software {
+                        mode_index -= 1;
+                        break;
+                    }
+                    software = None;
+                    waiting_keyframe = true;
+                    keyframe.store(true, Ordering::Release);
+                    active_bitrate = wanted;
+                }
+            }
+            // The preview branch runs while the application shows it, and until the
+            // first picture proves this capture works.
+            let now = Instant::now();
+            if preview_wanted.load(Ordering::Acquire) {
+                last_wanted = now;
+            }
+            let open = first_preview.is_some() || now.duration_since(last_wanted) < PREVIEW_IDLE;
+            if open != preview_open {
+                preview_open = open;
+                pipeline.set_preview_open(open);
+            }
+            if let Some(sample) = pipeline.preview.try_pull_sample(gst::ClockTime::ZERO) {
+                first_preview = None;
+                if preview_wanted.swap(false, Ordering::AcqRel) {
+                    let picture = capture::Preview::of(&sample, settings)?;
+                    let mut filled = Ok(());
+                    session
+                        .publisher
+                        .publish(picture.width, picture.height, |out| {
+                            filled = picture.fill(out)
+                        })?;
+                    filled?;
+                }
+            }
+            if first_preview.is_some_and(|start| start.elapsed() > START_DEADLINE) {
+                log::warn!("go live: {} showed no picture", mode.label());
+                break;
+            }
+            let mut withheld = false;
+            if !ready.load(Ordering::Acquire) {
+                // Nobody is watching yet, or the call is re-securing: nothing is sent,
+                // and the first picture sent afterwards is a keyframe.
+                software = None;
+                waiting_keyframe = true;
+                first_frame = None;
+                keyframe.store(true, Ordering::Release);
+                let _ = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO);
+            } else {
+                let started = first_frame.get_or_insert_with(Instant::now);
+                // While the transport is behind, leave the picture in the appsink rather
+                // than pulling and discarding it. The sink then blocks upstream, so
+                // pressure reaches the encoder instead of breaking its reference chain,
+                // and this iteration still reaches the await below. Skipping the await
+                // here would spin the worker and starve the portal on this runtime.
+                let room = send.capacity() > 0;
+                withheld = !room;
+                if room && let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO)
+                {
+                    let (data, is_keyframe) = if mode == Mode::Software {
+                        let encoder = match &mut software {
+                            Some(encoder) => encoder,
+                            None => software.insert(encoder(settings, active_bitrate)?),
+                        };
+                        let force = keyframe.swap(false, Ordering::AcqRel) || waiting_keyframe;
+                        capture::encode_i420(&sample, settings, encoder, force)?
+                    } else {
+                        let buffer = sample
+                            .buffer()
+                            .ok_or("The screen encoder returned no picture")?;
+                        if buffer.size() > MAX_ENCODED_BYTES {
+                            return Err(
+                                "Encoded screen frame exceeds the sharing limit; choose a lower quality",
+                            );
+                        }
+                        let map = buffer
+                            .map_readable()
+                            .map_err(|_| "The screen encoder's picture couldn't be read")?;
+                        crate::video::validate_source(&map)?;
+                        (
+                            map.to_vec(),
+                            !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT),
+                        )
+                    };
+                    if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
+                        let frame = EncodedFrame {
+                            data,
+                            keyframe: is_keyframe,
+                            timestamp: (session.origin.elapsed().as_micros() * 90 / 1000) as u32,
+                        };
+                        if ready.load(Ordering::Acquire)
+                            && !stop.load(Ordering::Acquire)
+                            && send.try_send(frame).is_ok()
+                        {
+                            if preview.stats.engine() != mode.engine() {
+                                log::info!("go live: sending with {}", mode.label());
+                                preview.stats.set_engine(mode.engine());
                             }
-                            software = None;
+                            waiting_keyframe = false;
+                            *started = Instant::now();
+                        } else {
+                            preview.stats.dropped(1);
                             waiting_keyframe = true;
                             keyframe.store(true, Ordering::Release);
-                            active_bitrate = target;
                         }
-                    }
-                    // The preview branch runs while the application shows it, and until the
-                    // first picture proves this capture works.
-                    let now = Instant::now();
-                    if preview_wanted.load(Ordering::Acquire) {
-                        last_wanted = now;
-                    }
-                    let open = first_preview.is_some() || now.duration_since(last_wanted) < PREVIEW_IDLE;
-                    if open != preview_open {
-                        preview_open = open;
-                        pipeline.set_preview_open(open);
-                    }
-                    if let Some(sample) = pipeline.preview.try_pull_sample(gst::ClockTime::ZERO) {
-                        first_preview = None;
-                        if preview_wanted.swap(false, Ordering::AcqRel) {
-                            let picture = capture::Preview::of(&sample, settings)?;
-                            let mut filled = Ok(());
-                            publisher.publish(picture.width, picture.height, |out| filled = picture.fill(out))?;
-                            filled?;
-                        }
-                    }
-                    if first_preview.is_some_and(|start| start.elapsed() > START_DEADLINE) {
-                        log::warn!("go live: {} showed no picture", mode.label());
-                        break;
-                    }
-                    let mut withheld = false;
-                    if !ready.load(Ordering::Acquire) {
-                        // Nobody is watching yet, or the call is re-securing: nothing is sent,
-                        // and the first picture sent afterwards is a keyframe.
-                        software = None;
-                        waiting_keyframe = true;
-                        first_frame = None;
-                        keyframe.store(true, Ordering::Release);
-                        let _ = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO);
-                    } else {
-                        let started = first_frame.get_or_insert_with(Instant::now);
-                        // While the transport is behind, leave the picture in the appsink rather
-                        // than pulling and discarding it. The sink then blocks upstream, so
-                        // pressure reaches the encoder instead of breaking its reference chain,
-                        // and this iteration still reaches the await below. Skipping the await
-                        // here would spin the worker and starve the portal on this runtime.
-                        let room = send.capacity() > 0;
-                        withheld = !room;
-                        if room && let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO) {
-                            let (data, is_keyframe) = if mode == Mode::Software {
-                                let encoder = match &mut software {
-                                    Some(encoder) => encoder,
-                                    None => software.insert(encoder(settings, active_bitrate)?),
-                                };
-                                let force = keyframe.swap(false, Ordering::AcqRel) || waiting_keyframe;
-                                capture::encode_i420(&sample, settings, encoder, force)?
-                            } else {
-                                let buffer = sample.buffer().ok_or("The screen encoder returned no picture")?;
-                                if buffer.size() > MAX_ENCODED_BYTES {
-                                    return Err("Encoded screen frame exceeds the sharing limit; choose a lower quality");
-                                }
-                                let map = buffer.map_readable().map_err(|_| "The screen encoder's picture couldn't be read")?;
-                                crate::video::validate_source(&map)?;
-                                (map.to_vec(), !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT))
-                            };
-                            if !data.is_empty() && (!waiting_keyframe || is_keyframe) {
-                                let frame = EncodedFrame {
-                                    data,
-                                    keyframe: is_keyframe,
-                                    timestamp: (origin.elapsed().as_micros() * 90 / 1000) as u32,
-                                };
-                                if ready.load(Ordering::Acquire)
-                                    && !stop.load(Ordering::Acquire)
-                                    && send.try_send(frame).is_ok()
-                                {
-                                    if preview.stats.engine() != mode.engine() {
-                                        log::info!("go live: sending with {}", mode.label());
-                                        preview.stats.set_engine(mode.engine());
-                                    }
-                                    waiting_keyframe = false;
-                                    *started = Instant::now();
-                                } else {
-                                    preview.stats.dropped(1);
-                                    waiting_keyframe = true;
-                                    keyframe.store(true, Ordering::Release);
-                                }
-                            }
-                        }
-                        // Only startup has a frame deadline: an unchanged desktop can stop
-                        // producing frames.
-                        if waiting_keyframe && started.elapsed() > START_DEADLINE {
-                            log::warn!("go live: {} sent no keyframe", mode.label());
-                            break;
-                        }
-                    }
-                    if withheld {
-                        // Draining the transport does not notify the appsink. Wake on capacity,
-                        // retaining changed()'s 100 ms bound for cancellation and portal checks.
-                        tokio::select! {
-                            _ = send.reserve() => {},
-                            _ = pipeline.changed() => {},
-                        }
-                    } else {
-                        pipeline.changed().await;
                     }
                 }
-                // Failed encoders advance through the bounded alternatives; size and rate
-                // changes retry the current one. The old pipeline always goes first.
-                drop(pipeline);
-                drop(remote);
+                // Only startup has a frame deadline: an unchanged desktop can stop
+                // producing frames.
+                if waiting_keyframe && started.elapsed() > START_DEADLINE {
+                    log::warn!("go live: {} sent no keyframe", mode.label());
+                    break;
+                }
             }
-            Err("No screen encoder could start; check PipeWire, the screen-sharing portal and GStreamer's plugins")
+            if withheld {
+                // Draining the transport does not notify the appsink. Wake on capacity,
+                // retaining changed()'s 100 ms bound for cancellation and portal checks.
+                tokio::select! {
+                    _ = send.reserve() => {},
+                    _ = pipeline.changed() => {},
+                }
+            } else {
+                pipeline.changed().await;
+            }
         }
-        .await;
-        ready.store(false, Ordering::Release);
-        // Release the pick (the session ends with its last holder: the application's source,
-        // or this capture if it asked the desktop itself) before waiting for a possibly
-        // blocked audio server.
-        drop(pick);
-        drop(audio);
-        result
-    })
+        // Failed encoders advance through the bounded alternatives; size and rate
+        // changes retry the current one. The old pipeline always goes first.
+        drop(pipeline);
+        drop(remote);
+    }
+    Ok(Outcome::Unavailable)
+}
+
+/// Hand the share's freed picture buffers back to the system. GStreamer allocates them with
+/// glibc's malloc, which would otherwise keep tens of megabytes of them after the share.
+#[allow(unsafe_code)] // One argument-free libc call.
+fn release_memory() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: malloc_trim only returns free heap memory to the system; any thread may call it.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// The pixel size a capture source negotiated, once its caps are set.
@@ -823,7 +1023,7 @@ mod tests {
             monitor("", 1280, 1280, 1024),
         ]));
         let names: Vec<_> = sources.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["Screen 1 · OUT-0", "Screen 2", "All screens"]);
+        assert_eq!(names, ["OUT-0", "Screen 2", "Entire Screen"]);
         assert_eq!(
             sources[1].id,
             SourceId::Display(monitor("", 1280, 1280, 1024).region.pack())

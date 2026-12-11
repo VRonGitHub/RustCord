@@ -6,12 +6,21 @@
 // RustCord changes: diagnostics removed; RustCord's own playback (ALSA through PipeWire or
 // PulseAudio, so its own process and binary) is what is left out; a stream that doesn't name
 // its process (native PipeWire players such as Spotify, and ALSA through PipeWire) is
-// identified by its client; the offline isolation check is a unit test.
+// identified by its client; libpulse is loaded when the capture starts instead of linked
+// (`pulse_linux.rs`); the capture can be stopped on its own, without the share; the offline
+// isolation check is a unit test.
 //! Isolated application playback through PulseAudio (including PipeWire-Pulse).
 //! The ScreenCast portal remote grants video only; this uses the existing Pulse socket.
-#![allow(unsafe_code)] // Narrow, worker-owned PulseAudio C boundary; no callbacks outlive their owners.
-use super::{AudioChunk, MAX_AUDIO_SAMPLES};
-use libpulse_sys as pulse;
+//!
+//! libpulse's C API is called from this module only, and only from the capture's own thread:
+//! its main loop, context and streams are owned there and never shared, callbacks run only
+//! inside `Native::poll` on that thread, and every callback's data outlives the operation or
+//! subscription that can call it (each is cancelled or detached before its data is freed).
+#![allow(unsafe_code)] // libpulse's C API; each block states why it is sound.
+use super::{
+    AudioChunk, MAX_AUDIO_SAMPLES,
+    pulse::{self, Pulse},
+};
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -30,6 +39,9 @@ const MAX_INPUTS: usize = 32;
 const MAX_LISTED: usize = 256;
 const FRAME_SAMPLES: usize = 960; // 10 ms, stereo 48 kHz.
 const TICK: Duration = Duration::from_millis(10);
+/// Longest wait for the sound server while nothing is being mixed: new applications are
+/// listed every `LISTING` anyway, and the server's own messages wake the loop sooner.
+const IDLE_POLL: Duration = Duration::from_millis(100);
 /// How long one application's monitor may take to connect. Sink-input indices are recycled
 /// as applications restart their streams, so an attach can name an index that is already
 /// gone; that attach simply never connects. Dropping it quickly and retrying with a freshly
@@ -41,9 +53,11 @@ const CONNECT: Duration = Duration::from_secs(1);
 const LISTING: Duration = Duration::from_millis(500);
 const TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The capture of other applications' sound for one share, on a thread of its own.
 pub(super) struct Worker {
     thread: Option<std::thread::JoinHandle<Result<(), &'static str>>>,
-    stop: Arc<AtomicBool>,
+    /// Ends this capture alone; the share's own stop ends it too.
+    quit: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -53,20 +67,22 @@ impl Worker {
         ready: Arc<AtomicBool>,
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
-        let worker_stop = stop.clone();
+        let quit = Arc::new(AtomicBool::new(false));
+        let quitting = quit.clone();
         let thread = std::thread::Builder::new()
             .name("rustcord-screen-audio".into())
             .spawn(move || {
+                let ended = || stop.load(Ordering::Acquire) || quitting.load(Ordering::Acquire);
                 // No device/server access for a cancelled share. All native work stays off video/UI.
-                if worker_stop.load(Ordering::Acquire) || send.is_closed() {
+                if ended() || send.is_closed() {
                     return Ok(());
                 }
-                run(send, &worker_stop, &ready, &epoch)
+                run(send, &ended, &ready, &epoch)
             })
             .map_err(|_| UNAVAILABLE)?;
         Ok(Self {
             thread: Some(thread),
-            stop,
+            quit,
         })
     }
     /// How the capture ended, once it has (and only once).
@@ -81,8 +97,7 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
-            // `result` already joined a finished worker; retiring it must not stop video.
-            self.stop.store(true, Ordering::Release);
+            self.quit.store(true, Ordering::Release);
             let _ = thread.join();
         }
     }
@@ -157,10 +172,10 @@ struct Identity {
     app_id: Option<String>,
 }
 impl Identity {
-    /// SAFETY: `proplist` is null or a property list Pulse keeps alive during this call.
-    unsafe fn read(proplist: *const pulse::pa_proplist) -> Self {
+    /// SAFETY: `proplist` is null or a property list libpulse keeps alive during this call.
+    unsafe fn read(pa: &Pulse, proplist: *const pulse::pa_proplist) -> Self {
         // SAFETY: as the caller guarantees.
-        let get = |key| unsafe { property(proplist, key) };
+        let get = |key| unsafe { property(pa, proplist, key) };
         Self {
             pid: get(c"application.process.id"),
             binary: get(c"application.process.binary"),
@@ -180,15 +195,16 @@ impl Identity {
     }
 }
 
-/// SAFETY: `proplist` is null or a property list Pulse keeps alive during this call.
-unsafe fn property(proplist: *const pulse::pa_proplist, key: &CStr) -> Option<String> {
+/// SAFETY: `proplist` is null or a property list libpulse keeps alive during this call.
+unsafe fn property(pa: &Pulse, proplist: *const pulse::pa_proplist, key: &CStr) -> Option<String> {
     let mut data = null();
     let mut size = 0;
-    // SAFETY: the caller keeps the proplist alive; Pulse supplies data and its length,
-    // checked before constructing a borrowed byte slice, which is copied before returning.
+    // SAFETY: the caller keeps the proplist alive and `key` is NUL-terminated. libpulse sets
+    // `data` and `size` to the value it holds; both are checked before a byte slice borrows
+    // it, and the bytes are copied before returning.
     unsafe {
         if proplist.is_null()
-            || pulse::pa_proplist_get(proplist, key.as_ptr(), &mut data, &mut size) < 0
+            || (pa.pa_proplist_get)(proplist, key.as_ptr(), &mut data, &mut size) < 0
             || data.is_null()
             || size == 0
             || size > 257
@@ -211,7 +227,7 @@ struct Candidate {
 }
 
 /// SAFETY: as for [`Identity::read`], for `info.proplist`.
-unsafe fn candidate(info: &pulse::pa_sink_input_info) -> Option<Candidate> {
+unsafe fn candidate(pa: &Pulse, info: &pulse::pa_sink_input_info) -> Option<Candidate> {
     if info.index == pulse::PA_INVALID_INDEX
         || info.sink == pulse::PA_INVALID_INDEX
         || info.client == pulse::PA_INVALID_INDEX
@@ -221,8 +237,8 @@ unsafe fn candidate(info: &pulse::pa_sink_input_info) -> Option<Candidate> {
     // SAFETY: as the caller guarantees.
     let (identity, serial) = unsafe {
         (
-            Identity::read(info.proplist),
-            property(info.proplist, c"object.serial"),
+            Identity::read(pa, info.proplist),
+            property(pa, info.proplist, c"object.serial"),
         )
     };
     Some(Candidate {
@@ -263,7 +279,10 @@ fn input(
     })
 }
 
+/// What one round of listing collects; written by libpulse's callbacks, read once it is done.
 struct Listing {
+    /// For the callbacks' property reads.
+    pa: &'static Pulse,
     own: OwnApplication,
     candidates: Vec<Candidate>,
     monitors: Vec<(u32, CString)>,
@@ -276,8 +295,9 @@ struct Listing {
     failed: bool,
 }
 impl Listing {
-    fn new(own: &OwnApplication) -> Self {
+    fn new(pa: &'static Pulse, own: &OwnApplication) -> Self {
         Self {
+            pa,
             own: own.clone(),
             candidates: Vec::with_capacity(MAX_INPUTS),
             monitors: Vec::with_capacity(MAX_INPUTS),
@@ -308,6 +328,7 @@ impl Listing {
     }
 }
 struct Enumeration {
+    pa: &'static Pulse,
     /// Streams, sinks and clients.
     operations: [*mut pulse::pa_operation; 3],
     listing: Box<Listing>,
@@ -328,24 +349,24 @@ fn resolve_monitors(inputs: &mut [Input], monitors: &[(u32, CString)]) -> Result
 
 impl Enumeration {
     fn start(native: &Native, own: &OwnApplication) -> Result<Self, &'static str> {
+        let pa = native.pa;
         let mut enumeration = Self {
+            pa,
             operations: [null_mut(); 3],
-            listing: Box::new(Listing::new(own)),
+            listing: Box::new(Listing::new(pa, own)),
             started: Instant::now(),
         };
         let data = (&mut *enumeration.listing as *mut Listing).cast();
-        // SAFETY: this stable Box lives until Drop cancels/unrefs every operation; callbacks
-        // run only during this worker's mainloop dispatch, never concurrently with Rust reads.
-        // Drop also releases the operations already started when a later one fails.
+        // SAFETY: the context is connected and owned by this thread. The callbacks' data is
+        // the boxed Listing, whose address is stable and which lives until Drop has cancelled
+        // and released every operation (also those already started when a later one fails);
+        // the callbacks run only inside this thread's main loop dispatch, never while Rust
+        // code reads the Listing.
         enumeration.operations = unsafe {
             [
-                pulse::pa_context_get_sink_input_info_list(
-                    native.context,
-                    Some(listed_input),
-                    data,
-                ),
-                pulse::pa_context_get_sink_info_list(native.context, Some(listed_sink), data),
-                pulse::pa_context_get_client_info_list(native.context, Some(listed_client), data),
+                (pa.pa_context_get_sink_input_info_list)(native.context, Some(listed_input), data),
+                (pa.pa_context_get_sink_info_list)(native.context, Some(listed_sink), data),
+                (pa.pa_context_get_client_info_list)(native.context, Some(listed_client), data),
             ]
         };
         if enumeration
@@ -370,16 +391,28 @@ impl Enumeration {
 }
 impl Drop for Enumeration {
     fn drop(&mut self) {
-        // SAFETY: cancelling every operation prevents callbacks before userdata is freed.
+        // SAFETY: each non-null operation was returned by libpulse and is released exactly
+        // once here. Cancelling it first means its callback can no longer run, so the
+        // Listing it points to may be freed right after.
         unsafe {
             for operation in self.operations {
                 if !operation.is_null() {
-                    pulse::pa_operation_cancel(operation);
-                    pulse::pa_operation_unref(operation);
+                    (self.pa.pa_operation_cancel)(operation);
+                    (self.pa.pa_operation_unref)(operation);
                 }
             }
         }
     }
+}
+
+/// Recovers a callback's Listing.
+///
+/// SAFETY: `data` is the boxed Listing an Enumeration registered with this callback; it is
+/// alive (Enumeration cancels its operations before freeing it), and nothing else uses it
+/// while libpulse runs the callback on the capture thread.
+unsafe fn listing<'a>(data: *mut c_void) -> &'a mut Listing {
+    // SAFETY: as the caller guarantees.
+    unsafe { &mut *data.cast::<Listing>() }
 }
 
 extern "C" fn listed_input(
@@ -388,8 +421,8 @@ extern "C" fn listed_input(
     eol: i32,
     data: *mut c_void,
 ) {
-    // SAFETY: registered with Enumeration's stable Box and cancelled before freeing it.
-    let result = unsafe { &mut *data.cast::<Listing>() };
+    // SAFETY: registered by Enumeration::start with its Listing (see `listing`).
+    let result = unsafe { listing(data) };
     if eol != 0 {
         result.failed |= eol < 0;
         result.inputs_done = true;
@@ -400,9 +433,9 @@ extern "C" fn listed_input(
         result.failed = true;
         return;
     }
-    // SAFETY: Pulse guarantees info and its proplist are valid for the duration of this
-    // callback; everything kept is copied.
-    if let Some(candidate) = unsafe { candidate(&*info) } {
+    // SAFETY: libpulse keeps `info` (checked non-null) and its proplist valid for the
+    // duration of this callback; everything kept is copied.
+    if let Some(candidate) = unsafe { candidate(result.pa, &*info) } {
         result.candidates.push(candidate);
     }
 }
@@ -413,8 +446,8 @@ extern "C" fn listed_sink(
     eol: i32,
     data: *mut c_void,
 ) {
-    // SAFETY: registered with Enumeration's stable Box and cancelled before freeing it.
-    let result = unsafe { &mut *data.cast::<Listing>() };
+    // SAFETY: registered by Enumeration::start with its Listing (see `listing`).
+    let result = unsafe { listing(data) };
     if eol != 0 {
         result.failed |= eol < 0;
         result.monitors.sort_by_key(|v| v.0);
@@ -426,13 +459,14 @@ extern "C" fn listed_sink(
         result.failed = true;
         return;
     }
-    // SAFETY: Pulse owns the sink info and monitor name for this callback. Copy a bounded
-    // C string because pa_stream_connect_record uses it after enumeration has completed.
+    // SAFETY: libpulse keeps `info` (checked non-null) and its monitor name valid for the
+    // duration of this callback. The name is copied (bounded), because
+    // pa_stream_connect_record uses it after the listing has completed.
     let info = unsafe { &*info };
     if info.index == pulse::PA_INVALID_INDEX || info.monitor_source_name.is_null() {
         return;
     }
-    // SAFETY: checked non-null above; NUL-terminated by Pulse.
+    // SAFETY: checked non-null above; libpulse's strings are NUL-terminated.
     let monitor = unsafe { CStr::from_ptr(info.monitor_source_name) };
     if monitor.to_bytes().is_empty() || monitor.to_bytes().len() > 256 {
         return;
@@ -450,8 +484,8 @@ extern "C" fn listed_client(
     eol: i32,
     data: *mut c_void,
 ) {
-    // SAFETY: registered with Enumeration's stable Box and cancelled before freeing it.
-    let result = unsafe { &mut *data.cast::<Listing>() };
+    // SAFETY: registered by Enumeration::start with its Listing (see `listing`).
+    let result = unsafe { listing(data) };
     if eol != 0 {
         result.failed |= eol < 0;
         result.clients_done = true;
@@ -461,13 +495,13 @@ extern "C" fn listed_client(
     if info.is_null() || result.clients.len() == MAX_LISTED {
         return;
     }
-    // SAFETY: Pulse guarantees info and its proplist are valid for the duration of this
-    // callback; everything kept is copied.
+    // SAFETY: libpulse keeps `info` (checked non-null) and its proplist valid for the
+    // duration of this callback; everything kept is copied.
     let info = unsafe { &*info };
     if info.index != pulse::PA_INVALID_INDEX {
-        result
-            .clients
-            .push((info.index, unsafe { Identity::read(info.proplist) }));
+        // SAFETY: as above, for the proplist.
+        let identity = unsafe { Identity::read(result.pa, info.proplist) };
+        result.clients.push((info.index, identity));
     }
 }
 
@@ -476,7 +510,11 @@ struct Events {
     revision: Cell<u64>,
     subscribed: Cell<Option<bool>>,
 }
+
+/// The connection to the sound server: libpulse's main loop and context, owned by the
+/// capture thread (raw pointers keep it from being sent elsewhere).
 struct Native {
+    pa: &'static Pulse,
     mainloop: *mut pulse::pa_mainloop,
     context: *mut pulse::pa_context,
     subscription: *mut pulse::pa_operation,
@@ -484,24 +522,30 @@ struct Native {
 }
 impl Native {
     fn new() -> Result<Self, &'static str> {
-        // SAFETY: all native handles are exclusively owned on this worker; Drop releases
-        // partially initialized objects too. No Pulse daemon is spawned by this connection.
+        let pa = pulse::library()?;
+        let mut native = Self {
+            pa,
+            mainloop: null_mut(),
+            context: null_mut(),
+            subscription: null_mut(),
+            events: Box::default(),
+        };
+        // SAFETY: the main loop and context are created here and owned by `native`, whose
+        // Drop releases them, also when set-up stops half-way. The context name is
+        // NUL-terminated, and libpulse keeps no reference to it. NOAUTOSPAWN: no sound server
+        // is started for this connection. The subscription callback's data is the boxed
+        // Events, which Drop detaches before freeing.
         unsafe {
-            let mut native = Self {
-                mainloop: pulse::pa_mainloop_new(),
-                context: null_mut(),
-                subscription: null_mut(),
-                events: Box::default(),
-            };
+            native.mainloop = (pa.pa_mainloop_new)();
             if native.mainloop.is_null() {
                 return Err(UNAVAILABLE);
             }
-            native.context = pulse::pa_context_new(
-                pulse::pa_mainloop_get_api(native.mainloop),
+            native.context = (pa.pa_context_new)(
+                (pa.pa_mainloop_get_api)(native.mainloop),
                 c"RustCord".as_ptr(),
             );
             if native.context.is_null()
-                || pulse::pa_context_connect(
+                || (pa.pa_context_connect)(
                     native.context,
                     null(),
                     pulse::PA_CONTEXT_NOAUTOSPAWN,
@@ -510,34 +554,38 @@ impl Native {
             {
                 return Err(UNAVAILABLE);
             }
-            pulse::pa_context_set_subscribe_callback(
+            (pa.pa_context_set_subscribe_callback)(
                 native.context,
                 Some(changed),
                 (&mut *native.events as *mut Events).cast(),
             );
-            Ok(native)
         }
+        Ok(native)
     }
-    /// `timeout_ms` is milliseconds; `pa_mainloop_prepare` takes microseconds, so passing
-    /// milliseconds straight through polls a thousand times too often and spins the worker.
+    /// Wait up to `timeout_ms` for the server, and run the callbacks its messages bring.
+    /// `pa_mainloop_prepare` takes microseconds: passing milliseconds straight through would
+    /// poll a thousand times too often and spin the worker.
     fn poll(&mut self, timeout_ms: i32) -> Result<pulse::pa_context_state_t, &'static str> {
         let timeout_us = timeout_ms.saturating_mul(1000);
-        // SAFETY: the mainloop/context remain valid; only this call dispatches callbacks.
+        let pa = self.pa;
+        // SAFETY: the main loop and context are alive and owned by this thread; this is the
+        // only place callbacks run, and no Rust reference to their data is held across it.
         unsafe {
-            if pulse::pa_mainloop_prepare(self.mainloop, timeout_us) < 0
-                || pulse::pa_mainloop_poll(self.mainloop) < 0
-                || pulse::pa_mainloop_dispatch(self.mainloop) < 0
+            if (pa.pa_mainloop_prepare)(self.mainloop, timeout_us) < 0
+                || (pa.pa_mainloop_poll)(self.mainloop) < 0
+                || (pa.pa_mainloop_dispatch)(self.mainloop) < 0
             {
                 return Err(UNAVAILABLE);
             }
-            Ok(pulse::pa_context_get_state(self.context))
+            Ok((pa.pa_context_get_state)(self.context))
         }
     }
     fn subscribe(&mut self) -> Result<(), &'static str> {
         if self.subscription.is_null() {
-            // SAFETY: stable userdata is detached/cancelled in Drop before freeing events.
+            // SAFETY: the context is connected (READY). The callback's data is the boxed
+            // Events, which Drop frees only after cancelling this operation.
             self.subscription = unsafe {
-                pulse::pa_context_subscribe(
+                (self.pa.pa_context_subscribe)(
                     self.context,
                     pulse::PA_SUBSCRIPTION_MASK_SINK_INPUT,
                     Some(subscribed),
@@ -553,20 +601,22 @@ impl Native {
 }
 impl Drop for Native {
     fn drop(&mut self) {
-        // SAFETY: streams/enumerations have already been dropped by the worker. Cancel
-        // and detach callbacks before releasing userdata and free the mainloop last.
+        let pa = self.pa;
+        // SAFETY: the worker drops every stream and enumeration before this. Each handle is
+        // released once, callbacks are cancelled and detached before their data (Events) is
+        // freed, and the main loop goes last, after the context that uses it.
         unsafe {
             if !self.subscription.is_null() {
-                pulse::pa_operation_cancel(self.subscription);
-                pulse::pa_operation_unref(self.subscription);
+                (pa.pa_operation_cancel)(self.subscription);
+                (pa.pa_operation_unref)(self.subscription);
             }
             if !self.context.is_null() {
-                pulse::pa_context_set_subscribe_callback(self.context, None, null_mut());
-                pulse::pa_context_disconnect(self.context);
-                pulse::pa_context_unref(self.context);
+                (pa.pa_context_set_subscribe_callback)(self.context, None, null_mut());
+                (pa.pa_context_disconnect)(self.context);
+                (pa.pa_context_unref)(self.context);
             }
             if !self.mainloop.is_null() {
-                pulse::pa_mainloop_free(self.mainloop);
+                (pa.pa_mainloop_free)(self.mainloop);
             }
         }
     }
@@ -577,18 +627,20 @@ extern "C" fn changed(
     _: u32,
     data: *mut c_void,
 ) {
-    // SAFETY: Native owns this stable userdata and detaches the callback before Drop.
+    // SAFETY: `data` is Native's boxed Events, alive until Native detaches this callback.
     let events = unsafe { &*data.cast::<Events>() };
     events.revision.set(events.revision.get().wrapping_add(1));
 }
 extern "C" fn subscribed(_: *mut pulse::pa_context, ok: i32, data: *mut c_void) {
-    // SAFETY: Native owns this userdata and cancels the operation before Drop.
+    // SAFETY: `data` is Native's boxed Events, alive until Native cancels this operation.
     unsafe { &*data.cast::<Events>() }
         .subscribed
         .set(Some(ok != 0));
 }
 
+/// One application's playback, recorded through its sink's monitor.
 struct Capture {
+    pa: &'static Pulse,
     stream: *mut pulse::pa_stream,
     pending: Pending,
     input: Input,
@@ -606,15 +658,18 @@ impl Capture {
         {
             return Err(UNAVAILABLE);
         }
+        let pa = native.pa;
         let spec = pulse::pa_sample_spec {
             format: pulse::PA_SAMPLE_FLOAT32LE,
             channels: 2,
             rate: 48_000,
         };
-        // SAFETY: Pulse copies the spec and supplies a stereo default map; Native outlives
-        // this stream, and Capture immediately owns the returned handle on every path.
+        // SAFETY: the context is connected and outlives every Capture (the worker drops them
+        // first). libpulse copies the name and the sample spec, and a null channel map asks
+        // for stereo's default. The returned stream is owned by the Capture made right below,
+        // whose Drop releases it on every later path.
         let stream = unsafe {
-            pulse::pa_stream_new(
+            (pa.pa_stream_new)(
                 native.context,
                 c"RustCord shared audio".as_ptr(),
                 &spec,
@@ -625,6 +680,7 @@ impl Capture {
             return Err(UNAVAILABLE);
         }
         let capture = Self {
+            pa,
             stream,
             pending: Pending::new(epoch),
             input,
@@ -647,11 +703,13 @@ impl Capture {
             .as_ptr();
         // Pulse requires the sink's monitor source before it can isolate one sink input.
         // DONT_MOVE forbids policy/device fallback to a microphone or another monitor.
-        // SAFETY: valid unconnected stream. Set monitor BEFORE connecting; failure returns
-        // without retrying a default source, so no microphone or whole-output fallback.
+        // SAFETY: a new, unconnected stream; the monitor name is NUL-terminated and
+        // libpulse copies it and the buffer attributes. The monitor stream is set BEFORE
+        // connecting, and a failure returns without retrying a default source, so there is
+        // no fallback to a microphone or to the whole output.
         unsafe {
-            if pulse::pa_stream_set_monitor_stream(stream, capture.input.index) < 0
-                || pulse::pa_stream_connect_record(
+            if (pa.pa_stream_set_monitor_stream)(stream, capture.input.index) < 0
+                || (pa.pa_stream_connect_record)(
                     stream,
                     monitor,
                     &attr,
@@ -664,15 +722,18 @@ impl Capture {
         Ok(capture)
     }
     fn state(&self) -> pulse::pa_stream_state_t {
-        // SAFETY: self owns this live stream until Drop.
-        unsafe { pulse::pa_stream_get_state(self.stream) }
+        // SAFETY: the stream is owned by self and alive until Drop.
+        unsafe { (self.pa.pa_stream_get_state)(self.stream) }
     }
     fn read(&mut self) -> Result<(), &'static str> {
-        // SAFETY: stream is Ready; returned attributes and peeked memory remain borrowed
-        // from it until the next native operation. Lengths are checked before making slices.
+        let pa = self.pa;
+        // SAFETY: the stream is owned by self and READY. The buffer attributes and peeked
+        // samples it returns are borrowed from it until the next call on it: they are checked
+        // (null, length, alignment) before a slice is made, and copied into `pending` before
+        // pa_stream_drop releases them.
         unsafe {
-            let attr = pulse::pa_stream_get_buffer_attr(self.stream);
-            if pulse::pa_stream_get_monitor_stream(self.stream) != self.input.index
+            let attr = (pa.pa_stream_get_buffer_attr)(self.stream);
+            if (pa.pa_stream_get_monitor_stream)(self.stream) != self.input.index
                 || attr.is_null()
                 || (*attr).maxlength as usize > MAX_AUDIO_SAMPLES * 4
             {
@@ -681,7 +742,7 @@ impl Capture {
             for _ in 0..4 {
                 let mut data = null();
                 let mut size = 0;
-                if pulse::pa_stream_peek(self.stream, &mut data, &mut size) < 0 {
+                if (pa.pa_stream_peek)(self.stream, &mut data, &mut size) < 0 {
                     return Err(UNAVAILABLE);
                 }
                 if size == 0 {
@@ -696,7 +757,7 @@ impl Capture {
                     self.pending
                         .push(std::slice::from_raw_parts(data.cast::<u8>(), size))?;
                 }
-                if pulse::pa_stream_drop(self.stream) < 0 {
+                if (pa.pa_stream_drop)(self.stream) < 0 {
                     return Err(UNAVAILABLE);
                 }
             }
@@ -706,10 +767,11 @@ impl Capture {
 }
 impl Drop for Capture {
     fn drop(&mut self) {
-        // SAFETY: uniquely owned stream; Native/context outlives it.
+        // SAFETY: the stream is owned by self and released once; its context is still alive
+        // (Native is dropped after every Capture).
         unsafe {
-            pulse::pa_stream_disconnect(self.stream);
-            pulse::pa_stream_unref(self.stream);
+            (self.pa.pa_stream_disconnect)(self.stream);
+            (self.pa.pa_stream_unref)(self.stream);
         }
     }
 }
@@ -765,11 +827,12 @@ impl Pending {
 
 fn run(
     send: tokio::sync::mpsc::Sender<AudioChunk>,
-    stop: &AtomicBool,
+    ended: &dyn Fn() -> bool,
     ready: &AtomicBool,
     epoch: &AtomicU64,
 ) -> Result<(), &'static str> {
     let own = OwnApplication::current()?;
+    // Dropped last: every Enumeration and Capture below is gone before the connection.
     let mut native = Native::new()?;
     let mut listing: Option<Enumeration> = None;
     let mut captures: Vec<Capture> = Vec::new();
@@ -780,16 +843,21 @@ fn run(
     let started = Instant::now();
     let mut next_listing = started;
     let mut last_tick = started;
-    while !stop.load(Ordering::Acquire) && !send.is_closed() {
-        // Advance a fixed cadence instead of accumulating scheduler delay. A late tick
-        // catches up one frame per dispatch; >=100 ms stalls discard queued samples.
-        let timeout_ms = if captures.iter().any(|capture| capture.verified) {
+    while !ended() && !send.is_closed() {
+        // Mixing advances a fixed cadence instead of accumulating scheduler delay. A late
+        // tick catches up one frame per dispatch; >=100 ms stalls discard queued samples.
+        // With nothing to mix, the loop waits for the server or the next listing instead,
+        // and while nobody watches (nothing is captured then) it only checks back now and then.
+        let wait = if !ready.load(Ordering::Acquire) {
+            IDLE_POLL
+        } else if captures.iter().any(|capture| capture.verified) {
             TICK.saturating_sub(last_tick.elapsed())
-                .as_micros()
-                .div_ceil(1000) as i32
         } else {
-            10
+            next_listing
+                .saturating_duration_since(Instant::now())
+                .clamp(TICK, IDLE_POLL)
         };
+        let timeout_ms = wait.as_micros().div_ceil(1000) as i32;
         match native.poll(timeout_ms)? {
             pulse::PA_CONTEXT_READY => {}
             pulse::PA_CONTEXT_FAILED | pulse::PA_CONTEXT_TERMINATED => return Err(UNAVAILABLE),
@@ -900,7 +968,7 @@ fn run(
         });
         if ready.load(Ordering::Acquire)
             && epoch.load(Ordering::Acquire) == active_epoch
-            && !stop.load(Ordering::Acquire)
+            && !ended()
             && let Ok(permit) = send.try_reserve()
         {
             permit.send(AudioChunk {
@@ -909,6 +977,10 @@ fn run(
             });
         }
     }
+    // Streams and listings first, then the connection.
+    drop(captures);
+    drop(listing);
+    drop(native);
     Ok(())
 }
 
@@ -945,6 +1017,47 @@ mod tests {
         assert!(count > 0, "nothing was captured");
     }
 
+    /// libpulse's property-list functions, for building test metadata (loaded like the
+    /// capture's; the CI machines have libpulse installed).
+    struct Proplists {
+        new: unsafe extern "C" fn() -> *mut pulse::pa_proplist,
+        sets: unsafe extern "C" fn(
+            *mut pulse::pa_proplist,
+            *const std::ffi::c_char,
+            *const std::ffi::c_char,
+        ) -> i32,
+        free: unsafe extern "C" fn(*mut pulse::pa_proplist),
+        _library: libloading::Library,
+    }
+    impl Proplists {
+        fn load() -> Self {
+            // SAFETY: the signatures are those of libpulse's headers for these functions; the
+            // library is kept alive in the struct with the copied pointers.
+            unsafe {
+                let library = libloading::Library::new("libpulse.so.0").expect("libpulse");
+                let new = *library
+                    .get::<unsafe extern "C" fn() -> *mut pulse::pa_proplist>(b"pa_proplist_new\0")
+                    .unwrap();
+                let sets = *library
+                    .get::<unsafe extern "C" fn(
+                        *mut pulse::pa_proplist,
+                        *const std::ffi::c_char,
+                        *const std::ffi::c_char,
+                    ) -> i32>(b"pa_proplist_sets\0")
+                    .unwrap();
+                let free = *library
+                    .get::<unsafe extern "C" fn(*mut pulse::pa_proplist)>(b"pa_proplist_free\0")
+                    .unwrap();
+                Self {
+                    new,
+                    sets,
+                    free,
+                    _library: library,
+                }
+            }
+        }
+    }
+
     /// Device-free: synthetic Pulse metadata only, never a server or a device.
     #[test]
     fn application_isolation_and_bounded_stereo_mix() {
@@ -964,18 +1077,17 @@ mod tests {
         assert!(!own.allows(None, Some("game"), None, None));
         assert!(!own.allows(Some("123"), None, None, None));
         assert!(own.allows(Some("123"), Some("game"), None, None));
+        let pa = pulse::library().expect("libpulse");
+        let proplists = Proplists::load();
         // SAFETY: pa_sink_input_info, pa_sink_info and pa_client_info consist of C
         // integers/enums/pointers for which zero is valid; the proplists are owned here and
         // freed after every callback that borrows them.
         unsafe {
-            let props = pulse::pa_proplist_new();
-            let client_props = pulse::pa_proplist_new();
+            let props = (proplists.new)();
+            let client_props = (proplists.new)();
             assert!(!props.is_null() && !client_props.is_null());
             let set = |props, key: &CStr, value: &CStr| {
-                assert_eq!(
-                    pulse::pa_proplist_sets(props, key.as_ptr(), value.as_ptr()),
-                    0
-                );
+                assert_eq!((proplists.sets)(props, key.as_ptr(), value.as_ptr()), 0);
             };
             let listed = |list: &mut Listing, info: &pulse::pa_sink_input_info| {
                 listed_input(null_mut(), info, 0, (list as *mut Listing).cast());
@@ -984,7 +1096,7 @@ mod tests {
             sink.index = 2;
             sink.monitor_source_name = c"game-output.monitor".as_ptr();
             let new_list = || {
-                let mut list = Listing::new(&own);
+                let mut list = Listing::new(pa, &own);
                 listed_sink(null_mut(), &sink, 0, (&mut list as *mut Listing).cast());
                 list
             };
@@ -1018,16 +1130,16 @@ mod tests {
             );
             info.index = pulse::PA_INVALID_INDEX;
             assert!(
-                candidate(&info).is_none(),
+                candidate(pa, &info).is_none(),
                 "invalid monitor index would reset isolation"
             );
             info.index = 7;
             info.sink = pulse::PA_INVALID_INDEX;
-            assert!(candidate(&info).is_none());
+            assert!(candidate(pa, &info).is_none());
             info.sink = 2;
             // A native PipeWire stream (Spotify's) names only the application; its client
             // names the process.
-            let native = pulse::pa_proplist_new();
+            let native = (proplists.new)();
             set(native, c"application.name", c"Spotify");
             let mut stream: pulse::pa_sink_input_info = std::mem::zeroed();
             stream.index = 11;
@@ -1083,9 +1195,9 @@ mod tests {
                 monitor: None,
             }];
             assert!(resolve_monitors(&mut missing, &new_list().monitors).is_err());
-            pulse::pa_proplist_free(native);
-            pulse::pa_proplist_free(client_props);
-            pulse::pa_proplist_free(props);
+            (proplists.free)(native);
+            (proplists.free)(client_props);
+            (proplists.free)(props);
         }
         let mut first = Pending::new(0);
         let mut second = Pending::new(0);

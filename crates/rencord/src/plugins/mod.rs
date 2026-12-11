@@ -3,6 +3,7 @@
 
 mod always_trust;
 mod anonymise_file_names;
+pub mod better_folders;
 mod better_nsfw_tag;
 mod clear_urls;
 mod game_activity_toggle;
@@ -23,6 +24,7 @@ mod unindent;
 
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
+pub use better_folders::BetterFolders;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
 pub use game_activity_toggle::GameActivityToggle;
@@ -38,7 +40,7 @@ pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
-pub use ui_plugins::{CallTimer, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
+pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
 pub use unindent::Unindent;
 
 use crate::Plugin;
@@ -63,9 +65,11 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ShowMeYourName),
         Box::new(TypingIndicator),
         Box::new(CallTimer),
+        Box::new(Dock),
         Box::new(AlwaysTrust),
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
+        Box::new(BetterFolders),
     ]
 }

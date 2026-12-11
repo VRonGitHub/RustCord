@@ -95,7 +95,7 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
         layout_section(fonts, &job, section_index as u32, section, &mut paragraphs);
     }
     for paragraph in &mut paragraphs {
-        resolve_bidi_levels(paragraph);
+        resolve_bidi_levels(fonts, &job, paragraph);
     }
 
     let point_scale = PointScale::new(fonts.pixels_per_point());
@@ -361,9 +361,10 @@ fn layout_shaped_run(
 /// RustCord: the Unicode bidirectional algorithm over a paragraph that has
 /// right-to-left text, with a left-to-right base direction as Discord's
 /// messages have (no `dir`): each glyph gets its level, for
-/// [`reorder_bidi_row`]. Other paragraphs keep level 0 and cost one compare
-/// per character.
-fn resolve_bidi_levels(paragraph: &mut Paragraph) {
+/// [`reorder_bidi_row`], and brackets inside right-to-left text are drawn
+/// mirrored, as browsers do (rule L4). Other paragraphs keep level 0 and cost
+/// one compare per character.
+fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph) {
     use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
     let rtl = |c: char| c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI);
     if !paragraph.glyphs.iter().any(|g| rtl(g.chr)) {
@@ -373,7 +374,34 @@ fn resolve_bidi_levels(paragraph: &mut Paragraph) {
     let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
     for (glyph, (byte, _)) in paragraph.glyphs.iter_mut().zip(text.char_indices()) {
         glyph.bidi_level = info.levels[byte].number();
+        let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
+        let Some(section) = job.sections.get(glyph.section_index as usize) else { continue };
+        let (_, mirrored) = fonts.font(&section.format.font_id).font_impl_and_glyph_info(mirrored);
+        glyph.uv_rect = mirrored.uv_rect;
+        glyph.advance_width = mirrored.advance_width;
+        // Placed on the pixel grid again when the row is put in visual order.
+        glyph.unsnapped = true;
     }
+}
+
+/// RustCord: the other half of a bracket pair (Unicode's Bidi_Mirroring_Glyph,
+/// for the brackets people type).
+fn mirror(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{AB}' => '\u{BB}',
+        '\u{BB}' => '\u{AB}',
+        '\u{2039}' => '\u{203A}',
+        '\u{203A}' => '\u{2039}',
+        _ => return None,
+    })
 }
 
 /// RustCord: puts a row with right-to-left text in visual order (rules L1
