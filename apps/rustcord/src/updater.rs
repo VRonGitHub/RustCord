@@ -2,7 +2,9 @@
 //!
 //! A minute after it starts, and every six hours after that, RustCord asks
 //! GitHub for its latest release. A newer version's installer is downloaded,
-//! checked against the SHA-256 published beside it and run silently: the new
+//! checked against the SHA-256 and the signature published beside it (made
+//! with RustCord's update key, which isn't on GitHub, see [`UPDATE_KEY`]),
+//! and run silently: the new
 //! version is in place for the next start (the running program is moved
 //! aside, as `rustcord.old`), and the title bar shows Discord's green
 //! "Update Ready!" button, which restarts into it.
@@ -20,9 +22,21 @@ use std::time::{Duration, Instant};
 
 /// The latest published (not draft, not pre-release) release.
 const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
+/// The public page that redirects to the latest release's tag: read when the
+/// API's allowance (60 an hour per address without a login) is used up (#275).
+const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/latest";
 /// Where installers are downloaded from (nothing else is run).
 const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
+/// The public half of RustCord's update key. An installer runs only with a
+/// `.sig` made with its secret half (`rustcord-sign` in apps/setup, run by
+/// build-installer.cmd on the maintainer's PC): publishing a release on
+/// GitHub, the account's or a stolen login's, isn't enough to put code on
+/// every installed RustCord.
+const UPDATE_KEY: [u8; 32] = [
+    0xcf, 0x95, 0x49, 0x8b, 0x3f, 0xfe, 0xd4, 0xcd, 0x28, 0xdc, 0x07, 0x77, 0x41, 0x33, 0x30, 0x14,
+    0x65, 0x5a, 0xf6, 0x0b, 0xa2, 0x92, 0x9f, 0x45, 0x5a, 0x8c, 0x26, 0x12, 0x45, 0xe9, 0xf0, 0x5a,
+];
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 const EXE: &str = "rustcord.exe";
@@ -174,20 +188,52 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     }
 }
 
+/// The release a `/releases/tag/<tag>` page is for, with its installer and
+/// checksum where releases keep them (the installer is still checked
+/// against that checksum).
+fn release_at(page: &str) -> Option<serde_json::Value> {
+    let tag = page.strip_prefix(RELEASES_PAGE)?.strip_prefix("/tag/")?.split(['?', '#']).next().filter(|t| !t.is_empty() && !t.contains('/'))?;
+    let setup = format!("RustCordSetup-{}.exe", tag.trim_start_matches('v'));
+    let asset = |name: String| serde_json::json!({ "name": name, "browser_download_url": format!("{DOWNLOADS}{tag}/{name}"), "size": 0 });
+    Some(serde_json::json!({ "tag_name": tag, "assets": [asset(format!("{setup}.sha256")), asset(format!("{setup}.sig")), asset(setup)] }))
+}
+
+/// What an installer's signature covers: its version and its SHA-256
+/// (lowercase hex), so a signed installer can't be published again as
+/// another version. `rustcord-sign` signs the same text.
+fn update_message(version: &str, sha256: &str) -> String {
+    format!("RustCordSetup {version} {sha256}")
+}
+
+/// Whether `signature` (a `.sig` file: 128 hex digits) is `key`'s signature
+/// of `version`'s installer with this SHA-256.
+fn signed_by(key: &[u8; 32], version: &str, sha256: &str, signature: &str) -> bool {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let signature = signature.trim();
+    if signature.len() != 128 || !signature.is_ascii() {
+        return false;
+    }
+    let mut bytes = [0u8; 64];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        let Ok(b) = u8::from_str_radix(&signature[i * 2..i * 2 + 2], 16) else { return false };
+        *byte = b;
+    }
+    let Ok(key) = VerifyingKey::from_bytes(key) else { return false };
+    key.verify_strict(update_message(version, sha256).as_bytes(), &Signature::from_bytes(&bytes)).is_ok()
+}
+
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
 async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
     let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
-    let release: serde_json::Value = client
-        .get(LATEST)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)?;
+    let answer = client.get(LATEST).header("Accept", "application/vnd.github+json").send().await.map_err(offline)?;
+    let release: serde_json::Value = if matches!(answer.status().as_u16(), 403 | 429) {
+        log::info!("updater: GitHub's API allowance is used up, reading the release page instead");
+        let page = client.get(LATEST_PAGE).send().await.and_then(|r| r.error_for_status()).map_err(offline)?;
+        release_at(page.url().as_str()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?
+    } else {
+        answer.error_for_status().map_err(offline)?.json().await.map_err(offline)?
+    };
     let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
         return Ok(None);
@@ -199,12 +245,21 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
     let (Some((url, size)), Some((sum_url, _))) = (asset(&name), asset(&format!("{name}.sha256"))) else {
         return Err(crate::i18n::trf("RustCord {version} has no Windows installer yet", &[("version", &version)]));
     };
-    if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) {
+    let Some((sig_url, _)) = asset(&format!("{name}.sig")) else {
+        return Err(crate::i18n::trf("RustCord {version}'s installer isn't signed", &[("version", &version)]));
+    };
+    if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) || !sig_url.starts_with(DOWNLOADS) {
         return Err(crate::i18n::trf("RustCord {version}'s installer isn't on RustCord's release page", &[("version", &version)]));
     }
     let failed = |e: reqwest::Error| crate::i18n::trf("Couldn't download RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
     let sums = client.get(&sum_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
     let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or_else(|| crate::i18n::trf("RustCord {version}'s checksum file is unreadable", &[("version", &version)]))?.to_ascii_lowercase();
+    let signature = client.get(&sig_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
+    // (Checked before downloading too: an unsigned release isn't downloaded at all.)
+    if !signed_by(&UPDATE_KEY, &version, &expected, &signature) {
+        log::warn!("updater: RustCord {version}'s installer isn't signed with RustCord's update key; not installed");
+        return Err(crate::i18n::trf("RustCord {version}'s installer isn't signed", &[("version", &version)]));
+    }
 
     log::info!("updater: downloading RustCord {version}");
     let file = std::env::temp_dir().join(&name);
@@ -230,7 +285,8 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
         }
         out.flush().map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if got == expected {
+        // `expected` is what the signature covers.
+        if got == expected && signed_by(&UPDATE_KEY, &version, &got, &signature) {
             Ok(())
         } else {
             Err(crate::i18n::trf("RustCord {version}'s download was damaged (its checksum doesn't match)", &[("version", &version)]))
@@ -312,7 +368,44 @@ fn set_enabled(_on: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+
+    #[test]
+    fn the_release_page_names_the_latest_release() {
+        let r = release_at("https://github.com/VRonGitHub/RustCord/releases/tag/v0.4.48").unwrap();
+        assert_eq!(r["tag_name"], "v0.4.48");
+        let urls: Vec<&str> = r["assets"].as_array().unwrap().iter().filter_map(|a| a["browser_download_url"].as_str()).collect();
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe"));
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe.sha256"));
+        // (Not redirected: no tag, no release.)
+        assert!(release_at("https://github.com/VRonGitHub/RustCord/releases/latest").is_none());
+        assert!(release_at("https://example.com/releases/tag/v9").is_none());
+    }
+    use super::{newer, release_at, signed_by, update_message, UPDATE_KEY};
+
+    #[test]
+    fn the_signed_text_is_the_signers() {
+        // The same text as rustcord-sign's test (apps/setup/src/bin/sign.rs).
+        assert_eq!(update_message("0.4.48", "ab01"), "RustCordSetup 0.4.48 ab01");
+    }
+
+    #[test]
+    fn only_the_update_keys_signature_of_that_version_passes() {
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let sha = "3f".repeat(32);
+        let hex = |s: ed25519_dalek::Signature| s.to_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let good = hex(key.sign(update_message("0.4.48", &sha).as_bytes()));
+        assert!(signed_by(&public, "0.4.48", &sha, &good));
+        assert!(signed_by(&public, "0.4.48", &sha, &format!("{good}\n")));
+        // Another version, another installer, another key, or no signature.
+        assert!(!signed_by(&public, "0.4.49", &sha, &good));
+        assert!(!signed_by(&public, "0.4.48", &"40".repeat(32), &good));
+        assert!(!signed_by(&UPDATE_KEY, "0.4.48", &sha, &good));
+        assert!(!signed_by(&public, "0.4.48", &sha, ""));
+        assert!(!signed_by(&public, "0.4.48", &sha, &"zz".repeat(64)));
+        assert!(!signed_by(&public, "0.4.48", &sha, &"é".repeat(64)));
+    }
 
     #[test]
     fn versions_compare_by_number() {

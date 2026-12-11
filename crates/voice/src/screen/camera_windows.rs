@@ -58,15 +58,6 @@ impl Drop for Runtime {
     }
 }
 
-pub(super) fn id_of(link: &str) -> u64 {
-    // FNV-1a; never zero (zero is "no source").
-    link.bytes()
-        .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-        .max(1)
-}
-
 /// # Safety
 /// Media Foundation must be started on this thread.
 unsafe fn text(activate: &IMFActivate, key: &GUID) -> Option<String> {
@@ -114,7 +105,7 @@ unsafe fn activates() -> Result<Vec<(IMFActivate, Device, String)>, &'static str
                 out.push((
                     activate,
                     Device {
-                        id: id_of(&link),
+                        id: super::camera_id(&link),
                         name,
                     },
                     link.to_lowercase(),

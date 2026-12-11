@@ -18,7 +18,6 @@ use eframe::egui::{
 use reqwest::Method;
 use serde_json::{json, Value};
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
@@ -153,7 +152,7 @@ fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize,
             )
         });
     if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, BRAND));
+        ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.accent));
     }
     out.inner
 }
@@ -170,7 +169,7 @@ fn input_look(ui: &mut Ui, t: &Theme) {
     }
     w.inactive.bg_stroke = Stroke::new(1.0_f32, t.border_subtle);
     w.hovered.bg_stroke = Stroke::new(1.0_f32, t.interactive_muted);
-    w.open.bg_stroke = Stroke::new(1.0_f32, BRAND);
+    w.open.bg_stroke = Stroke::new(1.0_f32, t.accent);
 }
 
 fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Response {
@@ -178,7 +177,7 @@ fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> egui::Respons
     let (r, resp) = ui.allocate_exact_size(vec2(26.0 + g.size().x, 24.0), Sense::click());
     let b = Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(20.0, 20.0));
     if *on {
-        ui.painter().rect_filled(b, 5.0, BRAND);
+        ui.painter().rect_filled(b, 5.0, t.accent);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         ui.painter().rect_stroke(b, 5.0, Stroke::new(1.5_f32, if resp.hovered() { t.interactive_hover } else { t.interactive_normal }));
@@ -713,7 +712,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let w = (ui.available_width() - 12.0) / 2.0;
                 cancel = button(ui, "Cancel", overlay(0.12), t.header_primary, vec2(w, 38.0), true).clicked();
-                set = button(ui, "Set Schedule", BRAND, Color32::WHITE, vec2(w, 38.0), true).clicked();
+                set = button(ui, "Set Schedule", t.accent, Color32::WHITE, vec2(w, 38.0), true).clicked();
             });
         });
         if set {
@@ -838,7 +837,7 @@ impl RustCord {
                 checkbox(ui, &t, &mut d.multi, "Allow Multiple Answers");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let ready = !d.question.trim().is_empty() && d.answers.iter().filter(|(a, _)| !a.trim().is_empty()).count() >= 1 && !busy;
-                    post = button(ui, if busy { "Posting…" } else { "Post" }, BRAND, Color32::WHITE, vec2(80.0, 38.0), ready).clicked();
+                    post = button(ui, if busy { "Posting…" } else { "Post" }, t.accent, Color32::WHITE, vec2(80.0, 38.0), ready).clicked();
                 });
             });
         });
@@ -876,19 +875,50 @@ impl RustCord {
         }
     }
 
-    /// Vote (or take your votes back with an empty list).
+    /// Vote (or take your votes back with an empty list): shown at once,
+    /// put back if Discord refuses.
     pub(super) fn vote_poll(&mut self, ch: Id, msg: Id, answers: Vec<u32>) {
-        if let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) {
-            let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
-            for a in mine.iter().filter(|a| !answers.contains(a)) {
-                poll.apply_vote(*a, false, true);
-            }
-            for a in answers.iter().filter(|a| !mine.contains(a)) {
-                poll.apply_vote(*a, true, true);
+        let before = self.set_poll_answers(ch, msg, &answers);
+        self.poll_undo.push((ch, msg, before));
+        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
+        self.api(&format!("poll:vote:{msg}"), Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
+    }
+
+    /// Make `answers` your votes in a poll here; gives back the ones before.
+    fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
+        let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) else { return Vec::new() };
+        let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
+        for a in mine.iter().filter(|a| !answers.contains(a)) {
+            poll.apply_vote(*a, false, true);
+        }
+        for a in answers.iter().filter(|a| !mine.contains(a)) {
+            poll.apply_vote(*a, true, true);
+        }
+        mine
+    }
+
+    /// Discord's answers to poll votes: a refused vote goes back to the
+    /// answers before it (and any later vote on that poll is left to the
+    /// gateway's own vote events).
+    fn poll_votes_answered(&mut self) {
+        let mut i = 0;
+        while i < self.poll_undo.len() {
+            let (ch, msg, _) = self.poll_undo[i];
+            // The oldest vote on a poll is the one answered first.
+            let first = self.poll_undo.iter().position(|(_, m, _)| *m == msg) == Some(i);
+            match first.then(|| self.api_take(&format!("poll:vote:{msg}"))).flatten() {
+                None => i += 1,
+                Some(Ok(_)) => {
+                    self.poll_undo.remove(i);
+                }
+                Some(Err(e)) => {
+                    let (_, _, before) = self.poll_undo.remove(i);
+                    self.poll_undo.retain(|(_, m, _)| *m != msg);
+                    self.set_poll_answers(ch, msg, &before);
+                    self.toast(crate::i18n::trf("Couldn't vote: {error}", &[("error", &e)]), true);
+                }
             }
         }
-        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
-        self.api("poll:vote", Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
     }
 
     /// A poll in a message, Discord's card: question, answers to pick (then
@@ -932,16 +962,16 @@ impl RustCord {
                         let pct = if total == 0 { 0.0 } else { votes as f32 / total as f32 };
                         if pct > 0.0 {
                             let fill = Rect::from_min_size(row.min, vec2(row.width() * pct, row.height()));
-                            let c = if mine { BRAND.gamma_multiply(0.45) } else if closed && votes == top { overlay(0.18) } else { overlay(0.1) };
+                            let c = if mine { t.accent.gamma_multiply(0.45) } else if closed && votes == top { overlay(0.18) } else { overlay(0.1) };
                             p.rect_filled(fill, 8.0, c);
                         }
                         if mine {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, BRAND));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
                         }
                     } else {
                         p.rect_filled(row, 8.0, if resp.hovered() { overlay(0.1) } else { overlay(0.05) });
                         if picked {
-                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, BRAND));
+                            p.rect_stroke(row, 8.0, Stroke::new(1.5_f32, t.accent));
                         }
                     }
                     let mut x = row.left() + 14.0;
@@ -959,7 +989,7 @@ impl RustCord {
                         let r2 = ui.painter().text(pos2(r.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), t.text_muted);
                         if mine {
                             let c = pos2(r2.left() - 14.0, row.center().y);
-                            ui.painter().circle_filled(c, 8.0, BRAND);
+                            ui.painter().circle_filled(c, 8.0, t.accent);
                             ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(8.0), Color32::WHITE);
                         }
                     } else {
@@ -967,13 +997,13 @@ impl RustCord {
                         if poll.allow_multiselect {
                             let b = Rect::from_center_size(c, vec2(18.0, 18.0));
                             if picked {
-                                ui.painter().rect_filled(b, 4.0, BRAND);
+                                ui.painter().rect_filled(b, 4.0, t.accent);
                                 ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                             } else {
                                 ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
                             }
                         } else if picked {
-                            ui.painter().circle_filled(c, 9.0, BRAND);
+                            ui.painter().circle_filled(c, 9.0, t.accent);
                             ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                         } else {
                             ui.painter().circle_stroke(c, 8.5, Stroke::new(1.5_f32, t.interactive_normal));
@@ -1023,7 +1053,7 @@ impl RustCord {
                     }
                     if !results {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if button(ui, "Vote", BRAND, Color32::WHITE, vec2(72.0, 34.0), !sel.is_empty()).clicked() {
+                            if button(ui, "Vote", t.accent, Color32::WHITE, vec2(72.0, 34.0), !sel.is_empty()).clicked() {
                                 actions.push(UiAction::PollVote { channel: m.channel_id, msg: m.id, answers: sel.clone() });
                                 sel.clear();
                                 peek = false;
@@ -1247,7 +1277,7 @@ impl RustCord {
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, "/", strong(14.0), t.bg_tertiary);
                     }
                     None => {
-                        ui.painter().circle_filled(r.center(), 12.0, BRAND);
+                        ui.painter().circle_filled(r.center(), 12.0, t.accent);
                     }
                 }
                 if resp.on_hover_text(crate::i18n::tr(app)).clicked() {
@@ -1304,7 +1334,7 @@ impl RustCord {
                             ui.painter().text(ic.center(), Align2::CENTER_CENTER, "/", strong(13.0), t.bg_secondary);
                         }
                         None => {
-                            ui.painter().circle_filled(ic.center(), 12.0, BRAND);
+                            ui.painter().circle_filled(ic.center(), 12.0, t.accent);
                         }
                     }
                     let p = ui.painter_at(row);
@@ -1406,7 +1436,7 @@ impl RustCord {
                     ui.label(RichText::new(&label).font(strong(15.0)).color(t.header_primary));
                     ui.label(RichText::new(format!("— {}", d.app_name)).size(13.0).color(t.text_muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        run = button(ui, "Send", BRAND, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
+                        run = button(ui, "Send", t.accent, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
                         let x = ui.add(egui::Label::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.interactive_normal)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         cancel = x.on_hover_text(crate::i18n::tr("Cancel")).clicked();
                     });
@@ -1573,8 +1603,8 @@ impl RustCord {
                 Err(e) => self.toast(crate::i18n::trf("Couldn't post the poll: {error}", &[("error", &e)]), true),
             }
         }
-        if let Some(Err(e)) = self.api_take("poll:vote") {
-            self.toast(crate::i18n::trf("Couldn't vote: {error}", &[("error", &e)]), true);
+        if !self.poll_undo.is_empty() {
+            self.poll_votes_answered();
         }
         if let Some(Err(e)) = self.api_take("sticker:send") {
             self.toast(crate::i18n::trf("Couldn't send the sticker: {error}", &[("error", &e)]), true);

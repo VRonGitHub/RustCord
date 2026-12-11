@@ -19,7 +19,7 @@ fn rgb(c: u32) -> Color32 {
 impl RustCord {
     pub fn member_list_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
-        let Some(ch) = self.current_channel else { return };
+        let Some(ch) = self.current_channel.map(|c| self.store.member_list_channel(c)) else { return };
         let Some((gid, list_id)) = self.store.list_id_for(ch) else { return };
         // Borrowed, not cloned: this runs every frame.
         let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
@@ -58,10 +58,8 @@ impl RustCord {
             // Discord: rows exactly 44 px apart, each group heading 20 px below.
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(list) = list else {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.spinner();
-                });
+                // Discord's stand-in rows until the list arrives.
+                super::chat_placeholder::user_rows(ui, gid.0, t.text_normal, 32.0, true);
                 return;
             };
             if show_member_count {
@@ -376,9 +374,10 @@ impl RustCord {
                         });
                         match &result {
                             None => {
-                                ui.add_space(40.0);
-                                ui.vertical_centered(|ui| ui.spinner());
-                                ui.add_space(40.0);
+                                // Stand-in messages until the pins arrive.
+                                Frame::none().inner_margin(Margin { left: 8.0, right: 8.0, top: 0.0, bottom: 8.0 }).show(ui, |ui| {
+                                    super::chat_placeholder::message_block(ui, ch.0, 320.0_f32.min(max_h), t.text_normal);
+                                });
                             }
                             Some(Err(e)) => {
                                 Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
@@ -551,7 +550,7 @@ impl RustCord {
                 crate::i18n::tr("Pin It. Pin It Good."),
                 crate::i18n::trf("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?", &[("place", &place)]),
                 crate::i18n::tr("Oh yeah. Pin it"),
-                Color32::from_rgb(0x58, 0x65, 0xf2),
+                t.accent,
             )
         } else {
             (crate::i18n::tr("Unpin Message"), crate::i18n::tr("You sure you want to remove this pinned message?").to_string(), crate::i18n::tr("Remove it please!"), Color32::from_rgb(210, 45, 57))
@@ -666,7 +665,7 @@ impl RustCord {
         let mut actions = Vec::new();
         // (channel, the mention to jump to)
         let mut goto: Option<(Id, Id)> = None;
-        let brand = Color32::from_rgb(0x94, 0x9c, 0xf7);
+        let brand = t.accent_text();
         let area = egui::Area::new(egui::Id::new("inbox_popout"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)
@@ -698,9 +697,8 @@ impl RustCord {
                                 ui.set_width(528.0);
                                 match &result {
                                     None => {
-                                        ui.add_space(20.0);
-                                        ui.vertical_centered(|ui| ui.spinner());
-                                        ui.add_space(36.0);
+                                        // Stand-in messages until the mentions arrive.
+                                        super::chat_placeholder::message_block(ui, 0x1b0c5, 440.0, t.text_normal);
                                     }
                                     Some(Err(e)) => {
                                         ui.colored_label(t.danger, e);
@@ -898,8 +896,9 @@ impl RustCord {
                 ui.set_width(ui.available_width());
                 match &result {
                     None => {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| ui.spinner());
+                        // Stand-in messages until the results arrive.
+                        let h = ui.available_height().max(240.0);
+                        super::chat_placeholder::message_block(ui, egui::Id::new(&query).value(), h, t.text_normal);
                     }
                     Some(Err(e)) => {
                         ui.colored_label(t.danger, e);
