@@ -12,7 +12,7 @@
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
-use crate::style::{bold, icon, icon_font, overlay, Theme};
+use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     ScrollArea, Sense, Slider, Stroke, TextEdit, Ui,
@@ -129,10 +129,6 @@ fn swatch(ui: &mut Ui, [r, g, b, a]: [u8; 4]) {
     ui.painter().rect_filled(rect, 4.0, crate::style::rgba(r, g, b, a));
 }
 
-fn strong(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
-
 /// A 48 px colour-theme circle: the gradient (or `plain`), a blurple ring
 /// when picked, the name as a tooltip.
 fn color_swatch(ui: &mut Ui, t: &Theme, g: Option<&crate::style::Gradient>, plain: Color32, selected: bool, name: &str) -> egui::Response {
@@ -207,7 +203,7 @@ fn mfa_codes_drop_grouping_but_passwords_do_not() {
 pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.add_space(8.0);
-    ui.label(RichText::new(text).font(strong(16.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(16.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
 
@@ -518,7 +514,7 @@ fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options
 
 /// A keyboard key, as Discord's shortcut list draws it.
 fn keycap(ui: &mut Ui, t: &Theme, key: &str) {
-    let g = ui.painter().layout_no_wrap(key.to_string(), strong(12.0), t.header_primary);
+    let g = ui.painter().layout_no_wrap(key.to_string(), bold_font(12.0), t.header_primary);
     let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 26.0), Sense::hover());
     ui.painter().rect_filled(rect, 5.0, overlay(0.16));
     ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left(), rect.bottom() - 3.0), rect.max), egui::Rounding { nw: 0.0, ne: 0.0, sw: 5.0, se: 5.0 }, overlay(0.12));
@@ -869,10 +865,7 @@ impl RustCord {
         let popup = ctx.memory(|m| m.any_popup_open());
         let mut close = !dialog && !popup && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
-        egui::Area::new(egui::Id::new("settings_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
-        });
+        crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
         // (in a narrow app it takes all of it, as Discord's does).
         let inset = if screen.width() < 900.0 { 0.0 } else { 40.0 };
@@ -925,7 +918,7 @@ impl RustCord {
                 let av = Rect::from_center_size(pos2(card.left() + 28.0, card.center().y), vec2(40.0, 40.0));
                 paint_avatar(ui, av, Some(me.avatar_or_default(80)), me.display_name());
                 let x = av.right() + 12.0;
-                text_line(ui, x, card.center().y - 9.0, me.display_name(), strong(16.0), t.header_primary, card.right() - 8.0 - x);
+                text_line(ui, x, card.center().y - 9.0, me.display_name(), bold_font(16.0), t.header_primary, card.right() - 8.0 - x);
                 let w = text_line(ui, x, card.center().y + 11.0, crate::i18n::tr("Edit Profiles"), FontId::proportional(13.0), t.text_normal, card.right() - 24.0 - x);
                 ui.painter().text(pos2(x + w + 5.0, card.center().y + 11.0), Align2::LEFT_CENTER, icon::EDIT, icon_font(11.0), t.text_normal);
                 if resp.clicked() {
@@ -3763,7 +3756,7 @@ impl RustCord {
 /// Small bold caption over a field (Discord: "Microphone", "Speaker Volume").
 fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
-    ui.label(RichText::new(text).font(strong(14.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(14.0)).color(t.header_primary));
     ui.add_space(6.0);
 }
 
@@ -3838,7 +3831,7 @@ impl RustCord {
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(10.0);
-                ui.label(RichText::new("RustCord").font(strong(24.0)).color(t.header_primary));
+                ui.label(RichText::new("RustCord").font(bold_font(24.0)).color(t.header_primary));
                 ui.label(RichText::new(crate::i18n::trf("Version {version}", &[("version", &env!("CARGO_PKG_VERSION"))])).size(14.0).color(t.text_muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -6,7 +6,7 @@ use super::paint_avatar;
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::features::StorePage;
-use crate::style::{icon, icon_font, overlay, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::commerce::{Quest, ShopProduct, Subscription};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Margin, Rect, Response, RichText, ScrollArea, Sense, Stroke,
@@ -14,10 +14,6 @@ use eframe::egui::{
 };
 
 const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
-
-fn strong(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
 
 fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&chrono::Local))
@@ -44,7 +40,7 @@ fn hgradient_rrect(painter: &egui::Painter, rect: Rect, r: f32, left: Color32, r
 fn button_at(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str, fill: Color32, hover: Color32, fg: Color32) -> Response {
     let resp = ui.interact(rect, id, Sense::click());
     ui.painter().rect_filled(rect, 8.0, if resp.hovered() { hover } else { fill });
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), fg);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), bold_font(14.0), fg);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -69,7 +65,7 @@ fn page_header(ui: &mut Ui, t: &Theme, id: &str, glyph: &str, title: &str, add: 
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.label(RichText::new(glyph).font(icon_font(20.0)).color(t.text_muted));
-                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(16.0)).color(t.header_primary));
                 add(ui);
             });
         });
@@ -91,7 +87,7 @@ fn loading_or_error<T>(ui: &mut Ui, t: &Theme, state: &Option<Result<T, String>>
         Some(Err(e)) => {
             ui.add_space(80.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new(crate::i18n::trf("Couldn't load {what}.", &[("what", &crate::i18n::tr(what))])).font(strong(16.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::trf("Couldn't load {what}.", &[("what", &crate::i18n::tr(what))])).font(bold_font(16.0)).color(t.header_primary));
                 ui.add_space(4.0);
                 ui.label(RichText::new(e).size(13.0).color(t.text_muted));
             });
@@ -194,10 +190,7 @@ impl RustCord {
 
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("quest_video_bg")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(200));
-        });
+        crate::style::backdrop(ctx, "quest_video_bg", egui::Order::Foreground, 200);
         let w = (screen.width() - 120.0).min(960.0);
         let h = w * vh.max(1) as f32 / vw.max(1) as f32;
         let h = h.min(screen.height() - 200.0);
@@ -208,7 +201,7 @@ impl RustCord {
                 ui.set_width(w);
                 ui.horizontal(|ui| {
                     let heading = if plain { title.to_uppercase() } else { crate::i18n::trf("{title} QUEST", &[("title", &title.to_uppercase())]) };
-                    ui.label(RichText::new(heading).font(strong(13.0)).color(t.accent_text()));
+                    ui.label(RichText::new(heading).font(bold_font(13.0)).color(t.accent_text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
@@ -345,7 +338,7 @@ impl RustCord {
                     ui.add_space(28.0);
                 }
                 let title = if claimed_tab { crate::i18n::trf("Claimed Quests – {count}", &[("count", &quests.len())]) } else { crate::i18n::tr("Available Quests").to_string() };
-                ui.label(RichText::new(title).font(strong(20.0)).color(t.header_primary));
+                ui.label(RichText::new(title).font(bold_font(20.0)).color(t.header_primary));
                 ui.add_space(16.0);
                 if quests.is_empty() {
                     ui.add_space(30.0);
@@ -477,7 +470,7 @@ impl RustCord {
                             let label = crate::i18n::trf("Shop All {name}", &[("name", &cat.name)]);
                             let g = ui.painter().layout_no_wrap(label, crate::style::medium(14.0), t.header_primary);
                             let b = Rect::from_min_size(pos2(row.right() - g.size().x - 32.0, row.top()), vec2(g.size().x + 32.0, 40.0));
-                            ui.painter().with_clip_rect(Rect::from_min_max(row.min, pos2(b.left() - 16.0, row.bottom()))).text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &cat.name, strong(20.0), t.header_primary);
+                            ui.painter().with_clip_rect(Rect::from_min_max(row.min, pos2(b.left() - 16.0, row.bottom()))).text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, &cat.name, bold_font(20.0), t.header_primary);
                             let br = ui.interact(b, egui::Id::new(("shop_all", ci)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                             ui.painter().rect_filled(b, 8.0, if br.hovered() { overlay(0.16) } else { overlay(0.1) });
                             ui.painter().galley(pos2(b.left() + 16.0, b.center().y - g.size().y / 2.0), g, t.header_primary);
@@ -491,7 +484,7 @@ impl RustCord {
                             ui.add_space(32.0);
                         }
                         ui.vertical_centered(|ui| {
-                            ui.label(RichText::new(crate::i18n::tr("There's so much more")).font(strong(16.0)).color(t.header_primary));
+                            ui.label(RichText::new(crate::i18n::tr("There's so much more")).font(bold_font(16.0)).color(t.header_primary));
                             ui.add_space(16.0);
                             let (b, _) = ui.allocate_exact_size(vec2(320.0, 40.0), Sense::hover());
                             if button_at(ui, b, egui::Id::new("shop_all_browse"), "Shop All", t.accent, t.accent_hover(), Color32::WHITE).clicked() {
@@ -516,13 +509,13 @@ impl RustCord {
                             ui.add_space(24.0);
                             ui.vertical(|ui| {
                                 ui.set_width(filters_w);
-                                ui.label(RichText::new(crate::i18n::tr("Item Type")).font(strong(15.0)).color(t.header_primary));
+                                ui.label(RichText::new(crate::i18n::tr("Item Type")).font(bold_font(15.0)).color(t.header_primary));
                                 ui.add_space(6.0);
                                 for (i, (_, label)) in ITEM_TYPES.iter().enumerate() {
                                     ui.checkbox(&mut view.kinds[i], RichText::new(crate::i18n::tr(label)).size(15.0).color(t.text_normal));
                                 }
                                 ui.add_space(14.0);
-                                ui.label(RichText::new(crate::i18n::tr("Show Only")).font(strong(15.0)).color(t.header_primary));
+                                ui.label(RichText::new(crate::i18n::tr("Show Only")).font(bold_font(15.0)).color(t.header_primary));
                                 ui.add_space(6.0);
                                 ui.checkbox(&mut view.orbs_only, RichText::new(crate::i18n::tr("Orbs Eligible")).size(15.0).color(t.text_normal));
                             });
@@ -533,7 +526,7 @@ impl RustCord {
                         let (hero, _) = ui.allocate_exact_size(vec2(w, 260.0), Sense::hover());
                         let text_w = (hero.width() - 200.0).max(120.0);
                         let clip = ui.painter().with_clip_rect(Rect::from_min_size(hero.min, vec2(text_w, hero.height())));
-                        clip.text(pos2(hero.left(), hero.top() + 70.0), Align2::LEFT_CENTER, crate::i18n::tr("Introducing Discord Orbs"), strong(36.0), t.header_primary);
+                        clip.text(pos2(hero.left(), hero.top() + 70.0), Align2::LEFT_CENTER, crate::i18n::tr("Introducing Discord Orbs"), bold_font(36.0), t.header_primary);
                         clip.text(pos2(hero.left(), hero.top() + 114.0), Align2::LEFT_CENTER, crate::i18n::tr("Reward Your Play. Earn through Quests. Spend in the Shop."), FontId::proportional(16.0), t.text_normal);
                         let b = Rect::from_min_size(pos2(hero.left(), hero.top() + 150.0), vec2(160.0, 40.0));
                         if button_at(ui, b, egui::Id::new("shop_quest_home"), "Go to Quest Home", t.accent, t.accent_hover(), Color32::WHITE).clicked() {
@@ -702,7 +695,7 @@ impl RustCord {
             ui.painter().rect(panel, 16.0, t.bg_secondary, Stroke::new(1.0_f32, t.border_subtle));
             let x = panel.left() + 36.0;
             let text_w = (panel.width() / 2.0 - 36.0).clamp(120.0, 540.0);
-            let title = ui.painter().layout(crate::i18n::tr("Gift Nitro").to_string(), strong(32.0), t.header_primary, text_w);
+            let title = ui.painter().layout(crate::i18n::tr("Gift Nitro").to_string(), bold_font(32.0), t.header_primary, text_w);
             let text = ui.painter().layout(crate::i18n::tr("Gift someone Nitro to give them access to profile customization, emoji, and superpowered chat features.").to_string(), FontId::proportional(16.0), t.text_normal, text_w);
             let top = panel.center().y - (title.size().y + 12.0 + text.size().y + 24.0 + 40.0) / 2.0;
             let text_top = top + title.size().y + 12.0;
@@ -816,7 +809,7 @@ enum Explore {
 
 /// A pill on a card's corner ("REWARD").
 fn card_pill(ui: &Ui, t: &Theme, at: egui::Pos2, text: &str) {
-    let g = ui.painter().layout_no_wrap(text.to_string(), strong(11.0), t.bg_primary);
+    let g = ui.painter().layout_no_wrap(text.to_string(), bold_font(11.0), t.bg_primary);
     let r = Rect::from_min_size(at, g.size() + vec2(14.0, 6.0));
     ui.painter().rect_filled(r, 10.0, t.header_primary);
     ui.painter().galley(r.min + vec2(7.0, 3.0), g, t.bg_primary);
@@ -833,7 +826,7 @@ fn art_card(ui: &mut Ui, t: &Theme, rect: Rect, pill: Option<&str>, title: &str,
         card_pill(ui, t, rect.min + vec2(24.0, 24.0), p);
     }
     let clip = ui.painter().with_clip_rect(rect.shrink(16.0));
-    clip.text(pos2(rect.left() + 20.0, rect.bottom() - 76.0), Align2::LEFT_CENTER, title, strong(20.0), t.header_primary);
+    clip.text(pos2(rect.left() + 20.0, rect.bottom() - 76.0), Align2::LEFT_CENTER, title, bold_font(20.0), t.header_primary);
     let mut job = egui::text::LayoutJob::simple(text.to_string(), FontId::proportional(14.0), t.text_normal, rect.width() - 40.0);
     job.wrap.max_rows = 2;
     let g = ui.painter().layout_job(job);
@@ -852,7 +845,7 @@ fn explore_card(ui: &mut Ui, t: &Theme, rect: Rect, c: &Explore, me: &discord::m
             let x = rect.left() + 20.0;
             let clip = ui.painter().with_clip_rect(rect.shrink(16.0));
             clip.text(pos2(x, rect.bottom() - 96.0), Align2::LEFT_CENTER, crate::i18n::trf("Subscriber since {date}", &[("date", &tn.since)]), FontId::proportional(14.0), t.text_muted);
-            clip.text(pos2(x, rect.bottom() - 70.0), Align2::LEFT_CENTER, tn.tier, strong(20.0), t.header_primary);
+            clip.text(pos2(x, rect.bottom() - 70.0), Align2::LEFT_CENTER, tn.tier, bold_font(20.0), t.header_primary);
             clip.text(pos2(x, rect.bottom() - 45.0), Align2::LEFT_CENTER, &tn.length, FontId::proportional(14.0), t.text_normal);
             let track = Rect::from_min_max(pos2(x, rect.bottom() - 26.0), pos2(rect.right() - 20.0, rect.bottom() - 22.0));
             ui.painter().rect_filled(track, 2.0, overlay(0.12));
@@ -946,7 +939,7 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
     match sub {
         Some(s) => {
             let plan = s.items.first().map_or("Nitro", |i| plan_name(i.plan_id.0));
-            ui.painter().text(pos2(x, rect.top() + 32.0), Align2::LEFT_CENTER, plan, strong(22.0), Color32::WHITE);
+            ui.painter().text(pos2(x, rect.top() + 32.0), Align2::LEFT_CENTER, plan, bold_font(22.0), Color32::WHITE);
             let end = s.current_period_end.as_deref().and_then(parse_time).map(|d| crate::dates::format(&d, crate::dates::Format::LongDate));
             let line = match (s.canceled_at.is_some() || s.status == 3, end) {
                 (true, Some(d)) => crate::i18n::trf("Ends on {date}", &[("date", &d)]),
@@ -963,7 +956,7 @@ fn subscription_card(ui: &mut Ui, sub: Option<&Subscription>, w: f32) -> Option<
             }
         }
         None => {
-            ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, crate::i18n::tr("Unleash more fun with Nitro"), strong(22.0), Color32::WHITE);
+            ui.painter().text(pos2(x, rect.top() + 40.0), Align2::LEFT_CENTER, crate::i18n::tr("Unleash more fun with Nitro"), bold_font(22.0), Color32::WHITE);
             ui.painter().text(pos2(x, rect.top() + 72.0), Align2::LEFT_CENTER, crate::i18n::tr("Bigger uploads, custom emoji everywhere, HD streaming and more."), FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 230));
             let br = Rect::from_min_size(pos2(rect.right() - 24.0 - 140.0, rect.center().y - 20.0), vec2(140.0, 40.0));
             if button_at(ui, br, egui::Id::new("nitro_get"), "Get Nitro", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x53, 0x3a, 0xb5)).on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked() {
@@ -985,8 +978,8 @@ fn orbs_banner(ui: &mut Ui) -> Option<StoreAction> {
         paint_orb(ui, pos2(rect.left() + rect.width() * dx, rect.top() + rect.height() * dy), r);
     }
     let x = rect.left() + 28.0;
-    ui.painter().text(pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, crate::i18n::tr("INTRODUCING"), strong(30.0), Color32::WHITE);
-    ui.painter().text(pos2(x, rect.top() + 84.0), Align2::LEFT_CENTER, "DISCORD ORBS", strong(30.0), Color32::WHITE);
+    ui.painter().text(pos2(x, rect.top() + 48.0), Align2::LEFT_CENTER, crate::i18n::tr("INTRODUCING"), bold_font(30.0), Color32::WHITE);
+    ui.painter().text(pos2(x, rect.top() + 84.0), Align2::LEFT_CENTER, "DISCORD ORBS", bold_font(30.0), Color32::WHITE);
     ui.painter().text(pos2(x, rect.top() + 116.0), Align2::LEFT_CENTER, crate::i18n::tr("Reward Your Play. Earn through Quests. Spend in the Shop."), FontId::proportional(14.0), crate::style::rgba(255, 255, 255, 220));
     let br = Rect::from_min_size(pos2(x, rect.top() + 136.0), vec2(150.0, 36.0));
     if button_at(ui, br, egui::Id::new("orbs_shop"), "Explore Orbs Shop", Color32::WHITE, Color32::from_gray(225), Color32::from_rgb(0x1e, 0x1f, 0x22)).clicked() {
@@ -1069,7 +1062,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let tx = thumb.right() + 12.0;
     let text_w = rect.right() - 16.0 - tx;
     let name = crate::i18n::trf("{name} QUEST", &[("name", &q.config.messages.quest_name.trim().to_uppercase())]);
-    ui.painter().with_clip_rect(Rect::from_min_size(pos2(tx, y), vec2(text_w, 18.0))).text(pos2(tx, y + 8.0), Align2::LEFT_CENTER, name, strong(12.0), t.accent_text());
+    ui.painter().with_clip_rect(Rect::from_min_size(pos2(tx, y), vec2(text_w, 18.0))).text(pos2(tx, y + 8.0), Align2::LEFT_CENTER, name, bold_font(12.0), t.accent_text());
     let y = y + 18.0;
     // Orbs: Nitro members get the boosted amount (Discord's "x1.2").
     let boosted = reward.filter(|r| r.kind == 4 && nitro).and_then(|r| r.premium_orb_quantity.filter(|p| Some(*p) != r.orb_quantity));
@@ -1078,13 +1071,13 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         Some(r) => r.messages.name.clone(),
         None => String::new(),
     };
-    let title = ui.painter().layout(crate::i18n::trf("Claim {reward}", &[("reward", &reward_name)]), strong(16.0), t.header_primary, text_w);
+    let title = ui.painter().layout(crate::i18n::trf("Claim {reward}", &[("reward", &reward_name)]), bold_font(16.0), t.header_primary, text_w);
     let title_h = title.size().y.min(42.0);
     let title_w = title.size().x;
     ui.painter().with_clip_rect(Rect::from_min_size(pos2(tx, y), vec2(text_w, 42.0))).galley(pos2(tx, y), title, t.header_primary);
     if let (Some(b), Some(base)) = (boosted, reward.and_then(|r| r.orb_quantity).filter(|b| *b > 0)) {
         let chip = format!("x{:.1}", b as f64 / base as f64);
-        let g = ui.painter().layout_no_wrap(chip, strong(11.0), NITRO_PINK);
+        let g = ui.painter().layout_no_wrap(chip, bold_font(11.0), NITRO_PINK);
         let cr = Rect::from_min_size(pos2(tx + title_w + 6.0, y + 2.0), g.size() + vec2(10.0, 4.0));
         if cr.right() < rect.right() - 16.0 {
             ui.painter().rect_filled(cr, 4.0, NITRO_PINK.gamma_multiply(0.18));
@@ -1107,7 +1100,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         ui.painter().rect_filled(track, 3.0, overlay(0.2));
         ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.bottom())), 3.0, t.accent);
         let label = if q.completed() { crate::i18n::tr("Completed!").to_string() } else { crate::i18n::trf("{percent}% complete", &[("percent", &(frac * 100.0).round())]) };
-        ui.painter().text(pos2(x, by - 30.0), Align2::LEFT_CENTER, label, strong(12.0), t.header_primary);
+        ui.painter().text(pos2(x, by - 30.0), Align2::LEFT_CENTER, label, bold_font(12.0), t.header_primary);
     }
     if q.mobile_only() && !q.enrolled() {
         ui.painter().text(pos2(rect.right() - 16.0, by - 14.0), Align2::RIGHT_CENTER, crate::i18n::tr("Complete on mobile"), small, t.text_muted);
@@ -1199,7 +1192,7 @@ fn shop_cols(w: f32) -> (usize, f32) {
 }
 
 fn shop_heading(ui: &mut Ui, t: &Theme, text: &str) {
-    ui.label(RichText::new(text).font(strong(20.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(20.0)).color(t.header_primary));
     ui.add_space(16.0);
 }
 
@@ -1240,7 +1233,7 @@ fn collection_banner(ui: &mut Ui, t: &Theme, cat: &discord::commerce::ShopCatego
 
 /// "◎ 320": your Orbs, as Discord's pill.
 fn orbs_pill(ui: &mut Ui, t: &Theme, n: u64) {
-    let g = ui.painter().layout_no_wrap(n.to_string(), strong(14.0), t.header_primary);
+    let g = ui.painter().layout_no_wrap(n.to_string(), bold_font(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 42.0, 30.0), Sense::hover());
     ui.painter().rect(r, 8.0, overlay(0.08), Stroke::new(1.0_f32, overlay(0.2)));
     paint_orb(ui, pos2(r.left() + 17.0, r.center().y), 8.0);
@@ -1274,7 +1267,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
             egui::Image::new(url).rounding(6.0).paint_at(ui, row);
             let av = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(28.0, 28.0));
             paint_avatar(ui, av, Some(me.avatar_or_default(64)), me.display_name());
-            ui.painter().text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, me.display_name(), strong(14.0), Color32::WHITE);
+            ui.painter().text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, me.display_name(), bold_font(14.0), Color32::WHITE);
         }
         Some((_, url)) => {
             egui::Image::new(url).rounding(8.0).maintain_aspect_ratio(true).fit_to_exact_size(art.size()).paint_at(ui, art);
@@ -1286,7 +1279,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
     let orbs = orb_price(p);
     let money = if nitro { p.nitro_price().or(p.regular_price()) } else { p.regular_price() }.filter(|m| m.currency != "discord_orb");
     if orbs.is_some() && money.is_none() {
-        let g = ui.painter().layout_no_wrap(crate::i18n::tr("Orbs Exclusive").to_uppercase(), strong(11.0), t.bg_primary);
+        let g = ui.painter().layout_no_wrap(crate::i18n::tr("Orbs Exclusive").to_uppercase(), bold_font(11.0), t.bg_primary);
         let pill = Rect::from_min_size(rect.min + vec2(12.0, 12.0), g.size() + vec2(28.0, 6.0));
         ui.painter().rect_filled(pill, 10.0, t.header_primary);
         paint_orb(ui, pos2(pill.left() + 10.0, pill.center().y), 5.0);
@@ -1301,12 +1294,12 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
         _ => String::new(),
     };
     if hovered && money.is_some() {
-        clip.text(pos2(x, rect.bottom() - 64.0), Align2::LEFT_CENTER, &p.name, strong(16.0), t.header_primary);
+        clip.text(pos2(x, rect.bottom() - 64.0), Align2::LEFT_CENTER, &p.name, bold_font(16.0), t.header_primary);
         let b = Rect::from_min_max(pos2(x, rect.bottom() - 48.0), pos2(rect.right() - 12.0, rect.bottom() - 12.0));
         ui.painter().rect_filled(b, 8.0, t.accent);
         clip.text(b.center(), Align2::CENTER_CENTER, crate::i18n::trf("Buy for {price}", &[("price", &price_text)]), crate::style::medium(15.0), Color32::WHITE);
     } else {
-        clip.text(pos2(x, rect.bottom() - 50.0), Align2::LEFT_CENTER, &p.name, strong(16.0), t.header_primary);
+        clip.text(pos2(x, rect.bottom() - 50.0), Align2::LEFT_CENTER, &p.name, bold_font(16.0), t.header_primary);
         let y = rect.bottom() - 25.0;
         let tx = match (money, orbs) {
             (None, Some(_)) => {
@@ -1319,7 +1312,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
             }
             _ => x,
         };
-        clip.text(pos2(tx, y), Align2::LEFT_CENTER, &price_text, strong(15.0), t.header_primary);
+        clip.text(pos2(tx, y), Align2::LEFT_CENTER, &price_text, bold_font(15.0), t.header_primary);
     }
     let tip = p.summary.trim();
     let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };

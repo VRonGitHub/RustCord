@@ -14,7 +14,7 @@
 
 use super::chat::{fit, spoiler_colors, UiAction};
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, overlay};
+use crate::style::{bold_font, icon, icon_font, overlay};
 use discord::model::{Component, Embed, EmbedMedia, Id, Message, ReactionEmoji, SelectOption};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
@@ -26,10 +26,6 @@ const GRID_W: f32 = 516.0;
 const SPOILER_KEY: usize = 1_000_000;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
-
-fn strong(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
 
 fn media_url(m: &EmbedMedia) -> String {
     m.proxy_url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| m.url.clone())
@@ -262,7 +258,7 @@ fn fullscreen_brackets(painter: &egui::Painter, c: egui::Pos2, size: f32, color:
 
 /// Discord's "SPOILER" tag in the middle of hidden media.
 fn spoiler_tag(ui: &Ui, rect: Rect, hovered: bool) {
-    let g = ui.painter().layout_no_wrap("SPOILER".into(), strong(15.0), Color32::WHITE);
+    let g = ui.painter().layout_no_wrap("SPOILER".into(), bold_font(15.0), Color32::WHITE);
     let pill = Rect::from_center_size(rect.center(), g.size() + vec2(24.0, 16.0));
     ui.painter().rect_filled(pill, 20.0, Color32::from_black_alpha(if hovered { 230 } else { 153 }));
     ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
@@ -471,7 +467,7 @@ impl RustCord {
         let provider = e.provider.as_ref().map(|p| p.name.as_str()).unwrap_or("");
         text.text(pos2(x, mid - 22.0), Align2::LEFT_CENTER, provider, FontId::proportional(11.0), crate::style::rgba(255, 255, 255, 150));
         if let Some(title) = &e.title {
-            super::paint_text_emoji(ui, &text, pos2(x, mid - 4.0), title, strong(14.0), Color32::WHITE);
+            super::paint_text_emoji(ui, &text, pos2(x, mid - 4.0), title, bold_font(14.0), Color32::WHITE);
         }
         if let Some(d) = e.description.as_deref().and_then(|d| d.lines().next()) {
             super::paint_text_emoji(ui, &text, pos2(x, mid + 15.0), d, FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
@@ -847,7 +843,7 @@ impl RustCord {
         if let Some(a) = e.author.as_ref().filter(|a| !a.name.is_empty()) {
             ui.add_space(8.0);
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
-            let name_w = super::text_emoji_width(ui, &a.name, &strong(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
+            let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let mut x = row.left();
@@ -857,7 +853,7 @@ impl RustCord {
             }
             let p = ui.painter_at(row);
             let color = t.header_primary;
-            let r = super::paint_text_emoji(ui, &p, pos2(x, row.center().y), &a.name, strong(14.0), color);
+            let r = super::paint_text_emoji(ui, &p, pos2(x, row.center().y), &a.name, bold_font(14.0), color);
             if let Some(url) = a.url.as_deref() {
                 let over = resp.hover_pos().is_some_and(|pos| pos.x >= x && pos.x <= r.right());
                 if over {
@@ -1028,7 +1024,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 7.0, t.danger);
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", strong(11.0), Color32::WHITE);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "!", bold_font(11.0), Color32::WHITE);
                 ui.label(RichText::new(crate::i18n::tr("This interaction failed")).size(12.0).color(t.danger));
             });
         }
@@ -1268,7 +1264,7 @@ impl RustCord {
                             }
                             let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if o.default { 36.0 } else { 8.0 }, r.bottom())));
                             let ty = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
-                            super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, strong(14.0), t.header_primary);
+                            super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, bold_font(14.0), t.header_primary);
                             if let Some(d) = &o.description {
                                 super::paint_text_emoji(ui, &p, pos2(x, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted);
                             }

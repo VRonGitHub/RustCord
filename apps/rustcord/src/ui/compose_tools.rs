@@ -8,11 +8,11 @@ use super::chat::UiAction;
 use super::SizedOffScreen;
 use crate::app::RustCord;
 use crate::features::{CommandDraft, PickedEmoji, PickerTarget, PollDraft, ScheduleDraft, ThreadDraft};
-use crate::style::{icon, icon_font, overlay, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use discord::model::{channel_kind, Id, Message, Poll};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke,
+    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
     TextEdit, Ui,
 };
 use reqwest::Method;
@@ -32,14 +32,6 @@ const GLYPH_CALENDAR: &str = "\u{E787}";
 
 /// Poll lengths Discord offers, in hours.
 const POLL_HOURS: &[(u32, &str)] = &[(1, "1 hour"), (4, "4 hours"), (8, "8 hours"), (24, "24 hours"), (72, "3 days"), (168, "1 week"), (336, "2 weeks")];
-
-fn strong(s: f32) -> FontId {
-    FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
-
-fn shadow() -> Shadow {
-    Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
-}
 
 /// "9:00 AM", or as the language and Settings → Time format write it.
 fn clock_upper(t: &DateTime<Local>) -> String {
@@ -194,7 +186,7 @@ fn button(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, size: egui::Vec2
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let fill = if !enabled { fill.gamma_multiply(0.5) } else if resp.hovered() { fill.lerp_to_gamma(Color32::BLACK, 0.12) } else { fill };
     ui.painter().rect_filled(r, 8.0, fill);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), strong(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), bold_font(14.0), if enabled { fg } else { fg.gamma_multiply(0.6) });
     resp
 }
 
@@ -217,13 +209,13 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
             .fill(t.surface_high)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, super::modal_border(t)))
-            .shadow(shadow())
+            .shadow(POPOUT_SHADOW)
             .inner_margin(Margin::same(16.0))
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let top = ui.cursor().min;
-                ui.label(RichText::new(crate::i18n::tr(title)).font(strong(20.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(26.0, 26.0));
                 let xr = ui.interact(x, egui::Id::new((id, "close")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
@@ -237,7 +229,7 @@ fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, clic
 
 fn section_label(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
-    ui.label(RichText::new(text).font(strong(14.0)).color(t.header_primary));
+    ui.label(RichText::new(text).font(bold_font(14.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
 
@@ -539,7 +531,7 @@ impl RustCord {
                     .fill(t.bg_floating)
                     .rounding(8.0)
                     .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                    .shadow(shadow())
+                    .shadow(POPOUT_SHADOW)
                     .inner_margin(Margin::same(8.0))
                     .show(ui, |ui| {
                         ui.set_width(W);
@@ -597,7 +589,7 @@ impl RustCord {
                         .fill(t.bg_floating)
                         .rounding(8.0)
                         .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                        .shadow(shadow())
+                        .shadow(POPOUT_SHADOW)
                         .inner_margin(Margin::same(8.0))
                         .show(ui, |ui| {
                             ui.set_width(172.0);
@@ -709,8 +701,8 @@ impl RustCord {
                     ui.set_width(half);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new(crate::i18n::tr("Date")).font(strong(14.0)).color(t.header_primary));
-                        ui.label(RichText::new("*").font(strong(14.0)).color(t.danger));
+                        ui.label(RichText::new(crate::i18n::tr("Date")).font(bold_font(14.0)).color(t.header_primary));
+                        ui.label(RichText::new("*").font(bold_font(14.0)).color(t.danger));
                     });
                     ui.add_space(8.0);
                     ui.scope(|ui| {
@@ -726,8 +718,8 @@ impl RustCord {
                     ui.set_width(half);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.label(RichText::new(crate::i18n::tr("Time")).font(strong(14.0)).color(t.header_primary));
-                        ui.label(RichText::new("*").font(strong(14.0)).color(t.danger));
+                        ui.label(RichText::new(crate::i18n::tr("Time")).font(bold_font(14.0)).color(t.header_primary));
+                        ui.label(RichText::new("*").font(bold_font(14.0)).color(t.danger));
                     });
                     ui.add_space(8.0);
                     let fmt = |m: u32| {
@@ -848,7 +840,7 @@ impl RustCord {
             if d.answers.len() < 10 {
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let g = ui.painter().layout_no_wrap(crate::i18n::tr("Add another answer").into(), strong(14.0), t.header_primary);
+                    let g = ui.painter().layout_no_wrap(crate::i18n::tr("Add another answer").into(), bold_font(14.0), t.header_primary);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 36.0), Sense::click());
                     ui.painter().rect_filled(r, 8.0, if resp.hovered() { overlay(0.2) } else { overlay(0.12) });
                     ui.painter().text(pos2(r.left() + 18.0, r.center().y), Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), t.header_primary);
@@ -985,7 +977,7 @@ impl RustCord {
             .show(ui, |ui| {
                 ui.set_width(w - 32.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(poll.question.text.as_deref().unwrap_or("")).font(strong(17.0)).color(t.header_primary)).wrap());
+                ui.add(egui::Label::new(RichText::new(poll.question.text.as_deref().unwrap_or("")).font(bold_font(17.0)).color(t.header_primary)).wrap());
                 ui.add_space(4.0);
                 let sub = if poll.allow_multiselect { crate::i18n::tr("Select one or more answers") } else { crate::i18n::tr("Select one answer") };
                 ui.label(RichText::new(sub).size(13.0).color(t.text_muted));
@@ -1022,11 +1014,11 @@ impl RustCord {
                         x += 32.0;
                     }
                     let right_w = if results { 120.0 } else { 36.0 };
-                    let g = ui.painter().layout(a.poll_media.text.clone().unwrap_or_default(), strong(15.0), t.header_primary, row.right() - right_w - x);
+                    let g = ui.painter().layout(a.poll_media.text.clone().unwrap_or_default(), bold_font(15.0), t.header_primary, row.right() - right_w - x);
                     ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, t.header_primary);
                     if results {
                         let pct = if total == 0 { 0 } else { (votes as f32 * 100.0 / total as f32).round() as u32 };
-                        let r = ui.painter().text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, format!("{pct}%"), strong(14.0), t.header_primary);
+                        let r = ui.painter().text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, format!("{pct}%"), bold_font(14.0), t.header_primary);
                         let label = if votes == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &votes)]) };
                         let r2 = ui.painter().text(pos2(r.left() - 8.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), t.text_muted);
                         if mine {
@@ -1127,7 +1119,7 @@ impl RustCord {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
         ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         ui.painter().text(pos2(head.left() + 22.0, head.center().y), Align2::CENTER_CENTER, GLYPH_THREAD, icon_font(18.0), t.interactive_normal);
-        ui.painter().text(pos2(head.left() + 42.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("New Thread"), strong(16.0), t.header_primary);
+        ui.painter().text(pos2(head.left() + 42.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("New Thread"), bold_font(16.0), t.header_primary);
         let x = Rect::from_center_size(pos2(head.right() - 24.0, head.center().y), vec2(28.0, 28.0));
         let xr = ui.interact(x, egui::Id::new("new_thread_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
@@ -1352,7 +1344,7 @@ impl RustCord {
                     Some(u) => egui::Image::new(u.as_str()).rounding(16.0).paint_at(ui, r.shrink(4.0)),
                     None if app == "Built-in" => {
                         ui.painter().rect_filled(r.shrink(5.0), 5.0, t.interactive_normal);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "/", strong(14.0), t.bg_tertiary);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "/", bold_font(14.0), t.bg_tertiary);
                     }
                     None => {
                         ui.painter().circle_filled(r.center(), 12.0, t.accent);
@@ -1384,7 +1376,7 @@ impl RustCord {
                     if e.app != last_app {
                         last_app = e.app.clone();
                         ui.add_space(6.0);
-                        ui.label(RichText::new(crate::i18n::tr(&e.app)).font(strong(12.0)).color(t.header_secondary));
+                        ui.label(RichText::new(crate::i18n::tr(&e.app)).font(bold_font(12.0)).color(t.header_secondary));
                         ui.add_space(4.0);
                     }
                     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::click());
@@ -1409,14 +1401,14 @@ impl RustCord {
                         Some(u) => egui::Image::new(u.as_str()).rounding(12.0).paint_at(ui, ic),
                         None if e.app == "Built-in" => {
                             ui.painter().rect_filled(ic.shrink(1.0), 5.0, t.interactive_normal);
-                            ui.painter().text(ic.center(), Align2::CENTER_CENTER, "/", strong(13.0), t.bg_secondary);
+                            ui.painter().text(ic.center(), Align2::CENTER_CENTER, "/", bold_font(13.0), t.bg_secondary);
                         }
                         None => {
                             ui.painter().circle_filled(ic.center(), 12.0, t.accent);
                         }
                     }
                     let p = ui.painter_at(row);
-                    let name_r = p.text(pos2(ic.right() + 12.0, row.top() + 16.0), Align2::LEFT_CENTER, e.label(), strong(14.0), t.header_primary);
+                    let name_r = p.text(pos2(ic.right() + 12.0, row.top() + 16.0), Align2::LEFT_CENTER, e.label(), bold_font(14.0), t.header_primary);
                     let mut x = name_r.right() + 8.0;
                     for opt in option_defs(&e.cmd, &e.path).iter().filter(|o| o["required"].as_bool().unwrap_or(false)) {
                         let g = p.layout_no_wrap(opt["name"].as_str().unwrap_or("").to_string(), FontId::proportional(12.0), t.text_normal);
@@ -1511,7 +1503,7 @@ impl RustCord {
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&label).font(strong(15.0)).color(t.header_primary));
+                    ui.label(RichText::new(&label).font(bold_font(15.0)).color(t.header_primary));
                     ui.label(RichText::new(format!("— {}", d.app_name)).size(13.0).color(t.text_muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         run = button(ui, "Send", t.accent, Color32::WHITE, vec2(64.0, 30.0), true).clicked();
@@ -1534,7 +1526,7 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (lr, _) = ui.allocate_exact_size(vec2(130.0, 26.0), Sense::hover());
                         let text = if required { format!("{name}*") } else { name.clone() };
-                        ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, text, strong(13.0), t.header_primary);
+                        ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, text, bold_font(13.0), t.header_primary);
                         let value = &mut d.values[idx].1;
                         let hint = def["description"].as_str().unwrap_or("").to_string();
                         let choices: Vec<(String, String)> = def["choices"]
@@ -1572,7 +1564,7 @@ impl RustCord {
                                     value.clear();
                                 }
                             } else {
-                                let w = ui.fonts(|f| f.layout_no_wrap(crate::i18n::tr("Choose a file").into(), strong(14.0), Color32::WHITE).size().x) + 24.0;
+                                let w = ui.fonts(|f| f.layout_no_wrap(crate::i18n::tr("Choose a file").into(), bold_font(14.0), Color32::WHITE).size().x) + 24.0;
                                 if button(ui, "Choose a file", overlay(0.12), t.header_primary, vec2(w.round(), 30.0), true).clicked() {
                                     if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file() {
                                         *value = path.to_string_lossy().into_owned();

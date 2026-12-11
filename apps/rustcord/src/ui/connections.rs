@@ -13,7 +13,7 @@
 
 use super::settings::switch;
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, overlay, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{self, load::Bytes, pos2, vec2, Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, TextEdit, Ui};
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -232,7 +232,7 @@ impl RustCord {
         let hide = self.prefs.streaming_hides(|p| p.streamer_hide_personal);
         if !list.is_empty() {
             ui.add_space(32.0);
-            ui.label(egui::RichText::new(if list.len() == 1 { crate::i18n::trf("{n} connection", &[("n", &list.len())]) } else { crate::i18n::trf("{n} connections", &[("n", &list.len())]) }).font(egui::FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+            ui.label(egui::RichText::new(if list.len() == 1 { crate::i18n::trf("{n} connection", &[("n", &list.len())]) } else { crate::i18n::trf("{n} connections", &[("n", &list.len())]) }).font(bold_font(16.0)).color(t.header_primary));
             ui.add_space(24.0);
             if hide {
                 ui.label(egui::RichText::new(crate::i18n::tr("Hidden while Streamer Mode is on.")).size(14.0).color(t.text_muted));
@@ -387,7 +387,7 @@ impl RustCord {
             }
             let text_w = head.width() - 48.0 - 32.0;
             let painter = ui.painter_at(Rect::from_min_size(pos2(head.left() + 48.0, head.top()), vec2(text_w, 36.0)));
-            painter.text(pos2(head.left() + 48.0, head.top() + 10.0), Align2::LEFT_CENTER, &name, FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            painter.text(pos2(head.left() + 48.0, head.top() + 10.0), Align2::LEFT_CENTER, &name, bold_font(16.0), t.header_primary);
             painter.text(pos2(head.left() + 48.0, head.top() + 28.0), Align2::LEFT_CENTER, &platform, FontId::proportional(12.0), t.text_normal);
             let x = Rect::from_min_size(pos2(head.right() - 24.0, head.top() + 9.0), vec2(16.0, 16.0));
             let xr = ui.interact(x.expand(4.0), egui::Id::new(("conn_unlink", &kind, &id)), Sense::click());
@@ -458,7 +458,7 @@ impl RustCord {
             let (mut cancel, mut unlink) = (false, false);
             let dim = modal_frame(&ctx, t, "conn_unlink_modal", 440.0, |ui| {
                 egui::Frame::none().inner_margin(egui::Margin::same(24.0)).show(ui, |ui| {
-                    ui.label(egui::RichText::new(crate::i18n::trf("Unlink {platform}", &[("platform", &platform)])).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                    ui.label(egui::RichText::new(crate::i18n::trf("Unlink {platform}", &[("platform", &platform)])).font(bold_font(20.0)).color(t.header_primary));
                     ui.add_space(8.0);
                     ui.add(egui::Label::new(egui::RichText::new(crate::i18n::trf("You will no longer be able to access features of the \"{platform}\" connection on your Discord account. You will also be removed from servers that require it.", &[("platform", &platform)])).size(16.0).color(t.text_muted)).wrap());
                     ui.add_space(24.0);
@@ -594,7 +594,7 @@ fn urlencoding(s: &str) -> String {
 }
 
 fn dialog_title(ui: &mut Ui, t: &Theme, title: &str, subtitle: Option<&str>) {
-    ui.label(egui::RichText::new(crate::i18n::tr(title)).font(FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+    ui.label(egui::RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
     if let Some(s) = subtitle {
         ui.add_space(8.0);
         ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr(s)).size(16.0).color(t.text_muted)).wrap());

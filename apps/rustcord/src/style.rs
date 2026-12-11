@@ -92,18 +92,18 @@ impl Syntax {
     /// "ash" = Dark, "onyx" = Midnight).
     fn for_theme(name: &str) -> Self {
         let s = |v: [u32; 12]| Syntax {
-            code: hex(v[0]),
-            keyword: hex(v[1]),
-            r#type: hex(v[2]),
-            title: hex(v[3]),
-            attribute: hex(v[4]),
-            decorator: hex(v[5]),
-            number: hex(v[6]),
-            string: hex(v[7]),
-            builtin: hex(v[8]),
-            comment: hex(v[9]),
-            addition: hex(v[10]),
-            deletion: hex(v[11]),
+            code: rgb(v[0]),
+            keyword: rgb(v[1]),
+            r#type: rgb(v[2]),
+            title: rgb(v[3]),
+            attribute: rgb(v[4]),
+            decorator: rgb(v[5]),
+            number: rgb(v[6]),
+            string: rgb(v[7]),
+            builtin: rgb(v[8]),
+            comment: rgb(v[9]),
+            addition: rgb(v[10]),
+            deletion: rgb(v[11]),
         };
         match name {
             "ash" => s([0xfdfdff, 0xfecac9, 0xfec5f1, 0xc9d4ff, 0xbcd8ff, 0xfecf83, 0xfbcdb7, 0xade3bd, 0xfecf83, 0xc2c2c9, 0xb0e5c0, 0xfecac9]),
@@ -212,7 +212,7 @@ pub struct GradientPreset {
 
 impl GradientPreset {
     pub fn gradient(&self) -> Gradient {
-        Gradient { stops: self.stops.iter().map(|&(c, p)| (hex(c), p / 100.0)).collect(), angle: self.angle }
+        Gradient { stops: self.stops.iter().map(|&(c, p)| (rgb(c), p / 100.0)).collect(), angle: self.angle }
     }
 }
 
@@ -250,7 +250,7 @@ pub fn gradient_preset(id: u32) -> Option<&'static GradientPreset> {
 }
 
 /// Hue (degrees), saturation and lightness of a colour (0–1).
-fn hsl_of(c: Color32) -> (f32, f32, f32) {
+pub(crate) fn hsl_of(c: Color32) -> (f32, f32, f32) {
     let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
     let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let l = (max + min) / 2.0;
@@ -289,7 +289,8 @@ fn hue_of(c: Color32) -> f32 {
     h * 60.0
 }
 
-fn hsl(h: f32, s: f32, l: f32) -> Color32 {
+/// The colour of a hue (degrees), saturation and lightness (0–1).
+pub(crate) fn hsl(h: f32, s: f32, l: f32) -> Color32 {
     let f = |n: f32| {
         let k = (n + h / 30.0) % 12.0;
         let a = s * l.min(1.0 - l);
@@ -302,16 +303,21 @@ fn hsl(h: f32, s: f32, l: f32) -> Color32 {
 /// "#0016ff" → colour.
 pub fn parse_hex(s: &str) -> Option<Color32> {
     let v = u32::from_str_radix(s.trim_start_matches('#'), 16).ok()?;
-    Some(hex(v))
+    Some(rgb(v))
 }
 
-const fn hex(rgb: u32) -> Color32 {
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+/// A colour written as 0xRRGGBB.
+pub const fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
+
+/// The shadow under popouts, menus and dialogs: 8 px down, 24 px blur, 55 %
+/// black.
+pub const POPOUT_SHADOW: egui::epaint::Shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) };
 
 /// Discord's brand colour (--brand-500): the accent of the built-in themes,
 /// and the colour Discord's other brand shades were made for.
-const BRAND: Color32 = hex(0x5865f2);
+const BRAND: Color32 = rgb(0x5865f2);
 
 /// A colour's straight channels (the inverse of [`rgba`]).
 fn unmultiplied(c: Color32) -> [u8; 4] {
@@ -427,31 +433,31 @@ impl Theme {
     pub fn preset(name: &str) -> Self {
         let k = tokens(name);
         Self {
-            bg_primary: hex(k.lower),
-            bg_secondary: hex(k.lowest),
-            bg_secondary_alt: hex(k.low),
-            bg_tertiary: hex(k.lowest),
-            bg_floating: hex(k.surface_higher),
+            bg_primary: rgb(k.lower),
+            bg_secondary: rgb(k.lowest),
+            bg_secondary_alt: rgb(k.low),
+            bg_tertiary: rgb(k.lowest),
+            bg_floating: rgb(k.surface_higher),
             bg_hover: modc(0.12),
             bg_selected: modc(k.mod_normal),
             bg_message_hover: modc(0.06),
             bg_mentioned: rgba(240, 177, 50, 26),
-            input_bg: hex(k.chat_input),
-            text_normal: hex(k.text_default),
-            text_muted: hex(k.text_muted),
-            header_primary: hex(k.text_strong),
-            header_secondary: hex(k.interactive),
-            interactive_normal: hex(k.interactive),
-            interactive_hover: hex(k.text_strong),
-            interactive_active: hex(k.text_strong),
+            input_bg: rgb(k.chat_input),
+            text_normal: rgb(k.text_default),
+            text_muted: rgb(k.text_muted),
+            header_primary: rgb(k.text_strong),
+            header_secondary: rgb(k.interactive),
+            interactive_normal: rgb(k.interactive),
+            interactive_hover: rgb(k.text_strong),
+            interactive_active: rgb(k.text_strong),
             interactive_muted: modc(k.mod_strong + 0.15),
-            text_link: hex(k.link),
+            text_link: rgb(k.link),
             accent: BRAND,
-            danger: hex(0xf23f43),
-            channel_default: hex(k.channels),
+            danger: rgb(0xf23f43),
+            channel_default: rgb(k.channels),
             border_subtle: modc(0.12),
-            surface_high: hex(k.surface_high),
-            notice_positive: (hex(k.notice_bg), hex(k.notice_text)),
+            surface_high: rgb(k.surface_high),
+            notice_positive: (rgb(k.notice_bg), rgb(k.notice_text)),
             gradient: None,
             text_mix: None,
             overlays: Overlays::default(),
@@ -459,14 +465,14 @@ impl Theme {
             glass: false,
             glass_clear: crate::ui::ui_theme::TRANSPARENCY / 100.0,
             syntax: Syntax::for_theme(name),
-            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: hex(k.critical_text) },
+            controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text) },
         }
     }
 
     /// Discord's scrollbar thumb (--scrollbar-auto-thumb: hsl(234 4.7% 42%),
     /// mixed toward a client theme's base like the surfaces are).
     pub fn scrollbar_thumb(&self) -> Color32 {
-        let thumb = hex(0x66676f);
+        let thumb = rgb(0x66676f);
         match self.gradient {
             Some(_) => thumb.lerp_to_gamma(self.bg_tertiary, 0.4),
             None => thumb,
@@ -488,23 +494,23 @@ impl Theme {
 
     /// A brand button while hovered (Discord's --brand-560).
     pub fn accent_hover(&self) -> Color32 {
-        self.brand_shade(hex(0x4752c4))
+        self.brand_shade(rgb(0x4752c4))
     }
 
     /// Discord's solid brand buttons in its newer screens (--control-brand-*):
     /// at rest, hovered and pressed.
     pub fn accent_fills(&self) -> [Color32; 3] {
-        [self.accent, self.brand_shade(hex(0x4452bb)), self.brand_shade(hex(0x3a48a3))]
+        [self.accent, self.brand_shade(rgb(0x4452bb)), self.brand_shade(rgb(0x3a48a3))]
     }
 
     /// The lighter brand of selection and focus edges (--brand-400).
     pub fn accent_light(&self) -> Color32 {
-        self.brand_shade(hex(0x7487f8))
+        self.brand_shade(rgb(0x7487f8))
     }
 
     /// Brand-coloured text (--brand-360).
     pub fn accent_text(&self) -> Color32 {
-        self.brand_shade(hex(0x949cf7))
+        self.brand_shade(rgb(0x949cf7))
     }
 
     /// The accent at alpha `a`, blended like CSS `rgba()` (Discord's tinted
@@ -648,8 +654,8 @@ impl Theme {
     /// preset), text 38 % toward the other end, very light (dark) and a
     /// little softer for blues. Discord's preset maths.
     pub fn with_preset(self, p: &GradientPreset) -> Self {
-        let first = hex(p.stops.first().map_or(0, |s| s.0));
-        let last = hex(p.stops.last().map_or(0, |s| s.0));
+        let first = rgb(p.stops.first().map_or(0, |s| s.0));
+        let last = rgb(p.stops.last().map_or(0, |s| s.0));
         let (lighter, mut darker) = if luminance(first) > luminance(last) { (first, last) } else { (last, first) };
         // (Discord: a darker end with hue 0 — grey, black or pure red — gives
         // way to the lighter one.)
@@ -1590,6 +1596,24 @@ pub fn medium(size: f32) -> egui::FontId {
     egui::FontId::new(size, FontFamily::Name(MEDIUM.into()))
 }
 
+/// The dimmed app behind a dialog, in an area of its own at `order`. It takes
+/// the pointer, so a click off the dialog stops here; the response says
+/// whether there was one.
+pub fn backdrop(ctx: &egui::Context, id: impl std::hash::Hash, order: egui::Order, alpha: u8) -> egui::Response {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id)).order(order).fixed_pos(screen.min).show(ctx, |ui| {
+        let (rect, response) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+        ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(alpha));
+        response
+    })
+    .inner
+}
+
+/// gg sans Semibold at `size` (Discord's font-weight 600).
+pub fn bold_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
 /// Discord's icons (its 24×24 SVGs, as a font).
 pub(crate) const DISCORD_ICONS: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/discord-icons.ttf"));
 /// Off Windows: Discord's icons at the Segoe code points that Windows' own
@@ -1727,12 +1751,12 @@ pub fn bold(text: impl Into<String>) -> egui::RichText {
 /// Discord's default-avatar palette, picked from the name.
 pub fn color_for(name: &str) -> Color32 {
     const COLORS: [Color32; 6] = [
-        hex(0x5865f2),
-        hex(0x757e8a),
-        hex(0x3ba55c),
-        hex(0xfaa61a),
-        hex(0xed4245),
-        hex(0xeb459f),
+        rgb(0x5865f2),
+        rgb(0x757e8a),
+        rgb(0x3ba55c),
+        rgb(0xfaa61a),
+        rgb(0xed4245),
+        rgb(0xeb459f),
     ];
     let h = name.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     COLORS[(h % 6) as usize]
@@ -1748,14 +1772,14 @@ mod tests {
     /// to have written in, so it doesn't change by a pixel.
     #[test]
     fn default_accent_shades_are_discords() {
-        use super::hex;
+        use super::rgb;
         let t = super::Theme::default();
-        assert_eq!(t.accent, hex(0x5865f2));
-        assert_eq!(t.accent_hover(), hex(0x4752c4));
-        assert_eq!(t.accent_fills(), [hex(0x5865f2), hex(0x4452bb), hex(0x3a48a3)]);
-        assert_eq!(t.accent_light(), hex(0x7487f8));
-        assert_eq!(t.accent_text(), hex(0x949cf7));
-        assert_eq!(t.brand_shade(hex(0xb9c8ff)), hex(0xb9c8ff));
+        assert_eq!(t.accent, rgb(0x5865f2));
+        assert_eq!(t.accent_hover(), rgb(0x4752c4));
+        assert_eq!(t.accent_fills(), [rgb(0x5865f2), rgb(0x4452bb), rgb(0x3a48a3)]);
+        assert_eq!(t.accent_light(), rgb(0x7487f8));
+        assert_eq!(t.accent_text(), rgb(0x949cf7));
+        assert_eq!(t.brand_shade(rgb(0xb9c8ff)), rgb(0xb9c8ff));
         for a in [26, 40, 61, 255] {
             assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));
         }
@@ -1765,7 +1789,7 @@ mod tests {
     /// darker red and its brand text is a lighter red.
     #[test]
     fn brand_shades_follow_the_accent() {
-        let t = super::Theme { accent: super::hex(0xe0403c), ..Default::default() };
+        let t = super::Theme { accent: super::rgb(0xe0403c), ..Default::default() };
         let hover = t.accent_hover();
         assert!(hover.r() < t.accent.r() && hover.r() > hover.g() && hover.r() > hover.b(), "{hover:?}");
         let text = t.accent_text();

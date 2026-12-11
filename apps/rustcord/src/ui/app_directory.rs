@@ -70,10 +70,7 @@ impl RustCord {
         let mut open: Option<Value> = None;
         let mut add = false;
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("app_directory_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
-        });
+        crate::style::backdrop(ctx, "app_directory_dim", Order::Foreground, 150);
         let size = vec2((screen.width() - 96.0).clamp(360.0, 860.0), (screen.height() - 96.0).clamp(300.0, 720.0));
         let area = egui::Area::new(state_id()).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             Frame::none()

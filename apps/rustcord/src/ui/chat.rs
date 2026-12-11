@@ -8,7 +8,7 @@ use crate::emoji::twemoji_url;
 use crate::features::PickerTarget;
 use crate::markdown::{self, Block, Inline, LineKind};
 use crate::store::Store;
-use crate::style::{bold, icon, icon_font};
+use crate::style::{bold, bold_font, icon, icon_font};
 use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, Message, Reaction, ReactionEmoji, User};
 use std::collections::HashMap;
 use eframe::egui::{
@@ -607,7 +607,7 @@ fn new_line(ui: &Ui, y: f32) {
 /// Discord's red "NEW" tag at the right end of the line at `y`: a 13 px
 /// pill with an arrow-shaped cap on its left.
 fn new_pill(painter: &egui::Painter, right: f32, y: f32) {
-    let galley = painter.layout_no_wrap(crate::i18n::tr("NEW").into(), FontId::new(10.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+    let galley = painter.layout_no_wrap(crate::i18n::tr("NEW").into(), bold_font(10.0), Color32::WHITE);
     let w = 1.0 + galley.size().x + 4.0;
     let pill = Rect::from_min_max(pos2(right - w, y - 7.0), pos2(right, y + 6.0));
     painter.rect_filled(pill, Rounding { nw: 0.0, sw: 0.0, ne: 4.0, se: 4.0 }, NEW_RED);
@@ -828,7 +828,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
         pos2(rect.left() + 8.0, preview.bottom() + 8.0),
         Align2::LEFT_TOP,
         &u.name,
-        egui::FontId::new(13.0, egui::FontFamily::Name(crate::style::BOLD.into())),
+        bold_font(13.0),
         t.header_primary,
     );
     painter.text(
@@ -2335,7 +2335,7 @@ impl RustCord {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
         let (left, right, y) = (rect.left() + 16.0, rect.right() - 14.0, rect.top() + 8.0);
         let (text, line) = if unread { (NEW_RED, NEW_RED) } else { (t.text_muted, t.bg_hover) };
-        let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), text);
+        let galley = ui.painter().layout_no_wrap(label.to_string(), bold_font(12.0), text);
         let (w, c) = (galley.size().x, (left + right) / 2.0);
         // 1 px rows (crisp), with the label's 4 px of padding around it.
         ui.painter().rect_filled(Rect::from_x_y_ranges(left..=(c - w / 2.0 - 4.0), y..=y + 1.0), 0.0, line);
@@ -2384,7 +2384,7 @@ impl RustCord {
                 let rounding = Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 };
                 let label = ui.painter().layout_no_wrap(
                     "Mark As Read".into(),
-                    FontId::new(13.33, egui::FontFamily::Name(crate::style::BOLD.into())),
+                    bold_font(13.33),
                     Color32::WHITE,
                 );
                 // "Mark As Read" + Discord's chat-check icon on the right
@@ -2732,7 +2732,7 @@ impl RustCord {
                 if proxy.contains("discordapp.") {
                     egui::Image::new(super::embeds::blurred(proxy)).rounding(8.0).paint_at(ui, rect);
                 }
-                let g = ui.painter().layout_no_wrap("SPOILER".into(), FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+                let g = ui.painter().layout_no_wrap("SPOILER".into(), bold_font(15.0), Color32::WHITE);
                 let pill = Rect::from_center_size(rect.center(), g.size() + vec2(24.0, 16.0));
                 ui.painter().rect_filled(pill, 20.0, Color32::from_black_alpha(if resp.hovered() { 230 } else { 153 }));
                 ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
@@ -2758,7 +2758,7 @@ impl RustCord {
                 if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
                     let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
                     ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(175));
-                    ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+                    ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
                     ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
                 }
                 if r.clicked() {
@@ -2804,7 +2804,7 @@ impl RustCord {
     /// A reaction's pill; `pop`: a new one on its way in (Phoenix: the pill
     /// shows, then its emoji, then its count as it widens for it).
     fn reaction_chip(&self, ui: &mut Ui, r: &Reaction, pop: Option<super::message_motion::Pop>) -> Response {
-        let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let font = bold_font(14.0);
         let galley = ui.painter().layout_no_wrap(r.count.to_string(), font, Color32::PLACEHOLDER);
         let p = pop.unwrap_or(super::message_motion::Pop::SHOWN);
         if pop.is_some() {
@@ -3807,7 +3807,7 @@ impl RustCord {
             _ => crate::i18n::tr("See Thread ›").to_string(),
         };
         let last = known.and_then(|c| c.last_message_id).or(thread).map(|id| id.timestamp_ms());
-        let semibold = egui::FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let semibold = bold_font(14.0);
         let g_name = ui.painter().layout_no_wrap(name.to_string(), semibold.clone(), t.header_primary);
         let g_cta = ui.painter().layout_no_wrap(cta, semibold, t.text_link);
         let g_body = ui.painter().layout_no_wrap(crate::i18n::tr("There are no recent messages in this thread.").into(), egui::FontId::proportional(14.0), t.text_normal);
@@ -4353,7 +4353,7 @@ impl RustCord {
             let mut text_right = close.left();
             if !mine {
                 let (label, color) = if mention { ("@ ON", t.text_link) } else { ("@ OFF", t.text_muted) };
-                let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                let font = bold_font(14.0);
                 let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), color).size().x) + 24.0;
                 let mr = Rect::from_min_size(pos2(close.left() - w, bar.top()), vec2(w, 32.0));
                 let resp = ui.interact(mr, ui.id().with(("reply_mention", ch.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -4370,7 +4370,7 @@ impl RustCord {
             }
             let tp = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(text_right - 8.0, bar.bottom())));
             let lead = tp.text(pos2(bar.left() + 16.0, mid), Align2::LEFT_CENTER, crate::i18n::tr("Replying to "), FontId::proportional(14.0), t.text_normal);
-            super::paint_text_emoji(ui, &tp, pos2(lead.right(), mid), &author, FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), name_color);
+            super::paint_text_emoji(ui, &tp, pos2(lead.right(), mid), &author, bold_font(14.0), name_color);
         }
 
         self.command_bar(ui, ch);
@@ -4849,7 +4849,7 @@ impl RustCord {
         // the line moves up above that bar instead of drawing through it.
         let names = self.store.typing_names(ch);
         if !names.is_empty() {
-            let bold = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+            let bold = bold_font(12.0);
             let plain = crate::style::medium(12.0);
             let mut job = egui::text::LayoutJob::default();
             let mut push = |s: &str, strong: bool| {
@@ -5274,7 +5274,6 @@ impl RustCord {
     /// closed.", the winning answer and "View Poll").
     fn rich_system_message(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
-        let bold = |s: f32| egui::FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
         match m.kind {
             // "You accepted KEUPL’s friend request. They said: note" (or "KEUPL
             // accepted your friend request. You said: note"), as Discord words
@@ -5386,7 +5385,7 @@ impl RustCord {
                     }
                     _ => (crate::i18n::tr("There was no winner").to_string(), if total == 1 { crate::i18n::tr("1 vote").to_string() } else { crate::i18n::trf("{total} votes", &[("total", &total)]) }),
                 };
-                let r = super::paint_text_emoji(ui, &p, pos2(card.left() + 14.0, card.top() + 19.0), &line1, bold(14.0), t.header_primary);
+                let r = super::paint_text_emoji(ui, &p, pos2(card.left() + 14.0, card.top() + 19.0), &line1, bold_font(14.0), t.header_primary);
                 if won {
                     let c = pos2(r.right() + 10.0, card.top() + 19.0);
                     p.circle_filled(c, 7.0, Color32::from_rgb(0x23, 0xa5, 0x5a));
@@ -5397,7 +5396,7 @@ impl RustCord {
                     let b = Rect::from_min_size(pos2(card.right() - 98.0, card.center().y - 16.0), vec2(86.0, 32.0));
                     let br = ui.interact(b, egui::Id::new(("view_poll", m.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     ui.painter().rect_filled(b, 8.0, if br.hovered() { crate::style::overlay(0.24) } else { crate::style::overlay(0.14) });
-                    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View Poll"), bold(14.0), t.header_primary);
+                    ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("View Poll"), bold_font(14.0), t.header_primary);
                     if br.clicked() {
                         actions.push(UiAction::JumpTo { channel: m.channel_id, msg: poll_msg });
                     }
@@ -5475,7 +5474,7 @@ impl RustCord {
             let body = ui.fonts(|f| f.layout_job(job));
             let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
             let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
-            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, "Your message is too long.", FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, "Your message is too long.", bold_font(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("too_long_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if xr.hovered() {

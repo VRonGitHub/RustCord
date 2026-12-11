@@ -13,10 +13,10 @@ use super::{
 };
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::style::{bold, icon, icon_font, overlay};
+use crate::style::{bold, icon, icon_font, overlay, POPOUT_SHADOW};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, LayerId, Layout,
+    self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, LayerId, Layout,
     Margin, Order, Rect, Response, RichText, Rounding, Sense, Stroke, TextFormat, Ui, WidgetText,
 };
 use reqwest::Method;
@@ -149,7 +149,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, key: &str, width: f32, body: impl FnOnc
             .fill(t.bg_primary)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+            .shadow(POPOUT_SHADOW)
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;

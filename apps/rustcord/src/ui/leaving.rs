@@ -6,8 +6,9 @@
 //! as in Discord's app.
 
 use crate::app::RustCord;
+use crate::style::bold_font;
 use discord::model::Id;
-use eframe::egui::{self, vec2, Align2, Color32, FontFamily, FontId, Key, Order, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, Align2, Color32, FontId, Key, Order, RichText, Sense, Stroke};
 
 /// Discord's own sites: their links open straight away.
 const DISCORD_HOSTS: [&str; 10] = ["discord.com", "discord.gg", "discord.gift", "discord.new", "discord.media", "discord.co", "discordapp.com", "discordapp.net", "discordstatus.com", "dis.gd"];
@@ -174,18 +175,12 @@ impl RustCord {
     pub fn leaving_ui(&mut self, ctx: &egui::Context) {
         let Some(l) = self.leaving.as_mut() else { return };
         let t = self.theme.clone();
-        let screen = ctx.screen_rect();
         let (mut go, mut back) = (false, ctx.input(|i| i.key_pressed(Key::Escape)));
-        egui::Area::new(egui::Id::new("leaving_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
-            back |= r.clicked();
-        });
-        let bold = |s: f32| FontId::new(s, FontFamily::Name(crate::style::BOLD.into()));
+        back |= crate::style::backdrop(ctx, "leaving_dim", Order::Foreground, 170).clicked();
         egui::Area::new(egui::Id::new("leaving")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             egui::Frame::none().fill(t.surface_high).rounding(12.0).stroke(Stroke::new(1.0_f32, super::modal_border(&t))).inner_margin(24.0).show(ui, |ui| {
                 ui.set_width(392.0);
-                ui.label(RichText::new(crate::i18n::tr("Leaving RustCord")).font(bold(20.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr("Leaving RustCord")).font(bold_font(20.0)).color(t.header_primary));
                 ui.add_space(8.0);
                 ui.label(RichText::new(crate::i18n::tr("This link is taking you to the following website")).size(14.0).color(t.text_normal));
                 ui.add_space(8.0);

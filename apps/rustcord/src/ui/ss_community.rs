@@ -917,19 +917,6 @@ fn setup_channel(ui: &mut Ui, t: &Theme, id: &str, value: &mut Option<Id>, optio
 
 // ---- Server Insights -------------------------------------------------------------------------------
 
-/// 12345 → "12,345".
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
-}
-
 impl RustCord {
     /// What's certain without Discord's analytics endpoints (which aren't
     /// public): member and online counts, Boosts, the server's age; the
@@ -945,9 +932,9 @@ impl RustCord {
         let boosts = vu64(v, "premium_subscription_count");
         let created = crate::dates::local((g.timestamp_ms() / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default();
         let tiles = [
-            ("MEMBERS", grouped(vu64(v, "approximate_member_count"))),
-            ("ONLINE", grouped(vu64(v, "approximate_presence_count"))),
-            ("BOOSTS", trf("{boosts} (Level {level})", &[("boosts", &grouped(boosts)), ("level", &vu64(v, "premium_tier"))])),
+            ("MEMBERS", crate::ui::popups::group_digits(vu64(v, "approximate_member_count"))),
+            ("ONLINE", crate::ui::popups::group_digits(vu64(v, "approximate_presence_count"))),
+            ("BOOSTS", trf("{boosts} (Level {level})", &[("boosts", &crate::ui::popups::group_digits(boosts)), ("level", &vu64(v, "premium_tier"))])),
             ("CREATED", created),
         ];
         ui.columns(tiles.len(), |cols| {
@@ -986,10 +973,10 @@ mod tests {
 
     #[test]
     fn numbers_group_by_thousands() {
-        assert_eq!(grouped(0), "0");
-        assert_eq!(grouped(999), "999");
-        assert_eq!(grouped(1000), "1,000");
-        assert_eq!(grouped(1234567), "1,234,567");
+        assert_eq!(crate::ui::popups::group_digits(0), "0");
+        assert_eq!(crate::ui::popups::group_digits(999), "999");
+        assert_eq!(crate::ui::popups::group_digits(1000), "1,000");
+        assert_eq!(crate::ui::popups::group_digits(1234567), "1,234,567");
     }
 
     #[test]

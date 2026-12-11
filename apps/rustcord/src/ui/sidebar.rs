@@ -4,7 +4,7 @@ use super::guild_menu::{draw_menu, item, mute_until_label, Row, MUTE_TIMES};
 use super::{acronym, paint_avatar, paint_status_dot};
 use crate::app::{ConnState, RailDrag, RustCord};
 use crate::store::{ChannelRow, Store};
-use crate::style::{bold, icon, icon_font, overlay, Theme};
+use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, pos2, scroll_area::ScrollBarVisibility, vec2, Align2, CentralPanel, Color32, FontId, Frame, Label, Margin,
@@ -97,7 +97,7 @@ fn tip_row(ui: &mut Ui, t: &Theme, bg: Color32, row: &TipRow) {
     let shown = if n <= row.max { n } else { row.max - 1 };
     let more = (n > shown).then(|| {
         let text = format!("+{}", (n - shown).min(99));
-        ui.painter().layout_no_wrap(text, FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.text_normal)
+        ui.painter().layout_no_wrap(text, bold_font(12.0), t.text_normal)
     });
     let pill_w = more.as_ref().map_or(0.0, |g| (g.size().x + 16.0).max(AV));
     let avatars_w = if more.is_some() { shown as f32 * STEP + pill_w } else { (shown as f32 * STEP + 6.0).max(0.0) };
@@ -217,7 +217,7 @@ fn drag_scroll(ui: &Ui, pos: egui::Pos2) {
 
 /// The name of what's being dragged, following the pointer.
 fn drag_label(layer: &egui::Painter, t: &Theme, pos: egui::Pos2, label: String) {
-    let g = layer.layout_no_wrap(label, FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+    let g = layer.layout_no_wrap(label, bold_font(14.0), t.header_primary);
     let bubble = Rect::from_min_size(pos + vec2(14.0, 6.0), g.size() + vec2(16.0, 8.0));
     layer.rect(bubble, 6.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
     layer.galley(bubble.min + vec2(8.0, 4.0), g, t.header_primary);
@@ -229,7 +229,7 @@ pub fn mention_badge(ui: &Ui, anchor: egui::Pos2, count: u32) {
         return;
     }
     let text = if count > 99 { "99+".to_string() } else { count.to_string() };
-    let galley = ui.painter().layout_no_wrap(text, FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(text, bold_font(12.0), Color32::WHITE);
     let w = (galley.size().x + 8.0).max(16.0);
     let r = Rect::from_center_size(anchor, vec2(w, 16.0));
     // (In lists Discord's badge has no ring.)
@@ -301,7 +301,7 @@ fn rail_badge(ui: &Ui, t: &Theme, icon: Rect, count: u32) {
         return;
     }
     let text = if count > 99 { "99+".to_string() } else { count.to_string() };
-    let galley = ui.painter().layout_no_wrap(text, FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+    let galley = ui.painter().layout_no_wrap(text, bold_font(12.0), Color32::WHITE);
     let w = (galley.size().x + 8.0).max(16.0);
     let r = Rect::from_min_max(pos2(icon.right() - w, icon.bottom() - 16.0), icon.right_bottom());
     let ring = super::theme_surface_color(ui.ctx(), r.center(), super::surface::FRAME, t, t.bg_tertiary);
@@ -561,7 +561,7 @@ fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool
         painter.text(pos2(inner.left() + 10.0, inner.center().y), Align2::LEFT_CENTER, icon_text, FontId::proportional(16.0), icon_c);
     }
     let font = if unread && !muted {
-        FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()))
+        bold_font(16.0)
     } else {
         crate::style::medium(16.0)
     };
@@ -679,7 +679,7 @@ fn thread_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool,
     } else {
         t.channel_default
     };
-    let font = if unread && !muted { FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())) } else { crate::style::medium(16.0) };
+    let font = if unread && !muted { bold_font(16.0) } else { crate::style::medium(16.0) };
     let name_x = inner.left() + 8.0;
     let max_x = inner.right() - if mentions > 0 { 30.0 } else { 4.0 };
     let name = super::elide_text_emoji(ui, name, &font, max_x - name_x);
@@ -1055,7 +1055,7 @@ impl RustCord {
             let p = ui.painter();
             p.add(egui::Shape::rect_filled(pill.translate(vec2(0.0, 4.0)).expand(2.0), 14.0, Color32::from_black_alpha(26)));
             p.rect(pill, 12.0, Color32::from_rgb(210, 45, 57), Stroke::new(1.0_f32, t.border_subtle));
-            p.text(pill.center(), Align2::CENTER_CENTER, "NEW", FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+            p.text(pill.center(), Align2::CENTER_CENTER, "NEW", bold_font(12.0), Color32::WHITE);
             if resp.clicked() {
                 // Bring the icon to the middle of the list.
                 jump = Some(y - view.center().y + 20.0);
@@ -1444,7 +1444,7 @@ impl RustCord {
                     if home && self.discover.is_some() {
                         // Discord's "Discover", 20 px bold, in the header.
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
-                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Discover"), super::guild_pages::strong(20.0), t.header_primary);
+                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Discover"), bold_font(20.0), t.header_primary);
                     } else if home {
                         // Discord's grey button, label centred in 14 px medium.
                         let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
@@ -1461,7 +1461,7 @@ impl RustCord {
                         // Discord: 16 px semibold, the chevron 2 px after it; over a
                         // banner white with a soft drop shadow. A server badge
                         // (verified / partnered / community) comes first.
-                        let font = FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                        let font = bold_font(16.0);
                         let name_w = ui.painter().layout_no_wrap(title.clone(), font.clone(), t.header_primary).size().x;
                         let badge_w = if guild_badge.is_some() { 28.0 } else { 0.0 };
                         let full = ui.available_width();
@@ -1626,7 +1626,7 @@ impl RustCord {
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let c = if resp.hovered() { t.interactive_hover } else { t.text_muted };
             let painter = ui.painter_at(r);
-            let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+            let font = bold_font(14.0);
             let name = cat.nickname.clone().unwrap_or_else(|| crate::i18n::tr("Favourites").into());
             let text = super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), &name, font, c);
             painter.text(pos2(text.right() + 10.0, r.center().y), Align2::CENTER_CENTER, if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN }, icon_font(8.0), c);
@@ -1994,7 +1994,7 @@ impl RustCord {
                     if nsfw_tag {
                         let tag = Rect::from_min_size(pos2(marks.left() + 4.0, marks.center().y - 8.0), vec2(NSFW_TAG_W - 6.0, 16.0));
                         ui.painter().rect_filled(tag, 4.0, t.danger.gamma_multiply(0.2));
-                        ui.painter().text(tag.center(), Align2::CENTER_CENTER, "NSFW", FontId::new(9.5, egui::FontFamily::Name(crate::style::BOLD.into())), t.danger);
+                        ui.painter().text(tag.center(), Align2::CENTER_CENTER, "NSFW", bold_font(9.5), t.danger);
                         marks.min.x += NSFW_TAG_W;
                     }
                     if let Some((tip, ends)) = typing {
@@ -2091,7 +2091,7 @@ impl RustCord {
                                 right -= 20.0;
                             }
                             if flags.streaming {
-                                let g = ui.painter().layout_no_wrap("LIVE".into(), FontId::new(10.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+                                let g = ui.painter().layout_no_wrap("LIVE".into(), bold_font(10.0), Color32::WHITE);
                                 let pill = Rect::from_min_max(pos2(right - g.size().x - 10.0, r.center().y - 8.0), pos2(right, r.center().y + 8.0));
                                 ui.painter().rect_filled(pill, 8.0, t.danger);
                                 ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
@@ -2351,7 +2351,7 @@ impl RustCord {
             };
             let painter = ui.painter_at(inner.with_max_x(inner.right() - right_pad));
             let name_font = if unread {
-                FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into()))
+                bold_font(16.0)
             } else {
                 crate::style::medium(16.0)
             };

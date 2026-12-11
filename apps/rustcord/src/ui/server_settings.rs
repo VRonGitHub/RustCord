@@ -8,11 +8,11 @@ use super::toggle_switch;
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
-use crate::style::{bold, icon, icon_font, overlay, Theme};
+use crate::style::{bold, bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW, Theme};
 use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
 use discord::model::{channel_kind, GuildEmoji, Id, PermissionOverwrite, User};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontFamily,
+    self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon,
     FontId, Frame, Key, Label, Layout, Margin, Order, Rect, Response, RichText, Rounding, ScrollArea, Sense, Stroke,
     TextEdit, TextFormat, Ui, UiBuilder, Vec2, WidgetText,
 };
@@ -3218,13 +3218,8 @@ impl RustCord {
                 .unwrap_or_default(),
             Target::Server(_) => (String::new(), false),
         };
-        let screen = ctx.screen_rect();
         let mut close = false;
-        egui::Area::new(egui::Id::new("ss_modal_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
-            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha(170));
-            close |= resp.clicked();
-        });
+        close |= crate::style::backdrop(ctx, "ss_modal_dim", Order::Tooltip, 170).clicked();
         let Some(modal) = st.modal.as_mut() else { return };
         egui::Area::new(egui::Id::new("ss_modal")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
@@ -3232,7 +3227,7 @@ impl RustCord {
                 .fill(t.bg_primary)
                 .rounding(12.0)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+                .shadow(POPOUT_SHADOW)
                 .show(ui, |ui| {
                     ui.set_width(440.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -3331,14 +3326,6 @@ impl RustCord {
 }
 
 // ---- widgets -------------------------------------------------------------------------------------
-
-fn bold_font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
-}
-
-fn rgb(c: u32) -> Color32 {
-    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
-}
 
 fn role_color(c: u32) -> Color32 {
     rgb(if c == 0 { DEFAULT_ROLE_COLOR } else { c })

@@ -3,7 +3,7 @@
 //! "Briefly leave voice?" when you're in a call.
 
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, medium, overlay, rgba};
+use crate::style::{bold_font, icon, icon_font, medium, overlay, rgba};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Rect, Sense, Stroke};
 
 /// Discord's `GREEN_360`, the button's colour (Discord web, 2026-12-03).
@@ -19,10 +19,6 @@ pub const DOWNLOADING: &str = "Downloading Update";
 const LEAVE_TITLE: &str = "Briefly leave voice?";
 const LEAVE_BODY: &str = "Updating RustCord while in a voice channel will cause you to leave briefly. You\u{2019}re probably going to update anyway but, you know, just warning you.";
 const LEAVE_CONFIRM: &str = "Update anyway!";
-
-fn strong(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
-}
 
 impl RustCord {
     /// The title bar button or Settings' "Restart": restart into the update,
@@ -57,7 +53,7 @@ impl RustCord {
             let body = ui.fonts(|f| f.layout_job(job));
             let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
             let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
-            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr(LEAVE_TITLE), strong(20.0), t.header_primary);
+            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr(LEAVE_TITLE), bold_font(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("update_confirm_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if xr.hovered() {

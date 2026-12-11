@@ -5,7 +5,7 @@
 //! hide and reorder; saved with PATCH /users/@me/badges/settings).
 
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, overlay, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Rounding, ScrollArea, Sense, Stroke, Ui};
 use serde_json::Value;
@@ -448,7 +448,7 @@ fn secondary_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> egui:
 /// The rarity chip: 18 px pill, 8 px padding, a 12 px icon and the name in
 /// 12/16 semibold capitals, with Discord's 1 px gradient ring.
 fn rarity_chip(ui: &Ui, left: f32, y: f32, r: &Rarity) -> f32 {
-    let font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+    let font = bold_font(12.0);
     let g = ui.painter().layout_no_wrap(crate::i18n::tr(r.label).to_string(), font, r.text);
     let w = 8.0 + 12.0 + 4.0 + g.size().x + 8.0;
     let chip = Rect::from_min_size(pos2(left, y - 9.0), vec2(w, 18.0));
@@ -541,11 +541,7 @@ impl RustCord {
         let (mut close, mut open_customize) = (ctx.input(|i| i.key_pressed(Key::Escape)), false);
         let mut pick: Option<u32> = None;
         let mut cta: Option<u32> = None;
-        let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("badges_dim")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            ui.allocate_exact_size(screen.size(), Sense::click());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(160));
-        });
+        crate::style::backdrop(ctx, "badges_dim", Order::Foreground, 160);
         let area = egui::Area::new(egui::Id::new("badges_window")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             let (whole, _) = ui.allocate_exact_size(vec2(680.0, 560.0), Sense::hover());
             let p = ui.painter().clone();
@@ -561,7 +557,7 @@ impl RustCord {
             // ---- left: your badges, the ones to unlock, Customise ----
             let x0 = left.left() + 24.0;
             let mut y = left.top() + 24.0;
-            p.text(pos2(x0, y + 12.0), Align2::LEFT_CENTER, crate::i18n::tr("Your badges"), FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            p.text(pos2(x0, y + 12.0), Align2::LEFT_CENTER, crate::i18n::tr("Your badges"), bold_font(20.0), t.header_primary);
             y += 24.0 + 8.0;
             let sub = p.layout(
                 crate::i18n::tr("Browse your badges and discover new ones you can unlock.").into(),
@@ -646,7 +642,7 @@ impl RustCord {
                     let rar = rarity(shown_tier(b).map_or(b.rarity, |t| t.rarity.max(1)));
                     let font = crate::style::medium(12.0);
                     let galleys: Vec<_> = parts.iter().map(|s| ui.painter().layout_no_wrap(s.clone(), font.clone(), subtle(&t))).collect();
-                    let chip_font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                    let chip_font = bold_font(12.0);
                     let chip_w = 24.0 + ui.painter().layout_no_wrap(crate::i18n::tr(rar.label).to_string(), chip_font, rar.text).size().x + 8.0;
                     let dots = galleys.len() as f32 * 11.0;
                     let total = galleys.iter().map(|g| g.size().x).sum::<f32>() + dots + chip_w;
@@ -733,7 +729,7 @@ impl RustCord {
                                             egui::Image::new(icon.as_str()).tint(tint).paint_at(ui, Rect::from_center_size(pos2(cx, rr.top() + 16.0), vec2(32.0, 32.0)));
                                         }
                                         let name_c = if tier.owned { t.text_normal } else { t.text_muted };
-                                        let tf = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                                        let tf = bold_font(12.0);
                                         ui.painter().text(pos2(cx, rr.top() + 44.0), Align2::CENTER_CENTER, &tier.name, tf, name_c);
                                         if !tier.milestone.is_empty() {
                                             let mg = ui.painter().layout_no_wrap(tier.milestone.clone(), FontId::proportional(12.0), subtle(&t));
@@ -844,7 +840,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let (hr, _) = ui.allocate_exact_size(vec2(328.0, 20.0), Sense::hover());
                     super::paint_icon(ui.painter(), Rect::from_min_size(pos2(hr.left(), hr.top() + 2.0), vec2(16.0, 16.0)), icon::NITRO, t.text_normal);
-                    ui.painter().text(pos2(hr.left() + 20.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Customise your badges"), FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                    ui.painter().text(pos2(hr.left() + 20.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Customise your badges"), bold_font(16.0), t.header_primary);
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Drag to reorder and hide the ones that you don\u{2019}t want others to see.")).size(12.0).color(subtle(&t))).wrap());
                     ui.add_space(16.0);

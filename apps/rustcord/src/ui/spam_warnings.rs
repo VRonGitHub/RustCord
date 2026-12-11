@@ -5,7 +5,7 @@
 
 use crate::app::RustCord;
 use discord::guard::{Kind, Warning};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontFamily, FontId, Order, RichText, Sense, Shape, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Order, RichText, Sense, Shape, Stroke};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -67,9 +67,9 @@ impl RustCord {
                         let top = ui.min_rect().left_top() + vec2(-32.0, 2.0);
                         let tri = vec![pos2(top.x + 10.0, top.y), pos2(top.x + 20.0, top.y + 18.0), pos2(top.x, top.y + 18.0)];
                         ui.painter().add(Shape::convex_polygon(tri, AMBER, Stroke::NONE));
-                        ui.painter().text(pos2(top.x + 10.0, top.y + 11.0), Align2::CENTER_CENTER, "!", FontId::new(12.0, FontFamily::Name(crate::style::BOLD.into())), Color32::BLACK);
+                        ui.painter().text(pos2(top.x + 10.0, top.y + 11.0), Align2::CENTER_CENTER, "!", crate::style::bold_font(12.0), Color32::BLACK);
 
-                        ui.label(RichText::new(w.title).font(FontId::new(15.0, FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(w.title).font(crate::style::bold_font(15.0)).color(t.header_primary));
                         ui.add_space(2.0);
                         ui.add(egui::Label::new(RichText::new(&w.text).size(13.0).color(t.text_normal)).wrap());
                         ui.add_space(4.0);

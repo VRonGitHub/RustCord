@@ -3,7 +3,7 @@
 use super::{expression, paint_avatar};
 use crate::app::RustCord;
 use crate::features::PickerTarget;
-use crate::style::{bold, icon_font};
+use crate::style::{bold, bold_font, icon_font};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, epaint::Shadow, pos2, vec2, Align, Align2, Button, Color32, FontId, Frame, Key, Label, Layout, Margin,
@@ -640,7 +640,6 @@ impl RustCord {
         const W: f32 = 288.0;
         const PAD: f32 = 16.0;
         const INNER: f32 = W - 2.0 * PAD;
-        let semibold = |size: f32| FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()));
         let (mut view_pack, mut get_nitro, mut go_guild, mut toggle_more) = (false, false, None, false);
         // Discord's 48 px row: the sticker, then its name over a line of text.
         let header = |ui: &mut Ui, text: &str| {
@@ -651,7 +650,7 @@ impl RustCord {
                 ui.vertical(|ui| {
                     ui.set_width(INNER - 58.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.add(Label::new(RichText::new(&item.name).font(semibold(16.0)).color(t.header_primary)).truncate());
+                    ui.add(Label::new(RichText::new(&item.name).font(bold_font(16.0)).color(t.header_primary)).truncate());
                     ui.label(RichText::new(text).size(14.0).color(t.text_normal));
                 });
             });
@@ -691,7 +690,7 @@ impl RustCord {
                         StickerKind::Pack(pack) => {
                             Frame::none().inner_margin(PAD).show(ui, |ui| {
                                 ui.set_width(INNER);
-                                ui.label(RichText::new(&item.name).font(semibold(16.0)).color(t.header_primary));
+                                ui.label(RichText::new(&item.name).font(bold_font(16.0)).color(t.header_primary));
                                 ui.add_space(2.0);
                                 let pack_name = pack.as_ref().and_then(|p| p["name"].as_str()).unwrap_or("Discord");
                                 let line = match pack {
@@ -762,7 +761,7 @@ impl RustCord {
                                     }
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 0.0;
-                                        let name_resp = ui.add(Label::new(RichText::new(&name).font(semibold(16.0)).color(t.header_primary)).truncate().sense(Sense::click()));
+                                        let name_resp = ui.add(Label::new(RichText::new(&name).font(bold_font(16.0)).color(t.header_primary)).truncate().sense(Sense::click()));
                                         // One of yours: the icon and name go to it.
                                         if *joined {
                                             let a = icon_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -800,7 +799,7 @@ impl RustCord {
                                 toggle_more = ui
                                     .horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
-                                        let l = ui.add(Label::new(RichText::new(crate::i18n::tr("Show More Stickers")).font(semibold(12.0)).color(t.interactive_normal)).sense(Sense::click()));
+                                        let l = ui.add(Label::new(RichText::new(crate::i18n::tr("Show More Stickers")).font(bold_font(12.0)).color(t.interactive_normal)).sense(Sense::click()));
                                         // Chevron down when open, right when closed.
                                         let chevron = if show_more { "\u{E70D}" } else { "\u{E76C}" };
                                         let c = ui.add(Label::new(RichText::new(chevron).font(icon_font(12.0)).color(t.interactive_normal)).sense(Sense::click()));

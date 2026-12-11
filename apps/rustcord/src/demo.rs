@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::sleep;
 
@@ -45,10 +45,6 @@ const DM_CLIPPY: u64 = 32;
 const DM_SYSTEM: u64 = 33;
 const DM_REQUEST: u64 = 34;
 
-fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
-}
-
 fn iso(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
         .unwrap_or_default()
@@ -60,7 +56,7 @@ struct IdGen(AtomicU64);
 impl IdGen {
     fn next(&self) -> u64 {
         let n = self.0.fetch_add(1, Ordering::Relaxed) & 0xFFF;
-        Id::from_timestamp_ms(now_ms()).0 | n
+        Id::from_timestamp_ms(crate::app::now_ms()).0 | n
     }
 }
 
@@ -106,7 +102,7 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
     json!({
         "user": user(user_id),
         "user_profile": { "bio": bio, "pronouns": pronouns, "accent_color": accent },
-        "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(now_ms() - 400 * 86_400_000) })),
+        "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })),
         "badges": [],
         "mutual_guilds": [{ "id": G_RUST.to_string() }, { "id": G_VEN.to_string() }],
     })
@@ -254,7 +250,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
                 "thumbnail": { "url": cdn(1), "proxy_url": cdn(1), "width": 256, "height": 256 },
                 "image": { "url": "https://rustacean.net/assets/rustacean-flat-happy.png", "width": 1200, "height": 800 },
                 "footer": { "text": "Footer text", "icon_url": cdn(2), "proxy_icon_url": cdn(2) },
-                "timestamp": iso(now_ms() - 3_600_000),
+                "timestamp": iso(crate::app::now_ms() - 3_600_000),
             }])),
             // A link preview: site name, title, description, small thumbnail.
             "link" => ("https://www.rust-lang.org/learn".into(), json!([{
@@ -279,7 +275,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
                     { "type": "rich", "url": "https://twitter.com/rustlang/status/1", "color": 0x1DA1F2,
                       "author": { "name": "Rust Language (@rustlang)", "url": "https://twitter.com/rustlang", "icon_url": cdn(4), "proxy_icon_url": cdn(4) },
                       "description": "Four pictures in one post.", "image": img(0),
-                      "footer": { "text": "Twitter", "icon_url": cdn(5), "proxy_icon_url": cdn(5) }, "timestamp": iso(now_ms() - 90_000_000) },
+                      "footer": { "text": "Twitter", "icon_url": cdn(5), "proxy_icon_url": cdn(5) }, "timestamp": iso(crate::app::now_ms() - 90_000_000) },
                     { "type": "rich", "url": "https://twitter.com/rustlang/status/1", "image": img(1) },
                     { "type": "rich", "url": "https://twitter.com/rustlang/status/1", "image": img(2) },
                     { "type": "rich", "url": "https://twitter.com/rustlang/status/1", "image": img(3) },
@@ -349,7 +345,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
         // A bot "token card" like the ones crypto-call servers post: author
         // with icon, code chips and emoji, footer, and a row of buttons.
         let mut v = message(id, channel, author, "");
-        let refreshed = now_ms() / 1000 - 100_000;
+        let refreshed = crate::app::now_ms() / 1000 - 100_000;
         let desc = format!("🟣 Solana @ 🐋 Orca *(WP)*\n\n**Token Stats:**\n💰 **USD:** `$1.47`\n🧢 **MC:** `$89.55M` ➡ `$210.77M` `[29d ATH]`\n🫗 **LIQ:** `$630.49K` `[0.97× 1H]` · 😐\n📊 **VOL:** `$285.27K` · Age: `[1034d]` 🙂\n📉 **1H:** `$8.98K` · `[-1.0%]` 🅱️ `101` 🆂 `37` 😐\n\n**Extra Stats:**\n👥 **TH:** `50.59%`\n🛡️ **AUDIT:** Mint ❔ · Freeze ✅\n🔗 **LINKS:** [Website](https://example.com) · [X](https://x.com)\n\n🔄 **REFRESHED:** <t:{refreshed}:R>\n\n📌 **TIP:** [**Trade on Example!**](https://example.com)");
         v["embeds"] = json!([{
             "type": "rich", "color": 0x5865F2,
@@ -422,7 +418,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
     if let Some(rest) = content.strip_prefix("[[fwd]]") {
         let mut v = message(id, channel, author, "");
         v["message_reference"] = json!({ "type": 1, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "message_id": "1" });
-        v["message_snapshots"] = json!([{ "message": { "content": rest.trim(), "timestamp": iso(now_ms() - 3_600_000), "attachments": [] } }]);
+        v["message_snapshots"] = json!([{ "message": { "content": rest.trim(), "timestamp": iso(crate::app::now_ms() - 3_600_000), "attachments": [] } }]);
         return v;
     }
     let guild = guild_of(channel);
@@ -445,7 +441,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
 
 fn chan(id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32) -> Value {
     // A couple of channels start with unread messages.
-    let last = matches!(id, C_RENCORD | C_VEN_CHAT).then(|| Id::from_timestamp_ms(now_ms() - 60_000).0.to_string());
+    let last = matches!(id, C_RENCORD | C_VEN_CHAT).then(|| Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string());
     json!({
         "id": id.to_string(), "type": kind, "name": name, "position": position,
         "parent_id": parent.map(|p| p.to_string()), "permission_overwrites": [],
@@ -494,14 +490,14 @@ fn ready() -> Value {
             },
         ],
         "private_channels": [
-            { "id": DM_FERRIS.to_string(), "type": 1, "recipients": [user(FERRIS)], "last_message_id": Id::from_timestamp_ms(now_ms() - 60_000).0.to_string() },
+            { "id": DM_FERRIS.to_string(), "type": 1, "recipients": [user(FERRIS)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string() },
             { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "recipients": [user(FERRIS), user(CORRO)],
-              "last_message_id": Id::from_timestamp_ms(now_ms() - 120_000).0.to_string() },
-            { "id": DM_CLIPPY.to_string(), "type": 1, "recipients": [user(CLIPPY)], "last_message_id": Id::from_timestamp_ms(now_ms() - 600_000).0.to_string() },
-            { "id": DM_SYSTEM.to_string(), "type": 1, "recipients": [user(SYSTEM)], "last_message_id": Id::from_timestamp_ms(now_ms() - 86_400_000).0.to_string() },
+              "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 120_000).0.to_string() },
+            { "id": DM_CLIPPY.to_string(), "type": 1, "recipients": [user(CLIPPY)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 600_000).0.to_string() },
+            { "id": DM_SYSTEM.to_string(), "type": 1, "recipients": [user(SYSTEM)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 86_400_000).0.to_string() },
             // A message request (someone you don't share a server with).
             { "id": DM_REQUEST.to_string(), "type": 1, "recipients": [user(CORRO)], "is_message_request": true,
-              "last_message_id": Id::from_timestamp_ms(now_ms() - 300_000).0.to_string() },
+              "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 300_000).0.to_string() },
         ],
         "merged_members": [
             [{ "user_id": ME.to_string(), "roles": [] }],
@@ -759,7 +755,7 @@ const PAGE: u64 = 50;
 
 /// A newest-first page of fake history, ending before `before`.
 fn history(channel: u64, before: Option<u64>) -> Vec<Value> {
-    let now = now_ms();
+    let now = crate::app::now_ms();
     let end = before.map(|b| Id(b).timestamp_ms()).unwrap_or(now - 30_000);
     let depth = (now.saturating_sub(end)) / (PAGE * MESSAGE_GAP_MS);
     if depth >= 3 {
@@ -886,7 +882,7 @@ async fn live_script(em: Emitter, ids: Arc<IdGen>, state: Arc<DemoState>) {
             Then::Nothing => {}
             Then::Edit(new) => dispatch(&em, "MESSAGE_UPDATE", json!({
                 "id": id.to_string(), "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(),
-                "content": new, "edited_timestamp": iso(now_ms()),
+                "content": new, "edited_timestamp": iso(crate::app::now_ms()),
             })),
             Then::Delete => dispatch(&em, "MESSAGE_DELETE", json!({
                 "id": id.to_string(), "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(),
@@ -1024,7 +1020,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 dispatch(&em, "MESSAGE_UPDATE", json!({
                     "id": id.to_string(), "channel_id": channel.to_string(),
                     "guild_id": guild_of(channel.0).map(|g| g.to_string()),
-                    "content": content, "edited_timestamp": iso(now_ms()),
+                    "content": content, "edited_timestamp": iso(crate::app::now_ms()),
                 }));
                 em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error: None });
             }
@@ -1043,7 +1039,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 dispatch(&em, "MESSAGE_UPDATE", json!({
                     "id": msg.to_string(), "channel_id": channel.to_string(), "pinned": pinned,
                 }));
-                dispatch(&em, "CHANNEL_PINS_UPDATE", json!({ "channel_id": channel.to_string(), "last_pin_timestamp": iso(now_ms()) }));
+                dispatch(&em, "CHANNEL_PINS_UPDATE", json!({ "channel_id": channel.to_string(), "last_pin_timestamp": iso(crate::app::now_ms()) }));
             }
             Command::FetchProfile { user, guild } => {
                 let em = em.clone();
@@ -1214,11 +1210,11 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // drop out of the list, like the real service does.
             Command::Registry { me, share, .. } => {
                 registry_share = share;
-                let now = now_ms() / 1000;
+                let now = crate::app::now_ms() / 1000;
                 em.emit(Event::Registry(crate::registry::Answer { now, users: vec![(me, share.then_some((now - 122 * 86_400, now)))] }));
             }
             Command::RegistryLookup(users) => {
-                let now = now_ms() / 1000;
+                let now = crate::app::now_ms() / 1000;
                 let row = |id: Id| match id.0 {
                     ME if registry_share => Some((now - 122 * 86_400, now)),
                     FERRIS => Some((now - 365 * 86_400, now - 3 * 86_400)),

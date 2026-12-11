@@ -119,10 +119,15 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames that weren't drawn as
-    // on a 200 Hz screen, whatever screen the (test) window is on.
+    // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames as on a 200 Hz
+    // screen, whatever screen the (test) window is on.
     if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {
         eframe::DISPLAY_HZ.store(hz, std::sync::atomic::Ordering::Relaxed);
+    }
+    // Dev aid: RUSTCORD_DEV_CPU_SHAPES=1 builds every shape's edges on the CPU,
+    // as egui does, for comparing looks and speed with the GPU's.
+    if diagnostics::dev_var_os("RUSTCORD_DEV_CPU_SHAPES").is_some() {
+        eframe::egui_glow::painter::CPU_SHAPES.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     let result = eframe::run_native(

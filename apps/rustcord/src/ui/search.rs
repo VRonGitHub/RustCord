@@ -6,7 +6,7 @@
 use crate::app::RustCord;
 use discord::http::SearchQuery;
 use discord::model::{Id, User, DISCORD_EPOCH};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Modifiers, Order, Rect, Sense, Stroke};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rect, Sense, Stroke};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filter {
@@ -409,7 +409,7 @@ impl RustCord {
                     if rows.iter().any(|r| matches!(r, Row::Filter { .. })) {
                         // "Filters": 12 px semibold, 8 px in, 10 px above the rows.
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
-                        let font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+                        let font = crate::style::bold_font(12.0);
                         ui.painter().text(pos2(r.left() + 8.0, r.top() + 15.0), Align2::LEFT_CENTER, "Filters", font, t.text_muted);
                         ui.add_space(2.0);
                     }
@@ -463,7 +463,7 @@ impl RustCord {
 /// name, username), a channel or a value.
 fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
     let p = ui.painter_at(r);
-    let semibold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+    let semibold = crate::style::bold_font(14.0);
     let medium = crate::style::medium(14.0);
     match row {
         Row::Filter { icon, title, key, hint, .. } => {

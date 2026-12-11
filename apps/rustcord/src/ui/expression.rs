@@ -16,14 +16,14 @@ use crate::backend::Command;
 use crate::emoji::twemoji_url;
 use crate::emoji_data::CATEGORIES;
 use crate::features::{EmojiAccess, EmojiPicker, EmojiRules, ExpressionPicker, ExpressionTab, GifPage, PickedEmoji, PickerTarget};
-use crate::style::{icon, icon_font, overlay, rgba, Theme, BOLD};
+use crate::style::{bold_font, icon, icon_font, overlay, rgba, POPOUT_SHADOW, Theme};
 use discord::model::{emoji_url, Gif, Guild, Id, Sticker};
 use discord::settings_proto::{decode_frecency, encode_favorite_gif_patch, FavoriteGif, Frecency};
 use eframe::egui::{
     self,
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
-    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontFamily, FontId, Frame, Key, Order, Pos2, Rect, RichText, ScrollArea,
-    Sense, Shadow, Stroke, TextEdit, Ui, UiBuilder,
+    pos2, vec2, Align2, Color32, ColorImage, CursorIcon, FontId, Frame, Key, Order, Pos2, Rect, RichText, ScrollArea,
+    Sense, Stroke, TextEdit, Ui, UiBuilder,
 };
 use reqwest::Method;
 use serde_json::json;
@@ -57,14 +57,6 @@ const FREQUENT_STICKERS: usize = 16;
 const FRECENCY_PATH: &str = "/users/@me/settings-proto/2";
 /// GIF categories (Discord's own picker asks for MP4 clips).
 const GIF_CATEGORIES_PATH: &str = "/gifs/trending?provider=tenor&locale=en-US&media_format=mp4";
-
-fn strong(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(BOLD.into()))
-}
-
-fn shadow() -> Shadow {
-    Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) }
-}
 
 /// The darker fill of the search box, server rail and footer.
 fn sunken(t: &Theme) -> Color32 {
@@ -128,7 +120,7 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
     let mut out = None;
     for (tb, label) in [(ExpressionTab::Gifs, "GIFs"), (ExpressionTab::Stickers, "Stickers"), (ExpressionTab::Emoji, "Emoji")] {
         let label = crate::i18n::tr(label);
-        let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), strong(14.0), Color32::WHITE).size().x) + 24.0;
+        let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), bold_font(14.0), Color32::WHITE).size().x) + 24.0;
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         x += w + 8.0;
         let resp = ui.interact(r, egui::Id::new(("expr_tab", label)), Sense::click());
@@ -145,7 +137,7 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
         } else {
             t.interactive_normal
         };
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, strong(14.0), c);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, bold_font(14.0), c);
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !on {
             out = Some(tb);
         }
@@ -225,7 +217,7 @@ fn paint_badge(ui: &Ui, t: &Theme, r: Rect, b: &Badge, color: Color32) {
         Badge::Icon(u) => egui::Image::new(u.as_str()).rounding(r.width() * 0.3).show_loading_spinner(false).paint_at(ui, r),
         Badge::Initials(s) => {
             ui.painter().rect_filled(r, r.width() * 0.3, overlay(0.16));
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, s, strong((r.height() * 0.34).max(7.0)), t.header_primary);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
         }
         Badge::Emoji(u) => egui::Image::new(u.as_str()).show_loading_spinner(false).paint_at(ui, r),
     }
@@ -331,7 +323,7 @@ fn section_grid<T>(
             let badge = Rect::from_center_size(pos2(hr.left() + 16.0, hr.top() + 16.0), vec2(16.0, 16.0));
             paint_badge(ui, t, badge, &s.badge, c);
             let painter = ui.painter_at(hr.with_max_x(hr.right() - 18.0));
-            let title = paint_text_emoji(ui, &painter, pos2(badge.right() + 4.0, hr.top() + 16.0), &s.title, strong(14.0), c);
+            let title = paint_text_emoji(ui, &painter, pos2(badge.right() + 4.0, hr.top() + 16.0), &s.title, bold_font(14.0), c);
             let chevron = if shut { icon::CHEVRON } else { icon::CHEVRON_DOWN };
             let cx = (title.right() + 10.0).min(hr.right() - 10.0);
             ui.painter().text(pos2(cx, hr.top() + 17.0), Align2::CENTER_CENTER, chevron, icon_font(9.0), c);
@@ -477,9 +469,9 @@ fn footer(ui: &Ui, t: &Theme, rect: Rect, picture: Option<&str>, title: &str, su
     let right = if badge.is_some() { rect.right() - 48.0 } else { rect.right() - 12.0 };
     let painter = ui.painter_at(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom())));
     if sub.is_empty() {
-        paint_text_emoji(ui, &painter, pos2(x, rect.center().y), title, strong(16.0), t.header_primary);
+        paint_text_emoji(ui, &painter, pos2(x, rect.center().y), title, bold_font(16.0), t.header_primary);
     } else {
-        paint_text_emoji(ui, &painter, pos2(x, rect.center().y - 7.0), title, strong(16.0), t.header_primary);
+        paint_text_emoji(ui, &painter, pos2(x, rect.center().y - 7.0), title, bold_font(16.0), t.header_primary);
         paint_text_emoji(ui, &painter, pos2(x, rect.center().y + 11.0), sub, FontId::proportional(12.0), t.header_secondary);
     }
     if let Some(b) = badge {
@@ -922,7 +914,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
             if hot {
                 ui.painter().rect_stroke(rect, rounding, Stroke::new(2.0_f32, if i == 0 { Color32::WHITE } else { t.accent }));
             }
-            let font = strong(15.0);
+            let font = bold_font(15.0);
             let text_w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x);
             let mut x = rect.center().x - text_w / 2.0;
             if i == 1 {
@@ -1160,7 +1152,7 @@ impl RustCord {
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
-                Frame::none().fill(t.bg_secondary).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(shadow()).show(ui, |ui| {
+                Frame::none().fill(t.bg_secondary).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(POPOUT_SHADOW).show(ui, |ui| {
                     ui.set_width(w);
                     ui.set_height(h);
                     let full = Rect::from_min_size(ui.max_rect().min, vec2(w, h));
@@ -1234,7 +1226,7 @@ impl RustCord {
                 row.min.x = br.right() + 6.0;
                 if !searching {
                     let title = if page == GifPage::Favourites { crate::i18n::tr("Favourites") } else { crate::i18n::tr("Trending GIFs") };
-                    let tr = ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, title, strong(15.0), t.header_primary);
+                    let tr = ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, title, bold_font(15.0), t.header_primary);
                     row.min.x = tr.right() + 12.0;
                 }
             }

@@ -5,10 +5,10 @@
 use super::{Act, Btn, Theme};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::style::{bold, icon, icon_font, overlay};
+use crate::style::{bold, icon, icon_font, overlay, POPOUT_SHADOW};
 use discord::model::{GuildEmoji, Id, User};
 use eframe::egui::{
-    self, epaint::Shadow, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Order,
+    self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Order,
     Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2,
 };
 use reqwest::Method;
@@ -126,7 +126,7 @@ pub(super) fn dialog(ui: &Ui, t: &Theme, heading: &str, confirm: &str, kind: Btn
             .fill(t.bg_primary)
             .rounding(12.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .shadow(Shadow { offset: vec2(0.0, 8.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(140) })
+            .shadow(POPOUT_SHADOW)
             .show(ui, |ui| {
                 ui.set_width(440.0);
                 let gap = ui.spacing().item_spacing.y;

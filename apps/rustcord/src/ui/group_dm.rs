@@ -4,7 +4,7 @@
 
 use super::{paint_avatar, paint_status_dot};
 use crate::app::RustCord;
-use crate::style::{icon, icon_font, medium, overlay, rgba};
+use crate::style::{bold_font, icon, icon_font, medium, overlay, rgba};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Margin, Modifiers, Rect, ScrollArea, Sense, Stroke, TextEdit, Ui};
 use serde_json::json;
@@ -271,7 +271,7 @@ impl RustCord {
                 (Some(_), true) => "Invite to Group DM",
                 (Some(_), false) => "Add Friends to DM",
             });
-            ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, super::guild_pages::strong(20.0), t.header_primary);
+            ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, bold_font(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("group_invite_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if xr.hovered() {
@@ -511,7 +511,7 @@ impl RustCord {
                 ..Default::default()
             };
             let bold_fmt = egui::TextFormat {
-                font_id: FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())),
+                font_id: bold_font(16.0),
                 ..plain.clone()
             };
             let mut job = egui::text::LayoutJob::default();
@@ -530,7 +530,7 @@ impl RustCord {
             let (r, _) = ui.allocate_exact_size(vec2(LEAVE_W, h), Sense::hover());
             let left = r.left() + 24.0;
 
-            let title_font = super::guild_pages::strong(20.0);
+            let title_font = bold_font(20.0);
             let title_text = leave_group_title(&name);
             let title_elided = super::elide_text_emoji(ui, &title_text, &title_font, LEAVE_W - 24.0 - 56.0);
             super::paint_text_emoji(ui, ui.painter(), pos2(left, r.top() + 36.0), &title_elided, title_font, t.header_primary);

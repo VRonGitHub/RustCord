@@ -6,7 +6,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use crate::style::{icon_font, rgba, Theme};
+use crate::style::{bold_font, icon_font, rgba, Theme};
 use crate::ui::SizedOffScreen;
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
@@ -1140,7 +1140,7 @@ impl RustCord {
     /// suppresses noise with RNNoise. Closes on a click outside or Esc.
     fn noise_suppression_popout(&mut self, ctx: &egui::Context, button: Rect) {
         let t = self.theme.clone();
-        let strong = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let strong = bold_font(14.0);
         let mut on = self.voice_ui.prefs.voice_isolation;
         // Like Discord's, a test in the call deafens you. Undeafening ends
         // the test; a test that ends by itself undeafens you.
@@ -1656,7 +1656,7 @@ impl RustCord {
         } else {
             (crate::i18n::tr("RTC Connecting…"), VOICE_YELLOW)
         };
-        let bold = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
+        let bold = bold_font(14.0);
         let label_w = ui.painter().layout_no_wrap(label.into(), bold.clone(), color).size().x;
         let status = Rect::from_min_size(pos2(rect.left(), rect.top() + 1.0), vec2(label_w + 30.0, 22.0));
         let sresp = ui.interact(status, egui::Id::new("voice_status"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1833,7 +1833,7 @@ impl RustCord {
                         ping_graph(ui, t, &pings);
                         ui.add_space(10.0);
                         let title = server.unwrap_or_else(|| crate::i18n::tr("Voice server").into());
-                        ui.label(RichText::new(title).font(FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into()))).color(t.header_primary));
+                        ui.label(RichText::new(title).font(bold_font(15.0)).color(t.header_primary));
                         ui.add_space(2.0);
                         let ms = |v: Option<u64>| v.map_or_else(|| "–".to_string(), |v| format!("{v} ms"));
                         for (name, value) in [(crate::i18n::tr("Average ping"), ms(average)), (crate::i18n::tr("Last ping"), ms(last.map(u64::from)))] {
