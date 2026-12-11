@@ -725,7 +725,7 @@ impl RustCord {
         // Discord: --background-surface-high, or --background-mod-subtle over a
         // client theme; 4 px corners.
         let frame = Frame::none()
-            .fill(if t.gradient.is_some() { t.bg_hover } else { t.surface_high })
+            .fill(if t.layered() { t.bg_hover } else { t.surface_high })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
             .rounding(4.0)
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.

@@ -602,7 +602,7 @@ const NAV: &[(&str, &[Page])] = &[
         "Experience",
         &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
-            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
+            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
             page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
@@ -795,7 +795,9 @@ impl RustCord {
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
         let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open;
-        let mut close = !dialog && ctx.input(|i| i.key_pressed(Key::Escape));
+        // An open drop-down or popover takes Escape first, as in Server Settings.
+        let popup = ctx.memory(|m| m.any_popup_open());
+        let mut close = !dialog && !popup && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         egui::Area::new(egui::Id::new("settings_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -2475,10 +2477,32 @@ impl RustCord {
             self.go_settings(SettingsTab::Accessibility);
         }
 
-        section(ui, t, 1, "App Icon");
+        section(ui, t, 1, "UI Themes");
+        note(ui, t, "Changes the look and feel of all of RustCord. Your colour theme stays as it is.");
+        let no_glass = self.see_through_unavailable();
+        let glass = super::ui_theme::GlassSettings { transparency: &mut self.prefs.glass_transparency, unfocused: &mut self.prefs.glass_unfocused, unavailable: no_glass };
+        let picked = super::ui_theme::picker(ui, t, self.prefs.ui_theme, glass);
+        if let Some(theme) = picked.theme {
+            self.prefs.ui_theme = theme;
+            self.save_prefs();
+            self.apply_theme();
+        }
+        if picked.transparency_moved {
+            self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
+        }
+        // (The window follows on the next frame, see `sync_backdrop`.)
+        if picked.transparency_done || picked.unfocused_changed {
+            self.save_prefs();
+        }
+        if no_glass {
+            ui.add_space(8.0);
+            note(ui, t, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
+        }
+
+        section(ui, t, 2, "App Icon");
         note(ui, t, "RustCord has one app icon.");
 
-        section(ui, t, 2, "Messages");
+        section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
         if ready {
             self.discord_toggle(ui, t, "inline_embed_media", "When posted as links to chat", "", false, true);
@@ -2520,7 +2544,7 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
 
-        section(ui, t, 3, "Chat Box");
+        section(ui, t, 4, "Chat Box");
         locked_row(ui, t, "Preview emojis, mentions and markdown syntax as you type", "", Locked::Always);
         if ready {
             self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
@@ -2536,13 +2560,13 @@ impl RustCord {
             self.save_prefs();
         }
 
-        section(ui, t, 4, "Typing Effects");
+        section(ui, t, 5, "Typing Effects");
         self.typing_effects(ui, t);
 
-        section(ui, t, 5, "Search");
+        section(ui, t, 6, "Search");
         self.proto_toggle(ui, t, &[6, 36], "By default, search across all my DMs", "In Discord's official apps, search all your DMs instead of only the selected one.", false, false, true);
 
-        section(ui, t, 6, "Streamer Mode");
+        section(ui, t, 7, "Streamer Mode");
         let mut changed = false;
         if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streamer_mode) {
             self.prefs.streamer_mode = v;

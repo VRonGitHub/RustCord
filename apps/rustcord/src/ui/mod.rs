@@ -39,6 +39,8 @@ mod shortcuts;
 mod brand_icons;
 mod sidebar;
 mod typing_fx;
+pub mod ui_theme;
+mod dock;
 pub mod voice_menu;
 pub mod soundboard;
 pub mod badges;
@@ -121,7 +123,7 @@ impl RustCord {
         TopBottomPanel::top("title_bar")
             .exact_height(TITLE_BAR)
             .show_separator_line(false)
-            .frame(Frame::none().fill(if t.gradient.is_some() { Color32::TRANSPARENT } else { t.bg_tertiary }))
+            .frame(Frame::none().fill(t.page(t.bg_tertiary)))
             .show(ctx, |ui| {
                 let bar = ui.max_rect();
                 paint_theme_surface(ctx, ui.painter(), bar, 0.0, surface::FRAME, &t);
@@ -295,8 +297,7 @@ impl RustCord {
     pub fn main_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
         let start = std::time::Instant::now();
-        let themed = t.gradient.is_some();
-        let fill = |c: Color32| if themed { Color32::TRANSPARENT } else { c };
+        let fill = |c: Color32| t.page(c);
         SidePanel::left("guild_bar")
             .exact_width(GUILD_BAR)
             .resizable(false)
@@ -483,7 +484,7 @@ impl RustCord {
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
                     slid_in(ui, slide, |ui| {
-                        paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                        side_surface(&ctx, ui, &t);
                         let r = ui.max_rect();
                         ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                         self.group_member_list_ui(ui, ch)
@@ -497,7 +498,7 @@ impl RustCord {
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
                     slid_in(ui, slide, |ui| {
-                        paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                        side_surface(&ctx, ui, &t);
                         // Discord's hairline down its left edge.
                         let r = ui.max_rect();
                         ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
@@ -513,7 +514,7 @@ impl RustCord {
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
                 .show_inside(ui, |ui| {
-                    paint_theme_surface(&ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                    side_surface(&ctx, ui, &t);
                     self.dm_profile_panel(ui, &user)
                 });
         }
@@ -554,8 +555,11 @@ impl RustCord {
     /// Space the server and channel lists stop short of the window's bottom:
     /// their scrollers end a little under the panel's top edge (Discord: the
     /// panel's height + 8 − 16), so nothing shows beside or below the panel.
+    /// Over the see-through window they end at its top edge instead: the
+    /// card lets the window show through, not the rows under it.
     pub fn lists_bottom_gap(&self) -> f32 {
-        self.user_panel_height() + 8.0 - 16.0
+        let under = if self.theme.glass { 0.0 } else { 16.0 };
+        self.user_panel_height() + 8.0 - under
     }
 
     fn floating_user_panel(&mut self, ctx: &egui::Context, sidebar_right: f32) {
@@ -576,10 +580,12 @@ impl RustCord {
                 gray_text(ui, true);
                 // Discord: --background-gradient-highest (the theme gradient with
                 // a 0.497 black overlay), else --background-base-low.
-                if !paint_theme_surface(ctx, ui.painter(), rect, 8.0, surface::PANEL, &t) {
-                    ui.painter().rect_filled(rect, 8.0, t.bg_secondary_alt);
+                // (Softer corners under a pill UI theme.)
+                let round = if ui_theme::current().pills() { 12.0 } else { 8.0 };
+                if !paint_theme_surface(ctx, ui.painter(), rect, round, surface::PANEL, &t) {
+                    ui.painter().rect_filled(rect, round, t.bg_secondary_alt);
                 }
-                ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0_f32, t.border_subtle));
+                ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, t.border_subtle));
                 let account = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 58.0), rect.max);
                 // Top down: the Spotify controller, the call, your account.
                 let spotify_h = self.spotify_panel_height();
@@ -906,13 +912,50 @@ pub fn paint_theme_surface(ctx: &egui::Context, painter: &egui::Painter, rect: R
 
 /// [`paint_theme_surface`]'s shapes (for a slot reserved under a frame).
 pub fn theme_surface_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, surface: Surface, t: &crate::style::Theme) -> Option<Vec<egui::Shape>> {
+    if t.gradient.is_none() && t.glass {
+        return Some(vec![egui::Shape::rect_filled(rect, rounding, glass_color(t, surface))]);
+    }
     theme_overlay_shapes(ctx, rect, rounding, overlay_color(t, surface), t)
+}
+
+/// A surface over the see-through window: its colour, letting part of the
+/// backdrop through. The frame lets the most through, the chat less (for
+/// reading). At the default transparency (50 %) the frame is half solid, the
+/// chat 72 % and panels 60 %; the macOS card's setting scales all three.
+fn glass_color(t: &crate::style::Theme, s: Surface) -> Color32 {
+    let clear = t.glass_clear;
+    match s {
+        Surface::Frame => t.bg_tertiary.gamma_multiply(1.0 - clear),
+        Surface::Chat => t.bg_primary.gamma_multiply(1.0 - clear * 0.56),
+        // (Panels lie on another surface, so they stack: the floating
+        // account card over the lists comes out about 80 % solid.)
+        Surface::Panel => t.bg_secondary_alt.gamma_multiply(1.0 - clear * 0.8),
+    }
+}
+
+/// The member list's / DM profile's background: the chat's surface again,
+/// except over the see-through window, where the chat's own already lies
+/// under it (a second coat would make this part nearly solid).
+fn side_surface(ctx: &egui::Context, ui: &Ui, t: &crate::style::Theme) {
+    if !t.glass {
+        paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, t);
+    }
+}
+
+/// How much of a client theme's gradient covers the see-through window's
+/// backdrop (its overlays are laid on top as usual): 60 % by default.
+fn glass_gradient(t: &crate::style::Theme) -> f32 {
+    1.0 - t.glass_clear * 0.8
 }
 
 /// Under a client theme, paint the gradient under `rect` with the theme's
 /// overlay colour at `strength` (0-1): Discord's --background-gradient-lowest
 /// / -lower surfaces, which no [`Surface`] names. False without a client theme.
 pub fn paint_theme_overlay(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, rounding: f32, strength: f32, t: &crate::style::Theme) -> bool {
+    if t.gradient.is_none() && t.glass {
+        painter.rect_filled(rect, rounding, glass_color(t, Surface::Chat));
+        return true;
+    }
     let c = t.overlays.color;
     let overlay = crate::style::rgba(c.r(), c.g(), c.b(), (strength.clamp(0.0, 1.0) * 255.0).round() as u8);
     match theme_overlay_shapes(ctx, rect, rounding, overlay, t) {
@@ -928,21 +971,22 @@ pub fn paint_theme_overlay(ctx: &egui::Context, painter: &egui::Painter, rect: R
 fn theme_overlay_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, overlay: Color32, t: &crate::style::Theme) -> Option<Vec<egui::Shape>> {
     let g = t.gradient.as_ref().filter(|g| !g.stops.is_empty())?;
     let tex = gradient_texture(ctx, g);
+    let tint = if t.glass { Color32::WHITE.gamma_multiply(glass_gradient(t)) } else { Color32::WHITE };
     let screen = ctx.screen_rect();
     let uv = |p: egui::Pos2| pos2((p.x - screen.left()) / screen.width().max(1.0), (p.y - screen.top()) / screen.height().max(1.0));
     let mut mesh = egui::Mesh::with_texture(tex);
     if rounding <= 0.0 {
         for p in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: Color32::WHITE });
+            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: tint });
         }
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(1, 2, 3);
     } else {
         let mut outline = Vec::new();
         egui::epaint::tessellator::path::rounded_rectangle(&mut outline, rect, egui::Rounding::same(rounding));
-        mesh.vertices.push(egui::epaint::Vertex { pos: rect.center(), uv: uv(rect.center()), color: Color32::WHITE });
+        mesh.vertices.push(egui::epaint::Vertex { pos: rect.center(), uv: uv(rect.center()), color: tint });
         for p in &outline {
-            mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv(*p), color: Color32::WHITE });
+            mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv(*p), color: tint });
         }
         let n = outline.len() as u32;
         for i in 0..n {
@@ -1602,7 +1646,11 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
 /// The colour a status-dot ring should be over the user panel: the panel's
 /// own surface where the dot sits (Discord cuts the ring out of the avatar).
 pub fn theme_surface_color(ctx: &egui::Context, at: egui::Pos2, surface: Surface, t: &crate::style::Theme, plain: Color32) -> Color32 {
-    let Some(g) = t.gradient.as_ref().filter(|g| !g.stops.is_empty()) else { return plain };
+    let Some(g) = t.gradient.as_ref().filter(|g| !g.stops.is_empty()) else {
+        // (Over the see-through window what is behind isn't known: the
+        // surface's own translucent colour.)
+        return if t.glass { glass_color(t, surface) } else { plain };
+    };
     let c = g.color_at(at, ctx.screen_rect());
     // The overlay is premultiplied: lay it over the gradient's colour.
     let o = overlay_color(t, surface);

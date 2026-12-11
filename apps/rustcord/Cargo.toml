@@ -108,7 +108,9 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
     # Clips' frames in memory of their own (src/video.rs).
     "Win32_System_Memory",
     # Where the window's picture is drawn (src/window_frame.rs).
-    "Win32_UI_HiDpi", "Win32_Storage_Xps"] }
+    "Win32_UI_HiDpi", "Win32_Storage_Xps",
+    # The see-through window of the macOS UI theme (src/backdrop.rs).
+    "Win32_UI_Controls"] }
 # Video decoding (Media Foundation), the spell checker and COM helpers.
 windows = { version = "0.58", features = [
     "Foundation_Numerics",

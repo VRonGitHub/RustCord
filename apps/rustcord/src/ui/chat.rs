@@ -1691,6 +1691,8 @@ impl RustCord {
     ) {
         let ch = channel.id;
         let t = &self.theme;
+        // The chat keeps Discord's corners under every UI theme.
+        super::ui_theme::keep_as_is(ui);
         let Some(cm) = self.store.messages.get(&ch) else { return };
         // Last frame's toolbar position; the hovered row re-registers it below.
         let prev_toolbar = self.hover_toolbar.take();
@@ -1732,7 +1734,7 @@ impl RustCord {
             let thumb = t.scrollbar_thumb();
             let style = ui.style_mut();
             style.spacing.scroll = egui::style::ScrollStyle { bar_width: 8.0, handle_min_length: 40.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() };
-            style.visuals.extreme_bg_color = if t.gradient.is_some() { crate::style::overlay(0.08) } else { Color32::TRANSPARENT };
+            style.visuals.extreme_bg_color = if t.layered() { crate::style::overlay(0.08) } else { Color32::TRANSPARENT };
             for w in [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active] {
                 w.rounding = Rounding::same(4.0);
                 w.bg_fill = thumb;
@@ -2290,7 +2292,7 @@ impl RustCord {
         // Discord's audio card: 432 px wide, 16 px padding, a 24 × 40 icon
         // beside the name and size, then a 32 px control bar (black 40 %).
         Frame::none()
-            .fill(if t.gradient.is_some() { t.bg_hover } else { t.bg_secondary })
+            .fill(if t.layered() { t.bg_hover } else { t.bg_secondary })
             .rounding(8.0)
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
             .inner_margin(16.0)
@@ -2433,7 +2435,7 @@ impl RustCord {
                 // Discord's file card: 432 px wide, 16 px padding, a 30 × 40
                 // icon, the name (16 px link) over its size (12 px muted).
                 Frame::none()
-                    .fill(if t.gradient.is_some() { t.bg_hover } else { t.surface_high })
+                    .fill(if t.layered() { t.bg_hover } else { t.surface_high })
                     .rounding(8.0)
                     .stroke(Stroke::new(1.0_f32, t.border_subtle))
                     .inner_margin(16.0)
@@ -3954,6 +3956,7 @@ impl RustCord {
 
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
+        super::ui_theme::keep_as_is(ui);
         // Where the composer's stack starts (the reply / command / schedule
         // bars sit on top of the box): "… is typing…" goes above all of it.
         let stack_top = ui.cursor().top();
@@ -4107,7 +4110,7 @@ impl RustCord {
         let mut apps = false;
         // Discord: 56 px inside a 1 px border, 8 px corners; over a client theme
         // the gradient with its 50 % black overlay (like the user panel).
-        let themed = t.gradient.is_some();
+        let themed = t.layered();
         let bg_slot = ui.painter().add(egui::Shape::Noop);
         let resp = Frame::none()
             .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })

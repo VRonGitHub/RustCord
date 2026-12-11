@@ -452,6 +452,14 @@ pub struct LocalPrefs {
     pub theme_follow_device: bool,
     /// The theme to go back to in dark mode while following Windows.
     pub theme_dark: String,
+    /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
+    /// Discord's own look.
+    pub ui_theme: crate::ui::ui_theme::UiTheme,
+    /// How see-through the macOS UI theme's window is, 0 (solid) to 100 %.
+    pub glass_transparency: f32,
+    /// The macOS UI theme's window stays see-through while another window
+    /// is active (Windows turns its own see-through windows solid then).
+    pub glass_unfocused: bool,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -587,6 +595,9 @@ impl Default for LocalPrefs {
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
+            ui_theme: Default::default(),
+            glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
+            glass_unfocused: false,
             sync_theme: true,
             send_button: false,
             streamer_mode: false,

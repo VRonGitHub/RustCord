@@ -522,6 +522,12 @@ pub struct RustCord {
     pub update_confirm: bool,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
+    /// The see-through window last asked for (wanted, dark tint, stays
+    /// see-through unfocused), so the system is asked again only when one
+    /// of them changes.
+    backdrop_asked: Option<(bool, bool, bool)>,
+    /// The window is see-through now (macOS UI theme, where the system can).
+    see_through: bool,
     /// The window has Windows' own title bar and frame (see window_frame.rs).
     pub native_frame: bool,
     /// The start-up look at where the graphics driver draws the window.
@@ -870,6 +876,8 @@ impl RustCord {
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
             corners_rounded: false,
+            backdrop_asked: None,
+            see_through: false,
             native_frame,
             frame_check,
             gpu,
@@ -3537,6 +3545,9 @@ impl RustCord {
         if self.prefs.saturation < 0.995 {
             self.theme = self.theme.clone().saturated(self.prefs.saturation);
         }
+        crate::ui::ui_theme::set_current(self.prefs.ui_theme);
+        self.theme.glass = self.see_through;
+        self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
         }
@@ -3687,6 +3698,35 @@ impl RustCord {
         if want != current {
             self.set_base_theme(&want);
         }
+    }
+
+    /// Makes the window see-through, or not, as the UI theme asks: right
+    /// away when it changes (no restart), again when the colours turn light
+    /// or dark (the backdrop's tint follows them) or it is asked to stay
+    /// see-through while another window is active.
+    fn sync_backdrop(&mut self) {
+        let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
+        if self.hwnd == 0 || self.backdrop_asked == Some(asked) {
+            return;
+        }
+        self.backdrop_asked = Some(asked);
+        let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
+        match (asked.0, on) {
+            (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
+            (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
+            (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
+            _ => {}
+        }
+        if on != self.see_through {
+            self.see_through = on;
+            crate::style::set_see_through_text(on);
+            self.apply_theme();
+        }
+    }
+
+    /// The UI theme asks for a see-through window this system can't make.
+    pub(crate) fn see_through_unavailable(&self) -> bool {
+        matches!(self.backdrop_asked, Some((true, _, _))) && !self.see_through
     }
 
     /// Switch between Discord's Dark / Ash / Onyx.
@@ -4092,6 +4132,9 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     // A press is released on the next frame, so egui sees a real click.
     if let Some(pos) = PRESSED.lock().ok().and_then(|mut p| p.take()) {
         raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers });
+        if !q.is_empty() {
+            ctx.request_repaint();
+        }
         return;
     }
     let Some(line) = q.pop() else { return };
@@ -4200,6 +4243,12 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         // `drop C:\shots\pic.png`: that file dropped onto the window.
         ("drop", _) => raw.dropped_files.push(egui::DroppedFile { path: Some(rest.trim().into()), ..Default::default() }),
         _ => {}
+    }
+    // The steps a line queued (a click's press, then its release) run on
+    // the next frames straight away: an idle window has none of its own,
+    // and egui takes a press and release more than 0.8 s apart for no click.
+    if !q.is_empty() || PRESSED.lock().is_ok_and(|p| p.is_some()) {
+        ctx.request_repaint();
     }
 }
 
@@ -4352,6 +4401,17 @@ impl eframe::App for RustCord {
         self.autoscroll.filter(ctx, raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
     }
 
+    /// What shows where nothing is drawn: the system's backdrop when the
+    /// window is see-through (every panel then draws its own share), else
+    /// eframe's usual dark grey.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.see_through {
+            [0.0; 4]
+        } else {
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_nav();
         self.save_window_place();
@@ -4431,9 +4491,14 @@ impl eframe::App for RustCord {
         }
         // Under a Nitro client theme: the gradient behind everything (gaps
         // between panels show it, not the window's clear colour).
-        if self.theme.gradient.is_some() {
+        // (Over the see-through window each panel lays its own share of the
+        // gradient: a second layer under them would show.)
+        if self.theme.gradient.is_some() && !self.theme.glass {
             let t = self.theme.clone();
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
+        }
+        if self.theme.glass {
+            crate::ui::ui_theme::dev_wallpaper(ctx);
         }
         self.autoscroll.before_ui(ctx);
         self.title_bar(ctx);
@@ -4442,6 +4507,7 @@ impl eframe::App for RustCord {
             Screen::Main => self.main_ui(ctx),
         }
         self.check_window_frame(ctx);
+        self.sync_backdrop();
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();
         if !wanted.is_empty() {
@@ -4486,6 +4552,10 @@ impl eframe::App for RustCord {
         crate::ui::press::end_frame(ctx);
         crate::ui::motion::end_frame(ctx);
         self.autoscroll.after_ui(ctx);
+        // The pill UI theme's corners, once everything is drawn.
+        if crate::ui::ui_theme::current().pills() {
+            crate::ui::ui_theme::round_into_pills(ctx);
+        }
         // Typing indicators and toasts expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything

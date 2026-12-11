@@ -45,6 +45,11 @@ pub struct Theme {
     pub overlays: Overlays,
     /// Discord's light theme (light Nitro presets).
     pub light: bool,
+    /// The macOS UI theme's see-through window is on: surfaces are
+    /// translucent over the system's backdrop (see `backdrop.rs`).
+    pub glass: bool,
+    /// How see-through the glass is, 0 (solid) to 1.
+    pub glass_clear: f32,
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
     /// Button colours that differ by theme (Discord's --control-*).
@@ -451,6 +456,8 @@ impl Theme {
             text_mix: None,
             overlays: Overlays::default(),
             light: name == "light",
+            glass: false,
+            glass_clear: crate::ui::ui_theme::TRANSPARENCY / 100.0,
             syntax: Syntax::for_theme(name),
             controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: hex(k.critical_text) },
         }
@@ -464,6 +471,12 @@ impl Theme {
             Some(_) => thumb.lerp_to_gamma(self.bg_tertiary, 0.4),
             None => thumb,
         }
+    }
+
+    /// Whether surfaces are laid over something drawn behind them: a client
+    /// theme's gradient, or the see-through window.
+    pub fn layered(&self) -> bool {
+        self.gradient.is_some() || self.glass
     }
 
     /// One of Discord's shades of its brand colour (`discord`: the value
@@ -502,9 +515,10 @@ impl Theme {
     }
 
     /// A whole page's / panel's background: the colour, or nothing under a
-    /// client theme (the gradient behind shows through, as in Discord).
+    /// client theme (the gradient behind shows through, as in Discord) or
+    /// the see-through window.
     pub fn page(&self, c: Color32) -> Color32 {
-        if self.gradient.is_some() {
+        if self.layered() {
             Color32::TRANSPARENT
         } else {
             c
@@ -682,8 +696,10 @@ impl Theme {
         // 8 x 12 px padding and a 0 12 24 rgba(0,0,0,.24) shadow.
         v.window_fill = self.surface_high;
         v.window_stroke = Stroke::new(1.0_f32, self.border_subtle);
-        v.window_rounding = Rounding::same(8.0);
-        v.menu_rounding = Rounding::same(8.0);
+        // (Softer under a pill UI theme, like the rest of its shapes.)
+        let corner = if crate::ui::ui_theme::current().pills() { 12.0 } else { 8.0 };
+        v.window_rounding = Rounding::same(corner);
+        v.menu_rounding = Rounding::same(corner);
         v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
         v.extreme_bg_color = self.bg_tertiary;
         v.faint_bg_color = self.bg_secondary_alt;
@@ -945,7 +961,19 @@ fn use_system_text_antialiasing() {
     };
     let mode = from_env.unwrap_or_else(system_text_antialiasing);
     log::info!("fonts: {} antialiasing", ["grayscale", "LCD (RGB)", "LCD (BGR)"][mode as usize]);
-    eframe::egui_glow::painter::TEXT_LCD.store(mode, std::sync::atomic::Ordering::Relaxed);
+    SYSTEM_TEXT_LCD.store(mode, Ordering::Relaxed);
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
+}
+
+/// The antialiasing Windows asks for (see `use_system_text_antialiasing`).
+static SYSTEM_TEXT_LCD: AtomicU8 = AtomicU8::new(0);
+
+/// Over the see-through window text is antialiased in grayscale: ClearType
+/// blends each subpixel with the colour already under it, which there is
+/// only part of what ends up on screen.
+pub fn set_see_through_text(on: bool) {
+    let mode = if on { 0 } else { SYSTEM_TEXT_LCD.load(Ordering::Relaxed) };
+    eframe::egui_glow::painter::TEXT_LCD.store(mode, Ordering::Relaxed);
 }
 
 /// 0: grayscale, 1: ClearType on an RGB screen, 2: on a BGR screen.

@@ -132,6 +132,8 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
     }
     const BG: Color32 = Color32::from_rgb(0x11, 0x12, 0x14);
     let id = egui::Id::new("rail_tip");
+    // (A rail row answers where it's drawn: beside the icon wherever the
+    // macOS theme's Dock has moved it.)
     let anchor = pos2(resp.rect.center().x + 24.0 + 14.0, resp.rect.center().y);
     let area = egui::Area::new(id)
         .order(egui::Order::Tooltip)
@@ -225,6 +227,38 @@ fn rail_tile() -> Color32 {
     crate::style::rgba(150, 150, 160, 51)
 }
 
+/// Room for a rail row `size` big, answering the pointer where the row is
+/// drawn: where the list lays it out, or where the macOS theme's Dock has
+/// moved it (so what's under the pointer is what a click picks).
+fn rail_row(ui: &mut Ui, size: egui::Vec2, sense: Sense) -> (Rect, Response) {
+    let (id, rect) = ui.allocate_space(size);
+    let hit = super::dock::Dock::current(ui.ctx()).map_or(rect, |d| d.row(rect));
+    (rect, ui.interact(hit, id, sense))
+}
+
+/// Discord's white pill at the rail's left edge beside an icon: `h` tall
+/// for a 40 px icon (selected 40, hovered 20, unread 8, else none), taller
+/// with an icon the Dock has grown.
+fn rail_pill(ui: &Ui, t: &Theme, x: f32, icon: Rect, h: f32) {
+    if h <= 0.0 {
+        return;
+    }
+    let r = Rect::from_center_size(pos2(x, icon.center().y), vec2(8.0, h * icon.height() / 40.0));
+    ui.painter().rect_filled(r, 4.0, t.header_primary);
+}
+
+/// A server's picture at `icon`. Grown by the Dock it is the bigger picture
+/// Discord's CDN has, once loaded (the 40 px one until then), so it stays sharp.
+fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str) -> bool {
+    if icon.width() > 40.5 {
+        let big = super::cdn_size(40.0 * super::dock::MAX * ui.ctx().pixels_per_point());
+        if super::paint_squircle_image(ui, icon, &super::sized(url, big)) {
+            return true;
+        }
+    }
+    super::paint_squircle_image(ui, icon, url)
+}
+
 /// The red count in a server icon's bottom-right corner (Discord: 16 px tall,
 /// flush with the corner, growing left), ringed in the rail's colour.
 fn rail_badge(ui: &Ui, t: &Theme, icon: Rect, count: u32) {
@@ -255,36 +289,40 @@ fn rail_row_shown(ui: &Ui, rect: Rect) -> bool {
 /// A server (or Home / Favourites) in the rail: Discord's 40 px squircle,
 /// flush with the row's top, 8 px to the next one.
 fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !rail_row_shown(ui, rect) {
         return resp;
     }
-    let icon_rect = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    let rest = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    // The macOS theme's Dock grows and moves it (see dock.rs).
+    let icon_rect = super::dock::Dock::current(ui.ctx()).map_or(rest, |d| d.icon(rest));
     // (Pressed, the icon shrinks; its selection pill stays.)
     super::press::target(resp.id, icon_rect);
     let hot = a.selected || resp.hovered();
-    let drawn = a.url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_rect, url));
+    let drawn = a.url.as_deref().is_some_and(|url| paint_rail_picture(ui, icon_rect, url));
     if !drawn {
-        super::fill_squircle(ui.painter(), icon_rect, if hot { t.accent } else { rail_tile() });
-        let color = if hot { Color32::WHITE } else { t.text_normal };
-        if a.url.is_some() {
-            // Still loading: just the tile.
-        } else if a.label == icon::MESSAGE {
-            // Home: Discord's logo.
-            let c = color;
-            let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
-            egui::Image::new(super::brand_icons::discord_logo(rgb)).paint_at(ui, Rect::from_center_size(icon_rect.center(), vec2(24.0, 24.0)));
-        } else {
-            // Icon-font glyphs (private use area) for things like Favourites.
-            let is_glyph = a.label.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
-            let font = if is_glyph {
-                icon_font(20.0)
+        super::dock::scaled(ui, rest, icon_rect, |ui| {
+            super::fill_squircle(ui.painter(), rest, if hot { t.accent } else { rail_tile() });
+            let color = if hot { Color32::WHITE } else { t.text_normal };
+            if a.url.is_some() {
+                // Still loading: just the tile.
+            } else if a.label == icon::MESSAGE {
+                // Home: Discord's logo.
+                let c = color;
+                let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
+                egui::Image::new(super::brand_icons::discord_logo(rgb)).paint_at(ui, Rect::from_center_size(rest.center(), vec2(24.0, 24.0)));
             } else {
-                crate::style::medium(if a.label.chars().count() > 2 { 14.0 } else { 16.0 })
-            };
-            ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, a.label, font, color);
-        }
+                // Icon-font glyphs (private use area) for things like Favourites.
+                let is_glyph = a.label.chars().next().is_some_and(|c| ('\u{E000}'..='\u{F8FF}').contains(&c));
+                let font = if is_glyph {
+                    icon_font(20.0)
+                } else {
+                    crate::style::medium(if a.label.chars().count() > 2 { 14.0 } else { 16.0 })
+                };
+                ui.painter().text(rest.center(), Align2::CENTER_CENTER, a.label, font, color);
+            }
+        });
     }
     let pill = if a.selected {
         40.0
@@ -295,10 +333,7 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     } else {
         0.0
     };
-    if pill > 0.0 {
-        let r = Rect::from_center_size(pos2(rect.left(), icon_rect.center().y), vec2(8.0, pill));
-        ui.painter().rect_filled(r, 4.0, t.header_primary);
-    }
+    rail_pill(ui, t, rect.left(), icon_rect, pill);
     rail_badge(ui, t, icon_rect, a.mentions);
     if a.voice {
         // 16 px dark circle in the top-right corner, cut out of the icon.
@@ -315,49 +350,56 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
 /// Discord's --background-mod-subtle tile, brand-coloured on hover, a 20 px
 /// icon.
 fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
+    let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
-    super::press::target(resp.id, tile);
+    let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
+    super::press::target(resp.id, drawn);
     let fill = if resp.hovered() { t.accent } else { crate::style::rgba(151, 151, 159, 31) };
-    super::fill_squircle(ui.painter(), tile, fill);
-    // (Discord keeps the icon's colour on hover; only the tile changes.)
-    egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
-    if resp.hovered() {
-        let pill = Rect::from_center_size(pos2(rect.left(), tile.center().y), vec2(8.0, 20.0));
-        ui.painter().rect_filled(pill, 4.0, t.header_primary);
-    }
+    super::dock::scaled(ui, tile, drawn, |ui| {
+        super::fill_squircle(ui.painter(), tile, fill);
+        // (Discord keeps the icon's colour on hover; only the tile changes.)
+        egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
+    });
+    rail_pill(ui, t, rect.left(), drawn, if resp.hovered() { 20.0 } else { 0.0 });
     resp
 }
 
 /// Collapsed folder: a tinted tile with up to four mini server icons.
 fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>, String)], unread: bool, mentions: u32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click_and_drag());
+    let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click_and_drag());
     if !rail_row_shown(ui, rect) {
         return resp;
     }
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
-    super::press::target(resp.id, tile);
-    super::fill_squircle(ui.painter(), tile, color.gamma_multiply(0.4));
+    let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
+    super::press::target(resp.id, drawn);
     let mini_px = super::cdn_size(15.0 * ui.ctx().pixels_per_point());
-    for (i, (url, label)) in icons.iter().take(4).enumerate() {
-        let (cx, cy) = ((i % 2) as f32, (i / 2) as f32);
-        let r = Rect::from_min_size(tile.min + vec2(4.0 + cx * 17.0, 4.0 + cy * 17.0), vec2(15.0, 15.0));
-        match url {
-            // (On whole pixels, like the full-size icons: sharp after any scroll.)
-            Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, ui.painter().round_rect_to_pixels(r)),
-            None => {
-                ui.painter().circle_filled(r.center(), 7.5, t.bg_primary);
-                let c: String = label.chars().take(1).collect();
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, c, FontId::proportional(9.0), t.header_primary);
+    super::dock::scaled(ui, tile, drawn, |ui| {
+        super::fill_squircle(ui.painter(), tile, color.gamma_multiply(0.4));
+        for (i, (url, label)) in icons.iter().take(4).enumerate() {
+            let (cx, cy) = ((i % 2) as f32, (i / 2) as f32);
+            let r = Rect::from_min_size(tile.min + vec2(4.0 + cx * 17.0, 4.0 + cy * 17.0), vec2(15.0, 15.0));
+            match url {
+                // (On whole pixels, like the full-size icons: sharp after any scroll.)
+                Some(u) => egui::Image::new(super::sized(u, mini_px)).texture_options(super::SMOOTH).rounding(7.5).paint_at(ui, ui.painter().round_rect_to_pixels(r)),
+                None => {
+                    ui.painter().circle_filled(r.center(), 7.5, t.bg_primary);
+                    let c: String = label.chars().take(1).collect();
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, c, FontId::proportional(9.0), t.header_primary);
+                }
             }
         }
-    }
-    if unread || resp.hovered() {
-        let h = if resp.hovered() { 20.0 } else { 8.0 };
-        ui.painter().rect_filled(Rect::from_center_size(pos2(rect.left(), tile.center().y), vec2(8.0, h)), 4.0, t.header_primary);
-    }
-    rail_badge(ui, t, tile, mentions);
+    });
+    let pill = if resp.hovered() {
+        20.0
+    } else if unread {
+        8.0
+    } else {
+        0.0
+    };
+    rail_pill(ui, t, rect.left(), drawn, pill);
+    rail_badge(ui, t, drawn, mentions);
     resp
 }
 
@@ -630,6 +672,13 @@ impl RustCord {
         // Icons that carry a mention badge (for Discord's red "NEW" pill when
         // one is scrolled out of view).
         let mut mention_rects: Vec<Rect> = Vec::new();
+        // The macOS theme's Dock (or the Dock plugin's), for every row drawn
+        // below (not while a server or folder is dragged: the drop marks
+        // follow the layout).
+        let rail = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), list_h));
+        let docked = super::ui_theme::current().dock() || self.rencord.enabled(rencord::plugins::ui_plugins::DOCK_ID).is_some();
+        let dock = super::dock::Dock::update(ui, rail, docked && !dragging);
+        super::dock::Dock::set_current(ui.ctx(), dock);
         // No drag-to-scroll (Discord's rail has none): a drag moves a server or folder.
         let scroll = ScrollArea::vertical()
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
@@ -704,15 +753,19 @@ impl RustCord {
                 if self.rencord.enabled(rencord::plugins::ui_plugins::READ_ALL_ID).is_some() {
                     // Rencord's ReadAllNotificationsButton (Vencord's): "Read All"
                     // under Home, in the separator's place, always there like Vencord's.
-                    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 22.0), Sense::click());
+                    let (rect, resp) = rail_row(ui, vec2(72.0, 22.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Mark all servers as read");
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Read All", crate::style::medium(12.0), if resp.hovered() { t.header_primary } else { t.text_muted });
+                    let drawn = dock.map_or(rect, |d| d.icon(rect));
+                    super::dock::scaled(ui, rect, drawn, |ui| {
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Read All", crate::style::medium(12.0), if resp.hovered() { t.header_primary } else { t.text_muted });
+                    });
                     read_all |= resp.clicked();
                     ui.add_space(4.0);
                 } else {
                     // Separator: a 32 px hairline, then 9 px to the first server.
                     let (rect, _) = ui.allocate_exact_size(vec2(72.0, 9.0), Sense::hover());
-                    ui.painter().hline((rect.center().x - 16.0)..=(rect.center().x + 16.0), rect.top() + 0.5, Stroke::new(1.0_f32, t.border_subtle));
+                    let (y, half) = dock.map_or((rect.top() + 0.5, 16.0), |d| (d.map(rect.top() + 0.5), 16.0 * d.scale(rect.top())));
+                    ui.painter().hline((rect.center().x - half)..=(rect.center().x + half), y, Stroke::new(1.0_f32, t.border_subtle));
                 }
 
                 // Icons at the size they're drawn (40 px squircles): sharp, like Discord's.
@@ -780,11 +833,14 @@ impl RustCord {
                     let expanded = self.expanded_folders.contains(&fid);
                     if expanded {
                         let top = ui.cursor().top();
-                        let (rect, r) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click_and_drag());
+                        let (rect, r) = rail_row(ui, vec2(72.0, 48.0), Sense::click_and_drag());
                         let header = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
-                        super::press::target(r.id, header);
+                        let drawn = dock.map_or(header, |d| d.icon(header));
+                        super::press::target(r.id, drawn);
                         let bg_idx = ui.painter().add(egui::Shape::Noop);
-                        ui.painter().text(header.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), fcolor);
+                        super::dock::scaled(ui, header, drawn, |ui| {
+                            ui.painter().text(header.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), fcolor);
+                        });
                         if let Some(first) = ids.first() {
                             drops.push((r.rect, RailDrop::FolderHeader(fid, *first)));
                         }
@@ -831,7 +887,13 @@ impl RustCord {
                         }
                         let bottom = ui.cursor().top();
                         // Icons are flush with each row's top, 8 px gap below.
-                        let bg = Rect::from_min_max(pos2(rect.center().x - 24.0, top - 4.0), pos2(rect.center().x + 24.0, bottom - 4.0));
+                        let mut bg = Rect::from_min_max(pos2(rect.center().x - 24.0, top - 4.0), pos2(rect.center().x + 24.0, bottom - 4.0));
+                        if let Some(d) = dock {
+                            // As wide as the biggest icon in it, from where its
+                            // first row is drawn to where its last one ends.
+                            let widest = d.scale(d.nearest(bg.y_range()));
+                            bg = Rect::from_min_max(pos2(rect.center().x - 4.0 - 20.0 * widest, d.map(bg.top())), pos2(rect.center().x + 4.0 + 20.0 * widest, d.map(bg.bottom())));
+                        }
                         ui.painter().set(bg_idx, egui::Shape::rect_filled(bg, 16.0, fcolor.gamma_multiply(0.18)));
                         spans.push((Rect::from_x_y_ranges(rect.x_range(), top..=bottom), bg, fid));
                     } else {
@@ -862,7 +924,9 @@ impl RustCord {
                     ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/discovery/servers"));
                 }
                 // Discord's bottom padding: the last icon ends 8 px above the panel.
-                ui.add_space(24.0);
+                // The Dock keeps room for the list to grow into, so the last
+                // rows can still be scrolled to while it's magnified.
+                ui.add_space(24.0 + if docked { super::dock::GROWTH } else { 0.0 });
             });
         // Discord's "NEW" pill (2026-11-22): a server with mentions out of view
         // shows a red 56 x 24 pill (12 px corners, 1 px border-subtle, "NEW"
