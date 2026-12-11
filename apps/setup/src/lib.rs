@@ -15,7 +15,7 @@ use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::RestartManager::{RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO};
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
@@ -41,6 +41,12 @@ const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Unins
 /// missing = on).
 const SETTINGS_KEY: &str = "Software\\RustCord";
 const AUTO_UPDATE: &str = "AutoUpdate";
+/// Windows' list of what starts when you sign in, where RustCord's
+/// "Automatically open RustCord when your computer starts up" puts it (a
+/// `RustCord` value, see apps/rustcord/src/autostart.rs), and Task Manager's
+/// "Disabled" marks for that list.
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const STARTUP_APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 /// RustCord's Discord logins in Windows' Credential Manager: one per account,
 /// `discord-token:<id>.RustCord`, and `discord-token.RustCord` from versions
 /// with a single login (see apps/rustcord/src/accounts.rs).
@@ -240,17 +246,48 @@ pub fn set_auto_update(on: bool) -> Result<(), String> {
     result
 }
 
-/// A text value of the Installed apps entry, if RustCord is installed.
-fn registered(value: &str) -> Option<String> {
+/// A text value under HKEY_CURRENT_USER, if it is there.
+fn text_value(key: &str, value: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
     // SAFETY: the buffer and its size in bytes are passed together.
     unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), &HSTRING::from(value), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).ok().ok()?;
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(value), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)).ok().ok()?;
     }
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     let s = String::from_utf16_lossy(&buf[..len]);
     (!s.is_empty()).then_some(s)
+}
+
+/// A text value of the Installed apps entry, if RustCord is installed.
+fn registered(value: &str) -> Option<String> {
+    text_value(UNINSTALL_KEY, value)
+}
+
+/// The program a command from the sign-in list starts:
+/// `"C:\…\rustcord.exe" --start-minimized` starts `C:\…\rustcord.exe`.
+fn started_program(command: &str) -> Option<PathBuf> {
+    let command = command.trim_start();
+    let exe = match command.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"')?.0,
+        None => command.split(' ').next()?,
+    };
+    (!exe.is_empty()).then(|| PathBuf::from(exe))
+}
+
+/// Take RustCord out of what Windows starts when you sign in, when its
+/// entry starts the program in `dir` (another install's entry stays).
+pub fn remove_from_startup(dir: &Path) {
+    let Some(exe) = text_value(RUN_KEY, APP).and_then(|c| started_program(&c)) else { return };
+    if !same_path(&exe, &dir.join(EXE)) {
+        return;
+    }
+    for key in [RUN_KEY, STARTUP_APPROVED_KEY] {
+        // SAFETY: removes only RustCord's own value under the user's hive.
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(APP));
+        }
+    }
 }
 
 /// The folder the Installed apps entry points at: where RustCord was
@@ -783,6 +820,16 @@ mod tests {
         ids.dedup();
         assert_eq!(ids, [98765432109876543, 123456789012345678]);
         assert_eq!(login_name(ids[0]), "discord-token:98765432109876543.RustCord");
+    }
+
+    #[test]
+    fn the_sign_in_entry_is_matched_to_its_install() {
+        let dir = Path::new(r"C:\Users\A B\AppData\Local\Programs\RustCord");
+        let exe = started_program(r#""C:\Users\A B\AppData\Local\Programs\RustCord\rustcord.exe" --start-minimized"#).unwrap();
+        assert!(same_path(&exe, &dir.join(EXE)));
+        let other = started_program(r"D:\RustCord\rustcord.exe").unwrap();
+        assert!(!same_path(&other, &dir.join(EXE)));
+        assert_eq!(started_program(r#""C:\RustCord"#), None);
     }
 
     #[test]

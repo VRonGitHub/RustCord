@@ -90,6 +90,9 @@ fn main() {
     if removed {
         // (Fails, as it should, when the folder holds something else.)
         let _ = std::fs::remove_dir(&dir);
+        // "Automatically open RustCord when your computer starts up": no
+        // sign-in entry left pointing at the removed program.
+        remove_from_startup(&dir);
         // The shortcuts and the Installed apps entry belong to the install
         // they point at, which may be another one than this.
         if registered_dir().is_none_or(|registered| same_path(&registered, &dir)) {

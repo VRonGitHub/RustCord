@@ -13,13 +13,17 @@ mod voice_call;
 mod camera;
 mod golive;
 mod audio;
+mod autostart;
+mod backdrop;
 mod backend;
 mod browser_locale;
+mod dates;
 mod demo;
 mod diagnostics;
 mod emoji;
 mod emoji_data;
 mod features;
+mod games;
 mod login_view;
 mod captcha_view;
 #[cfg(feature = "memprof")]
@@ -27,6 +31,8 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
+#[cfg(windows)]
+mod overlay;
 mod lottie;
 mod palette;
 mod paths;
@@ -101,7 +107,10 @@ fn main() -> eframe::Result<()> {
         .with_app_id("rustcord")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([940.0, 560.0])
-        .with_icon(app_icon());
+        .with_icon(app_icon())
+        // Started at sign-in with "Start RustCord minimized": shown without
+        // taking the focus, on its way to the tray (see `RustCord::update`).
+        .with_active(!autostart::started_minimized());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).
@@ -110,6 +119,11 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames that weren't drawn as
+    // on a 200 Hz screen, whatever screen the (test) window is on.
+    if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {
+        eframe::DISPLAY_HZ.store(hz, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let result = eframe::run_native(
         "RustCord",
