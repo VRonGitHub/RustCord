@@ -635,16 +635,41 @@ fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
 /// it plays), or the bytes of one being sent.
 fn attachment_picture(a: &Attachment, max_w: f32) -> (String, egui::Vec2) {
     let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
+    (picture_url(a, w, h), vec2(w, h))
+}
+
+/// An image attachment's address for drawing it at about `w` × `h`: a copy
+/// Discord's media proxy makes at that size; a GIF's original (so it
+/// plays); a file being sent, its own bytes.
+fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-    let url = if base.starts_with("bytes://") {
+    if base.starts_with("bytes://") {
         base.clone()
     } else if is_gif_attachment(a) {
         super::anim(&a.url)
     } else {
         let sep = if base.contains('?') { '&' } else { '?' };
         format!("{base}{sep}width={}&height={}", w as u32, h as u32)
-    };
-    (url, vec2(w, h))
+    }
+}
+
+/// The viewer for an image attachment, at a size that fits a big window.
+fn attachment_view(a: &Attachment) -> crate::features::MediaView {
+    let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
+    let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
+    let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
+    crate::features::MediaView { image, video: None, link: a.url.clone(), size: Some(natural) }
+}
+
+/// A picture or a video: what goes in Discord's media mosaic.
+fn is_visual(a: &Attachment) -> bool {
+    a.is_image() || (crate::video_player::is_video(&a.filename, a.content_type.as_deref()) && a.width.is_some())
+}
+
+/// The size of the copy of a `w` × `h` picture that covers `cell` (no larger than the picture).
+fn cover(w: f32, h: f32, cell: egui::Vec2) -> (f32, f32) {
+    let scale = (cell.x / w.max(1.0)).max(cell.y / h.max(1.0)).min(1.0);
+    (w * scale, h * scale)
 }
 
 fn is_gif_attachment(a: &Attachment) -> bool {
@@ -655,8 +680,22 @@ fn is_gif_attachment(a: &Attachment) -> bool {
 /// the background; the row draws them once there). Not GIFs, which play
 /// from their own file, nor spoilers.
 fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32) {
+    // In a mosaic, each picture at the size that covers its cell.
+    let visual: Vec<&Attachment> = m.attachments.iter().filter(|a| is_visual(a)).collect();
+    let cells = if visual.len() >= 2 {
+        let sizes: Vec<(f32, f32)> = visual.iter().map(|a| (a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32)).collect();
+        visual.iter().map(|a| a.id).zip(mosaic(&sizes, max_w).0.into_iter().zip(sizes)).collect()
+    } else {
+        std::collections::HashMap::new()
+    };
     for a in m.attachments.iter().filter(|a| a.is_image() && !is_gif_attachment(a) && !a.filename.starts_with("SPOILER_")) {
-        let (url, _) = attachment_picture(a, max_w);
+        let url = match cells.get(&a.id) {
+            Some((cell, (w, h))) => {
+                let (cw, ch) = cover(*w, *h, cell.size());
+                picture_url(a, cw, ch)
+            }
+            None => attachment_picture(a, max_w).0,
+        };
         if url.starts_with("https://") {
             let _ = ctx.try_load_image(&url, egui::load::SizeHint::default());
         }
@@ -666,6 +705,69 @@ fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32) {
 pub(super) fn fit(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
     let scale = (max_w / w).min(max_h / h).min(1.0);
     ((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
+/// Discord's media mosaic (its `MediaMosaic`): where each of a message's
+/// pictures and videos goes, on a `max_w` column with 4 px gaps, and the
+/// height it takes. `sizes`: each item's own width and height.
+/// - 2: side by side, as tall as the taller fits in a square (280 at most);
+/// - 3: one big on the left (two thirds), two stacked on the right, 350 tall;
+/// - 4: two by two, 173 px rows;
+/// - 5 to 10: rows of three squares, after one full-width item (280 tall at
+///   most) or two side by side when the rest isn't rows of three.
+pub(super) fn mosaic(sizes: &[(f32, f32)], max_w: f32) -> (Vec<Rect>, f32) {
+    const GAP: f32 = 4.0;
+    let half = (max_w - GAP) / 2.0;
+    let pair = |sizes: &[(f32, f32)], out: &mut Vec<Rect>| -> f32 {
+        let h = sizes.iter().map(|&(w, h)| fit(w, h, half, half).1).fold(0.0, f32::max).min(280.0);
+        out.push(Rect::from_min_size(Pos2::ZERO, vec2(half, h)));
+        out.push(Rect::from_min_size(pos2(half + GAP, 0.0), vec2(half, h)));
+        h
+    };
+    let mut out = Vec::new();
+    let height = match sizes.len() {
+        0 => 0.0,
+        1 => {
+            let (w, h) = fit(sizes[0].0, sizes[0].1, max_w, 350.0);
+            out.push(Rect::from_min_size(Pos2::ZERO, vec2(w, h)));
+            h
+        }
+        2 => pair(sizes, &mut out),
+        3 => {
+            let (big, small, row) = ((max_w - GAP) * 2.0 / 3.0, (max_w - GAP) / 3.0, (350.0 - GAP) / 2.0);
+            out.push(Rect::from_min_size(Pos2::ZERO, vec2(big, 350.0)));
+            out.push(Rect::from_min_size(pos2(big + GAP, 0.0), vec2(small, row)));
+            out.push(Rect::from_min_size(pos2(big + GAP, row + GAP), vec2(small, row)));
+            350.0
+        }
+        4 => {
+            let row = (350.0 - GAP) / 2.0;
+            for i in 0..4 {
+                out.push(Rect::from_min_size(pos2((i % 2) as f32 * (half + GAP), (i / 2) as f32 * (row + GAP)), vec2(half, row)));
+            }
+            350.0
+        }
+        n => {
+            let lead = n % 3;
+            let top = match lead {
+                1 => {
+                    let (w, h) = sizes[0];
+                    let h = (max_w * h / w.max(1.0)).min(280.0);
+                    out.push(Rect::from_min_size(Pos2::ZERO, vec2(max_w, h)));
+                    h + GAP
+                }
+                2 => pair(&sizes[..2], &mut out) + GAP,
+                _ => 0.0,
+            };
+            let cell = (max_w - 2.0 * GAP) / 3.0;
+            for i in 0..n - lead {
+                out.push(Rect::from_min_size(pos2((i % 3) as f32 * (cell + GAP), top + (i / 3) as f32 * (cell + GAP)), vec2(cell, cell)));
+            }
+            let rows = ((n - lead) / 3) as f32;
+            top + rows * cell + (rows - 1.0) * GAP
+        }
+    };
+    (out, height)
 }
 
 /// Discord's mention: medium weight, 3 px corners, 2 px of padding each
@@ -2721,7 +2823,13 @@ impl RustCord {
         // Narrower than Discord's 550 px where the column is (a pin's card).
         let max_w = ui.available_width().clamp(160.0, 550.0);
         self.picture_w.set(self.picture_w.get().max(max_w));
-        for a in attachments {
+        // Two or more pictures and videos: Discord's mosaic, before the rest.
+        let visual: Vec<&Attachment> = attachments.iter().filter(|a| is_visual(a)).collect();
+        let mosaic = visual.len() >= 2;
+        if mosaic {
+            self.mosaic_ui(ui, &visual, max_w, actions);
+        }
+        for a in attachments.iter().filter(|a| !(mosaic && is_visual(a))) {
             let video = crate::video_player::is_video(&a.filename, a.content_type.as_deref()) && a.width.is_some();
             let proxy = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
             if (video || a.is_image()) && a.filename.starts_with("SPOILER_") && !self.spoiler_shown((a.id, 0)) {
@@ -2750,7 +2858,6 @@ impl RustCord {
                 self.audio_card(ui, a, actions);
             } else if a.is_image() {
                 let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-                let is_gif = is_gif_attachment(a);
                 let (url, size) = attachment_picture(a, max_w);
                 let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
                 super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
@@ -2762,16 +2869,7 @@ impl RustCord {
                     ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
                 }
                 if r.clicked() {
-                    // Open in the viewer, at a size that fits a big window.
-                    let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
-                    let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
-                    let image = if is_gif || base.starts_with("bytes://") {
-                        if is_gif { a.url.clone() } else { base.clone() }
-                    } else {
-                        let sep = if base.contains('?') { '&' } else { '?' };
-                        format!("{base}{sep}width={}&height={}", vw as u32, vh as u32)
-                    };
-                    actions.push(UiAction::View(crate::features::MediaView { image, video: None, link: a.url.clone(), size: Some(natural) }));
+                    actions.push(UiAction::View(attachment_view(a)));
                 }
                 r.on_hover_cursor(CursorIcon::PointingHand);
             } else {
@@ -2795,6 +2893,50 @@ impl RustCord {
                             });
                         });
                     });
+            }
+        }
+    }
+
+    /// Two or more pictures and videos as Discord's mosaic (see [`mosaic`]),
+    /// each cropped to fill its cell.
+    fn mosaic_ui(&self, ui: &mut Ui, items: &[&Attachment], max_w: f32, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        let sizes: Vec<(f32, f32)> = items.iter().map(|a| (a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32)).collect();
+        let (cells, height) = mosaic(&sizes, max_w);
+        let (area, _) = ui.allocate_exact_size(vec2(max_w, height), Sense::hover());
+        let corners = [area.left_top(), area.right_top(), area.left_bottom(), area.right_bottom()];
+        for ((a, cell), &(iw, ih)) in items.iter().zip(cells).zip(&sizes) {
+            let rect = cell.translate(area.min.to_vec2());
+            // 8 px at the mosaic's own corners, 2 px between its cells (Discord's).
+            let round = |p: Pos2| if corners.iter().any(|c| (*c - p).length() < 1.0) { 8.0 } else { 2.0 };
+            let rounding = egui::Rounding { nw: round(rect.left_top()), ne: round(rect.right_top()), sw: round(rect.left_bottom()), se: round(rect.right_bottom()) };
+            let proxy = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
+            let resp = ui.interact(rect, egui::Id::new(("mosaic", a.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            if a.filename.starts_with("SPOILER_") && !self.spoiler_shown((a.id, 0)) {
+                ui.painter().rect_filled(rect, rounding, spoiler_colors(t).0);
+                if proxy.contains("discordapp.") {
+                    egui::Image::new(super::embeds::blurred(proxy)).rounding(rounding).paint_at(ui, rect);
+                }
+                let g = ui.painter().layout_no_wrap("SPOILER".into(), FontId::new(15.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
+                let pill = Rect::from_center_size(rect.center(), g.size() + vec2(24.0, 16.0));
+                ui.painter().rect_filled(pill, 20.0, Color32::from_black_alpha(if resp.hovered() { 230 } else { 153 }));
+                ui.painter().galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+                if resp.clicked() {
+                    actions.push(UiAction::Reveal(a.id, 0));
+                }
+            } else if crate::video_player::is_video(&a.filename, a.content_type.as_deref()) {
+                let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, rect.width() as u32, rect.height() as u32);
+                let mut cell_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                self.video_box(&mut cell_ui, &a.url, Some(&poster), rect.size(), 2.0, actions);
+            } else {
+                // The copy that covers the cell, cropped to it.
+                let (cw, ch) = cover(iw, ih, rect.size());
+                ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
+                super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
+                super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
+                if resp.clicked() {
+                    actions.push(UiAction::View(attachment_view(a)));
+                }
             }
         }
     }
@@ -5504,6 +5646,39 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_lay_out_like_discords_mosaic() {
+        let shot = (1920.0, 1080.0);
+        let cells = |n: usize| mosaic(&vec![shot; n], 550.0);
+        let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        // Four: two by two, 273 x 173 (as measured on Discord's own screen).
+        let (four, h) = cells(4);
+        assert_eq!(h, 350.0);
+        assert_eq!(four, vec![r(0.0, 0.0, 273.0, 173.0), r(277.0, 0.0, 273.0, 173.0), r(0.0, 177.0, 273.0, 173.0), r(277.0, 177.0, 273.0, 173.0)]);
+        // Two: side by side, as tall as a 16:9 picture 273 wide, or a tall one in a 273 square.
+        let (two, h) = cells(2);
+        assert_eq!(two[1], r(277.0, 0.0, 273.0, h));
+        assert!((h - 153.5625).abs() < 0.01, "{h}");
+        assert_eq!(mosaic(&[shot, (1080.0, 1920.0)], 550.0).1, 273.0);
+        // Three: 364 on the left, two 182 x 173 on the right.
+        let (three, h) = cells(3);
+        assert_eq!(h, 350.0);
+        assert_eq!(three[0], r(0.0, 0.0, 364.0, 350.0));
+        assert_eq!(three[2], r(368.0, 177.0, 182.0, 173.0));
+        // Five: two side by side, then three squares.
+        let (five, _) = cells(5);
+        let square = (550.0 - 8.0) / 3.0;
+        assert_eq!(five[1].width(), 273.0);
+        assert_eq!(five[2], r(0.0, five[0].height() + 4.0, square, square));
+        // Seven: one full width (280 tall at most), then two rows of three.
+        let (seven, h) = cells(7);
+        assert_eq!(seven[0], r(0.0, 0.0, 550.0, 280.0));
+        assert_eq!(seven.len(), 7);
+        assert!((h - (280.0 + 4.0 + 2.0 * square + 4.0)).abs() < 0.01, "{h}");
+        // Nine: three rows of three.
+        assert_eq!(cells(9).0[8], r(2.0 * (square + 4.0), 2.0 * (square + 4.0), square, square));
+    }
 
     #[test]
     fn messages_over_discords_limit_are_held_back() {
