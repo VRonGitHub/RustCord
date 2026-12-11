@@ -115,10 +115,7 @@ impl RustCord {
 
         match self.api_result(&tag) {
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-                });
+                crate::ui::chat_placeholder::user_rows(ui, 1, t.text_normal, 32.0, false);
             }
             Some(Err(e)) => {
                 ui.label(RichText::new(trf("Couldn't load the members: {e}", &[("e", &e)])).color(t.danger));
