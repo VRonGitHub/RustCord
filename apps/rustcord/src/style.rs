@@ -1415,6 +1415,16 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
             fonts.families.entry(family).or_default().push("stix-two-math".into());
         }
     }
+    // Whatever the fonts above lack (another script's letters in a server
+    // tag, a symbol) from the fonts fontconfig falls back on, in its order:
+    // what GTK apps and browsers draw it with, wherever the distribution
+    // keeps them. Debian's desktop, for one, installs Symbola for this, and
+    // no Noto Sans Math or CJK (#330).
+    #[cfg(target_os = "linux")]
+    {
+        let added = add_last_resort_fonts(&mut fonts, fontconfig_fallbacks());
+        log::info!("fonts: {added} fallback fonts from fontconfig");
+    }
 
     // A real bold face for **bold**, names and headings. Always defined (it
     // falls back to the regular fonts) because egui panics on unknown families.
@@ -1510,6 +1520,81 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     icons.extend(fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
     fonts.families.insert(FontFamily::Name(ICONS.into()), icons);
     fonts
+}
+
+/// The fonts fontconfig falls back on for sans-serif text, best first, each
+/// with characters the ones before it lack (without `--all`, `fc-match
+/// --sort` leaves out the fonts that add none). Asked once a run; none
+/// where fontconfig's tools aren't installed.
+#[cfg(target_os = "linux")]
+fn fontconfig_fallbacks() -> &'static [(std::path::PathBuf, u32)] {
+    static FILES: std::sync::OnceLock<Vec<(std::path::PathBuf, u32)>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| match std::process::Command::new("fc-match").args(["--sort", "--format", "%{file}\t%{index}\n", "sans-serif"]).output() {
+        Ok(out) if out.status.success() => fc_match_files(&String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => {
+            log::warn!("fonts: fc-match failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            Vec::new()
+        }
+        Err(e) => {
+            log::info!("fonts: no fallback fonts from fontconfig (fc-match: {e})");
+            Vec::new()
+        }
+    })
+}
+
+/// The font files in `fc-match --format '%{file}\t%{index}\n'` lines that
+/// egui can draw (TrueType and OpenType, collections too), each with its
+/// face's index, once each. (fontconfig numbers a variable font's named
+/// instances face + 65536 × instance; egui draws the face's default.)
+#[cfg(any(target_os = "linux", test))]
+fn fc_match_files(listing: &str) -> Vec<(std::path::PathBuf, u32)> {
+    let mut files: Vec<(std::path::PathBuf, u32)> = Vec::new();
+    for line in listing.lines() {
+        let Some((file, index)) = line.split_once('\t') else { continue };
+        let Ok(index) = index.trim().parse::<u32>() else { continue };
+        let lower = file.to_ascii_lowercase();
+        if ![".ttf", ".otf", ".ttc", ".otc"].iter().any(|ext| lower.ends_with(ext)) {
+            continue;
+        }
+        let entry = (std::path::PathBuf::from(file), index & 0xFFFF);
+        if !files.contains(&entry) {
+            files.push(entry);
+        }
+    }
+    files
+}
+
+/// Fonts asked after all of RustCord's own, in this order, for characters
+/// those lack. Faces already in the list, ones egui can't read (it would
+/// panic) and colour-only ones are left out: Noto Color Emoji's emoji have
+/// no outlines, so egui would draw nothing where a box at least shows
+/// something is there. Returns how many were added.
+#[cfg(any(target_os = "linux", test))]
+fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[(std::path::PathBuf, u32)]) -> usize {
+    // (`font_file` maps a file once, so a face already in the list has the
+    // same bytes. One used for some characters alone, as Noto Sans Math is
+    // for math letters, still has the rest to give.)
+    let mut loaded: Vec<(*const u8, u32)> = fonts.font_data.values().filter(|d| d.only.is_none()).map(|d| (d.font.as_ptr(), d.index)).collect();
+    let mut added = 0;
+    for (path, index) in files {
+        let Some(mut data) = font_file(path) else { continue };
+        if loaded.contains(&(data.font.as_ptr(), *index)) {
+            continue;
+        }
+        let Ok(face) = ttf_parser::Face::parse(&data.font, *index) else { continue };
+        if ![b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag)).is_some()) {
+            continue;
+        }
+        loaded.push((data.font.as_ptr(), *index));
+        data.index = *index;
+        let key = format!("fallback:{}#{index}", path.display());
+        fonts.font_data.insert(key.clone(), data);
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().push(key.clone());
+        }
+        added += 1;
+    }
+    added
 }
 
 /// The theme's font in front of RustCord's, in each weight and style
@@ -2084,6 +2169,67 @@ mod tests {
         let face = ttf_parser::Face::parse(&math.font, 0).unwrap();
         for c in "𝐑𝐮𝐥𝐞𝐬𝒲ℯ𝓁𝒸ℴ𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎".chars() {
             assert!(face.glyph_index(c).is_some(), "{c}");
+        }
+    }
+
+    /// fontconfig's fallback list, read: the files egui can draw, each face
+    /// once (a variable font's named instances are its one face), in order.
+    #[test]
+    fn fontconfig_lists_the_fonts_egui_can_draw() {
+        let listing = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\t0\n\
+            /usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf\t0\n\
+            /usr/share/fonts/X11/misc/6x13-ISO8859-1.pcf.gz\t0\n\
+            /usr/share/fonts/X11/Type1/c0648bt_.pfb\t0\n\
+            /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc\t2\n\
+            /usr/share/fonts/google-noto-vf/NotoSans[wght].ttf\t65536\n\
+            /usr/share/fonts/google-noto-vf/NotoSans[wght].ttf\t131072\n\
+            /usr/share/fonts/truetype/droid/DroidSansFallbackFull.TTF\t0\n\
+            \n\
+            not a line fc-match writes\n";
+        let files: Vec<(String, u32)> = super::fc_match_files(listing).into_iter().map(|(path, index)| (path.display().to_string(), index)).collect();
+        let expected = [
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
+            ("/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf", 0),
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+            ("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", 0),
+            ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.TTF", 0),
+        ];
+        assert_eq!(files, expected.map(|(path, index)| (path.to_string(), index)));
+    }
+
+    /// The last-resort fonts come after all of RustCord's own: a face already
+    /// there (Segoe UI Symbol) isn't added twice, one used for a script alone
+    /// (Arial, for Hebrew and Arabic) is, and files egui can't read are left out.
+    #[cfg(windows)]
+    #[test]
+    fn last_resort_fonts_come_after_the_others() {
+        let mut fonts = super::font_definitions(&Default::default(), None);
+        let proportional = fonts.families[&FontFamily::Proportional].clone();
+        let monospace = fonts.families[&FontFamily::Monospace].clone();
+        let dir = super::windows_fonts();
+        let not_a_font = std::env::current_exe().unwrap();
+        let files = [(dir.join("seguisym.ttf"), 0), (dir.join("cambria.ttc"), 1), (dir.join("no-such-font.ttf"), 0), (not_a_font, 0), (dir.join("cambria.ttc"), 1), (dir.join("arial.ttf"), 0)];
+        assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), 2);
+        let added = [format!("fallback:{}#1", dir.join("cambria.ttc").display()), format!("fallback:{}#0", dir.join("arial.ttf").display())];
+        for (family, before) in [(FontFamily::Proportional, proportional), (FontFamily::Monospace, monospace)] {
+            let after = &fonts.families[&family];
+            assert_eq!(after[..before.len()], before[..], "{family:?}");
+            assert_eq!(after[before.len()..], added, "{family:?}");
+        }
+        assert_eq!(fonts.font_data[&added[0]].index, 1);
+        // egui loads every face in the list as it lays text out, and panics
+        // on one it can't read.
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(fonts);
+        assert_eq!(fonts_drawing(&ctx, "abc"), 1);
+    }
+
+    /// fontconfig's fallback fonts are files on this PC.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fontconfig_fallbacks_are_installed_fonts() {
+        for (path, _) in super::fontconfig_fallbacks() {
+            assert!(path.is_file(), "{}", path.display());
         }
     }
 
