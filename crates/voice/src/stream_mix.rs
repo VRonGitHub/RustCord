@@ -75,6 +75,12 @@ impl StreamMix {
         )
     }
 
+    /// How many watched streams are in the mix.
+    #[cfg(test)]
+    pub fn inputs(&self) -> usize {
+        self.lock().len()
+    }
+
     /// One call tick: add every watched stream to `call` (None when no participant spoke).
     /// While `enabled` is false (deafened, or the call is not secure) queued PCM is dropped.
     pub fn mix(&self, call: Option<Frame>, enabled: bool, stalled: bool) -> Option<Frame> {

@@ -19,6 +19,33 @@ fn under(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// Where a link the middle button opened waits for the end of the frame.
+const AT_ONCE: &str = "link_opened_at_once";
+
+/// How a web link answers the mouse, as a browser's links do: a click opens
+/// it (asking first when it leaves Discord), a middle click opens it in a new
+/// tab of the browser straight away. True for either: the caller opens
+/// `url` as it always does. While the pointer is on it, the middle button
+/// is the link's rather than autoscroll's, unless it's the Push-to-Talk key.
+pub fn link_clicked(resp: &egui::Response, url: &str) -> bool {
+    if crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON) {
+        return resp.clicked();
+    }
+    if resp.hovered() {
+        super::autoscroll::leave_middle_button(&resp.ctx, resp.interact_rect);
+    }
+    if resp.middle_clicked() {
+        resp.ctx.data_mut(|d| d.insert_temp(egui::Id::new(AT_ONCE), url.to_owned()));
+        return true;
+    }
+    resp.clicked()
+}
+
+/// The link a middle click opened this frame, if any (taken: it's asked once a frame).
+pub fn take_opened_at_once(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(AT_ONCE)))
+}
+
 /// The open link waiting for the person's answer, and the "trust" tick.
 pub struct Leaving {
     url: String,
@@ -30,6 +57,9 @@ impl RustCord {
     /// May `url` open without asking? Discord's sites and trusted ones may.
     pub fn link_trusted(&self, url: &str) -> bool {
         let Some(h) = host(url) else { return false };
+        if self.rencord.enabled("AlwaysTrust").is_some() {
+            return true;
+        }
         DISCORD_HOSTS.iter().any(|d| under(&h, d)) || self.prefs.trusted_domains.iter().any(|d| under(&h, d))
     }
 
@@ -53,9 +83,9 @@ impl RustCord {
         egui::Area::new(egui::Id::new("leaving")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             egui::Frame::none().fill(t.surface_high).rounding(12.0).stroke(Stroke::new(1.0_f32, super::modal_border(&t))).inner_margin(24.0).show(ui, |ui| {
                 ui.set_width(392.0);
-                ui.label(RichText::new("Leaving RustCord").font(bold(20.0)).color(t.header_primary));
+                ui.label(RichText::new(crate::i18n::tr("Leaving RustCord")).font(bold(20.0)).color(t.header_primary));
                 ui.add_space(8.0);
-                ui.label(RichText::new("This link is taking you to the following website").size(14.0).color(t.text_normal));
+                ui.label(RichText::new(crate::i18n::tr("This link is taking you to the following website")).size(14.0).color(t.text_normal));
                 ui.add_space(8.0);
                 egui::Frame::none().fill(Color32::from_black_alpha(46)).rounding(6.0).inner_margin(10.0).show(ui, |ui| {
                     ui.set_width(372.0);
@@ -64,12 +94,12 @@ impl RustCord {
                 ui.add_space(12.0);
                 if !l.host.is_empty() {
                     // A box with its label, the whole row clickable.
-                    let label = ui.painter().layout_no_wrap(format!("Trust {} links from now on", l.host), FontId::proportional(14.0), t.text_normal);
+                    let label = ui.painter().layout_no_wrap(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal);
                     let (row, resp) = ui.allocate_exact_size(vec2(24.0 + 8.0 + label.size().x, 24.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let b = egui::Rect::from_min_size(row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
                     if l.trust {
-                        ui.painter().rect_filled(b, 4.0, Color32::from_rgb(0x58, 0x65, 0xf2));
+                        ui.painter().rect_filled(b, 4.0, t.accent);
                         let p = |x: f32, y: f32| b.min + vec2(x, y);
                         ui.painter().line_segment([p(5.0, 10.5), p(8.5, 14.0)], Stroke::new(2.0_f32, Color32::WHITE));
                         ui.painter().line_segment([p(8.5, 14.0), p(15.0, 6.5)], Stroke::new(2.0_f32, Color32::WHITE));
@@ -84,9 +114,9 @@ impl RustCord {
                 }
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let visit = egui::Button::new(RichText::new("Visit Site").font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(Color32::from_rgb(0x58, 0x65, 0xf2)).rounding(8.0).min_size(vec2(96.0, 36.0));
+                        let visit = egui::Button::new(RichText::new(crate::i18n::tr("Visit Site")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 36.0));
                         go = ui.add(visit).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                        let cancel = egui::Button::new(RichText::new("Go Back").font(crate::style::medium(14.0)).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(84.0, 36.0));
+                        let cancel = egui::Button::new(RichText::new(crate::i18n::tr("Go Back")).font(crate::style::medium(14.0)).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(84.0, 36.0));
                         back |= ui.add(cancel).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                     });
                 });

@@ -62,23 +62,4 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         }
     }
-
-    // The installer carries the release rustcord.exe and the uninstaller,
-    // compressed by rustcord-pack. They are built first (see
-    // build-installer.cmd); without them, or with ones older than the programs
-    // they were made from, the workspace still builds and the setup program
-    // just says what is missing.
-    println!("cargo::rustc-check-cfg=cfg(has_payload)");
-    let release = manifest_dir.join("..").join("..").join("target").join("release");
-    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let mut complete = true;
-    for name in ["rustcord.exe", "rustcord-uninstall.exe"] {
-        let (program, packed) = (release.join(name), release.join(format!("{name}.gz")));
-        println!("cargo:rerun-if-changed={}", program.display());
-        println!("cargo:rerun-if-changed={}", packed.display());
-        complete &= matches!((modified(&program), modified(&packed)), (Some(program), Some(packed)) if packed >= program);
-    }
-    if complete {
-        println!("cargo:rustc-cfg=has_payload");
-    }
 }

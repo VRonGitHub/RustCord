@@ -202,6 +202,16 @@ for its own prebuilt OpenH264 binaries; a build from source, as here, carries no
 licence. Screen capture uses [windows-capture](https://github.com/NiiightmareXD/windows-capture)
 2.0.1 (MIT); the hardware encoder is Windows' own Media Foundation.
 
+## BoringSSL
+
+RustCord's connection to Discord (`crates/discord`: the API and the gateway) is made with
+[BoringSSL](https://boringssl.googlesource.com/boringssl), Google's TLS library, the one Chrome
+uses, so that the connection looks like the browser RustCord names. It is compiled from source by
+the [btls-sys](https://github.com/0x676e67/btls) 0.5.6 crate and used through
+[wreq](https://github.com/0x676e67/wreq) 0.16.5 and wreq-util 0.2.1 (all Apache-2.0).
+BoringSSL is under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); its
+`third_party/fiat` code (fiat-crypto) is MIT OR Apache-2.0 OR BSD-1-Clause.
+
 ## Simple Icons
 
 The platform logos directly in `apps/rustcord/assets/connections/` (the `.svg` files shown
@@ -211,16 +221,23 @@ beside profile connections and in "Member Since") are from [Simple Icons](https:
 The logos themselves remain trademarks of their owners; RustCord only uses them
 to say which service an account is on, as Discord does.
 
-## egui_glow and epaint
+## eframe, egui_glow, egui-winit and epaint
 
-`crates/vendor/egui_glow` and `crates/vendor/epaint` are
-[egui_glow and epaint](https://github.com/emilk/egui) 0.29.1 (MIT OR Apache-2.0, Copyright (c)
-2018-2021 Emil Ernerfeldt; their licence texts are in both folders), changed so text looks as
-it does in Chrome:
+`crates/vendor/eframe`, `crates/vendor/egui_glow`, `crates/vendor/egui-winit` and
+`crates/vendor/epaint` are [eframe, egui_glow, egui-winit and epaint](https://github.com/emilk/egui)
+0.29.1 (MIT OR Apache-2.0, Copyright (c) 2018-2021 Emil Ernerfeldt; their licence texts are in
+each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
 
+- eframe (`src/native/glow_integration.rs`): a frame that would look the same as the one on
+  screen is not tessellated, drawn or presented again (and the next frame waits for the
+  display's refresh), and raw mouse motion no longer wakes a frame.
 - egui_glow (`src/painter.rs`, `src/shader/fragment.glsl`): the font atlas's coverage gamma
   (0.45 in the atlas, 0.40 applied in the shader), LCD subpixel text through dual-source
-  blending (GLSL 3.30), and a mipmap bias for downscaled images.
+  blending (GLSL 3.30), a mipmap bias for downscaled images, and a frame's meshes uploaded
+  in one buffer, without repeating texture, clip and uniform calls that change nothing.
+- egui-winit (`src/lib.rs`): text typed with AltGr stays Ctrl + Alt on Windows, a paste with
+  no text on the clipboard is an empty paste off Windows, and raw mouse motion between
+  frames is added up.
 - epaint (`src/text`, `src/emoji.rs`, `src/text/hinted.rs`): font sizes and glyph advances are
   not rounded to whole pixels, GPOS kerning, TrueType hinting (through skrifa), colour
   emoji glyphs, shaping for Arabic and other joining scripts (through rustybuzz) and
@@ -236,9 +253,9 @@ is granted here:
 
 - `apps/rustcord/fonts/discord-icons.ttf` and `fonts/discord-icons-src/discord_icons.json`:
   Discord's interface icons (SVG paths read from its web client).
-- `apps/rustcord/assets/add-server/`, `assets/boosts/`, `assets/server-tag/`, and
-  `assets/connections/add/` and `tile/`: Discord's artwork and its platform icons (the logos
-  are trademarks of their owners).
+- `apps/rustcord/assets/add-server/`, `assets/boosts/`, `assets/group-dm/`,
+  `assets/server-tag/`, and `assets/connections/add/` and `tile/`: Discord's artwork and its
+  platform icons (the logos are trademarks of their owners).
 - `apps/rustcord/fonts/dns/`: Discord's display-name fonts. Most are renamed builds of fonts
   under the SIL Open Font License 1.1 (their name tables credit the original designers);
   `dns17-Pricedown.otf` is a commercial Typodermic font.

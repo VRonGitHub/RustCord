@@ -19,8 +19,6 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 const MENU_W: f32 = 222.0;
 const SUB_W: f32 = 188.0;
 const PAD: f32 = 8.0;
-/// Discord's slider / radio / checkbox blurple.
-pub const BLURPLE: Color32 = Color32::from_rgb(88, 101, 242);
 /// Discord's red for muted / deafened controls.
 pub const MUTED_RED: Color32 = Color32::from_rgb(218, 62, 68);
 pub const CHEVRON_UP: &str = "\u{E70E}";
@@ -36,8 +34,9 @@ pub enum VoiceMenuKind {
     CallMic,
     /// Call view "More Options" (…).
     CallMore,
-    /// Right-click on someone in voice.
-    User(Id),
+    /// Right-click on someone in voice: (user, the voice channel they were
+    /// clicked in; a bot can be in a call in each server).
+    User(Id, Id),
     /// Right-click on the stream you're watching (its streamer).
     Stream(Id),
     /// The channel header's bell: mute the channel, its notification level.
@@ -58,6 +57,8 @@ pub enum Sub {
     OutputDevice,
     /// "Mute Channel" durations.
     MuteFor,
+    /// "Move To" voice channels.
+    MoveTo,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -75,6 +76,7 @@ pub struct VoiceMenu {
 enum Act {
     PickDevice { input: bool, id: Option<String>, name: Option<String> },
     Isolation(bool),
+    CustomProfile,
     InputVolume(f32, bool),
     OutputVolume(f32, bool),
     ToggleDeafen,
@@ -83,12 +85,16 @@ enum Act {
     Settings,
     Invite,
     ShowNonVideo,
+    StreamSettings,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
     StreamFullscreen(Id),
     WatchStream(Id),
     StopWatching(Id),
     LocalMute(Id),
+    SoundboardMute(Id),
+    DisableVideo(Id),
+    MoveTo(Id, Id),
     Profile(Id),
     Mention(Id),
     Message(Id),
@@ -132,7 +138,9 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
 
 /// "Input Device / Default ›": a two-line row that opens a submenu.
 fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::Response {
+    let (label, sub) = (crate::i18n::tr(label), crate::i18n::tr(sub));
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    super::a11y(&resp, egui::WidgetType::Button, label);
     let fg = row_bg(ui, t, row, resp.hovered() || open);
     if open && !resp.hovered() {
         ui.painter().rect_filled(row, 4.0, hover_fill());
@@ -146,6 +154,7 @@ fn sub_row(ui: &mut Ui, t: &Theme, label: &str, sub: &str, open: bool) -> egui::
 
 /// A one-line row, with an optional icon on the left (Discord's "⚙ Voice Settings").
 fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = if danger {
         if resp.hovered() {
@@ -168,12 +177,13 @@ fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bo
 
 /// A row with Discord's checkbox on the right.
 fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), fg);
     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(18.0, 18.0));
     if checked {
-        ui.painter().rect_filled(b, 4.0, BLURPLE);
+        ui.painter().rect_filled(b, 4.0, t.accent);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         ui.painter().rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, t.interactive_normal));
@@ -183,12 +193,13 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
 
 /// A row with Discord's radio on the right.
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
+    let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
     let c = pos2(row.right() - 18.0, row.center().y);
     if selected {
-        ui.painter().circle_filled(c, 9.0, BLURPLE);
+        ui.painter().circle_filled(c, 9.0, t.accent);
         ui.painter().circle_filled(c, 3.5, Color32::WHITE);
     } else {
         ui.painter().circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
@@ -206,13 +217,14 @@ fn separator(ui: &mut Ui, t: &Theme) {
 /// "Input Volume": label over Discord's slider (4 px bar, blurple fill, white
 /// 16 px grabber, the value in a bubble while hovered). Returns (changed, let go).
 pub fn slider_row(ui: &mut Ui, t: &Theme, id: egui::Id, label: &str, value: &mut f32, max: f32) -> (bool, bool) {
+    let label = crate::i18n::tr(label);
     slider_row_fmt(ui, t, id, label, value, max, |v| format!("{v:.0}%"))
 }
 
 /// [`slider_row`] with its own text for the bubble (decibels, say).
 pub fn slider_row_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, label: &str, value: &mut f32, max: f32, text: impl Fn(f32) -> String) -> (bool, bool) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, label, label_font(), t.text_normal);
+    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr(label), label_font(), t.text_normal);
     let track = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 30.0), pos2(row.right() - 8.0, row.top() + 54.0));
     paint_slider_fmt(ui, t, id, track, value, max, text)
 }
@@ -241,7 +253,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
     let x = travel.left() + frac * travel.width();
     let p = ui.painter();
     p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
-    p.rect_filled(bar.with_max_x(x), 2.0, BLURPLE);
+    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
@@ -260,7 +272,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
 /// Ticks below the input sensitivity are dimmer: that part is not sent.
 fn level_row(ui: &mut Ui, t: &Theme, level_db: f32, threshold_db: f32) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
-    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, "Input Level", label_font(), t.text_normal);
+    ui.painter().text(pos2(row.left() + 8.0, row.top() + 17.0), Align2::LEFT_CENTER, crate::i18n::tr("Input Level"), label_font(), t.text_normal);
     let meter = Rect::from_min_max(pos2(row.left() + 8.0, row.top() + 34.0), pos2(row.right() - 8.0, row.top() + 50.0));
     // -70 dBFS (silence) to 0 (full scale).
     let frac = ((level_db + 70.0) / 70.0).clamp(0.0, 1.0);
@@ -286,9 +298,9 @@ impl RustCord {
     pub fn toggle_voice_menu(&mut self, kind: VoiceMenuKind, anchor: Rect) {
         // Someone in a server's voice channel: the member menu, which has the
         // voice rows too (volume, mute, server mute…) plus roles and moderation.
-        if let VoiceMenuKind::User(uid) = kind {
+        if let VoiceMenuKind::User(uid, channel) = kind {
             let user = if Some(uid) == self.store.me_id() { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };
-            if let (Some((Some(g), _)), Some(user)) = (self.voice_place_of(uid), user) {
+            if let (Some(g), Some(user)) = (self.voice_guild(channel), user) {
                 return self.open_member_menu(g, user, anchor.min);
             }
         }
@@ -314,22 +326,21 @@ impl RustCord {
     fn device_subtitle(&self, input: bool) -> String {
         let id = if input { &self.voice_ui.prefs.input_device } else { &self.voice_ui.prefs.output_device };
         if id.is_none() {
-            "Default".into()
+            crate::i18n::tr("Default").into()
         } else {
             self.voice_ui.device_label(input)
         }
     }
 
-    /// The guild and channel a user is in voice in (for the moderator actions).
-    fn voice_place_of(&self, user: Id) -> Option<(Option<Id>, Id)> {
-        let (ch, _) = self.store.voice.iter().find(|(_, users)| users.contains(&user))?;
-        Some((self.store.channels.get(ch).and_then(|c| c.guild_id), *ch))
+    /// The server of a voice channel (None for a DM or group call).
+    fn voice_guild(&self, channel: Id) -> Option<Id> {
+        self.store.channels.get(&channel).and_then(|c| c.guild_id)
     }
 
     /// Draw the open voice menu (every frame, after the panels that anchor it).
     pub fn voice_menu_ui(&mut self, ctx: &egui::Context) {
         match self.api_take("voice-mod") {
-            Some(Err(e)) => self.toast(format!("Couldn't do that: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't do that: {e}", &[("e", &e)]), true),
             Some(Ok(_)) | None => {}
         }
         let Some(menu) = self.voice_ui.menu else { return };
@@ -358,12 +369,14 @@ impl RustCord {
         let in_sub = self.device_subtitle(true);
         let out_sub = self.device_subtitle(false);
         let iso = self.voice_ui.prefs.voice_isolation;
+        let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
         let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
         let show_non_video = self.voice_ui.prefs.show_non_video;
+        let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
         let can_invite = call_channel
             .and_then(|c| self.store.channels.get(&c))
@@ -372,11 +385,10 @@ impl RustCord {
         // Someone in voice: what you may do to them.
         let me = self.store.me_id();
         let (user_ctx, mod_perms) = match kind {
-            VoiceMenuKind::User(uid) => {
-                let place = self.voice_place_of(uid);
-                let gid = place.and_then(|(g, _)| g);
+            VoiceMenuKind::User(uid, channel) => {
+                let gid = self.voice_guild(channel);
                 let perm = |p: u64| gid.is_some_and(|g| self.store.has_perm(g, p));
-                let flags = self.store.voice_flags.get(&uid).copied().unwrap_or_default();
+                let flags = self.store.voice_flags_in(channel, uid);
                 (
                     Some((uid, Some(uid) == me, self.voice_ui.user_volume(uid), self.voice_ui.locally_muted(uid), flags)),
                     (perm(permissions::MUTE_MEMBERS), perm(permissions::DEAFEN_MEMBERS), perm(permissions::MOVE_MEMBERS)),
@@ -384,8 +396,18 @@ impl RustCord {
             }
             _ => (None, (false, false, false)),
         };
+        let (soundboard_mute, video_disabled) = match kind {
+            VoiceMenuKind::User(uid, _) => (self.voice_ui.soundboard_muted(uid), self.voice_ui.video_disabled(uid)),
+            _ => (false, false),
+        };
+        // "Disable Video" is for someone in the call with you.
+        let with_you = matches!(kind, VoiceMenuKind::User(uid, channel) if in_call && call_channel == Some(channel) && self.store.voice.get(&channel).is_some_and(|users| users.contains(&uid)));
+        let move_rows: Vec<(Id, String)> = match kind {
+            VoiceMenuKind::User(_, channel) => crate::ui::moderation::move_targets(&self.store, channel).into_iter().map(|c| (c, self.store.channel_name(c))).collect(),
+            _ => Vec::new(),
+        };
         let stream_volume = match kind {
-            VoiceMenuKind::User(uid) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
+            VoiceMenuKind::User(uid, _) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
             _ => None,
         };
         let fullscreen = matches!(kind, VoiceMenuKind::Stream(s) if self.watch_is_fullscreen(s));
@@ -394,7 +416,7 @@ impl RustCord {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(_) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
         };
         let notify_state = match kind {
@@ -426,7 +448,7 @@ impl RustCord {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
-                    let profile = if iso { "Voice Isolation" } else { "Studio" };
+                    let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
                     match kind {
                         VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
                             sub(ui, Sub::InputDevice, "Input Device", &in_sub);
@@ -495,7 +517,7 @@ impl RustCord {
                             }
                             if kind != VoiceMenuKind::Output {
                                 let r = check_row(ui, &t, "Listen to Microphone", listen)
-                                    .on_hover_text("Hear your own microphone while you're in a call.");
+                                    .on_hover_text(crate::i18n::tr("Hear your own microphone while you're in a call."));
                                 if r.hovered() {
                                     clear_sub = true;
                                 }
@@ -517,6 +539,9 @@ impl RustCord {
                                     acts.push(Act::Invite);
                                 }
                                 separator(ui, &t);
+                            }
+                            if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
+                                acts.push(Act::StreamSettings);
                             }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
@@ -553,7 +578,7 @@ impl RustCord {
                                 }
                             }
                         }
-                        VoiceMenuKind::User(_) => {
+                        VoiceMenuKind::User(..) => {
                             let Some((uid, is_me, vol, local_mute, flags)) = user_ctx else { return };
                             if item_row(ui, &t, None, "Profile", false).clicked() {
                                 acts.push(Act::Profile(uid));
@@ -587,8 +612,17 @@ impl RustCord {
                                 if check_row(ui, &t, "Mute", local_mute).clicked() {
                                     acts.push(Act::LocalMute(uid));
                                 }
+                                if check_row(ui, &t, "Mute Soundboard", soundboard_mute).clicked() {
+                                    acts.push(Act::SoundboardMute(uid));
+                                }
+                                if with_you && check_row(ui, &t, "Disable Video", video_disabled).clicked() {
+                                    acts.push(Act::DisableVideo(uid));
+                                }
                             } else {
                                 separator(ui, &t);
+                                if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
+                                    acts.push(Act::StreamSettings);
+                                }
                                 if check_row(ui, &t, "Deafen", deaf).clicked() {
                                     acts.push(Act::ToggleDeafen);
                                 }
@@ -603,12 +637,24 @@ impl RustCord {
                             if can_deafen && check_row(ui, &t, "Server Deafen", flags.server_deaf).clicked() {
                                 acts.push(Act::ServerDeaf(uid, !flags.server_deaf));
                             }
+                            let mut on_move_to = false;
+                            if !move_rows.is_empty() {
+                                let r = item_row(ui, &t, None, "Move To", false);
+                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                on_move_to = r.hovered() || r.clicked();
+                                if on_move_to {
+                                    new_sub = Some((Sub::MoveTo, r.rect.top()));
+                                }
+                            }
                             if (can_move || is_me) && item_row(ui, &t, None, "Disconnect", true).clicked() {
                                 acts.push(Act::Disconnect(uid));
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
                                 acts.push(Act::CopyId(uid));
+                            }
+                            if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
+                                clear_sub = true;
                             }
                         }
                     }
@@ -631,7 +677,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // Wide enough for the longest device name (Discord's grows too).
@@ -644,13 +690,13 @@ impl RustCord {
                     match &choices {
                         Some(list) => {
                             for c in list {
-                                let label = if c.id.is_none() { "Default" } else { c.label.as_str() };
+                                let label = if c.id.is_none() { crate::i18n::tr("Default") } else { c.label.as_str() };
                                 if radio_row(ui, &t, label, c.selected).clicked() {
                                     acts.push(Act::PickDevice { input: which == Sub::InputDevice, id: c.id.clone(), name: c.name.clone() });
                                 }
                             }
                             if loading {
-                                ui.label(egui::RichText::new("  Looking for devices…").size(13.0).color(t.text_muted));
+                                ui.label(egui::RichText::new(crate::i18n::tr("  Looking for devices…")).size(13.0).color(t.text_muted));
                             }
                         }
                         None if which == Sub::MuteFor => {
@@ -663,13 +709,26 @@ impl RustCord {
                                 }
                             }
                         }
+                        None if which == Sub::MoveTo => {
+                            if let VoiceMenuKind::User(uid, _) = kind {
+                                for (id, name) in &move_rows {
+                                    if crate::ui::moderation::channel_pick_row(ui, &t, name).clicked() {
+                                        acts.push(Act::MoveTo(uid, *id));
+                                    }
+                                }
+                            }
+                        }
                         None => {
                             for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
-                                let r = radio_row(ui, &t, title, iso == on);
-                                let r = r.on_hover_text(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." });
+                                let r = radio_row(ui, &t, title, !custom && iso == on);
+                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." }));
                                 if r.clicked() {
                                     acts.push(Act::Isolation(on));
                                 }
+                            }
+                            // As in Discord's menu and the settings page: the switches you set yourself.
+                            if radio_row(ui, &t, "Custom", custom).on_hover_text(crate::i18n::tr("Your own processing switches (Settings → Voice & Video).")).clicked() {
+                                acts.push(Act::CustomProfile);
                             }
                         }
                     }
@@ -686,6 +745,12 @@ impl RustCord {
             m.sub = sub_state;
         }
 
+        // The call the person was clicked in, and its server (moderator actions).
+        let place = match kind {
+            VoiceMenuKind::User(_, channel) => Some((self.voice_guild(channel), channel)),
+            _ => None,
+        };
+        let place_guild = place.and_then(|(g, _)| g);
         for act in acts {
             match act {
                 Act::PickDevice { input, id, name } => {
@@ -693,7 +758,15 @@ impl RustCord {
                     close = true;
                 }
                 Act::Isolation(on) => {
-                    self.voice_ui.set_voice_isolation(on);
+                    // A profile picked here replaces Custom, as on the settings page.
+                    self.voice_ui.prefs.custom_profile = false;
+                    self.voice_ui.prefs.voice_isolation = on;
+                    self.voice_ui.changed();
+                    close = true;
+                }
+                Act::CustomProfile => {
+                    self.voice_ui.prefs.custom_profile = true;
+                    self.voice_ui.changed();
                     close = true;
                 }
                 Act::InputVolume(v, done) => {
@@ -736,6 +809,10 @@ impl RustCord {
                     }
                     close = true;
                 }
+                Act::StreamSettings => {
+                    self.open_share_picker();
+                    close = true;
+                }
                 Act::ShowNonVideo => {
                     self.voice_ui.prefs.show_non_video = !self.voice_ui.prefs.show_non_video;
                     self.voice_ui.changed();
@@ -747,7 +824,7 @@ impl RustCord {
                     close = true;
                 }
                 Act::WatchStream(uid) => {
-                    if let Some((_, ch)) = self.voice_place_of(uid) {
+                    if let Some((_, ch)) = place {
                         self.watch_from_list(uid, ch);
                     }
                     close = true;
@@ -757,8 +834,16 @@ impl RustCord {
                     close = true;
                 }
                 Act::LocalMute(uid) => self.toggle_local_mute(uid),
+                Act::SoundboardMute(uid) => self.toggle_soundboard_mute(uid),
+                Act::DisableVideo(uid) => self.toggle_user_video(uid),
+                Act::MoveTo(uid, to) => {
+                    if let Some((Some(g), from)) = place {
+                        self.move_member(g, uid, from, to);
+                    }
+                    close = true;
+                }
                 Act::Profile(uid) => {
-                    let gid = self.voice_place_of(uid).and_then(|(g, _)| g);
+                    let gid = place_guild;
                     let user = if Some(uid) == me { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };
                     if let Some(u) = user {
                         self.open_profile(u, gid, menu.anchor.min);
@@ -782,19 +867,19 @@ impl RustCord {
                     close = true;
                 }
                 Act::ServerMute(uid, on) => {
-                    if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "mute": on })));
                     }
                 }
                 Act::ServerDeaf(uid, on) => {
-                    if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "deaf": on })));
                     }
                 }
                 Act::Disconnect(uid) => {
                     if Some(uid) == me {
                         self.leave_voice();
-                    } else if let Some(g) = self.voice_place_of(uid).and_then(|(g, _)| g) {
+                    } else if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "channel_id": null })));
                     }
                     close = true;

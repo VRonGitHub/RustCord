@@ -134,14 +134,14 @@ impl RustCord {
                             let w = right_w;
                             match &users {
                                 None => {
-                                    ui.add_space(24.0);
-                                    ui.vertical_centered(|ui| ui.spinner());
+                                    // Stand-in people until the list arrives.
+                                    super::chat_placeholder::user_rows(ui, selected as u64, t.text_normal, 24.0, false);
                                 }
                                 Some(Err(e)) => {
                                     ui.add_space(16.0);
                                     ui.horizontal(|ui| {
                                         ui.add_space(16.0);
-                                        ui.label(RichText::new(format!("Couldn't load who reacted: {e}")).size(14.0).color(t.text_muted));
+                                        ui.label(RichText::new(crate::i18n::trf("Couldn't load who reacted: {e}", &[("e", &e)])).size(14.0).color(t.text_muted));
                                     });
                                 }
                                 Some(Ok(list)) => {
