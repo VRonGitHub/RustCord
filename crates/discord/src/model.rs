@@ -1647,6 +1647,7 @@ impl Message {
             .unwrap_or_else(|| self.author.display_name())
     }
 
+    /// Discord's IS_VOICE_MESSAGE flag: one audio attachment with a waveform, and no text.
     pub fn is_voice_message(&self) -> bool {
         self.flags & (1 << 13) != 0
     }

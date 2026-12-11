@@ -9,7 +9,8 @@
 
 use super::{
     RawFrame,
-    camera::{Device, NOT_FOUND, OPEN_FAILED, Outputs, id_of},
+    camera::{Device, NOT_FOUND, OPEN_FAILED, Outputs},
+    camera_id,
 };
 use std::{
     ffi::c_void,
@@ -125,7 +126,7 @@ unsafe fn entries() -> Vec<Entry> {
             out.push(Entry {
                 moniker,
                 device: Device {
-                    id: id_of(&format!("dshow:{key}")),
+                    id: camera_id(&format!("dshow:{key}")),
                     name,
                 },
                 path,

@@ -414,7 +414,7 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
                 ui.painter().hline(name_r.left()..=name_r.right(), name_r.bottom() - 1.5, Stroke::new(1.0_f32, t.text_normal));
             }
             let resp = if elided { resp.on_hover_text(&a.name) } else { resp };
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if super::leaving::link_clicked(&resp.on_hover_cursor(egui::CursorIcon::PointingHand), &url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }
@@ -1571,7 +1571,7 @@ impl RustCord {
                         let label = ui.painter().layout_no_wrap(crate::i18n::tr(text).into(), crate::style::medium(14.0), Color32::WHITE);
                         let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 16.0 + 4.0 + label.size().x + 12.0, 32.0), Sense::click());
                         // Brand, or the theme's own button colour (darker under the pointer).
-                        let brand = self.theme_colors(user.id, guild).map_or(Color32::from_rgb(0x58, 0x65, 0xf2), |(primary, _)| theme::button_color(primary));
+                        let brand = self.theme_colors(user.id, guild).map_or(t.accent, |(primary, _)| theme::button_color(primary));
                         let fill = if resp.hovered() { brand.lerp_to_gamma(Color32::BLACK, 0.19) } else { brand };
                         ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         let slot = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0));
@@ -2790,7 +2790,10 @@ impl RustCord {
                             ui.set_width(308.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
-                                ui.add_space(44.0);
+                                // The orb before the balance (#246: only its space was there).
+                                let (orb, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                super::paint_icon(ui.painter(), orb, icon::ORBS, t.header_primary);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(group_thousands(n)).font(FontId::new(32.0, egui::FontFamily::Name(crate::style::STRONG.into()))).color(t.header_primary));
                             });
                             ui.add_space(16.0);
@@ -2994,7 +2997,8 @@ impl RustCord {
             });
         // Clicking off the dialog closes it, unless a new status is typed in.
         cancel |= unchanged && super::pressed_outside(ctx, area.response.rect);
-        let st = if self.store.my_status.is_empty() { "online".to_string() } else { self.store.my_status.clone() };
+        // (The status picked, not "idle" for being away.)
+        let st = if self.store.chosen_status.is_empty() { "online".to_string() } else { self.store.chosen_status.clone() };
         if save {
             let now = self.store.my_custom.clone();
             let text = text.trim().to_string();
@@ -3004,6 +3008,7 @@ impl RustCord {
                 emoji_name: now.as_ref().and_then(|c| c.emoji_name.clone()),
                 emoji_id: now.as_ref().and_then(|c| c.emoji_id),
                 expires_at_ms: None,
+                label: None,
             });
             self.set_status(&st, cs);
         } else if clear {
@@ -3266,8 +3271,8 @@ impl RustCord {
                         if let Some(p) = &profile {
                             self.board_ui(ui, &ct, p);
                         } else {
-                            ui.add_space(40.0);
-                            ui.vertical_centered(|ui| ui.spinner());
+                            // Stand-in cards until the profile arrives.
+                            super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
                         }
                     }
                     TAB_FRIENDS => {
@@ -3678,8 +3683,7 @@ impl RustCord {
             ScrollArea::vertical().id_salt("bot_profile_body").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(body.width());
                 if loading {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.spinner());
+                    super::chat_placeholder::text_rows(ui, 1, t.text_normal, 5);
                     return;
                 }
                 if tab == TAB_SERVERS {
@@ -3884,7 +3888,11 @@ impl RustCord {
         // (Read before `data_mut`: asking the context for anything inside its
         // closure waits on the lock that closure holds, and froze RustCord.)
         let pass = ctx.cumulative_pass_nr();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("switcher_opened"), pass));
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("switcher_opened"), pass);
+            // Each opening starts on the top result.
+            d.remove::<usize>(egui::Id::new(SWITCHER_SEL));
+        });
         self.switcher = Some(String::new());
     }
 
@@ -3897,7 +3905,10 @@ impl RustCord {
         let mut items: Vec<(String, String, Option<String>, SwitchTo)> = Vec::new();
         for id in self.store.dm_list() {
             if let Some(c) = self.store.channels.get(&id) {
-                let avatar = (c.kind == channel_kind::DM).then(|| c.recipients.first().map(|u| u.avatar_or_default(64))).flatten();
+                let avatar = match c.kind {
+                    channel_kind::GROUP_DM => Some(super::group_dm_icon(ctx, c, 64)),
+                    _ => c.recipients.first().map(|u| u.avatar_or_default(64)),
+                };
                 items.push((self.store.label(c), "Direct Message".into(), avatar, SwitchTo::Channel(id)));
             }
         }
@@ -3937,16 +3948,32 @@ impl RustCord {
                 ui.add_space(6.0);
                 let r = ui.add(TextEdit::singleline(&mut query).hint_text(crate::i18n::tr("Where would you like to go?")).desired_width(f32::INFINITY).font(FontId::proportional(18.0)).margin(vec2(10.0, 10.0)));
                 r.request_focus();
+                // The highlighted result: ↑ / ↓ move it, as in Discord, and it
+                // goes back to the top when what you typed changes.
+                let sel_id = egui::Id::new(SWITCHER_SEL);
+                let mut sel = if r.changed() { 0 } else { ui.data(|d| d.get_temp::<usize>(sel_id)).unwrap_or(0) };
+                let (up, down) = ui.input(|i| (i.key_pressed(Key::ArrowUp), i.key_pressed(Key::ArrowDown)));
+                if down {
+                    sel += 1;
+                }
+                if up {
+                    sel = sel.saturating_sub(1);
+                }
+                sel = sel.min(items.len().saturating_sub(1));
+                ui.data_mut(|d| d.insert_temp(sel_id, sel));
                 if ui.input(|i| i.key_pressed(Key::Enter)) && !items.is_empty() {
-                    chosen = Some(0);
+                    chosen = Some(sel);
                 }
                 ui.add_space(8.0);
                 ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (i, (label, sub, avatar, _)) in items.iter().enumerate() {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.hovered() || (i == 0 && !q.is_empty()) {
+                        if resp.hovered() || (i == sel && (!q.is_empty() || sel > 0)) {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
+                        }
+                        if i == sel && (up || down) {
+                            resp.scroll_to_me(None);
                         }
                         let av = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(22.0, 22.0));
                         if avatar.is_some() || sub == "Direct Message" {
@@ -3971,6 +3998,7 @@ impl RustCord {
             });
 
         if let Some(i) = chosen {
+            self.close_switcher(ctx);
             match items.swap_remove(i).3 {
                 SwitchTo::Channel(id) => {
                     let guild = self.store.channels.get(&id).and_then(|c| c.guild_id);
@@ -3982,11 +4010,22 @@ impl RustCord {
             }
             return;
         }
-        if !close {
+        if close {
+            self.close_switcher(ctx);
+        } else {
             self.switcher = Some(query);
         }
     }
+
+    /// Closes the quick switcher, forgetting its highlighted result.
+    pub fn close_switcher(&mut self, ctx: &egui::Context) {
+        self.switcher = None;
+        ctx.data_mut(|d| d.remove::<usize>(egui::Id::new(SWITCHER_SEL)));
+    }
 }
+
+/// Where the quick switcher keeps its highlighted result.
+const SWITCHER_SEL: &str = "switcher_sel";
 
 /// 58020 -> "58,020" (Discord's en-GB number format).
 fn group_thousands(n: u64) -> String {
@@ -4140,7 +4179,7 @@ impl RustCord {
                 if let (true, Some(c)) = (resp.hovered(), underline) {
                     ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, c));
                 }
-                if resp.clicked() {
+                if super::leaving::link_clicked(&resp, url) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             };
