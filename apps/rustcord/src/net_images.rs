@@ -69,7 +69,24 @@ fn gif_base(uri: &str) -> Option<&str> {
 /// first frame: a still.
 pub struct FastImages {
     cache: Arc<Mutex<HashMap<String, Decoded>>>,
-    jobs: Mutex<std::sync::mpsc::Sender<(String, Arc<[u8]>)>>,
+    jobs: Jobs,
+}
+
+/// Pictures waiting to be decoded. The smallest file goes first: an avatar
+/// or emoji (a few KB) no longer waits behind big pictures and banners that
+/// take a hundred times longer, as it did first come, first served.
+type Jobs = Arc<(Mutex<Vec<(String, Arc<[u8]>)>>, std::sync::Condvar)>;
+
+/// The next picture to decode (the smallest), waiting for one if none is queued.
+fn next_job(jobs: &Jobs) -> (String, Arc<[u8]>) {
+    let (queue, ready) = &**jobs;
+    let mut q = queue.lock().expect("decode queue");
+    loop {
+        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].1.len()) {
+            return q.swap_remove(i);
+        }
+        q = ready.wait(q).expect("decode queue");
+    }
 }
 
 enum Decoded {
@@ -100,42 +117,80 @@ pub fn drop_stale_decoded() {
     }
 }
 
-/// Decode a downloaded picture, refusing anything absurdly large: a small
-/// file can claim a huge size ("decompression bomb") and take gigabytes.
-pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+/// Straight-alpha RGBA bytes as egui's pixels, converted where they are: a
+/// picture is never in memory twice over (a big attachment: 8 MB more for
+/// the copy, on each decoder thread).
+pub fn rgba_into_image(size: [usize; 2], mut rgba: Vec<u8>) -> egui::ColorImage {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        *px = egui::Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]).to_array();
+    }
+    let pixels = bytemuck::allocation::try_cast_vec(rgba).unwrap_or_else(|(_, rgba)| bytemuck::cast_slice(&rgba).to_vec());
+    egui::ColorImage { size, pixels }
+}
+
+/// A loaded file's bytes for a decoder thread: the cache's own copy, shared,
+/// not a fresh one (a GIF in the picker runs to several MB).
+pub fn shared_bytes(bytes: egui::load::Bytes) -> Arc<[u8]> {
+    match bytes {
+        egui::load::Bytes::Shared(b) => b,
+        egui::load::Bytes::Static(b) => Arc::from(b),
+    }
+}
+
+/// The most memory one decode may take: a small file can claim a huge size
+/// ("decompression bomb") and take gigabytes.
+pub const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What RustCord decodes at most (stills and each animation frame).
+pub fn picture_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    reader.limits(limits);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits
+}
+
+/// Decode a downloaded picture, refusing anything absurdly large (see
+/// [`picture_limits`]).
+pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(picture_limits());
     reader.decode()
+}
+
+/// `decode`'s result, or `Err` if it panicked: a decoder thread lives on
+/// after a file that trips a bug in a decoder, instead of leaving every
+/// picture after it loading forever.
+pub fn survive_panic<T>(what: &str, decode: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode)).unwrap_or_else(|_| {
+        log::warn!("{what}: the decoder crashed on a file, which is skipped");
+        Err(format!("{what} decoder crashed"))
+    })
 }
 
 impl FastImages {
     pub fn install(ctx: &egui::Context) {
         let cache: Arc<Mutex<HashMap<String, Decoded>>> = Default::default();
         let _ = DECODED.set(cache.clone());
-        let (tx, rx) = std::sync::mpsc::channel::<(String, Arc<[u8]>)>();
-        let rx = Arc::new(Mutex::new(rx));
+        let jobs: Jobs = Default::default();
         for i in 0..2 {
-            let (rx, cache, ctx) = (rx.clone(), cache.clone(), ctx.clone());
+            let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
-                let job = rx.lock().ok().and_then(|r| r.recv().ok());
-                let Some((uri, bytes)) = job else { return };
-                let decoded = match decode_limited(&bytes) {
-                    Ok(img) => {
-                        let rgba = img.to_rgba8();
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        // An avatar: its dominant colour, for profiles without a banner.
-                        if crate::palette::wants(&uri) {
-                            if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
-                                crate::palette::remember(&uri, c);
-                            }
+                let (uri, bytes) = next_job(&jobs);
+                let decoded = survive_panic("picture", || {
+                    let rgba = decode_limited(&bytes).map_err(|e| e.to_string())?.into_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    // An avatar: its dominant colour, for profiles without a banner.
+                    if crate::palette::wants(&uri) {
+                        if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
+                            crate::palette::remember(&uri, c);
                         }
-                        Decoded::Ready(Arc::new(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())), Instant::now())
                     }
-                    Err(e) => Decoded::Failed(e.to_string()),
+                    Ok(rgba_into_image(size, rgba.into_raw()))
+                });
+                let decoded = match decoded {
+                    Ok(image) => Decoded::Ready(Arc::new(image), Instant::now()),
+                    Err(e) => Decoded::Failed(e),
                 };
                 if let Ok(mut c) = cache.lock() {
                     if matches!(c.get(&uri), Some(Decoded::Pending)) {
@@ -143,11 +198,12 @@ impl FastImages {
                     }
                 }
                 drop(bytes);
+                crate::diagnostics::tidy_this_thread();
                 crate::diagnostics::release_this_threads_memory();
                 ctx.request_repaint();
             });
         }
-        ctx.add_image_loader(Arc::new(Self { cache, jobs: Mutex::new(tx) }));
+        ctx.add_image_loader(Arc::new(Self { cache, jobs }));
     }
 }
 
@@ -177,7 +233,9 @@ impl ImageLoader for FastImages {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
-                let _ = self.jobs.lock().expect("jobs").send((uri.to_string(), Arc::from(&bytes[..])));
+                let (queue, ready) = &*self.jobs;
+                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes)));
+                ready.notify_one();
                 Ok(ImagePoll::Pending { size: None })
             }
         }
@@ -238,12 +296,23 @@ impl LruTextures {
     /// Free textures that haven't been drawn lately, and the decoded
     /// animations behind them.
     fn sweep(&self, ctx: &egui::Context) {
-        {
+        // Time with no picture drawn at all (the window hidden in the tray or
+        // minimised, or idle without a repaint) doesn't count toward a
+        // texture's age: otherwise the first frame back freed everything on
+        // screen, and every avatar and picture loaded again.
+        let paused = {
             let mut last = self.last_sweep.lock().expect("sweep");
-            if last.elapsed() < Duration::from_secs(5) {
+            let gap = last.elapsed();
+            if gap < Duration::from_secs(5) {
                 return;
             }
             *last = Instant::now();
+            gap.saturating_sub(Duration::from_secs(10))
+        };
+        if !paused.is_zero() {
+            for tex in self.cache.lock().expect("textures").values_mut() {
+                tex.used += paused;
+            }
         }
         drop_stale_decoded();
         crate::video::release_idle();
@@ -409,6 +478,60 @@ enum Fetch {
     TooBig,
 }
 
+/// Shared bytes, `n` of them, all zero, to be filled in place.
+fn zeroed_shared(n: usize) -> Arc<[u8]> {
+    // SAFETY: zero is a valid `u8`.
+    unsafe { Arc::<[u8]>::new_zeroed_slice(n).assume_init() }
+}
+
+/// A download's bytes, as the shared buffer the cache keeps. When the server
+/// says how many there are they're read straight into it, so the file isn't in
+/// memory twice for a moment (gathered, then copied to be shared) as GIFs
+/// scroll into view. Read in pieces, so a file bigger than it said stops at
+/// the cap.
+async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
+    let mut body = Vec::new();
+    if let Some(n) = resp.content_length().map(|n| n as usize) {
+        let mut buf = zeroed_shared(n);
+        let mut filled = 0;
+        loop {
+            let slots = Arc::get_mut(&mut buf).expect("not shared yet");
+            let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? else {
+                return Ok(if filled == n { buf } else { Arc::from(&slots[..filled]) });
+            };
+            match slots.get_mut(filled..filled + chunk.len()) {
+                Some(dst) => {
+                    dst.copy_from_slice(&chunk);
+                    filled += chunk.len();
+                }
+                // More than it said: the rest gathered as for an unknown length.
+                None => {
+                    body.extend_from_slice(&slots[..filled]);
+                    body.extend_from_slice(&chunk);
+                    break;
+                }
+            }
+        }
+    }
+    while let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_DOWNLOAD {
+            return Err(Fetch::TooBig);
+        }
+    }
+    Ok(Arc::from(body))
+}
+
+/// A file from the disk cache, read straight into the shared buffer the cache
+/// keeps (not read, then copied).
+fn read_file(path: &std::path::Path) -> Option<Arc<[u8]>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = zeroed_shared(usize::try_from(file.metadata().ok()?.len()).ok()?);
+    file.read_exact(Arc::get_mut(&mut buf)?).ok()?;
+    Some(buf)
+}
+
 /// The disk cache's folder (under RustCord's cache folder).
 const DISK_DIR: &str = "img-v2";
 
@@ -447,7 +570,7 @@ pub fn log_url(url: &str) -> &str {
 /// Forget every picture kept on disk (logging out: they belong to the account
 /// that left). The folder itself stays, the running loader writes into it.
 pub fn clear_disk() {
-    let Some(dir) = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join(DISK_DIR)) else { return };
+    let Some(dir) = crate::paths::cache_dir().map(|d| d.join(DISK_DIR)) else { return };
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let _ = std::fs::remove_file(e.path());
@@ -526,7 +649,7 @@ impl NetImages {
             .redirect(discord::http::https_only_redirects())
             .build()
             .expect("image client");
-        let root = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().to_path_buf());
+        let root = crate::paths::cache_dir();
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
             let old = root.map(|r| r.join("img-v1"));
@@ -584,11 +707,11 @@ impl BytesLoader for NetImages {
             // On disk from an earlier run? Then no download at all.
             let file = disk.as_ref().filter(|_| keep_on_disk(&url)).map(|d| d.join(disk_name(&url)));
             if let Some(f) = file.clone() {
-                let read = tokio::task::spawn_blocking(move || std::fs::read(f).ok()).await.ok().flatten();
+                let read = tokio::task::spawn_blocking(move || read_file(&f)).await.ok().flatten();
                 if let Some(bytes) = read.filter(|b| !b.is_empty()) {
                     if let Ok(mut c) = cache.lock() {
                         if matches!(c.get(&url), Some(Entry::Pending)) {
-                            c.insert(url, Entry::Ready(Arc::from(bytes), None, Instant::now()));
+                            c.insert(url, Entry::Ready(bytes, None, Instant::now()));
                         }
                     }
                     ctx.request_repaint();
@@ -607,15 +730,7 @@ impl BytesLoader for NetImages {
                 if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
                     return Err(Fetch::TooBig);
                 }
-                // Read in pieces, so a file that is bigger than it said stops at the cap.
-                let mut body = Vec::new();
-                while let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? {
-                    body.extend_from_slice(&chunk);
-                    if body.len() > MAX_DOWNLOAD {
-                        return Err(Fetch::TooBig);
-                    }
-                }
-                Ok((body, mime))
+                Ok((read_body(&mut resp).await?, mime))
             }
             .await;
             match &result {
@@ -632,7 +747,6 @@ impl BytesLoader for NetImages {
                     if bytes.len() >= 4 * 1024 * 1024 {
                         log::info!("images: a {:.1} MB file ({})", bytes.len() as f64 / 1048576.0, log_url(&url));
                     }
-                    let bytes: Arc<[u8]> = Arc::from(bytes);
                     if let (Some(f), true) = (file, bytes.len() <= DISK_MAX_FILE) {
                         let b = bytes.clone();
                         tokio::task::spawn_blocking(move || {
@@ -704,5 +818,20 @@ impl BytesLoader for NetImages {
             .lock()
             .map(|c| c.values().map(|e| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 }).sum())
             .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod decode_order_tests {
+    use super::*;
+
+    #[test]
+    fn the_smallest_picture_is_decoded_first() {
+        let jobs: Jobs = Default::default();
+        for (name, size) in [("banner", 900), ("avatar", 9), ("picture", 90)] {
+            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size])));
+        }
+        let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
+        assert_eq!(order, ["avatar", "picture", "banner"]);
     }
 }

@@ -135,6 +135,21 @@ pub(crate) fn video_hardware_acceleration() -> bool {
     VIDEO_HARDWARE.load(Ordering::Acquire)
 }
 
+/// Cameras on macOS, which are experimental (off unless turned on).
+static MACOS_CAMERAS: AtomicBool = AtomicBool::new(false);
+
+/// macOS: cameras are experimental there and stay hidden (no list, nothing opens) until
+/// this turns them on. No effect on other systems, where cameras are always available.
+pub fn set_macos_cameras(on: bool) {
+    MACOS_CAMERAS.store(on, Ordering::Release);
+}
+
+/// Whether cameras may be listed and opened on this system.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) fn cameras_enabled() -> bool {
+    !cfg!(target_os = "macos") || MACOS_CAMERAS.load(Ordering::Acquire)
+}
+
 /// Push to Talk: 0 = off (voice activity), 1 = on and the key is up, 2 = held.
 static PUSH_TO_TALK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 

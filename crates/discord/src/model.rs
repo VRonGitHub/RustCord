@@ -178,6 +178,31 @@ fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) 
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A list given as itself, or as its JSON text. READY's servers keep their
+/// channels, roles, emoji and stickers as the text they arrived in (see
+/// `gateway::ready_lite`) and are read from it straight into these records:
+/// as a `Value` tree first, they took ten times the memory (53 MB for 130
+/// servers, twice per start: the saved copy and the live one). Null is empty.
+fn list_or_text<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    struct ListOrText<T>(std::marker::PhantomData<T>);
+    impl<'de, T: de::DeserializeOwned> de::Visitor<'de> for ListOrText<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a list, or its JSON text")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Vec<T>, A::Error> {
+            Vec::<T>::deserialize(de::value::SeqAccessDeserializer::new(seq))
+        }
+        fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<T>, E> {
+            serde_json::from_str(text).map_err(E::custom)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+    }
+    d.deserialize_any(ListOrText(std::marker::PhantomData))
+}
+
 fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)),
@@ -246,6 +271,7 @@ pub struct ClientStatus {
     pub desktop: Option<String>,
     pub mobile: Option<String>,
     pub web: Option<String>,
+    pub embedded: Option<String>,
 }
 
 impl Presence {
@@ -434,9 +460,11 @@ pub struct Nameplate {
     pub asset: String,
     pub palette: Option<String>,
     pub label: Option<String>,
+    /// The shop item it is.
+    pub sku_id: Option<Id>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct DisplayNameStyle {
     pub font_id: u32,
@@ -508,6 +536,18 @@ pub struct ProfileMeta {
     pub accent_color: Option<u32>,
     pub theme_colors: Option<Vec<u32>>,
     pub profile_effect: Option<ProfileEffectRef>,
+    /// The collectibles the profile wears (its effect and frame).
+    pub collectibles: Option<Vec<ProfileCollectible>>,
+}
+
+/// One of a profile's collectibles: the shop item and its kind (1 an effect,
+/// 3 a frame).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ProfileCollectible {
+    pub sku_id: Id,
+    #[serde(rename = "type")]
+    pub kind: u32,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -526,6 +566,9 @@ pub struct ProfileMember {
     pub joined_at: Option<String>,
     /// The display name style they set for this server (replaces their own there).
     pub display_name_styles: Option<DisplayNameStyle>,
+    /// Their picture and decoration for this server.
+    pub avatar: Option<String>,
+    pub avatar_decoration_data: Option<AvatarDecoration>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -914,9 +957,13 @@ pub struct Guild {
     pub name: String,
     pub icon: Option<String>,
     pub owner_id: Option<Id>,
+    #[serde(deserialize_with = "list_or_text")]
     pub roles: Vec<Role>,
+    #[serde(deserialize_with = "list_or_text")]
     pub emojis: Vec<GuildEmoji>,
+    #[serde(deserialize_with = "list_or_text")]
     pub stickers: Vec<Sticker>,
+    #[serde(deserialize_with = "list_or_text")]
     pub channels: Vec<Channel>,
     pub unavailable: bool,
     /// Banner hash (shown at the top of the channel list).
@@ -932,6 +979,9 @@ pub struct Guild {
     pub boost_features: Option<Vec<String>>,
     /// The server's tag (`profile` on the guild object): None without one.
     pub profile: Option<GuildTag>,
+    /// Everyone in the server (`member_count` on READY and GUILD_CREATE
+    /// guilds); None until Discord says.
+    pub member_count: Option<u64>,
 }
 
 /// A server's own tag: the letters and the badge image hash.
@@ -1045,6 +1095,9 @@ pub struct Channel {
     pub topic: Option<String>,
     /// Voice channels: the bitrate (bit/s) members' voices are encoded at.
     pub bitrate: Option<u32>,
+    /// Voice channels: how many people may be in it at once (0 = no limit).
+    #[serde(deserialize_with = "null_default")]
+    pub user_limit: u32,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,
@@ -1080,6 +1133,15 @@ pub struct Channel {
     pub default_sort_order: Option<u8>,
     /// Forum channels: the reaction offered on every post.
     pub default_reaction_emoji: Option<DefaultReaction>,
+    /// Forum channels: 0 not set, 1 list, 2 gallery.
+    pub default_forum_layout: Option<u8>,
+    /// Forum channels: how the tag filter matches, "match_some" or "match_all".
+    pub default_tag_setting: Option<String>,
+    /// Forum channels: slowmode, in seconds, for messages in new posts.
+    pub default_thread_rate_limit_per_user: Option<u32>,
+    /// Minutes without activity after which new threads and posts leave the
+    /// channel list (60, 1440, 4320 or 10080).
+    pub default_auto_archive_duration: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1092,7 +1154,11 @@ pub struct DefaultReaction {
 impl Channel {
     pub const FLAG_PINNED: u32 = 1 << 1;
     pub const FLAG_REQUIRE_TAG: u32 = 1 << 4;
+    /// Media channels: no download button on the media.
+    pub const FLAG_HIDE_MEDIA_DOWNLOADS: u32 = 1 << 15;
     pub const FLAG_OBFUSCATED: u32 = 1 << 17;
+    /// "Spoiler Channel": its content stays hidden until you choose to view it.
+    pub const FLAG_SPOILER: u32 = 1 << 21;
 
     /// A thread that has been archived (it leaves the channel list).
     pub fn archived(&self) -> bool {
@@ -1148,6 +1214,10 @@ pub struct Attachment {
     /// The picture's description (alt text), when its sender wrote one.
     #[serde(default)]
     pub description: Option<String>,
+    /// A voice message's length.
+    pub duration_secs: Option<f32>,
+    /// A voice message's loudness over time: up to 256 bytes, base64.
+    pub waveform: Option<String>,
 }
 
 impl Attachment {
@@ -1447,6 +1517,9 @@ pub struct Message {
     /// "used /command" header on slash-command replies.
     pub interaction_metadata: Option<InteractionMetadata>,
     pub poll: Option<Poll>,
+    /// The thread started from this message (flag 32): the store keeps it
+    /// with the other channels (same id as the message).
+    pub thread: Option<Box<Channel>>,
     #[serde(skip)]
     pub meta: LocalMeta,
 }
@@ -1589,6 +1662,11 @@ impl Message {
             .and_then(|m| m.nick.as_deref())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| self.author.display_name())
+    }
+
+    /// Discord's IS_VOICE_MESSAGE flag: one audio attachment with a waveform, and no text.
+    pub fn is_voice_message(&self) -> bool {
+        self.flags & (1 << 13) != 0
     }
 
     pub fn nonce_string(&self) -> Option<String> {
@@ -1738,6 +1816,19 @@ mod poll_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn a_voice_message_carries_its_length_and_waveform() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "flags": 8192,
+            "attachments": [{ "id": "1", "filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 4.5, "waveform": "AP8=" }]
+        }))
+        .unwrap();
+        assert!(m.is_voice_message());
+        assert_eq!(m.attachments[0].duration_secs, Some(4.5));
+        assert_eq!(m.attachments[0].waveform.as_deref(), Some("AP8="));
+        assert!(!Message::default().is_voice_message());
+    }
 
     #[test]
     fn activity_pictures_only_come_through_known_places() {

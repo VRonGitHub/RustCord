@@ -53,10 +53,12 @@ pub struct MessageAction {
     pub danger: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionOutcome {
     Nothing,
     RemoveMessage,
+    /// Open this address in the browser (the client opens https ones only).
+    OpenUrl(String),
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only

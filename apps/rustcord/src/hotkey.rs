@@ -45,17 +45,17 @@ pub fn is_push_to_talk(vk: u32) -> bool {
 /// What to call a key in the settings.
 pub fn name(vk: u32) -> String {
     match vk {
-        0 => "None".into(),
-        MIDDLE_BUTTON => "Middle Mouse".into(),
-        5 => "Mouse 4".into(),
-        6 => "Mouse 5".into(),
+        0 => crate::i18n::tr("None").into(),
+        MIDDLE_BUTTON => crate::i18n::tr("Middle Mouse").into(),
+        5 => crate::i18n::tr("Mouse 4").into(),
+        6 => crate::i18n::tr("Mouse 5").into(),
         0x08 => "Backspace".into(),
         0x09 => "Tab".into(),
         0x0d => "Enter".into(),
         0x13 => "Pause".into(),
         0x14 => "Caps Lock".into(),
         0x1b => "Esc".into(),
-        0x20 => "Space".into(),
+        0x20 => crate::i18n::tr("Space").into(),
         0x21 => "Page Up".into(),
         0x22 => "Page Down".into(),
         0x23 => "End".into(),
@@ -67,7 +67,7 @@ pub fn name(vk: u32) -> String {
         0x2d => "Insert".into(),
         0x2e => "Delete".into(),
         0x30..=0x39 | 0x41..=0x5a => char::from_u32(vk).map(String::from).unwrap_or_default(),
-        0x60..=0x69 => format!("Numpad {}", vk - 0x60),
+        0x60..=0x69 => crate::i18n::trf("Numpad {n}", &[("n", &(vk - 0x60))]),
         0x6a => "Numpad *".into(),
         0x6b => "Numpad +".into(),
         0x6d => "Numpad -".into(),
@@ -93,7 +93,7 @@ pub fn name(vk: u32) -> String {
         0xdc => "\\".into(),
         0xdd => "]".into(),
         0xde => "'".into(),
-        other => format!("Key {other:#04x}"),
+        other => crate::i18n::trf("Key {code}", &[("code", &format_args!("{other:#04x}"))]),
     }
 }
 

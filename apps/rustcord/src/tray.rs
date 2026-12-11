@@ -31,7 +31,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_others_to_quit, from_tray, is_foreground, notify, others_running, remove, round_corners, set_badge, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_others_to_quit, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, taskbar_restarted, set_window_icons, start, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -59,6 +59,15 @@ pub fn set_window_icons(_: isize) {}
 pub fn notify(_: &str, _: &str) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
+/// (Elsewhere the badge has nothing to lose it.)
+#[cfg(not(windows))]
+pub fn has_taskbar_button(_: isize) -> bool {
+    true
+}
+#[cfg(not(windows))]
+pub fn taskbar_restarted() -> bool {
+    false
+}
 
 /// macOS: the badge on RustCord's Dock icon, as Discord's app shows it: the
 /// mention count, or a dot for unread messages.
@@ -74,6 +83,45 @@ pub fn set_badge(_: isize, badge: Badge) {
         Badge::Count(n) => Some(NSString::from_str(&n.to_string())),
     };
     NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+}
+
+/// macOS: an Edit menu (Undo, Redo, Cut, Copy, Paste, Select All) in the
+/// menu bar. Web views (the login page, captchas) only get Cmd+C / Cmd+V
+/// through one (#21). RustCord's own text fields read those keys
+/// themselves: the items are off while nothing in the window answers them,
+/// so the keys reach the window as before.
+#[cfg(target_os = "macos")]
+pub fn add_edit_menu() {
+    use objc2::{sel, MainThreadOnly};
+    use objc2_app_kit::{NSApplication, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    // winit's menu bar (the app menu) is there once the app has launched.
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
+    let edit = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Edit"));
+    let items = [
+        Some(("Undo", sel!(undo:), "z")),
+        // An upper-case key means Shift too.
+        Some(("Redo", sel!(redo:), "Z")),
+        None,
+        Some(("Cut", sel!(cut:), "x")),
+        Some(("Copy", sel!(copy:), "c")),
+        Some(("Paste", sel!(paste:), "v")),
+        Some(("Select All", sel!(selectAll:), "a")),
+    ];
+    for item in items {
+        let item = match item {
+            // SAFETY: standard responder actions, sent to whatever is focused.
+            Some((title, action, key)) => unsafe {
+                NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key))
+            },
+            None => NSMenuItem::separatorItem(mtm),
+        };
+        edit.addItem(&item);
+    }
+    let holder = NSMenuItem::new(mtm);
+    holder.setSubmenu(Some(&edit));
+    bar.addItem(&holder);
 }
 #[cfg(not(windows))]
 pub fn system_animations() -> bool {
@@ -131,11 +179,11 @@ mod linux {
             // (Windows also offers Reset; its native message box asks first.
             // There's no confirmation dialog here yet, so it's left out.)
             vec![
-                StandardItem { label: "Open".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
-                StandardItem { label: "About".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
-                StandardItem { label: "Restart".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Open").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
-                StandardItem { label: "Quit".into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
+                StandardItem { label: crate::i18n::tr("Quit").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
             ]
         }
         /// A panel restart takes the watcher away for a moment: keep the
@@ -237,6 +285,8 @@ mod win {
     static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED: AtomicIsize = AtomicIsize::new(0);
+    /// Explorer restarted since [`taskbar_restarted`] last asked (the badge went with it).
+    static TASKBAR_RESTARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// What another RustCord program (a second launch, the installer) sends
     /// this window to have RustCord quit as the tray menu's Quit does, with
     /// its settings saved; the answer 1 means it is quitting (versions before
@@ -380,29 +430,91 @@ mod win {
         ok == 0 && value != 0
     }
 
-    /// 5×7 digits and "+", a row per byte (bit 4 = left).
-    const GLYPHS: [[u8; 7]; 11] = [
-        [0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e],
-        [0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e],
-        [0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f],
-        [0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e],
-        [0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02],
-        [0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e],
-        [0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e],
-        [0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        [0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e],
-        [0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c],
-        [0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00],
-    ];
+    /// Where `text` is inked when Windows draws it in Segoe UI with greyscale
+    /// smoothing: an `n`×`n` grid of coverage (0–255), the ink centred, made
+    /// smaller until it is at most 3/4 of `n` wide (Discord's "9+"). Regular
+    /// at 16 and 20 px, where Discord's strokes are one pixel; Semibold above.
+    unsafe fn text_coverage(text: &str, n: usize) -> Vec<u8> {
+        use windows_sys::Win32::Graphics::Gdi::*;
+        let mut out = vec![0u8; n * n];
+        // Drawn on a grid twice the size, so the ink can be found and centred.
+        let s = n * 2;
+        let dc = CreateCompatibleDC(std::ptr::null_mut());
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = s as i32;
+        info.bmiHeader.biHeight = -(s as i32);
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if dc.is_null() || dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
+            if !dc.is_null() {
+                DeleteDC(dc);
+            }
+            return out;
+        }
+        let old = SelectObject(dc, dib);
+        SetBkMode(dc, TRANSPARENT as _);
+        SetTextColor(dc, 0x00ff_ffff);
+        let face = wide("Segoe UI");
+        let chars: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: the DIB section is s×s pixels of 4 bytes, alive until DeleteObject below.
+        let px = std::slice::from_raw_parts_mut(bits as *mut u8, s * s * 4);
+        let weight = if n < 24 { FW_NORMAL } else { FW_SEMIBOLD };
+        let mut em = (n as f32 * 0.66).round() as i32;
+        let ink = loop {
+            px.fill(0);
+            let font = CreateFontW(-em, 0, 0, 0, weight as _, 0, 0, 0, DEFAULT_CHARSET as _, OUT_DEFAULT_PRECIS as _, CLIP_DEFAULT_PRECIS as _, ANTIALIASED_QUALITY as _, DEFAULT_PITCH as _, face.as_ptr());
+            let prev = SelectObject(dc, font);
+            TextOutW(dc, (n / 4) as i32, (n / 4) as i32, chars.as_ptr(), chars.len() as i32);
+            GdiFlush();
+            SelectObject(dc, prev);
+            DeleteObject(font);
+            // White text on black: the green channel is the coverage.
+            let (mut x0, mut y0, mut x1, mut y1) = (s, s, 0, 0);
+            for y in 0..s {
+                for x in 0..s {
+                    if px[(y * s + x) * 4 + 1] > 0 {
+                        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                    }
+                }
+            }
+            if x1 < x0 {
+                break None;
+            }
+            if (x1 - x0 + 1) * 4 <= n * 3 || em <= 6 {
+                break Some((x0, y0, (x1 - x0 + 1).min(n), (y1 - y0 + 1).min(n)));
+            }
+            em -= 1;
+        };
+        if let Some((x0, y0, w, h)) = ink {
+            let (ox, oy) = ((n - w).div_ceil(2), (n - h).div_ceil(2));
+            for y in 0..h {
+                for x in 0..w {
+                    out[(oy + y) * n + ox + x] = px[((y0 + y) * s + x0 + x) * 4 + 1];
+                }
+            }
+        }
+        SelectObject(dc, old);
+        DeleteObject(dib);
+        DeleteDC(dc);
+        out
+    }
 
-    /// The badge as a 32 px icon: Discord's red circle with the count (or a
-    /// white dot) in it.
+    /// The badge as Discord's taskbar badge: a coral circle 7/8 of the icon
+    /// with the count ("9+" past nine) or a dot in it, drawn at the size the
+    /// taskbar shows it (16 px at 100 %), so it isn't shrunk and blurred.
     unsafe fn badge_icon(badge: super::Badge) -> HICON {
         use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-        const N: usize = 32;
-        let mut px = vec![0u8; N * N * 4];
+        let n = GetSystemMetrics(SM_CXSMICON).clamp(16, 64) as usize;
+        let mut px = vec![0u8; n * n * 4];
         let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3], a: f32| {
-            let i = (y * N + x) * 4;
+            let i = (y * n + x) * 4;
             let a = a.clamp(0.0, 1.0);
             let old = px[i + 3] as f32 / 255.0;
             let out = a + old * (1.0 - a);
@@ -416,45 +528,50 @@ mod win {
             }
             px[i + 3] = (out * 255.0).round() as u8;
         };
+        let c = n as f32 / 2.0 - 0.5;
         let disc = |put: &mut dyn FnMut(usize, usize, [u8; 3], f32), radius: f32, color: [u8; 3]| {
-            for y in 0..N {
-                for x in 0..N {
-                    let d = ((x as f32 - 15.5).powi(2) + (y as f32 - 15.5).powi(2)).sqrt();
+            for y in 0..n {
+                for x in 0..n {
+                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
                     put(x, y, color, radius + 0.5 - d);
                 }
             }
         };
-        disc(&mut put, 15.0, [0xf2, 0x3f, 0x43]);
+        disc(&mut put, n as f32 * 0.4375, [0xf3, 0x5a, 0x5a]);
         match badge {
-            super::Badge::Count(n) => {
-                let glyphs: Vec<usize> = if n > 9 { vec![9, 10] } else { vec![n.max(1) as usize] };
-                let scale = if glyphs.len() > 1 { 2 } else { 3 };
-                let w = glyphs.len() * 5 * scale + (glyphs.len() - 1) * scale;
-                let (x0, y0) = ((N - w) / 2, (N - 7 * scale) / 2);
-                for (gi, g) in glyphs.iter().enumerate() {
-                    for (row, bits) in GLYPHS[*g].iter().enumerate() {
-                        for col in 0..5 {
-                            if bits & (0x10 >> col) != 0 {
-                                for dy in 0..scale {
-                                    for dx in 0..scale {
-                                        put(x0 + gi * 6 * scale + col * scale + dx, y0 + row * scale + dy, [255, 255, 255], 1.0);
-                                    }
-                                }
-                            }
-                        }
+            super::Badge::Count(k) => {
+                let text = if k > 9 { "9+".to_string() } else { k.max(1).to_string() };
+                for (i, cov) in text_coverage(&text, n).into_iter().enumerate() {
+                    if cov > 0 {
+                        put(i % n, i / n, [255, 255, 255], cov as f32 / 255.0);
                     }
                 }
             }
-            _ => disc(&mut put, 6.0, [255, 255, 255]),
+            _ => disc(&mut put, n as f32 * 0.1875, [255, 255, 255]),
         }
-        let color = CreateBitmap(N as i32, N as i32, 1, 32, px.as_ptr() as *const core::ffi::c_void);
-        let mask_bits = vec![0u8; N * N / 8];
-        let mask = CreateBitmap(N as i32, N as i32, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
+        let color = CreateBitmap(n as i32, n as i32, 1, 32, px.as_ptr() as *const core::ffi::c_void);
+        // A 1-bit bitmap's rows are padded to 16 bits.
+        let mask_bits = vec![0u8; n.div_ceil(16) * 2 * n];
+        let mask = CreateBitmap(n as i32, n as i32, 1, 1, mask_bits.as_ptr() as *const core::ffi::c_void);
         let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
         let icon = CreateIconIndirect(&info);
         DeleteObject(color as _);
         DeleteObject(mask as _);
         icon
+    }
+
+    /// Does the window have a taskbar button now (shown, maybe minimized)?
+    /// Not before it's first shown, nor while it's in the tray: a badge set
+    /// then is dropped. In the tray the window is still "visible" (minimized
+    /// off the screen, see [`to_tray`]) but a tool window, which has no button.
+    pub fn has_taskbar_button(hwnd: isize) -> bool {
+        // SAFETY: plain queries on RustCord's own window.
+        hwnd != 0 && unsafe { IsWindowVisible(hwnd as HWND) != 0 && GetWindowLongW(hwnd as HWND, GWL_EXSTYLE) & WS_EX_TOOLWINDOW as i32 == 0 }
+    }
+
+    /// Whether Explorer restarted since this was last asked.
+    pub fn taskbar_restarted() -> bool {
+        TASKBAR_RESTARTED.swap(false, Ordering::AcqRel)
     }
 
     /// Put the badge on RustCord's taskbar button (call from the UI thread).
@@ -476,7 +593,7 @@ mod win {
                 if icon.is_null() {
                     return;
                 }
-                let text = wide("Unread messages");
+                let text = wide(crate::i18n::tr("Unread messages"));
                 let _ = tb.SetOverlayIcon(h, windows::Win32::UI::WindowsAndMessaging::HICON(icon as *mut core::ffi::c_void), windows::core::PCWSTR(text.as_ptr()));
                 DestroyIcon(icon);
             }
@@ -602,7 +719,7 @@ mod win {
             if id == ID_RESTART {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             }
-            let w = wide(label);
+            let w = wide(crate::i18n::tr(label));
             AppendMenuW(menu, MF_STRING, id, w.as_ptr());
         }
         SetMenuDefaultItem(menu, ID_OPEN as u32, 0);
@@ -632,8 +749,8 @@ mod win {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
                     ID_RESET => {
-                        let text = wide("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards.");
-                        let title = wide("Reset RustCord");
+                        let text = wide(crate::i18n::tr("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards."));
+                        let title = wide(crate::i18n::tr("Reset RustCord"));
                         if MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES {
                             send(TrayAction::Reset);
                         }
@@ -658,9 +775,10 @@ mod win {
                 send(TrayAction::Quit);
                 1
             }
-            // Explorer restarted: the icon has to be added again.
+            // Explorer restarted: the icon has to be added again, and the badge set again.
             m if m != 0 && m as isize == TASKBAR_CREATED.load(Ordering::Relaxed) => {
                 add_icon(hwnd);
+                TASKBAR_RESTARTED.store(true, Ordering::Release);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -719,5 +837,24 @@ mod win {
             DispatchMessageW(&msg);
         }
         TRAY_HWND.store(0, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    mod badge_tests {
+        #[test]
+        fn badge_numbers_are_inked_inside_the_circle() {
+            for n in [16usize, 24, 32] {
+                for text in ["1", "3", "8", "9+"] {
+                    // SAFETY: GDI calls on objects the function makes and frees itself.
+                    let cov = unsafe { super::text_coverage(text, n) };
+                    assert!(cov.iter().any(|&v| v > 160), "{text} at {n} px has no ink");
+                    let c = n as f32 / 2.0 - 0.5;
+                    for (i, &v) in cov.iter().enumerate() {
+                        let d = (((i % n) as f32 - c).powi(2) + ((i / n) as f32 - c).powi(2)).sqrt();
+                        assert!(v == 0 || d < n as f32 * 0.4375, "{text} at {n} px inks outside the circle");
+                    }
+                }
+            }
+        }
     }
 }
