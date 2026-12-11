@@ -445,6 +445,8 @@ pub struct LocalPrefs {
     pub sound_ring: bool,
     /// "Disable All Notification Sounds" (voice chimes included).
     pub sounds_off: bool,
+    /// How loud videos in chat play (0–1): the player's volume slider.
+    pub media_volume: f32,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -592,6 +594,7 @@ impl Default for LocalPrefs {
             sound_current_channel: false,
             sound_ring: true,
             sounds_off: false,
+            media_volume: 1.0,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
