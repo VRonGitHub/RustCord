@@ -5,7 +5,9 @@
 This crate is adapted from [Serein](https://github.com/ViceVerse-cz/Serein) at commit
 `a0e72cc` (`a0e72cccb0727142b0bbb40bdd6eaa897476c4ca`), licensed MIT OR Apache-2.0 and used
 here under the MIT license. RustCord's modifications are offered under the same terms.
-Every adapted file keeps an attribution header naming its source.
+Every adapted file keeps an attribution header naming its source. Linux screen sharing
+(`src/screen/*_linux.rs`, `src/screen/linux.rs`) comes from the later Serein commit `5835bac`
+(`5835bac7529ca692f6946b76421455216bfe4459`), under the same licence.
 
 | RustCord file | Adapted from (Serein) | Changes |
 | --- | --- | --- |
@@ -13,9 +15,13 @@ Every adapted file keeps an attribution header naming its source.
 | `src/transport_tests.rs` | `crates/discord-voice/src/transport.rs` (tests `local_voice_exchange`, `local_voice_peer_disconnect_enters_waiting_without_timeout`) | Adjusted to the audio-only protocol and new events; refused/terminal-close tests added |
 | `src/stream.rs` | `crates/discord-voice/src/transport.rs` (`run_stream_inner`, `StreamAudio`, `announce_video`, `stream_video_packet`, `decrypt_video`, `receive_stream_video`, `VideoWatch`, `invalidate_stream`) | Go Live send and watch: H.264 only (no H.265/AV1), diagnostics removed, heartbeat round trips reported, capture failures end the stream with their reason, repeated UDP discovery probes; 4 MiB receive / 1 MiB send UDP buffers; transport-wide feedback records every authenticated arrival (also during DAVE transitions); stream statistics |
 | `src/stream_tests.rs` | `crates/discord-voice/src/test_stream.rs` | Loopback sender/viewer exchange adapted (RGBA output, statuses); capture-failure test added; the 45 s rekey-timeout variant not ported |
-| `src/screen.rs` | `crates/discord-voice/src/screen.rs`, `crates/client-core/src/screen.rs` (`Settings`) | Windows only; RustCord quality presets (720p/1080p/1440p/source, 15/30/60 fps) with Discord-like bitrates (4 Mbit/s 720p30 ... 15 at 1440p60, 20 at 4K60); 5 s keyframe interval; demand-driven 1280-wide preview converted in parallel; raw frame buffers recycled; an oversized encoded picture is dropped (next one a keyframe) instead of abandoning the hardware encoder; stream statistics; Serein's pacing, keyframe, bitrate and encoder fallback |
+| `src/screen.rs` | `crates/discord-voice/src/screen.rs`, `crates/client-core/src/screen.rs` (`Settings`) | Windows and Linux (Linux sources fitted after the desktop's pick, `Settings::fitted_to`); RustCord quality presets (720p/1080p/1440p/source, 15/30/60 fps) with Discord-like bitrates (4 Mbit/s 720p30 ... 15 at 1440p60, 20 at 4K60); 5 s keyframe interval; demand-driven 1280-wide preview converted in parallel; raw frame buffers recycled; an oversized encoded picture is dropped (next one a keyframe) instead of abandoning the hardware encoder; stream statistics; Serein's pacing, keyframe, bitrate and encoder fallback |
 | `src/screen/capture_windows.rs` | `crates/discord-voice/src/screen/capture_windows.rs`, `screen/capture.rs` | RustCord source IDs; cloaked and desktop windows skipped; buffers reused; one-frame thumbnails; system audio is best effort |
 | `src/screen/audio_windows.rs` | `crates/discord-voice/src/screen/audio_windows.rs`; its capture for Windows 10 (one loopback per application, mixed) from Serein commit `1143a8e` (PR #901) as of `90e3584` | Diagnostics removed; a failed capture ends only the shared audio, and its cause is logged; no window-only capture |
+| `src/screen/linux.rs` | `crates/discord-voice/src/screen/linux.rs`, `screen.rs` (`sources`) at `5835bac` | Runs as RustCord's share worker: its preview (only while the application shows it), statistics and log replace Serein's status label and diagnostics; a native X11 session lists its monitors first; a failed audio capture ends only the shared audio, which is captured only while the share's settings ask for it; the portal pick is made before going live, kept by a thread of its own and shared by every capture of the share; a running share changes its source, quality or sound in place, going back to what it showed when the new one can't start; freed picture buffers are handed back to the system when the share ends |
+| `src/screen/gstreamer_linux.rs` | `crates/discord-voice/src/screen/gstreamer.rs` at `5835bac` | 5 s keyframe interval; a preview at most 1280 wide and 15 pictures a second, as RGBA; the software encoder receives I420; GStreamer older than 1.22 scales, then converts; statistics name the encoder |
+| `src/screen/portal_linux.rs` | `crates/discord-voice/src/screen/portal_linux.rs` at `5835bac` | RustCord's request and session tokens; the session is shared, so it can outlive one capture, and its `Closed` signal goes to the thread that keeps it |
+| `src/screen/audio_linux.rs` | `crates/discord-voice/src/screen/audio_linux.rs` at `5835bac` | Diagnostics removed; PulseAudio's client library is loaded when a share's sound starts (`src/screen/pulse_linux.rs`), so RustCord starts without it; the capture stops on a flag of its own, so turning a share's sound off leaves the share running; the sound can be limited to applications chosen by name, also while the share runs, and the applications playing sound are listed for that choice; RustCord's own playback (its process and binary) is what is left out; streams that don't name their process (native PipeWire players, ALSA through PipeWire) are identified by their client; the offline isolation check is a unit test |
 | `src/screen/convert.rs` | `crates/discord-voice/src/screen/convert.rs` | Direct path for unscaled sources (identical output, no interpolation); up to 8 row bands |
 | `src/video_encode_windows.rs` | `crates/discord-voice/src/video_encode_windows.rs`, `video_encode.rs` (`Config`) | Screen sharing only (no camera profile or I420 entry point); caller-chosen keyframe interval; half-second rate-control buffer; oversized pictures reported separately |
 | `src/video_decode_windows.rs` | `crates/platform/src/video/live_windows.rs`, `crates/platform/src/video/media_foundation.rs` (`dxgi_manager`, `Runtime`) | RustCord's Media Foundation H.264 decoder for watched streams: low-latency mode and worker threads, DXVA through a Direct3D 11 device with a reused staging texture for read-back (Media Foundation's own read-back as fallback), output buffers reused, borrowed NV12 planes instead of copies |
@@ -48,8 +54,10 @@ RustCord's own, under the crate's MIT OR Apache-2.0 terms: `src/settings.rs` (au
 preferences, device list, mic test), `src/stream_mix.rs` (watched-stream audio in the call
 mix), `src/stats.rs` (Go Live statistics), `src/health.rs` (call health counters),
 `src/agc.rs` (microphone gain), `src/echo.rs` (echo cancellation), `src/mic.rs` (microphone resampling), `src/ogg_opus.rs`
-(soundboard decoding), `src/screen/camera_windows.rs` (camera capture) and
-`src/screen/cursor_windows.rs` (the pointer in captured frames).
+(voice message and soundboard decoding), `src/screen/camera_windows.rs` (camera capture),
+`src/screen/camera_macos.rs` (experimental camera capture on macOS),
+`src/screen/cursor_windows.rs` (the pointer in captured frames) and `src/screen/pulse_linux.rs`
+(PulseAudio's client library, loaded at run time).
 
 `vendor/hpke-rs/src/serein_sha3.rs` is also compiled into this crate (`src/lib.rs` includes
 it by path); it stays under MPL-2.0 like the rest of hpke-rs. The dependency versions below
@@ -123,6 +131,15 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
 | windows-core, windows-future (Windows only) | 0.61.2, 0.2.1 | MIT OR Apache-2.0 |
 | openh264 (Go Live decoding and encoder fallback, as in Serein) | 0.9.8 | BSD-2-Clause (Ralf Biedert); openh264-sys2 0.9.8 compiles Cisco's bundled OpenH264 sources, BSD-2-Clause (Copyright (c) 2013, Cisco Systems); its SIMD helpers wide 1.7.1 and safe_arch 1.2.0 are Zlib OR Apache-2.0 OR MIT; build-time nasm-rs 0.3.2 is MIT OR Apache-2.0 (assembly is used only when `nasm` is installed) |
+| objc2, objc2-foundation, block2 (cameras on macOS; already in the macOS graph through cpal and the window crates) | 0.6.5, 0.3.2, 0.6.2 | MIT |
+| dispatch2 (cameras on macOS; already in the macOS graph through the window crates) | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
+| objc2-av-foundation, objc2-core-media, objc2-core-video (cameras on macOS) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
+| gstreamer, gstreamer-app, gstreamer-video (Go Live capture and encoding, Linux only) | 0.25.3, 0.25.2, 0.25.3 | MIT OR Apache-2.0 (the GStreamer Rust bindings); with gstreamer-base 0.25.4 (MIT OR Apache-2.0), the -sys crates 0.25.4 and glib, glib-sys, gobject-sys, gio-sys 0.22 (MIT), atomic_refcell, muldiv, option-operations, itertools, kstring (MIT and/or Apache-2.0); build-time system-deps 9, cfg-expr 0.20, toml 1 (MIT OR Apache-2.0) and target-lexicon 0.13 (Apache-2.0 WITH LLVM-exception). GStreamer itself (LGPL-2.1-or-later) is the system's, linked dynamically (WebKitGTK needs it already), not shipped |
+| libpulse-sys (Go Live audio, Linux only; its types and constants) | 1.23.0 | MIT OR Apache-2.0. The system's libpulse (LGPL-2.1-or-later) is loaded at run time when a share's sound starts, not linked or shipped |
+| libloading (loads libpulse, Linux only; already in the Linux graph) | 0.8.9 | ISC |
+| libc (`malloc_trim` once a Linux share ends; already in the graph) | 0.2 | MIT OR Apache-2.0 |
+| zbus (Go Live's screen-sharing portal, Linux only; already in the graph) | 5.19.0 | MIT |
+| x11-dl (Go Live on X11, Linux only; already in the graph) | 2.21.0 | MIT |
 | windows-capture (Go Live screen capture, Windows only) | 2.0.1 | MIT (NiiightmareXD); pulls windows 0.62.2, windows-future 0.3.2, parking_lot, rayon and thiserror, all MIT OR Apache-2.0 |
 | rayon (Go Live picture conversion; already pulled by windows-capture and openmls) | 1.12.0 | MIT OR Apache-2.0 |
 | socket2 (Go Live UDP buffer sizes; already pulled by tokio) | 0.6.5 | MIT OR Apache-2.0 |

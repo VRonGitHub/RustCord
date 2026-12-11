@@ -13,8 +13,6 @@ use serde_json::json;
 pub(super) const MAX_MEMBERS: usize = 10;
 /// The owner's crown (`--icon-feedback-warning`, read from the page).
 pub(super) const CROWN: Color32 = Color32::from_rgb(206, 129, 0);
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
 const CRITICAL: Color32 = Color32::from_rgb(0xd2, 0x2d, 0x39);
 const CRITICAL_HOVER: Color32 = Color32::from_rgb(0xa9, 0x23, 0x2e);
 /// The dialog's width and the API tag of a new group.
@@ -30,7 +28,7 @@ pub struct LeaveGroup {
 
 /// Discord's title for it (the same shape as Leave Server's).
 fn leave_group_title(name: &str) -> String {
-    format!("Leave '{name}'")
+    crate::i18n::trf("Leave '{name}'", &[("name", &name)])
 }
 
 /// The invite dialog while it is up.
@@ -76,7 +74,7 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(20.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("Members—{}", people.len()), medium(14.0), t.channel_default);
+            ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::trf("Members—{n}", &[("n", &people.len())]), medium(14.0), t.channel_default);
             ui.add_space(4.0);
             for user in &people {
                 let status = self.store.dot_status(user.id).to_string();
@@ -130,7 +128,7 @@ impl RustCord {
                     let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
                     painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), CROWN);
                     if ui.rect_contains_pointer(crown) {
-                        resp.clone().on_hover_text("Group Owner");
+                        resp.clone().on_hover_text(crate::i18n::tr("Group Owner"));
                     }
                 }
                 if let Some(sub) = &sub {
@@ -150,7 +148,7 @@ impl RustCord {
                 let resp = ui.interact(r, egui::Id::new(("group_invite_button", ch.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 let fill = if resp.hovered() { rgba(151, 151, 159, 51) } else { rgba(151, 151, 159, 31) };
                 ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, rgba(151, 151, 159, 41)));
-                let label = ui.painter().layout_no_wrap("Invite to Group DM".into(), medium(16.0), t.text_normal);
+                let label = ui.painter().layout_no_wrap(crate::i18n::tr("Invite to Group DM").into(), medium(16.0), t.text_normal);
                 let left = r.center().x - (20.0 + 8.0 + label.size().x) / 2.0;
                 super::paint_icon(ui.painter(), Rect::from_min_size(pos2(left, r.center().y - 10.0), vec2(20.0, 20.0)), icon::GROUP_PLUS, t.text_normal);
                 ui.painter().galley(pos2(left + 28.0, r.center().y - label.size().y / 2.0), label, t.text_normal);
@@ -268,11 +266,11 @@ impl RustCord {
         close |= super::guild_pages::modal_frame(ctx, &t, "group_invite", DIALOG_W, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(DIALOG_W, 24.0 + 24.0 + 8.0 + 20.0), Sense::hover());
             let left = head.left() + 24.0;
-            let title = match (&channel, is_group) {
+            let title = crate::i18n::tr(match (&channel, is_group) {
                 (None, _) => "New Message",
                 (Some(_), true) => "Invite to Group DM",
                 (Some(_), false) => "Add Friends to DM",
-            };
+            });
             ui.painter().text(pos2(left, head.top() + 36.0), Align2::LEFT_CENTER, title, super::guild_pages::strong(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(head.right() - 8.0 - 40.0, head.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("group_invite_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -282,10 +280,10 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
             let room_line = match left_to_add {
-                _ if fresh => "Group DMs can have up to 10 members.".to_string(),
-                0 => "This group has reached its limit of 10 members.".to_string(),
-                1 => "You can add 1 more person.".to_string(),
-                n => format!("You can add {n} more people."),
+                _ if fresh => crate::i18n::tr("Group DMs can have up to 10 members.").to_string(),
+                0 => crate::i18n::tr("This group has reached its limit of 10 members.").to_string(),
+                1 => crate::i18n::tr("You can add 1 more person.").to_string(),
+                n => crate::i18n::trf("You can add {n} more people.", &[("n", &n)]),
             };
             ui.painter().text(pos2(left, head.bottom() - 10.0), Align2::LEFT_CENTER, room_line, FontId::proportional(16.0), t.header_secondary);
 
@@ -345,7 +343,7 @@ impl RustCord {
                 .id(search_id)
                 .frame(false)
                 .margin(Margin::symmetric(0.0, 0.0))
-                .hint_text(egui::RichText::new("Search").color(t.text_muted))
+                .hint_text(egui::RichText::new(crate::i18n::tr("Search")).color(t.text_muted))
                 .font(FontId::proportional(16.0))
                 .text_color(t.text_normal)
                 .vertical_align(egui::Align::Center);
@@ -354,9 +352,9 @@ impl RustCord {
             // The main button: beside the search box, or the new message's Create Message at the bottom.
             let main_button = |ui: &mut Ui, button: Rect, label: &str| -> bool {
                 let br = ui.interact(button, egui::Id::new("group_invite_add"), if enabled { Sense::click() } else { Sense::hover() });
-                let fill = if enabled && br.hovered() { BRAND_HOVER } else { BRAND };
+                let fill = if enabled && br.hovered() { t.accent_hover() } else { t.accent };
                 ui.painter().rect(button, 8.0, if enabled { fill } else { fill.gamma_multiply(0.5) }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-                ui.painter().text(button.center(), Align2::CENTER_CENTER, label, medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
+                ui.painter().text(button.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), medium(16.0), if enabled { Color32::WHITE } else { Color32::from_white_alpha(128) });
                 enabled && br.on_hover_cursor(CursorIcon::PointingHand).clicked()
             };
             if !fresh {
@@ -365,7 +363,7 @@ impl RustCord {
             add |= enabled && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(if fresh { 4.0 } else { 6.0 });
             let (hint, _) = ui.allocate_exact_size(vec2(DIALOG_W, 16.0), Sense::hover());
-            ui.painter().text(pos2(left, hint.center().y), Align2::LEFT_CENTER, "Add friends to group DMs.", FontId::proportional(12.0), t.header_secondary);
+            ui.painter().text(pos2(left, hint.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Add friends to group DMs."), FontId::proportional(12.0), t.header_secondary);
             ui.add_space(12.0);
 
             // The friends.
@@ -374,7 +372,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if candidates.is_empty() {
                     let (r, _) = ui.allocate_exact_size(vec2(DIALOG_W, 48.0), Sense::hover());
-                    let text = if dialog.search.trim().is_empty() { "All your friends are here already." } else { "No friends found." };
+                    let text = crate::i18n::tr(if dialog.search.trim().is_empty() { "All your friends are here already." } else { "No friends found." });
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                 }
                 for user in &candidates {
@@ -398,7 +396,7 @@ impl RustCord {
                     painter.text(pos2(av.right() + 8.0, r.top() + 34.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(12.0), rgba(129, 130, 138, 255));
                     let b = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0));
                     if on {
-                        ui.painter().rect_filled(b, 6.0, BRAND);
+                        ui.painter().rect_filled(b, 6.0, t.accent);
                         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), Color32::WHITE);
                     } else {
                         let edge = if can { if resp.hovered() { t.interactive_hover } else { t.interactive_normal } } else { t.interactive_muted };
@@ -421,7 +419,7 @@ impl RustCord {
                 let cancel = Rect::from_min_size(pos2(left, row.top()), vec2(w, 40.0));
                 let cr = ui.interact(cancel, egui::Id::new("group_invite_cancel"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 ui.painter().rect(cancel, 8.0, if cr.hovered() { rgba(151, 151, 159, 51) } else { rgba(151, 151, 159, 31) }, Stroke::new(1.0_f32, rgba(151, 151, 159, 41)));
-                ui.painter().text(cancel.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), t.text_normal);
+                ui.painter().text(cancel.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), t.text_normal);
                 close |= cr.clicked();
                 add |= main_button(ui, Rect::from_min_size(pos2(cancel.right() + 8.0, row.top()), vec2(w, 40.0)), "Create Message");
                 ui.add_space(24.0);
@@ -471,7 +469,7 @@ impl RustCord {
             }
         }
         if let Some(e) = failed.first() {
-            self.toast(format!("Couldn't add {} to the group: {e}", if failed.len() == 1 { "them".to_string() } else { format!("{} people", failed.len()) }), true);
+            self.toast(if failed.len() == 1 { crate::i18n::trf("Couldn't add them to the group: {e}", &[("e", e)]) } else { crate::i18n::trf("Couldn't add {n} people to the group: {e}", &[("n", &failed.len()), ("e", e)]) }, true);
         }
         match self.api_take(CREATE_TAG) {
             Some(Ok(v)) => {
@@ -482,7 +480,7 @@ impl RustCord {
                     self.select_channel(Some(id));
                 }
             }
-            Some(Err(e)) => self.toast(format!("Couldn't create the group: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't create the group: {e}", &[("e", &e)]), true),
             None => {}
         }
     }
@@ -517,13 +515,13 @@ impl RustCord {
                 ..plain.clone()
             };
             let mut job = egui::text::LayoutJob::default();
-            job.append("Are you sure you want to leave ", 0.0, plain.clone());
+            job.append(crate::i18n::tr("Are you sure you want to leave "), 0.0, plain.clone());
             job.append(&name, 0.0, bold_fmt);
-            job.append("? You won't be able to rejoin this group unless you are re-invited.", 0.0, plain);
+            job.append(crate::i18n::tr("? You won't be able to rejoin this group unless you are re-invited."), 0.0, plain);
             job.wrap.max_width = LEAVE_W - 48.0;
             let body = ui.fonts(|f| f.layout_job(job));
             let check_label = ui.painter().layout_no_wrap(
-                "Leave without notifying other members".into(),
+                crate::i18n::tr("Leave without notifying other members").into(),
                 FontId::proportional(14.0),
                 t.text_normal,
             );
@@ -552,7 +550,7 @@ impl RustCord {
             let cr = ui.interact(check_row, egui::Id::new("leave_group_silent"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let b = Rect::from_min_size(check_row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
             if dialog.silent {
-                ui.painter().rect_filled(b, 4.0, BRAND);
+                ui.painter().rect_filled(b, 4.0, t.accent);
                 let p = |px: f32, py: f32| b.min + vec2(px, py);
                 ui.painter().line_segment([p(5.0, 10.5), p(8.5, 14.0)], Stroke::new(2.0_f32, Color32::WHITE));
                 ui.painter().line_segment([p(8.5, 14.0), p(15.0, 6.5)], Stroke::new(2.0_f32, Color32::WHITE));
@@ -569,13 +567,13 @@ impl RustCord {
             let yes = no.translate(vec2(bw + 8.0, 0.0));
             let nr = ui.interact(no, egui::Id::new("leave_group_cancel"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
-            ui.painter().text(no.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), t.header_primary);
+            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), t.header_primary);
             cancel |= nr.clicked();
 
             let yr = ui.interact(yes, egui::Id::new("leave_group_ok"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             let fill = if yr.hovered() { CRITICAL_HOVER } else { CRITICAL };
             ui.painter().rect(yes, 8.0, fill, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-            ui.painter().text(yes.center(), Align2::CENTER_CENTER, "Leave Group", medium(16.0), Color32::WHITE);
+            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Leave Group"), medium(16.0), Color32::WHITE);
             confirm |= yr.clicked();
         });
         if confirm {

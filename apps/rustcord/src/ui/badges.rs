@@ -129,8 +129,9 @@ fn rarity(r: u8) -> Rarity {
     }
 }
 
+/// A badge's date in RustCord's language: "12/5/26", "05/12/2026".
 fn date(iso: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).format("%d/%m/%y").to_string()).unwrap_or_default()
+    chrono::DateTime::parse_from_rfc3339(iso).map(|d| crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::Date)).unwrap_or_default()
 }
 
 /// Badge ids (Discord's enum): Nitro, Server Boosting, Quests, Orbs, Gifting,
@@ -404,18 +405,18 @@ pub fn rustcord_tier(joined: u64, now: u64) -> &'static str {
 }
 
 /// The RustCord badge as a Discord badge, for Discord's hover card:
-/// "RustCord", its tier, "User since 02/12/2026".
+/// "RustCord", its tier, "User since 12/2/26".
 fn rustcord_badge(m: &crate::registry::Membership, now: u64) -> BadgeInfo {
     let tier = rustcord_tier(m.joined, now).to_string();
-    let since = chrono::DateTime::from_timestamp(m.joined as i64, 0).map(|d| d.with_timezone(&chrono::Local).format("%d/%m/%Y").to_string()).unwrap_or_default();
+    let since = crate::dates::local(m.joined as i64).map(|d| crate::dates::format(&d, crate::dates::Format::Date)).unwrap_or_default();
     BadgeInfo {
         id: RUSTCORD_BADGE,
         name: "RustCord".into(),
-        info_label: format!("User since {since}"),
+        info_label: crate::i18n::trf("User since {since}", &[("since", &since)]),
         big_icon: Some(RUSTCORD_ICON_URI.into()),
         owned: true,
         current_tier: Some(tier.clone()),
-        tiers: vec![BadgeTier { key: tier.clone(), name: tier, owned: true, ..Default::default() }],
+        tiers: vec![BadgeTier { key: tier.clone(), name: crate::i18n::tr(&tier).to_string(), owned: true, ..Default::default() }],
         ..Default::default()
     }
 }
@@ -430,7 +431,7 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
         tooltip(ui, t, &b);
         if m.online {
             ui.add_space(4.0);
-            line(ui, "Using RustCord right now", crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
+            line(ui, crate::i18n::tr("Using RustCord right now"), crate::style::medium(14.0), Color32::from_rgb(0x43, 0xa2, 0x5a), 18.0);
         }
     });
 }
@@ -440,7 +441,7 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
 fn secondary_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> egui::Response {
     let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect(rect, 8.0, overlay(if r.hovered() { 0.16 } else { 0.12 }), Stroke::new(1.0_f32, crate::style::rgba(143, 143, 152, 10)));
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, crate::style::medium(14.0), Color32::from_rgb(251, 251, 251));
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), crate::style::medium(14.0), Color32::from_rgb(251, 251, 251));
     r
 }
 
@@ -448,7 +449,7 @@ fn secondary_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> egui:
 /// 12/16 semibold capitals, with Discord's 1 px gradient ring.
 fn rarity_chip(ui: &Ui, left: f32, y: f32, r: &Rarity) -> f32 {
     let font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-    let g = ui.painter().layout_no_wrap(r.label.to_string(), font, r.text);
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(r.label).to_string(), font, r.text);
     let w = 8.0 + 12.0 + 4.0 + g.size().x + 8.0;
     let chip = Rect::from_min_size(pos2(left, y - 9.0), vec2(w, 18.0));
     let p = ui.painter();
@@ -501,9 +502,9 @@ impl RustCord {
                 if let Some(me) = self.store.me_id() {
                     self.api_results.remove(&format!("badges:{me}"));
                 }
-                self.toast("Badges saved.", false);
+                self.toast(crate::i18n::tr("Badges saved."), false);
             }
-            Some(Err(e)) => self.toast(format!("Couldn't save your badges: {e}"), true),
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't save your badges: {e}", &[("e", &e)]), true),
             None => {}
         }
         let Some(me) = self.store.me_id() else { return };
@@ -560,10 +561,10 @@ impl RustCord {
             // ---- left: your badges, the ones to unlock, Customise ----
             let x0 = left.left() + 24.0;
             let mut y = left.top() + 24.0;
-            p.text(pos2(x0, y + 12.0), Align2::LEFT_CENTER, "Your badges", FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+            p.text(pos2(x0, y + 12.0), Align2::LEFT_CENTER, crate::i18n::tr("Your badges"), FontId::new(20.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
             y += 24.0 + 8.0;
             let sub = p.layout(
-                "Browse your badges and discover new ones you can unlock.".into(),
+                crate::i18n::tr("Browse your badges and discover new ones you can unlock.").into(),
                 crate::style::medium(14.0),
                 subtle(&t),
                 216.0,
@@ -577,14 +578,14 @@ impl RustCord {
                     let r = Rect::from_min_size(pos2(x0 + col * 56.0, top + row * 56.0), vec2(48.0, 48.0));
                     let resp = ui.interact(r, egui::Id::new(("badge_tile", b.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let is_sel = Some(b.id) == win.sel;
-                    let edge = if is_sel { Color32::from_rgb(116, 135, 248) } else { crate::style::rgba(143, 143, 152, 10) };
+                    let edge = if is_sel { t.accent_light() } else { crate::style::rgba(143, 143, 152, 10) };
                     ui.painter().rect(r, 8.0, overlay(if resp.hovered() { 0.16 } else { 0.12 }), Stroke::new(1.0_f32, edge));
                     let icon = if b.owned { b.small_icon() } else { shown_tier(b).and_then(|t| t.icon.clone()).or_else(|| b.icon.clone()) };
                     if let Some(i) = icon {
                         egui::Image::new(i).paint_at(ui, Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
                     }
                     if !is_sel && INDICATOR_BADGES.contains(&b.id) && !seen.contains(&b.id) {
-                        ui.painter().circle_filled(pos2(r.right() - 8.0, r.top() + 8.0), 3.0, Color32::from_rgb(88, 101, 242));
+                        ui.painter().circle_filled(pos2(r.right() - 8.0, r.top() + 8.0), 3.0, t.accent);
                     }
                     if resp.clicked() {
                         pick = Some(b.id);
@@ -601,7 +602,7 @@ impl RustCord {
                     let bottom = grid(ui, &owned, y);
                     if !unlockable.is_empty() {
                         let ly = bottom + 24.0;
-                        p.text(pos2(x0, ly + 9.0), Align2::LEFT_CENTER, "Available to unlock", crate::style::medium(14.0), t.text_normal);
+                        p.text(pos2(x0, ly + 9.0), Align2::LEFT_CENTER, crate::i18n::tr("Available to unlock"), crate::style::medium(14.0), t.text_normal);
                         grid(ui, &unlockable, ly + 18.0 + 12.0);
                     }
                 }
@@ -640,13 +641,13 @@ impl RustCord {
                     }
                     let unlocked = b.current_tier.as_ref().and_then(|k| b.tier_obtained.iter().find(|(t, _)| t == k)).map(|(_, d)| d.clone()).or_else(|| b.obtained_at.clone());
                     if let Some(d) = unlocked.filter(|_| b.owned) {
-                        parts.push(format!("Unlocked {}", date(&d)));
+                        parts.push(crate::i18n::trf("Unlocked {date}", &[("date", &date(&d))]));
                     }
                     let rar = rarity(shown_tier(b).map_or(b.rarity, |t| t.rarity.max(1)));
                     let font = crate::style::medium(12.0);
                     let galleys: Vec<_> = parts.iter().map(|s| ui.painter().layout_no_wrap(s.clone(), font.clone(), subtle(&t))).collect();
                     let chip_font = FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-                    let chip_w = 24.0 + ui.painter().layout_no_wrap(rar.label.to_string(), chip_font, rar.text).size().x + 8.0;
+                    let chip_w = 24.0 + ui.painter().layout_no_wrap(crate::i18n::tr(rar.label).to_string(), chip_font, rar.text).size().x + 8.0;
                     let dots = galleys.len() as f32 * 11.0;
                     let total = galleys.iter().map(|g| g.size().x).sum::<f32>() + dots + chip_w;
                     let mut x = line.center().x - total / 2.0;
@@ -669,7 +670,7 @@ impl RustCord {
                             let w = card_w - 32.0;
                             if let Some((cur, floor, threshold, helper)) = &b.progress {
                                 let (lr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-                                ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, "Your progress", crate::style::medium(14.0), t.text_normal);
+                                ui.painter().text(lr.left_center(), Align2::LEFT_CENTER, crate::i18n::tr("Your progress"), crate::style::medium(14.0), t.text_normal);
                                 ui.add_space(16.0);
                                 let (pr, _) = ui.allocate_exact_size(vec2(w, 35.0), Sense::hover());
                                 let now_art = b.small_icon();
@@ -687,7 +688,7 @@ impl RustCord {
                                 let bar = Rect::from_min_max(pos2(l, pr.top() + 26.0), pos2(rgt, pr.top() + 32.0));
                                 ui.painter().rect_filled(bar, 3.0, overlay(0.2));
                                 let frac = ((cur - floor) / (threshold - floor).max(1.0)).clamp(0.0, 1.0) as f32;
-                                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, Color32::from_rgb(88, 101, 242));
+                                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, t.accent);
                                 ui.add_space(16.0);
                                 let (sep, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
                                 ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1.0_f32, t.border_subtle));
@@ -705,7 +706,7 @@ impl RustCord {
                                 (GIFTING, _) => Some("Send Gift"),
                                 _ => None,
                             };
-                            let btn_w = label.map_or(0.0, |l| ui.painter().layout_no_wrap(l.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x + 24.0);
+                            let btn_w = label.map_or(0.0, |l| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), crate::style::medium(14.0), Color32::WHITE).size().x + 24.0);
                             let desc = if b.description.is_empty() { b.name.clone() } else { b.description.clone() };
                             let text_w = if label.is_some() { w - btn_w - 16.0 } else { w };
                             let g = ui.painter().layout(desc, crate::style::medium(14.0), t.text_normal, text_w);
@@ -843,9 +844,9 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let (hr, _) = ui.allocate_exact_size(vec2(328.0, 20.0), Sense::hover());
                     super::paint_icon(ui.painter(), Rect::from_min_size(pos2(hr.left(), hr.top() + 2.0), vec2(16.0, 16.0)), icon::NITRO, t.text_normal);
-                    ui.painter().text(pos2(hr.left() + 20.0, hr.center().y), Align2::LEFT_CENTER, "Customise your badges", FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
+                    ui.painter().text(pos2(hr.left() + 20.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Customise your badges"), FontId::new(16.0, egui::FontFamily::Name(crate::style::BOLD.into())), t.header_primary);
                     ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new("Drag to reorder and hide the ones that you don\u{2019}t want others to see.").size(12.0).color(subtle(&t))).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Drag to reorder and hide the ones that you don\u{2019}t want others to see.")).size(12.0).color(subtle(&t))).wrap());
                     ui.add_space(16.0);
                     let rows = tiles.len().div_ceil(6).max(1) as f32;
                     let (grid, _) = ui.allocate_exact_size(vec2(328.0, rows * 56.0 - 8.0), Sense::hover());
@@ -945,7 +946,7 @@ impl RustCord {
                         let can_hide = !always_visible(id);
                         let (glyph, label) = if is_hidden { ("\u{E7B3}", "Show Badge") } else { (icon::EYE_SLASH, "Hide Badge") };
                         let r = super::ctx_row(ui, &t, Some(glyph), label, None, false, can_hide);
-                        let r = if can_hide { r } else { r.on_hover_text(if id == STAFF { "Badge is always visible and appears first" } else { "Badge is always visible" }) };
+                        let r = if can_hide { r } else { r.on_hover_text(crate::i18n::tr(if id == STAFF { "Badge is always visible and appears first" } else { "Badge is always visible" })) };
                         if r.clicked() {
                             menu_act = Some((id, 3));
                         }
@@ -969,14 +970,14 @@ impl RustCord {
                 let p = ui.painter();
                 p.add(egui::epaint::Shadow { offset: vec2(0.0, 2.0), blur: 10.0, spread: 0.0, color: Color32::from_black_alpha(51) }.as_shape(r, 8.0));
                 p.rect(r, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.border_subtle));
-                p.text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, "Careful \u{2014} you have unsaved changes!", crate::style::medium(16.0), Color32::WHITE);
-                let sg = p.layout_no_wrap("Save Changes".into(), crate::style::medium(14.0), Color32::WHITE);
+                p.text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Careful \u{2014} you have unsaved changes!"), crate::style::medium(16.0), Color32::WHITE);
+                let sg = p.layout_no_wrap(crate::i18n::tr("Save Changes").into(), crate::style::medium(14.0), Color32::WHITE);
                 let sr = Rect::from_min_size(pos2(r.right() - 10.0 - (sg.size().x + 32.0), r.center().y - 16.0), vec2(sg.size().x + 32.0, 32.0));
                 let sresp = ui.interact(sr, egui::Id::new("badges_save"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 let green = Color32::from_rgb(0, 133, 69);
                 ui.painter().rect_filled(sr, 8.0, if sresp.hovered() { green.lerp_to_gamma(Color32::BLACK, 0.12) } else { green });
                 ui.painter().galley(sr.center() - sg.size() / 2.0, sg, Color32::WHITE);
-                let rg = ui.painter().layout_no_wrap("Reset".into(), crate::style::medium(14.0), Color32::from_rgb(140, 160, 253));
+                let rg = ui.painter().layout_no_wrap(crate::i18n::tr("Reset").into(), crate::style::medium(14.0), Color32::from_rgb(140, 160, 253));
                 let rr = Rect::from_min_size(pos2(sr.left() - 16.0 - rg.size().x, r.center().y - rg.size().y / 2.0), rg.size());
                 let rresp = ui.interact(rr.expand(4.0), egui::Id::new("badges_reset"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                 if rresp.hovered() {

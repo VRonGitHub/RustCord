@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 
 fn file() -> Option<std::path::PathBuf> {
-    crate::accounts::config_dir().map(|d| d.join("browser-languages.json"))
+    crate::paths::config_dir().map(|d| d.join("browser-languages.json"))
 }
 
 fn strings(v: &Value) -> Vec<String> {

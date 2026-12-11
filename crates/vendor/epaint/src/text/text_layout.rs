@@ -95,7 +95,7 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
         layout_section(fonts, &job, section_index as u32, section, &mut paragraphs);
     }
     for paragraph in &mut paragraphs {
-        resolve_bidi_levels(paragraph);
+        resolve_bidi_levels(fonts, &job, paragraph);
     }
 
     let point_scale = PointScale::new(fonts.pixels_per_point());
@@ -221,7 +221,7 @@ fn layout_section(
             paragraph.cursor_x += advance_width;
             last_glyph_id = None;
         } else {
-            if !is_combining_mark(chr) && next_is_combining_mark(section_text, byte + chr.len_utf8()) {
+            if next_is_combining_mark(section_text, byte + chr.len_utf8()) && !is_combining_mark(chr) && !chr.is_control() {
                 if let Some(end) = layout_combining_cluster(font, section_text, byte, paragraph, line_height, section_index, pixels_per_point) {
                     shaped_end = end;
                     last_glyph_id = None;
@@ -305,23 +305,21 @@ fn is_brahmic(c: char) -> bool {
     matches!(c, '\u{900}'..='\u{DFF}' | '\u{E00}'..='\u{FFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
 }
 
-/// RustCord: a visible non-spacing combining mark (diacritics, Zalgo marks,
-/// Hebrew/Arabic points…) that attaches to the character before it.
-/// Variation selectors are excluded so emoji sequences stay untouched.
+/// RustCord: a combining mark drawn on the character before it (accents,
+/// stacked "Zalgo" marks, Hebrew points...): bidi class NSM, without the
+/// variation selectors, which belong to emoji sequences. Nothing before
+/// U+0300 is one, so most text pays a single compare.
 fn is_combining_mark(c: char) -> bool {
-    unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
+    c >= '\u{300}'
+        && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM
         && !matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}')
 }
 
-/// RustCord: whether `text[after..]` starts with a visible combining mark.
+/// RustCord: whether `text[after..]` starts with a combining mark. A
+/// character from U+0300 on starts with a byte from 0xCC on in UTF-8, so
+/// other text is ruled out by one byte compare, without decoding.
 fn next_is_combining_mark(text: &str, after: usize) -> bool {
-    text[after..].chars().next().is_some_and(is_combining_mark)
-}
-
-/// RustCord: a right-to-left base letter (Hebrew, Arabic, Syriac, Thaana, N'Ko).
-fn is_rtl_letter(c: char) -> bool {
-    use unicode_bidi::BidiClass::{AL, R};
-    c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL)
+    text.as_bytes().get(after).is_some_and(|&b| b >= 0xCC) && text[after..].chars().next().is_some_and(is_combining_mark)
 }
 
 /// RustCord: lays out a run of joining letters from `start` as a whole
@@ -351,14 +349,16 @@ fn layout_shaped_run(
         .find(|&(_, c)| !(continues_shaped_run(c) && font_impl.covers(c)))
         .map_or(text.len(), |(i, _)| start + i);
     let clusters = font_impl.shape_run(&text[start..end])?;
-    push_shaped_clusters(font, font_impl, text, start, end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
     Some(end)
 }
 
-/// RustCord: lays out a base character and its following combining marks as
-/// one shaped cluster so OpenType `mark`/`mkmk` positioning attaches and
-/// stacks the marks on the base. Picks the first font in the family covering
-/// the base and every mark; returns `None` if no single font covers them all.
+/// RustCord: lays out a character and the combining marks after it as one
+/// shaped cluster, so the font's mark positioning puts the marks on the
+/// letter and stacks them on each other (laid out a character at a time they
+/// would all land in the same spot). Like a browser, it takes the whole
+/// cluster from the first font that draws every character of it. Returns
+/// where the cluster ends, or `None` when no one font draws all of it.
 fn layout_combining_cluster(
     font: &Font,
     text: &str,
@@ -374,21 +374,21 @@ fn layout_combining_cluster(
         .char_indices()
         .find(|&(_, c)| !is_combining_mark(c))
         .map_or(text.len(), |(i, _)| after_base + i);
-    let cluster_text = &text[start..end];
-    let font_impl = font.font_impl_for_all(cluster_text)?;
-    let clusters = font_impl.shape_run(cluster_text)?;
-    let ltr = !is_rtl_letter(base);
-    push_shaped_clusters(font, font_impl, text, start, end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
+    let font_impl = font.font_impl_for_all(&text[start..end])?;
+    let clusters = font_impl.shape_run(&text[start..end])?;
+    let ltr = !(base >= '\u{590}' && matches!(unicode_bidi::bidi_class(base), unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL));
+    push_shaped_clusters(font, font_impl, text, start..end, clusters, ltr, paragraph, line_height, section_index, pixels_per_point);
     Some(end)
 }
 
+/// RustCord: puts shaped clusters of `text[range]` in the paragraph (see
+/// [`layout_shaped_run`]).
 #[allow(clippy::too_many_arguments)]
 fn push_shaped_clusters(
     font: &Font,
     font_impl: &crate::text::font::FontImpl,
     text: &str,
-    start: usize,
-    end: usize,
+    range: std::ops::Range<usize>,
     clusters: Vec<crate::text::font::ShapedCluster>,
     ltr: bool,
     paragraph: &mut Paragraph,
@@ -396,6 +396,7 @@ fn push_shaped_clusters(
     section_index: u32,
     pixels_per_point: f32,
 ) {
+    let (start, end) = (range.start, range.end);
     let mut byte = start;
     for cluster in clusters {
         let cluster_end = (byte + cluster.byte_len).min(end);
@@ -430,9 +431,10 @@ fn push_shaped_clusters(
 /// RustCord: the Unicode bidirectional algorithm over a paragraph that has
 /// right-to-left text, with a left-to-right base direction as Discord's
 /// messages have (no `dir`): each glyph gets its level, for
-/// [`reorder_bidi_row`]. Other paragraphs keep level 0 and cost one compare
-/// per character.
-fn resolve_bidi_levels(paragraph: &mut Paragraph) {
+/// [`reorder_bidi_row`], and brackets inside right-to-left text are drawn
+/// mirrored, as browsers do (rule L4). Other paragraphs keep level 0 and cost
+/// one compare per character.
+fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph) {
     use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
     let rtl = |c: char| c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI);
     if !paragraph.glyphs.iter().any(|g| rtl(g.chr)) {
@@ -442,7 +444,34 @@ fn resolve_bidi_levels(paragraph: &mut Paragraph) {
     let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
     for (glyph, (byte, _)) in paragraph.glyphs.iter_mut().zip(text.char_indices()) {
         glyph.bidi_level = info.levels[byte].number();
+        let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
+        let Some(section) = job.sections.get(glyph.section_index as usize) else { continue };
+        let (_, mirrored) = fonts.font(&section.format.font_id).font_impl_and_glyph_info(mirrored);
+        glyph.uv_rect = mirrored.uv_rect;
+        glyph.advance_width = mirrored.advance_width;
+        // Placed on the pixel grid again when the row is put in visual order.
+        glyph.unsnapped = true;
     }
+}
+
+/// RustCord: the other half of a bracket pair (Unicode's Bidi_Mirroring_Glyph,
+/// for the brackets people type).
+fn mirror(c: char) -> Option<char> {
+    Some(match c {
+        '(' => ')',
+        ')' => '(',
+        '[' => ']',
+        ']' => '[',
+        '{' => '}',
+        '}' => '{',
+        '<' => '>',
+        '>' => '<',
+        '\u{AB}' => '\u{BB}',
+        '\u{BB}' => '\u{AB}',
+        '\u{2039}' => '\u{203A}',
+        '\u{203A}' => '\u{2039}',
+        _ => return None,
+    })
 }
 
 /// RustCord: puts a row with right-to-left text in visual order (rules L1

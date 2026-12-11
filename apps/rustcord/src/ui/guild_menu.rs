@@ -243,6 +243,12 @@ impl RustCord {
     /// Do what a server menu row asked.
     pub fn guild_act(&mut self, g: Id, act: GuildAct) {
         let settings = |app: &mut RustCord, patch: Value| app.save_guild_settings(g, patch);
+        // Notification changes show at once; the copy puts them back if
+        // Discord refuses.
+        use GuildAct as A;
+        if matches!(act, A::Mute(_) | A::Unmute | A::Notify(_) | A::SuppressEveryone | A::SuppressRoles | A::Highlights | A::MuteEvents | A::MobilePush | A::HideMuted | A::ShowAllChannels) {
+            self.before_notify_change(g);
+        }
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
             GuildAct::MarkRead => self.mark_guild_read(g),
@@ -313,7 +319,7 @@ impl RustCord {
                 self.guild_dialog = Some(GuildDialog::Privacy { guild: g });
             }
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g, override_pick: false }),
-            GuildAct::PerServerProfile => self.open_per_server_profile(g),
+            GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
                     guild: g,
@@ -340,7 +346,7 @@ impl RustCord {
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
             GuildAct::CopyId => {
                 self.ctx.copy_text(g.to_string());
-                self.toast("Server ID copied.", false);
+                self.toast(crate::i18n::tr("Server ID copied."), false);
             }
         }
     }
@@ -354,7 +360,7 @@ impl RustCord {
                 self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
             }
             Ok(None) => {}
-            Err(_) => self.toast("Couldn't read your server list to move this server.", true),
+            Err(_) => self.toast(crate::i18n::tr("Couldn't read your server list to move this server."), true),
         }
     }
 
@@ -366,7 +372,7 @@ impl RustCord {
                 self.api("gm:move", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
             }
             Ok(None) => {}
-            Err(_) => self.toast("Couldn't read your server list to move this folder.", true),
+            Err(_) => self.toast(crate::i18n::tr("Couldn't read your server list to move this folder."), true),
         }
     }
 
@@ -439,30 +445,19 @@ impl RustCord {
         self.save_guild_settings(g, patch);
     }
 
-    /// "Edit Per-server Profile": your nickname in this server (Discord opens
-    /// the per-server profile editor; RustCord's covers the nickname).
-    fn open_per_server_profile(&mut self, g: Id) {
-        let nick = self.store.me_id().and_then(|me| self.store.members.get(&(g, me))).and_then(|m| m.nick.clone()).unwrap_or_default();
-        if let Some(me) = self.store.me_id() {
-            self.want_profile(me, Some(g));
-        }
-        self.server_dialog = Some(crate::features::ServerDialog::Nickname { guild: g, nick, pronouns: None, bio: None });
-    }
-
     /// The dialogs opened from the server menus (called every frame).
     pub fn guild_dialog_ui(&mut self, ctx: &egui::Context) {
         self.guild_menu_ui(ctx);
         self.channel_menu_ui(ctx);
-        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident", "pp:save"] {
+        for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {
-                Some(Err(e)) => self.toast(format!("{}: {e}", failure(tag)), true),
+                Some(Err(e)) => self.toast(format!("{}: {e}", crate::i18n::tr(failure(tag))), true),
                 Some(Ok(v)) if tag == "gm:incident" => {
                     if let Some(Ok(gv)) = self.guild_dialog_guild().map(tag_guild).and_then(|t| self.api_results.get_mut(&t)) {
                         gv["incidents_data"] = v;
                     }
                 }
-                Some(Ok(_)) if tag == "gm:raid" => self.toast("Raid report submitted", false),
-                Some(Ok(_)) if tag == "pp:save" => self.toast("Server profile saved.", false),
+                Some(Ok(_)) if tag == "gm:raid" => self.toast(crate::i18n::tr("Raid report submitted"), false),
                 _ => {}
             }
         }
@@ -501,25 +496,25 @@ impl RustCord {
         let mut done = false;
         let out = dialog(ctx, &t, "Notification Settings", Some(&name), 560.0, |ui| {
             ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
-                let label = format!("Mute {name}");
+                let label = crate::i18n::trf("Mute {name}", &[("name", &name)]);
                 if switch(ui, &t, &label, Some("Muting a server prevents unread indicators and notifications from appearing unless you are mentioned."), muted) {
                     acts.push(if muted { GuildAct::Unmute } else { GuildAct::Mute(-1) });
                 }
                 if muted {
                     ui.add_space(8.0);
-                    ui.label(bold("Mute duration").size(14.0).color(t.header_primary));
+                    ui.label(bold(crate::i18n::tr("Mute duration")).size(14.0).color(t.header_primary));
                     ui.add_space(4.0);
-                    let current = n.mute_until.as_deref().and_then(mute_until_label).unwrap_or_else(|| "Until I turn it back on".into());
+                    let current = n.mute_until.as_deref().and_then(mute_until_label).unwrap_or_else(|| crate::i18n::tr("Until I turn it back on").into());
                     crate::ui::select::Select::from_id_salt("gm_mute_duration").width(ui.available_width()).selected_text(current).show_ui(ui, |ui| {
                         for (secs, label) in MUTE_TIMES {
-                            if crate::ui::select::option(ui, false, label).clicked() {
+                            if crate::ui::select::option(ui, false, crate::i18n::tr(label)).clicked() {
                                 acts.push(GuildAct::Mute(secs));
                             }
                         }
                     });
                 }
                 sep(ui, &t);
-                ui.label(bold("Server Notification Settings").size(16.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr("Server Notification Settings")).size(16.0).color(t.header_primary));
                 ui.add_space(8.0);
                 for (v, label) in [(0u8, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
                     if radio_row(ui, &t, label, level == v) {
@@ -545,12 +540,12 @@ impl RustCord {
                     ui.add_space(6.0);
                 }
                 sep(ui, &t);
-                ui.label(bold("Notification Overrides").size(16.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr("Notification Overrides")).size(16.0).color(t.header_primary));
                 ui.add_space(4.0);
-                ui.label(RichText::new("Add a channel to override its default notification settings").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Add a channel to override its default notification settings")).size(13.0).color(t.text_muted));
                 ui.add_space(8.0);
                 if *override_pick {
-                    crate::ui::select::Select::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text("Select a channel or category…").show_ui(ui, |ui| {
+                    crate::ui::select::Select::from_id_salt("gm_override_pick").width(ui.available_width()).selected_text(crate::i18n::tr("Select a channel or category…")).show_ui(ui, |ui| {
                         for (id, label) in &pickable {
                             if crate::ui::select::option(ui, false, label).clicked() {
                                 channel_patch = Some((*id, json!({ "message_notifications": level })));
@@ -558,14 +553,14 @@ impl RustCord {
                             }
                         }
                     });
-                } else if ui.button("Select a channel or category…").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                } else if ui.button(crate::i18n::tr("Select a channel or category…")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     *override_pick = true;
                 }
                 if !overrides.is_empty() {
                     ui.add_space(10.0);
                     egui::Grid::new("gm_overrides").num_columns(6).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
                         for h in ["Channel or Category", "All", "Mentions", "Nothing", "Mute", ""] {
-                            ui.label(bold(h).size(12.0).color(t.text_muted));
+                            ui.label(bold(crate::i18n::tr(h)).size(12.0).color(t.text_muted));
                         }
                         ui.end_row();
                         for (id, label, lvl, ch_muted) in &overrides {
@@ -579,7 +574,7 @@ impl RustCord {
                                 channel_patch = Some((*id, json!({ "muted": !ch_muted })));
                             }
                             let x = ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(crate::style::icon_font(11.0)).color(t.interactive_normal)).frame(false));
-                            if x.on_hover_text(format!("Remove notification override for {label}")).clicked() {
+                            if x.on_hover_text(crate::i18n::trf("Remove notification override for {label}", &[("label", label)])).clicked() {
                                 // Discord: back to the server default, not muted.
                                 channel_patch = Some((*id, json!({ "message_notifications": 3, "muted": false })));
                             }
@@ -633,6 +628,7 @@ impl RustCord {
 
     /// Change one channel's notification override (here and on Discord).
     fn set_channel_override(&mut self, g: Id, ch: Id, v: Value) {
+        self.before_notify_change(g);
         if let Some(m) = v["muted"].as_bool() {
             if m {
                 self.store.muted_channels.insert(ch);
@@ -665,9 +661,9 @@ impl RustCord {
         let in_list = |key: &str| settings.as_ref().is_some_and(|s| s[key].as_array().is_some_and(|a| a.iter().any(|v| Id::from_value(v) == Some(g))));
         let mut flip: Option<&'static str> = None;
         let mut done = false;
-        let out = dialog(ctx, &t, &format!("Privacy Settings\u{2014}{name}"), None, 440.0, |ui| {
+        let out = dialog(ctx, &t, &crate::i18n::trf("Privacy Settings\u{2014}{name}", &[("name", &name)]), None, 440.0, |ui| {
             let Some(_) = &settings else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                 return;
             };
             for (key, title, desc) in [
@@ -682,7 +678,7 @@ impl RustCord {
                 }
                 ui.add_space(10.0);
             }
-            ui.label(RichText::new("Learn about enhanced safety measures in Community Servers here.").size(13.0).color(t.text_muted));
+            ui.label(RichText::new(crate::i18n::tr("Learn about enhanced safety measures in Community Servers here.")).size(13.0).color(t.text_muted));
             ui.add_space(16.0);
             footer(ui, |ui| {
                 done |= primary(ui, &t, "Done").clicked();
@@ -721,7 +717,7 @@ impl RustCord {
         let mut cancel = false;
         let out = dialog(ctx, &t, "Security Actions", None, 440.0, |ui| {
             let (Some(inv), Some(dm)) = (invites.as_mut(), dms.as_mut()) else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
                 return;
             };
             crate::ui::select::Select::from_id_salt("gm_pause_hours").width(ui.available_width()).selected_text(hours_label(*hours)).show_ui(ui, |ui| {
@@ -731,7 +727,7 @@ impl RustCord {
             });
             ui.add_space(14.0);
             if invites_disabled {
-                ui.label(RichText::new("Invites to this server are currently permanently disabled.").size(13.0).color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("Invites to this server are currently permanently disabled.")).size(13.0).color(t.text_muted));
             }
             if switch(ui, &t, "Pause Invites", Some("Temporarily stop new members from joining this server via invite or vanity links."), *inv) {
                 *inv = !*inv;
@@ -786,7 +782,7 @@ impl RustCord {
                         ui.painter().rect_filled(r, 6.0, t.bg_hover);
                     }
                     paint_check(ui, &t, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(20.0, 20.0)), on);
-                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(15.0), t.header_primary);
+                    ui.painter().text(pos2(r.left() + 36.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), FontId::proportional(15.0), t.header_primary);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         if on {
                             picked.retain(|v| *v != value);
@@ -812,7 +808,7 @@ impl RustCord {
             if has_channel {
                 self.api("gm:raid", Method::POST, format!("/guilds/{g}/auto-moderation/report-raid"), None);
             } else {
-                self.toast("Raid report submitted", false);
+                self.toast(crate::i18n::tr("Raid report submitted"), false);
             }
         }
         submit || cancel || out
@@ -838,7 +834,7 @@ impl RustCord {
         let mut open: Option<Id> = None;
         let out = dialog(ctx, &t, "Active Threads", None, 520.0, |ui| {
             if threads.is_empty() {
-                ui.label(RichText::new("There are no active threads.").color(t.text_muted));
+                ui.label(RichText::new(crate::i18n::tr("There are no active threads.")).color(t.text_muted));
                 return;
             }
             ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
@@ -854,7 +850,7 @@ impl RustCord {
                     ui.painter().rect_filled(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_secondary });
                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(18.0, 18.0)), icon::THREAD, t.interactive_normal);
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(15.0), t.header_primary);
-                    let msgs = if *count == 1 { "1 Message".to_string() } else { format!("{count} Messages") };
+                    let msgs = if *count == 1 { crate::i18n::tr("1 Message").to_string() } else { crate::i18n::trf("{count} Messages", &[("count", count)]) };
                     ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, msgs, FontId::proportional(13.0), t.text_muted);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         open = Some(*id);
@@ -897,7 +893,6 @@ fn failure(tag: &str) -> &'static str {
         "gm:ack" => "Couldn't mark the server as read",
         "gm:privacy" => "Couldn't save the privacy setting",
         "gm:raid" => "Couldn't report the raid",
-        "pp:save" => "Couldn't save your server profile",
         _ => "Couldn't save the security actions",
     }
 }
@@ -912,17 +907,18 @@ pub(super) fn level_label(level: u8) -> &'static str {
 
 fn hours_label(h: u32) -> String {
     if h == 1 {
-        "1 hour".into()
+        crate::i18n::tr("1 hour").into()
     } else {
-        format!("{h} hours")
+        crate::i18n::trf("{h} hours", &[("h", &h)])
     }
 }
 
-/// "Muted until 21:30" (today) or "Muted until 24/11/2026, 21:30".
+/// "Muted until 9:30 PM" (today) or "Muted until 11/24/26, 9:30 PM".
 pub(super) fn mute_until_label(end: &str) -> Option<String> {
     let end = chrono::DateTime::parse_from_rfc3339(end).ok()?.with_timezone(&chrono::Local);
-    let when = if end.date_naive() == chrono::Local::now().date_naive() { end.format("%H:%M").to_string() } else { end.format("%d/%m/%Y, %H:%M").to_string() };
-    Some(format!("Muted until {when}"))
+    let format = if end.date_naive() == chrono::Local::now().date_naive() { crate::dates::Format::Time } else { crate::dates::Format::DateTime };
+    let when = crate::dates::format(&end, format);
+    Some(crate::i18n::trf("Muted until {when}", &[("when", &when)]))
 }
 
 /// A channel as the override list names it: "#name" or "CATEGORY".
@@ -1067,8 +1063,10 @@ fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
 /// A two-line menu row (Discord's 52 px): label with a muted 12 px line
 /// under it ("All Messages").
 fn sub_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, sub: &str, right: Option<&str>, enabled: bool) -> egui::Response {
+    let (label, sub) = (crate::i18n::tr(label), crate::i18n::tr(sub));
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, label);
     let hovered = enabled && resp.hovered();
     if hovered {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
@@ -1136,10 +1134,10 @@ fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, w
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
-                ui.label(bold(title).size(20.0).color(t.header_primary));
+                ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
                 if let Some(s) = subtitle {
                     ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new(s).size(14.0).color(t.text_muted)).wrap());
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
                 }
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(24.0, 24.0));
                 let xr = ui.interact(x, egui::Id::new("guild_dialog_x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1154,6 +1152,7 @@ fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, w
 
 /// A label (and description) with a toggle on the right; true when flipped.
 fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> bool {
+    let (label, desc) = (crate::i18n::tr(label), desc.map(crate::i18n::tr));
     let mut v = on;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -1171,6 +1170,7 @@ fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> 
 }
 
 fn radio_row(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> bool {
+    let label = crate::i18n::tr(label);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, 6.0, t.bg_hover);
@@ -1193,10 +1193,12 @@ fn check_box(ui: &mut Ui, t: &Theme, on: bool) -> bool {
 }
 
 fn primary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
+    let text = crate::i18n::tr(text);
     ui.add(egui::Button::new(bold(text).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 fn secondary(ui: &mut Ui, t: &Theme, text: &str) -> egui::Response {
+    let text = crate::i18n::tr(text);
     ui.add(egui::Button::new(bold(text).size(14.0).color(t.header_primary)).fill(crate::style::overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
