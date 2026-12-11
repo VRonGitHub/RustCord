@@ -510,6 +510,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | GameActivityToggle | GameActivityToggle | A button beside Mute and Deafen that turns "Share my activity" on and off. |
 | BetterFolders | BetterFolders | An open folder's servers get a column of their own beside the server list, plus rules for when folders open and close. |
 | NoPendingCount | NoPendingCount | No count badges for incoming friend requests and message requests (each can be kept). |
+| BetterGifPicker | BetterGifPicker | The GIF picker opens on your favourite GIFs instead of the trending page. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.

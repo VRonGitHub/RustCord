@@ -4,6 +4,7 @@
 mod always_trust;
 mod anonymise_file_names;
 pub mod better_folders;
+pub mod better_gif_picker;
 mod better_nsfw_tag;
 mod clear_urls;
 mod game_activity_toggle;
@@ -26,6 +27,7 @@ mod unindent;
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
 pub use better_folders::BetterFolders;
+pub use better_gif_picker::BetterGifPicker;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
 pub use game_activity_toggle::GameActivityToggle;
@@ -74,5 +76,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(GameActivityToggle),
         Box::new(BetterFolders),
         Box::new(NoPendingCount),
+        Box::new(BetterGifPicker),
     ]
 }
