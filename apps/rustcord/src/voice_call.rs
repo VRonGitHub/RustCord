@@ -234,6 +234,10 @@ pub struct VoicePrefs {
     pub stream_volumes: std::collections::HashMap<u64, f32>,
     /// People muted for you only (Discord's local "Mute").
     pub local_mutes: HashSet<u64>,
+    /// People whose soundboard sounds don't play for you ("Mute Soundboard").
+    pub local_soundboard_mutes: HashSet<u64>,
+    /// People whose camera is hidden on your screen ("Disable Video").
+    pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
@@ -253,6 +257,14 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
+    /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
+    pub stream_preset: u8,
+    /// Custom's Screen Resolution (720, 1080, 1440, or 0 for Source) and Frame Rate.
+    pub stream_resolution: u32,
+    pub stream_fps: u32,
+    /// Go Live's "Mute stream audio": share the picture without the computer's sound.
+    pub mute_stream_audio: bool,
 }
 
 impl Default for VoicePrefs {
@@ -274,6 +286,8 @@ impl Default for VoicePrefs {
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
             local_mutes: Default::default(),
+            local_soundboard_mutes: Default::default(),
+            disabled_videos: Default::default(),
             show_non_video: true,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
@@ -284,11 +298,27 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            stream_preset: crate::golive::PRESET_GAMING,
+            stream_resolution: 720,
+            stream_fps: 30,
+            mute_stream_audio: false,
         }
     }
 }
 
 impl VoicePrefs {
+    /// "Reset Voice Settings": everything back to default but your choices about
+    /// particular people and sounds.
+    pub fn reset(&mut self) {
+        let old = std::mem::take(self);
+        self.user_volumes = old.user_volumes;
+        self.stream_volumes = old.stream_volumes;
+        self.local_mutes = old.local_mutes;
+        self.local_soundboard_mutes = old.local_soundboard_mutes;
+        self.disabled_videos = old.disabled_videos;
+        self.sound_uses = old.sound_uses;
+    }
+
     fn audio(&self) -> voice::AudioSettings {
         voice::AudioSettings {
             input_device: self.input_device.clone(),
@@ -332,7 +362,7 @@ pub struct VoiceUi {
 
 impl VoiceUi {
     fn path() -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().join("voice.json"))
+        crate::paths::config_dir().map(|d| d.join("voice.json"))
     }
 
     /// Saved preferences, applied to the voice engine at once.
@@ -467,6 +497,14 @@ impl VoiceUi {
 
     pub fn locally_muted(&self, user: Id) -> bool {
         self.prefs.local_mutes.contains(&user.0)
+    }
+
+    pub fn soundboard_muted(&self, user: Id) -> bool {
+        self.prefs.local_soundboard_mutes.contains(&user.0)
+    }
+
+    pub fn video_disabled(&self, user: Id) -> bool {
+        self.prefs.disabled_videos.contains(&user.0)
     }
 
     /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
@@ -714,10 +752,21 @@ impl RustCord {
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
     /// activities with others" is off. Only sends when something changed.
+    ///
+    /// Any program on the PC can connect and change its activity as often as it
+    /// likes, and each change can mean API requests (its name, its pictures) and a
+    /// presence update. So, as Discord's own client does, at most 5 updates go out
+    /// in 20 seconds (a change past that goes out when the limit allows, see
+    /// `rpc_tick`), with the 4 games that connected last.
     pub fn sync_rpc_presence(&mut self) {
+        const RPC_SENDS: usize = 5;
+        const RPC_WINDOW: Duration = Duration::from_secs(20);
+        const MAX_GAMES: usize = 4;
         let share = self.discord_setting("show_current_game", true);
-        let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
+        now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {
+            self.rpc_due = None;
             return;
         }
         // Nothing to clear on a fresh session.
@@ -725,8 +774,27 @@ impl RustCord {
             self.rpc_sent = Some(now);
             return;
         }
+        let at = Instant::now();
+        while self.rpc_sends.front().is_some_and(|sent| at.duration_since(*sent) >= RPC_WINDOW) {
+            self.rpc_sends.pop_front();
+        }
+        if self.rpc_sends.len() >= RPC_SENDS {
+            let due = self.rpc_sends[0] + RPC_WINDOW;
+            self.rpc_due = Some(due);
+            self.ctx.request_repaint_after(due.saturating_duration_since(at));
+            return;
+        }
+        self.rpc_sends.push_back(at);
+        self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
         self.backend.send(Command::RpcActivities(now));
+    }
+
+    /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
+    pub fn rpc_tick(&mut self) {
+        if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.sync_rpc_presence();
+        }
     }
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
@@ -749,6 +817,22 @@ impl RustCord {
             self.voice_ui.prefs.local_mutes.insert(user.0);
         }
         self.backend.send(Command::VoiceUserVolume { user, volume: self.voice_ui.playback_gain(user) });
+        self.voice_ui.changed();
+    }
+
+    /// "Mute Soundboard": their sounds stop playing for you only.
+    pub fn toggle_soundboard_mute(&mut self, user: Id) {
+        if !self.voice_ui.prefs.local_soundboard_mutes.remove(&user.0) {
+            self.voice_ui.prefs.local_soundboard_mutes.insert(user.0);
+        }
+        self.voice_ui.changed();
+    }
+
+    /// "Disable Video": their camera is hidden on your screen only.
+    pub fn toggle_user_video(&mut self, user: Id) {
+        if !self.voice_ui.prefs.disabled_videos.remove(&user.0) {
+            self.voice_ui.prefs.disabled_videos.insert(user.0);
+        }
         self.voice_ui.changed();
     }
 
@@ -1492,6 +1576,20 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn per_person_choices_are_saved_and_survive_a_reset() {
+        let mut prefs = VoicePrefs { input_volume: 40.0, ..Default::default() };
+        prefs.local_soundboard_mutes.insert(2);
+        prefs.disabled_videos.insert(3);
+        let saved = serde_json::to_string(&prefs).unwrap();
+        assert_eq!(serde_json::from_str::<VoicePrefs>(&saved).unwrap(), prefs);
+        // A file from before these choices existed still loads.
+        assert!(serde_json::from_str::<VoicePrefs>("{}").unwrap().disabled_videos.is_empty());
+        prefs.reset();
+        assert_eq!(prefs.input_volume, 100.0);
+        assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
+    }
 
     #[test]
     fn your_own_voice_state_is_read_against_the_call() {

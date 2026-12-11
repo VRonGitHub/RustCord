@@ -160,7 +160,11 @@ impl FontData {
 impl PartialEq for FontData {
     fn eq(&self, other: &Self) -> bool {
         // The filters by address: at worst equal fonts count as changed.
-        self.font == other.font
+        // The same bytes (a mapped file, installed again) are equal without
+        // reading them: comparing two whole font files byte by byte would
+        // load every page of every one (egui compares the old and new
+        // definitions in `Context::set_fonts`).
+        (std::ptr::eq(self.font.as_ref(), other.font.as_ref()) || self.font == other.font)
             && self.index == other.index
             && self.tweak == other.tweak
             && self.only.map(|f| f as usize) == other.only.map(|f| f as usize)

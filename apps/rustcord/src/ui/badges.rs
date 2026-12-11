@@ -577,14 +577,14 @@ impl RustCord {
                     let r = Rect::from_min_size(pos2(x0 + col * 56.0, top + row * 56.0), vec2(48.0, 48.0));
                     let resp = ui.interact(r, egui::Id::new(("badge_tile", b.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     let is_sel = Some(b.id) == win.sel;
-                    let edge = if is_sel { Color32::from_rgb(116, 135, 248) } else { crate::style::rgba(143, 143, 152, 10) };
+                    let edge = if is_sel { t.accent_light() } else { crate::style::rgba(143, 143, 152, 10) };
                     ui.painter().rect(r, 8.0, overlay(if resp.hovered() { 0.16 } else { 0.12 }), Stroke::new(1.0_f32, edge));
                     let icon = if b.owned { b.small_icon() } else { shown_tier(b).and_then(|t| t.icon.clone()).or_else(|| b.icon.clone()) };
                     if let Some(i) = icon {
                         egui::Image::new(i).paint_at(ui, Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
                     }
                     if !is_sel && INDICATOR_BADGES.contains(&b.id) && !seen.contains(&b.id) {
-                        ui.painter().circle_filled(pos2(r.right() - 8.0, r.top() + 8.0), 3.0, Color32::from_rgb(88, 101, 242));
+                        ui.painter().circle_filled(pos2(r.right() - 8.0, r.top() + 8.0), 3.0, t.accent);
                     }
                     if resp.clicked() {
                         pick = Some(b.id);
@@ -687,7 +687,7 @@ impl RustCord {
                                 let bar = Rect::from_min_max(pos2(l, pr.top() + 26.0), pos2(rgt, pr.top() + 32.0));
                                 ui.painter().rect_filled(bar, 3.0, overlay(0.2));
                                 let frac = ((cur - floor) / (threshold - floor).max(1.0)).clamp(0.0, 1.0) as f32;
-                                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, Color32::from_rgb(88, 101, 242));
+                                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), 3.0, t.accent);
                                 ui.add_space(16.0);
                                 let (sep, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
                                 ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1.0_f32, t.border_subtle));

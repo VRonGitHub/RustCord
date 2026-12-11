@@ -8,6 +8,7 @@ pub const READ_ALL_ID: &str = "ReadAllNotificationsButton";
 pub const SHOW_ME_YOUR_NAME_ID: &str = "ShowMeYourName";
 pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
 pub const CALL_TIMER_ID: &str = "CallTimer";
+pub const DOCK_ID: &str = "Dock";
 
 fn meta(id: &'static str, description: &'static str) -> PluginMeta {
     PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
@@ -83,6 +84,23 @@ impl Plugin for CallTimer {
 
     fn settings(&self) -> Vec<SettingDef> {
         vec![SettingDef::select("format", "Format", "How the time reads.", "stopwatch", &[("stopwatch", "Stopwatch (1:02:03)"), ("human", "Words (1h 2m 3s)")])]
+    }
+}
+
+/// The macOS UI theme's Dock on its own: the server list magnifies under
+/// the pointer whatever the UI theme. RustCord's own, no Vencord plugin.
+pub struct Dock;
+
+impl Plugin for Dock {
+    fn meta(&self) -> PluginMeta {
+        PluginMeta {
+            id: DOCK_ID,
+            name: DOCK_ID,
+            description: "Magnifies the server list under the pointer like macOS's Dock, in any UI theme. The macOS UI theme has it on already.",
+            authors: &["RustCord"],
+            vencord_equivalent: None,
+            default_enabled: false,
+        }
     }
 }
 

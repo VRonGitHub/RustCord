@@ -414,7 +414,7 @@ fn connection_row(ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Conn
                 ui.painter().hline(name_r.left()..=name_r.right(), name_r.bottom() - 1.5, Stroke::new(1.0_f32, t.text_normal));
             }
             let resp = if elided { resp.on_hover_text(&a.name) } else { resp };
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if super::leaving::link_clicked(&resp.on_hover_cursor(egui::CursorIcon::PointingHand), &url) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url));
             }
         }
@@ -1571,7 +1571,7 @@ impl RustCord {
                         let label = ui.painter().layout_no_wrap(crate::i18n::tr(text).into(), crate::style::medium(14.0), Color32::WHITE);
                         let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 16.0 + 4.0 + label.size().x + 12.0, 32.0), Sense::click());
                         // Brand, or the theme's own button colour (darker under the pointer).
-                        let brand = self.theme_colors(user.id, guild).map_or(Color32::from_rgb(0x58, 0x65, 0xf2), |(primary, _)| theme::button_color(primary));
+                        let brand = self.theme_colors(user.id, guild).map_or(t.accent, |(primary, _)| theme::button_color(primary));
                         let fill = if resp.hovered() { brand.lerp_to_gamma(Color32::BLACK, 0.19) } else { brand };
                         ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         let slot = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0));
@@ -2790,7 +2790,10 @@ impl RustCord {
                             ui.set_width(308.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
                             ui.horizontal(|ui| {
-                                ui.add_space(44.0);
+                                // The orb before the balance (#246: only its space was there).
+                                let (orb, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+                                super::paint_icon(ui.painter(), orb, icon::ORBS, t.header_primary);
+                                ui.add_space(12.0);
                                 ui.label(RichText::new(group_thousands(n)).font(FontId::new(32.0, egui::FontFamily::Name(crate::style::STRONG.into()))).color(t.header_primary));
                             });
                             ui.add_space(16.0);
@@ -3268,8 +3271,8 @@ impl RustCord {
                         if let Some(p) = &profile {
                             self.board_ui(ui, &ct, p);
                         } else {
-                            ui.add_space(40.0);
-                            ui.vertical_centered(|ui| ui.spinner());
+                            // Stand-in cards until the profile arrives.
+                            super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
                         }
                     }
                     TAB_FRIENDS => {
@@ -3680,8 +3683,7 @@ impl RustCord {
             ScrollArea::vertical().id_salt("bot_profile_body").auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(body.width());
                 if loading {
-                    ui.add_space(20.0);
-                    ui.vertical_centered(|ui| ui.spinner());
+                    super::chat_placeholder::text_rows(ui, 1, t.text_normal, 5);
                     return;
                 }
                 if tab == TAB_SERVERS {
@@ -4142,7 +4144,7 @@ impl RustCord {
                 if let (true, Some(c)) = (resp.hovered(), underline) {
                     ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, Stroke::new(1.0_f32, c));
                 }
-                if resp.clicked() {
+                if super::leaving::link_clicked(&resp, url) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             };

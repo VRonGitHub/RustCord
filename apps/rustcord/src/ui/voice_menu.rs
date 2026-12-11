@@ -19,8 +19,6 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 const MENU_W: f32 = 222.0;
 const SUB_W: f32 = 188.0;
 const PAD: f32 = 8.0;
-/// Discord's slider / radio / checkbox blurple.
-pub const BLURPLE: Color32 = Color32::from_rgb(88, 101, 242);
 /// Discord's red for muted / deafened controls.
 pub const MUTED_RED: Color32 = Color32::from_rgb(218, 62, 68);
 pub const CHEVRON_UP: &str = "\u{E70E}";
@@ -59,6 +57,8 @@ pub enum Sub {
     OutputDevice,
     /// "Mute Channel" durations.
     MuteFor,
+    /// "Move To" voice channels.
+    MoveTo,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +91,9 @@ enum Act {
     WatchStream(Id),
     StopWatching(Id),
     LocalMute(Id),
+    SoundboardMute(Id),
+    DisableVideo(Id),
+    MoveTo(Id, Id),
     Profile(Id),
     Mention(Id),
     Message(Id),
@@ -178,7 +181,7 @@ fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Respon
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), fg);
     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(18.0, 18.0));
     if checked {
-        ui.painter().rect_filled(b, 4.0, BLURPLE);
+        ui.painter().rect_filled(b, 4.0, t.accent);
         ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         ui.painter().rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, t.interactive_normal));
@@ -194,7 +197,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Respo
     ui.painter_at(row.with_max_x(row.right() - 34.0)).text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, label_font(), if selected { t.header_primary } else { fg });
     let c = pos2(row.right() - 18.0, row.center().y);
     if selected {
-        ui.painter().circle_filled(c, 9.0, BLURPLE);
+        ui.painter().circle_filled(c, 9.0, t.accent);
         ui.painter().circle_filled(c, 3.5, Color32::WHITE);
     } else {
         ui.painter().circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
@@ -248,7 +251,7 @@ pub fn paint_slider_fmt(ui: &mut Ui, t: &Theme, id: egui::Id, track: Rect, value
     let x = travel.left() + frac * travel.width();
     let p = ui.painter();
     p.rect_filled(bar, 2.0, t.bg_tertiary.lerp_to_gamma(Color32::WHITE, 0.08));
-    p.rect_filled(bar.with_max_x(x), 2.0, BLURPLE);
+    p.rect_filled(bar.with_max_x(x), 2.0, t.accent);
     let knob = pos2(x, track.center().y);
     p.circle_filled(knob + vec2(0.0, 1.0), 8.5, Color32::from_black_alpha(70));
     p.circle_filled(knob, 8.0, Color32::WHITE);
@@ -389,6 +392,16 @@ impl RustCord {
                 )
             }
             _ => (None, (false, false, false)),
+        };
+        let (soundboard_mute, video_disabled) = match kind {
+            VoiceMenuKind::User(uid, _) => (self.voice_ui.soundboard_muted(uid), self.voice_ui.video_disabled(uid)),
+            _ => (false, false),
+        };
+        // "Disable Video" is for someone in the call with you.
+        let with_you = matches!(kind, VoiceMenuKind::User(uid, channel) if in_call && call_channel == Some(channel) && self.store.voice.get(&channel).is_some_and(|users| users.contains(&uid)));
+        let move_rows: Vec<(Id, String)> = match kind {
+            VoiceMenuKind::User(_, channel) => crate::ui::moderation::move_targets(&self.store, channel).into_iter().map(|c| (c, self.store.channel_name(c))).collect(),
+            _ => Vec::new(),
         };
         let stream_volume = match kind {
             VoiceMenuKind::User(uid, _) | VoiceMenuKind::Stream(uid) => self.watched_stream_volume(uid),
@@ -593,6 +606,12 @@ impl RustCord {
                                 if check_row(ui, &t, "Mute", local_mute).clicked() {
                                     acts.push(Act::LocalMute(uid));
                                 }
+                                if check_row(ui, &t, "Mute Soundboard", soundboard_mute).clicked() {
+                                    acts.push(Act::SoundboardMute(uid));
+                                }
+                                if with_you && check_row(ui, &t, "Disable Video", video_disabled).clicked() {
+                                    acts.push(Act::DisableVideo(uid));
+                                }
                             } else {
                                 separator(ui, &t);
                                 if check_row(ui, &t, "Deafen", deaf).clicked() {
@@ -609,12 +628,24 @@ impl RustCord {
                             if can_deafen && check_row(ui, &t, "Server Deafen", flags.server_deaf).clicked() {
                                 acts.push(Act::ServerDeaf(uid, !flags.server_deaf));
                             }
+                            let mut on_move_to = false;
+                            if !move_rows.is_empty() {
+                                let r = item_row(ui, &t, None, "Move To", false);
+                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                on_move_to = r.hovered() || r.clicked();
+                                if on_move_to {
+                                    new_sub = Some((Sub::MoveTo, r.rect.top()));
+                                }
+                            }
                             if (can_move || is_me) && item_row(ui, &t, None, "Disconnect", true).clicked() {
                                 acts.push(Act::Disconnect(uid));
                             }
                             separator(ui, &t);
                             if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
                                 acts.push(Act::CopyId(uid));
+                            }
+                            if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
+                                clear_sub = true;
                             }
                         }
                     }
@@ -637,7 +668,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // Wide enough for the longest device name (Discord's grows too).
@@ -665,6 +696,15 @@ impl RustCord {
                                 if item_row(ui, &t, None, label, false).clicked() {
                                     if let Some(ch) = ch {
                                         acts.push(Act::MuteChannel(ch, Some(secs)));
+                                    }
+                                }
+                            }
+                        }
+                        None if which == Sub::MoveTo => {
+                            if let VoiceMenuKind::User(uid, _) = kind {
+                                for (id, name) in &move_rows {
+                                    if crate::ui::moderation::channel_pick_row(ui, &t, name).clicked() {
+                                        acts.push(Act::MoveTo(uid, *id));
                                     }
                                 }
                             }
@@ -781,6 +821,14 @@ impl RustCord {
                     close = true;
                 }
                 Act::LocalMute(uid) => self.toggle_local_mute(uid),
+                Act::SoundboardMute(uid) => self.toggle_soundboard_mute(uid),
+                Act::DisableVideo(uid) => self.toggle_user_video(uid),
+                Act::MoveTo(uid, to) => {
+                    if let Some((Some(g), from)) = place {
+                        self.move_member(g, uid, from, to);
+                    }
+                    close = true;
+                }
                 Act::Profile(uid) => {
                     let gid = place_guild;
                     let user = if Some(uid) == me { self.store.me.clone() } else { self.store.users.get(&uid).cloned() };
