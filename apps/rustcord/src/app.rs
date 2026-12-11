@@ -1381,6 +1381,9 @@ impl RustCord {
         self.full_profile = None;
         self.pins = None;
         self.pin_confirm = None;
+        // (Their answers would go out with the next account's token.)
+        self.stranger_confirm = None;
+        self.friend_nickname = None;
         self.threads_popout = None;
         self.thread_panel = None;
         self.follow = None;

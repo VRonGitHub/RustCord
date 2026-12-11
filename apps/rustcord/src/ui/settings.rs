@@ -900,13 +900,17 @@ impl RustCord {
             // Cover the window so the wheel and hover reach this layer (the
             // columns are child UIs, which don't grow it).
             ui.expand_to_include_rect(modal);
-            ui.painter().rect_filled(modal, 12.0, t.bg_primary);
+            // Taking the whole of a narrow window, it has no corners or edge.
+            let corner = if inset == 0.0 { 0.0 } else { 12.0 };
+            ui.painter().rect_filled(modal, corner, t.bg_primary);
             // The sidebar gives up some width in a narrow window, so the page
             // keeps room for its text (its labels end in "…" instead).
             let side = Rect::from_min_size(modal.min, vec2((modal.width() * 0.3).clamp(200.0, 254.0).round(), modal.height()));
             let sw = side.width();
-            ui.painter().rect_filled(side, egui::Rounding { nw: 12.0, sw: 12.0, ne: 0.0, se: 0.0 }, t.bg_secondary);
-            ui.painter().rect_stroke(modal, 12.0, Stroke::new(1.0_f32, t.border_subtle));
+            ui.painter().rect_filled(side, egui::Rounding { nw: corner, sw: corner, ne: 0.0, se: 0.0 }, t.bg_secondary);
+            if corner > 0.0 {
+                ui.painter().rect_stroke(modal, corner, Stroke::new(1.0_f32, t.border_subtle));
+            }
 
             // Your card: avatar, name, "Edit Profiles".
             let card = Rect::from_min_size(side.min + vec2(13.0, 12.0), vec2(sw - 26.0, 56.0));

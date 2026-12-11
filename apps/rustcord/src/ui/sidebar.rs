@@ -2040,7 +2040,9 @@ impl RustCord {
                     // and Discord's mute / deafen / LIVE / camera marks.
                     if channel_kind::is_voice(*kind) {
                         voice_targets.push((out.resp.rect, *id));
-                        let movable = self.store.channels.get(id).is_some_and(|c| super::moderation::can_move_members(&self.store, c));
+                        // (Only where someone is in it: the permission check scans roles.)
+                        let movable = self.store.voice.get(id).is_some_and(|u| !u.is_empty())
+                            && self.store.channels.get(id).is_some_and(|c| super::moderation::can_move_members(&self.store, c));
                         // Whoever is live goes first, like Discord.
                         let mut in_voice = self.store.voice.get(id).cloned().unwrap_or_default();
                         in_voice.sort_by_key(|u| !self.store.voice_flags_in(*id, *u).streaming);
