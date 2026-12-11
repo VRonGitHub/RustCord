@@ -13,6 +13,7 @@ mod voice_call;
 mod camera;
 mod golive;
 mod audio;
+mod backdrop;
 mod backend;
 mod browser_locale;
 mod demo;

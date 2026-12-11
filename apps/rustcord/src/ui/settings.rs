@@ -21,42 +21,41 @@ use discord::settings_proto::Leaf;
 use rencord::{SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-
-/// Discord's interface languages.
-const LOCALES: &[(&str, &str)] = &[
-    ("id", "Bahasa Indonesia"),
-    ("da", "Dansk"),
-    ("de", "Deutsch"),
-    ("en-GB", "English, UK"),
-    ("en-US", "English, USA"),
-    ("es-ES", "Español"),
-    ("es-419", "Español, LATAM"),
-    ("fr", "Français"),
-    ("hr", "Hrvatski"),
-    ("it", "Italiano"),
-    ("lt", "Lietuviškai"),
-    ("hu", "Magyar"),
-    ("nl", "Nederlands"),
-    ("no", "Norsk"),
-    ("pl", "Polski"),
-    ("pt-BR", "Português do Brasil"),
-    ("ro", "Română"),
-    ("fi", "Suomi"),
-    ("sv-SE", "Svenska"),
-    ("vi", "Tiếng Việt"),
-    ("tr", "Türkçe"),
-    ("cs", "Čeština"),
-    ("el", "Ελληνικά"),
-    ("bg", "български"),
-    ("ru", "Русский"),
-    ("uk", "Українська"),
-    ("hi", "हिन्दी"),
-    ("th", "ไทย"),
-    ("zh-CN", "中文"),
-    ("ja", "日本語"),
-    ("zh-TW", "繁體中文"),
-    ("ko", "한국어"),
+/// Discord's interface languages: locale, flag (a pair of regional
+/// indicators; Mexico's stands for Latin American Spanish) and name.
+const LOCALES: &[(&str, &str, &str)] = &[
+    ("id", "\u{1F1EE}\u{1F1E9}", "Bahasa Indonesia"),
+    ("da", "\u{1F1E9}\u{1F1F0}", "Dansk"),
+    ("de", "\u{1F1E9}\u{1F1EA}", "Deutsch"),
+    ("en-GB", "\u{1F1EC}\u{1F1E7}", "English, UK"),
+    ("en-US", "\u{1F1FA}\u{1F1F8}", "English, USA"),
+    ("es-ES", "\u{1F1EA}\u{1F1F8}", "Español"),
+    ("es-419", "\u{1F1F2}\u{1F1FD}", "Español, LATAM"),
+    ("fr", "\u{1F1EB}\u{1F1F7}", "Français"),
+    ("hr", "\u{1F1ED}\u{1F1F7}", "Hrvatski"),
+    ("it", "\u{1F1EE}\u{1F1F9}", "Italiano"),
+    ("lt", "\u{1F1F1}\u{1F1F9}", "Lietuviškai"),
+    ("hu", "\u{1F1ED}\u{1F1FA}", "Magyar"),
+    ("nl", "\u{1F1F3}\u{1F1F1}", "Nederlands"),
+    ("no", "\u{1F1F3}\u{1F1F4}", "Norsk"),
+    ("pl", "\u{1F1F5}\u{1F1F1}", "Polski"),
+    ("pt-BR", "\u{1F1E7}\u{1F1F7}", "Português do Brasil"),
+    ("ro", "\u{1F1F7}\u{1F1F4}", "Română"),
+    ("fi", "\u{1F1EB}\u{1F1EE}", "Suomi"),
+    ("sv-SE", "\u{1F1F8}\u{1F1EA}", "Svenska"),
+    ("vi", "\u{1F1FB}\u{1F1F3}", "Tiếng Việt"),
+    ("tr", "\u{1F1F9}\u{1F1F7}", "Türkçe"),
+    ("cs", "\u{1F1E8}\u{1F1FF}", "Čeština"),
+    ("el", "\u{1F1EC}\u{1F1F7}", "Ελληνικά"),
+    ("bg", "\u{1F1E7}\u{1F1EC}", "български"),
+    ("ru", "\u{1F1F7}\u{1F1FA}", "Русский"),
+    ("uk", "\u{1F1FA}\u{1F1E6}", "Українська"),
+    ("hi", "\u{1F1EE}\u{1F1F3}", "हिन्दी"),
+    ("th", "\u{1F1F9}\u{1F1ED}", "ไทย"),
+    ("zh-CN", "\u{1F1E8}\u{1F1F3}", "中文"),
+    ("ja", "\u{1F1EF}\u{1F1F5}", "日本語"),
+    ("zh-TW", "\u{1F1F9}\u{1F1FC}", "繁體中文"),
+    ("ko", "\u{1F1F0}\u{1F1F7}", "한국어"),
 ];
 
 fn value_text(v: &SettingValue) -> String {
@@ -171,7 +170,7 @@ fn color_swatch(ui: &mut Ui, t: &Theme, g: Option<&crate::style::Gradient>, plai
             ui.painter().circle_filled(c, r, plain);
         }
     }
-    let ring = if selected { Stroke::new(2.5_f32, BRAND) } else if resp.hovered() { Stroke::new(1.5_f32, t.interactive_hover) } else { Stroke::new(1.0_f32, t.border_subtle) };
+    let ring = if selected { Stroke::new(2.5_f32, t.accent) } else if resp.hovered() { Stroke::new(1.5_f32, t.interactive_hover) } else { Stroke::new(1.0_f32, t.border_subtle) };
     ui.painter().circle_stroke(c, r + if selected { 2.5 } else { 0.5 }, ring);
     if selected {
         ui.painter().text(c, Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0), Color32::WHITE);
@@ -260,9 +259,9 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
     let how = ui.ctx().animate_bool(resp.id, *on);
     let off = overlay(0.24);
     let bg = Color32::from_rgb(
-        egui::lerp(off.r() as f32..=BRAND.r() as f32, how) as u8,
-        egui::lerp(off.g() as f32..=BRAND.g() as f32, how) as u8,
-        egui::lerp(off.b() as f32..=BRAND.b() as f32, how) as u8,
+        egui::lerp(off.r() as f32..=t.accent.r() as f32, how) as u8,
+        egui::lerp(off.g() as f32..=t.accent.g() as f32, how) as u8,
+        egui::lerp(off.b() as f32..=t.accent.b() as f32, how) as u8,
     );
     ui.painter().rect_filled(rect, 12.0, if how > 0.0 { bg } else { off });
     if !*on {
@@ -270,7 +269,7 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
     }
     let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), how);
     ui.painter().circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
-    super::switch_mark(ui, pos2(x, rect.center().y), *on, if *on { BRAND } else { Color32::from_gray(110) });
+    super::switch_mark(ui, pos2(x, rect.center().y), *on, if *on { t.accent } else { Color32::from_gray(110) });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -383,7 +382,7 @@ fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) ->
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let c = pos2(rect.left() + 10.0, rect.top() + 13.0);
     if selected {
-        ui.painter().circle_filled(c, 10.0, BRAND);
+        ui.painter().circle_filled(c, 10.0, t.accent);
         ui.painter().circle_filled(c, 4.0, Color32::WHITE);
     } else {
         ui.painter().circle_stroke(c, 9.0, Stroke::new(1.5_f32, if resp.hovered() { t.header_primary } else { t.interactive_normal }));
@@ -451,7 +450,7 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
         ui.painter().text(pos2(x, track.top() - 16.0), Align2::CENTER_CENTER, crate::i18n::tr(m), FontId::proportional(11.0), if i == at { t.header_primary } else { t.text_muted });
     }
     let x = track.left() + track.width() * at as f32 / n as f32;
-    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, BRAND);
+    ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
     ui.painter().rect_filled(Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0)), 3.0, Color32::WHITE);
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -503,9 +502,8 @@ pub(super) enum ButtonKind {
     CriticalSecondary,
 }
 
-/// Fills of Discord's solid buttons, the same in every theme: at rest,
-/// hovered, pressed.
-const BRAND_FILLS: [Color32; 3] = [BRAND, Color32::from_rgb(68, 82, 187), Color32::from_rgb(58, 72, 163)];
+/// Fills of Discord's solid red buttons, the same in every theme: at rest,
+/// hovered, pressed. (The brand ones follow the theme's accent.)
 const CRITICAL_FILLS: [Color32; 3] = [Color32::from_rgb(210, 45, 57), Color32::from_rgb(169, 35, 46), Color32::from_rgb(151, 29, 40)];
 
 /// Height of Discord's settings buttons, and their side padding.
@@ -531,7 +529,7 @@ fn paint_button(ui: &Ui, t: &Theme, resp: &egui::Response, label: &str, kind: Bu
     let c = &t.controls;
     let grey = [overlay(0.12), c.hover, c.active][state];
     let (fill, edge, text) = match kind {
-        ButtonKind::Primary => (BRAND_FILLS[state], Stroke::NONE, Color32::WHITE),
+        ButtonKind::Primary => (t.accent_fills()[state], Stroke::NONE, Color32::WHITE),
         ButtonKind::Critical => (CRITICAL_FILLS[state], Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)), Color32::WHITE),
         ButtonKind::Secondary => (grey, Stroke::new(1.0_f32, c.border), t.header_primary),
         ButtonKind::CriticalSecondary => (grey, Stroke::new(1.0_f32, c.border), c.critical_text),
@@ -604,7 +602,7 @@ const NAV: &[(&str, &[Page])] = &[
         "Experience",
         &[
             page(SettingsTab::VoiceVideo, "Voice & Video", "voice", &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"]),
-            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
+            page(SettingsTab::Appearance, "Appearance", "appearance", &["Theme", "UI Themes", "App Icon", "Messages", "Chat Box", "Typing Effects", "Search", "Streamer Mode"]),
             page(SettingsTab::Accessibility, "Accessibility", "accessibility", &["Text Readability", "Visual Density", "Colour & Contrast", "Reduced Motion", "Audio & Screen Reader"]),
             page(SettingsTab::System, "System", "system", SYSTEM_SECTIONS),
             page(SettingsTab::Language, "Language & Time", "language", &[]),
@@ -797,7 +795,9 @@ impl RustCord {
         let screen = ctx.screen_rect();
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
         let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open;
-        let mut close = !dialog && ctx.input(|i| i.key_pressed(Key::Escape));
+        // An open drop-down or popover takes Escape first, as in Server Settings.
+        let popup = ctx.memory(|m| m.any_popup_open());
+        let mut close = !dialog && !popup && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         egui::Area::new(egui::Id::new("settings_bg")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -1080,7 +1080,7 @@ impl RustCord {
                 false
             }
             None => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 4);
                 false
             }
         }
@@ -1272,7 +1272,7 @@ impl RustCord {
     fn profiles_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Profiles");
         let Some(me) = self.store.me.clone() else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
             return;
         };
         // The boxes start from your profile, so wait for it: boxes filled
@@ -1282,7 +1282,7 @@ impl RustCord {
             Some(r) => r.as_ref().ok().cloned(),
             None => {
                 self.want_profile(me.id, None);
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
                 return;
             }
         };
@@ -2025,7 +2025,7 @@ impl RustCord {
                 None
             }
             None => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 3, t.text_normal, 4);
                 None
             }
         }
@@ -2388,9 +2388,9 @@ impl RustCord {
                 let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
                 let sel = current == key;
                 ui.painter().rect_filled(rect, 8.0, preview.bg_primary);
-                ui.painter().rect_stroke(rect, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { BRAND } else if resp.hovered() { t.interactive_hover } else { overlay(0.24) }));
+                ui.painter().rect_stroke(rect, 8.0, Stroke::new(if sel { 2.0_f32 } else { 1.0_f32 }, if sel { t.accent } else if resp.hovered() { t.interactive_hover } else { overlay(0.24) }));
                 if sel {
-                    ui.painter().circle_filled(rect.right_top() + vec2(-2.0, 2.0), 9.0, BRAND);
+                    ui.painter().circle_filled(rect.right_top() + vec2(-2.0, 2.0), 9.0, t.accent);
                     ui.painter().text(rect.right_top() + vec2(-2.0, 2.0), Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                 }
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(label)).clicked() {
@@ -2477,10 +2477,32 @@ impl RustCord {
             self.go_settings(SettingsTab::Accessibility);
         }
 
-        section(ui, t, 1, "App Icon");
+        section(ui, t, 1, "UI Themes");
+        note(ui, t, "Changes the look and feel of all of RustCord. Your colour theme stays as it is.");
+        let no_glass = self.see_through_unavailable();
+        let glass = super::ui_theme::GlassSettings { transparency: &mut self.prefs.glass_transparency, unfocused: &mut self.prefs.glass_unfocused, unavailable: no_glass };
+        let picked = super::ui_theme::picker(ui, t, self.prefs.ui_theme, glass);
+        if let Some(theme) = picked.theme {
+            self.prefs.ui_theme = theme;
+            self.save_prefs();
+            self.apply_theme();
+        }
+        if picked.transparency_moved {
+            self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
+        }
+        // (The window follows on the next frame, see `sync_backdrop`.)
+        if picked.transparency_done || picked.unfocused_changed {
+            self.save_prefs();
+        }
+        if no_glass {
+            ui.add_space(8.0);
+            note(ui, t, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
+        }
+
+        section(ui, t, 2, "App Icon");
         note(ui, t, "RustCord has one app icon.");
 
-        section(ui, t, 2, "Messages");
+        section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
         if ready {
             self.discord_toggle(ui, t, "inline_embed_media", "When posted as links to chat", "", false, true);
@@ -2488,7 +2510,7 @@ impl RustCord {
             self.discord_toggle(ui, t, "render_embeds", "Show embeds and link previews", "", false, true);
             self.discord_toggle(ui, t, "render_reactions", "Show emoji reactions", "", false, true);
         } else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 4, t.text_normal, 3);
         }
         if self.proto_ready() {
             subheading(ui, t, "Show spoiler content");
@@ -2522,7 +2544,7 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
 
-        section(ui, t, 3, "Chat Box");
+        section(ui, t, 4, "Chat Box");
         locked_row(ui, t, "Preview emojis, mentions and markdown syntax as you type", "", Locked::Always);
         if ready {
             self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
@@ -2538,13 +2560,13 @@ impl RustCord {
             self.save_prefs();
         }
 
-        section(ui, t, 4, "Typing Effects");
+        section(ui, t, 5, "Typing Effects");
         self.typing_effects(ui, t);
 
-        section(ui, t, 5, "Search");
+        section(ui, t, 6, "Search");
         self.proto_toggle(ui, t, &[6, 36], "By default, search across all my DMs", "In Discord's official apps, search all your DMs instead of only the selected one.", false, false, true);
 
-        section(ui, t, 6, "Streamer Mode");
+        section(ui, t, 7, "Streamer Mode");
         let mut changed = false;
         if let Some(v) = toggle_row(ui, t, "Enable Streamer Mode", "Streamer Mode hides your personal info so others watching your stream can't see it.", self.prefs.streamer_mode) {
             self.prefs.streamer_mode = v;
@@ -2787,7 +2809,7 @@ impl RustCord {
                 }
             }
         } else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 5, t.text_normal, 4);
         }
 
         section(ui, t, 4, "Audio & Screen Reader");
@@ -2864,13 +2886,22 @@ impl RustCord {
         note(ui, t, "Choose the language Discord uses for your account, in its official apps and emails. RustCord's own menus and settings follow it too.");
         if self.settings_ready(ui, t) {
             let current = self.setting_value("locale").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| "en-US".into());
-            let label = LOCALES.iter().find(|(k, _)| *k == current).map(|(_, l)| *l).unwrap_or(current.as_str()).to_string();
+            let (flag, label) = LOCALES.iter().find(|(k, ..)| *k == current).map_or(("", current.as_str()), |(_, f, l)| (*f, *l));
+            let (flag, label) = (flag.to_string(), label.to_string());
             let mut pick = None;
             ui.scope(|ui| {
                 ui.spacing_mut().button_padding = vec2(12.0, 10.0);
-                crate::ui::select::Select::from_id_salt("settings_locale").width(ui.available_width()).selected_text(RichText::new(label).size(16.0)).show_ui(ui, |ui| {
-                    for (k, l) in LOCALES {
-                        if crate::ui::select::option(ui, *k == current, *l).clicked() {
+                let mut select = crate::ui::select::Select::from_id_salt("settings_locale")
+                    .width(ui.available_width())
+                    // Taller than other selects: 32 languages.
+                    .height(8.5 * 40.0)
+                    .selected_text(RichText::new(label).size(16.0));
+                if !flag.is_empty() {
+                    select = select.selected_emoji(&flag);
+                }
+                select.show_ui(ui, |ui| {
+                    for (k, f, l) in LOCALES {
+                        if crate::ui::select::option_emoji(ui, *k == current, f, *l).clicked() {
                             pick = Some(k.to_string());
                         }
                     }
@@ -2960,7 +2991,7 @@ impl RustCord {
             }
             _ if self.demo => Vec::new(),
             _ => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 6, t.text_normal, 3);
                 Vec::new()
             }
         };
@@ -3292,7 +3323,7 @@ impl RustCord {
                     field_label(ui, t, if input { "Microphone Volume" } else { "Speaker Volume" });
                     let prefs = &mut self.voice_ui.prefs;
                     let (value, max) = if input { (&mut prefs.input_volume, 100.0) } else { (&mut prefs.output_volume, 200.0) };
-                    let r = volume_slider(ui, value, max, col);
+                    let r = volume_slider(ui, t, value, max, col);
                     if r.changed() {
                         self.voice_ui.apply();
                     }
@@ -3316,7 +3347,7 @@ impl RustCord {
         let testing = self.voice_ui.mic_test.as_ref().is_some_and(|m| m.is_running());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            let b = ui.add(Button::new(RichText::new(crate::i18n::tr(if testing { "Stop Testing" } else { "Mic Test" })).size(14.0).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(112.0, 36.0)));
+            let b = ui.add(Button::new(RichText::new(crate::i18n::tr(if testing { "Stop Testing" } else { "Mic Test" })).size(14.0).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(112.0, 36.0)));
             if b.clicked() {
                 self.voice_ui.mic_test = if testing { None } else { Some(voice::MicTest::start()) };
                 self.voice_ui.meter = -100.0;
@@ -3467,7 +3498,7 @@ impl RustCord {
         section(ui, t, 4, "Soundboard");
         field_label(ui, t, "Soundboard Volume");
         let w = ui.available_width().min(420.0);
-        let r = volume_slider(ui, &mut self.voice_ui.prefs.soundboard_volume, 100.0, w);
+        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.soundboard_volume, 100.0, w);
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.voice_ui.changed();
         }
@@ -3529,7 +3560,7 @@ fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
 
 /// Discord's volume slider: a thin track filled in blurple up to a white
 /// knob, the percentage above the knob while you drag. Snaps to 100%.
-fn volume_slider(ui: &mut Ui, value: &mut f32, max: f32, width: f32) -> egui::Response {
+fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
@@ -3547,7 +3578,7 @@ fn volume_slider(ui: &mut Ui, value: &mut f32, max: f32, width: f32) -> egui::Re
     let x = track.left() + frac * track.width();
     let p = ui.painter();
     p.rect_filled(track, 4.0, overlay(0.24));
-    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, BRAND);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.bottom())), 4.0, t.accent);
     let knob = Rect::from_center_size(pos2(x, rect.center().y), vec2(10.0, 24.0));
     p.rect_filled(knob.translate(vec2(0.0, 1.0)), 3.0, Color32::from_black_alpha(60));
     p.rect_filled(knob, 3.0, Color32::WHITE);

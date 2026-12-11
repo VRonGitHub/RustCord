@@ -13,9 +13,6 @@ use eframe::egui::{
     TopBottomPanel, Ui,
 };
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
-const BRAND_TEXT: Color32 = Color32::from_rgb(0x94, 0x9c, 0xf7);
 const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 
 fn strong(size: f32) -> FontId {
@@ -94,12 +91,8 @@ fn orbs_chip(ui: &mut Ui, t: &Theme, orbs: Option<u64>) {
 fn loading_or_error<T>(ui: &mut Ui, t: &Theme, state: &Option<Result<T, String>>, what: &str) -> bool {
     match state {
         None => {
-            ui.add_space(80.0);
-            ui.vertical_centered(|ui| {
-                ui.spinner();
-                ui.add_space(8.0);
-                ui.label(RichText::new(crate::i18n::trf("Loading {what}…", &[("what", &crate::i18n::tr(what))])).size(14.0).color(t.text_muted));
-            });
+            ui.add_space(16.0);
+            super::chat_placeholder::text_rows(ui, 1, t.text_normal, 6);
             true
         }
         Some(Err(e)) => {
@@ -222,7 +215,7 @@ impl RustCord {
                 ui.set_width(w);
                 ui.horizontal(|ui| {
                     let heading = if plain { title.to_uppercase() } else { crate::i18n::trf("{title} QUEST", &[("title", &title.to_uppercase())]) };
-                    ui.label(RichText::new(heading).font(strong(13.0)).color(BRAND_TEXT));
+                    ui.label(RichText::new(heading).font(strong(13.0)).color(t.accent_text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new(icon::CLOSE).font(icon_font(12.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0)).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
@@ -253,7 +246,7 @@ impl RustCord {
                 let frac = (position / target.max(1.0)).clamp(0.0, 1.0) as f32;
                 let (bar, _) = ui.allocate_exact_size(vec2(w, 6.0), Sense::hover());
                 ui.painter().rect_filled(bar, 3.0, overlay(0.2));
-                ui.painter().rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * frac, bar.bottom())), 3.0, BRAND);
+                ui.painter().rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * frac, bar.bottom())), 3.0, t.accent);
                 ui.add_space(8.0);
                 let mmss = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
                 let line = if plain {
@@ -512,7 +505,7 @@ impl RustCord {
                 let w = ui.available_width().min(760.0);
                 match &self.nitro {
                     None => {
-                        ui.spinner();
+                        super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
                     }
                     Some(Err(e)) => {
                         ui.label(RichText::new(crate::i18n::trf("Couldn't load your subscription: {e}", &[("e", e)])).size(14.0).color(t.text_muted));
@@ -562,7 +555,7 @@ impl RustCord {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     for (label, page) in [("Spend Orbs in the Shop", StorePage::Shop), ("Earn Orbs with Quests", StorePage::Quests)] {
-                        let b = egui::Button::new(RichText::new(crate::i18n::tr(label)).font(strong(14.0)).color(Color32::WHITE)).fill(BRAND).rounding(8.0).min_size(vec2(0.0, 38.0));
+                        let b = egui::Button::new(RichText::new(crate::i18n::tr(label)).font(strong(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(0.0, 38.0));
                         if ui.add(b).clicked() {
                             action = Some(StoreAction::Page(page));
                         }
@@ -694,7 +687,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let mut y = hero.bottom() + 18.0;
     let name = crate::i18n::trf("{name} QUEST", &[("name", &q.config.messages.quest_name.trim().to_uppercase())]);
     let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, hero.bottom()), pos2(rect.right() - 16.0, rect.bottom())));
-    clip.text(pos2(x, y), Align2::LEFT_CENTER, name, strong(12.0), BRAND_TEXT);
+    clip.text(pos2(x, y), Align2::LEFT_CENTER, name, strong(12.0), t.accent_text());
     y += 16.0;
     // Reward thumbnail.
     let thumb = Rect::from_min_size(pos2(x, y), vec2(56.0, 56.0));
@@ -749,7 +742,7 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         let frac = if q.completed() { 1.0 } else { q.progress() };
         let track = Rect::from_min_max(pos2(x, by - 20.0), pos2(rect.right() - 16.0, by - 14.0));
         ui.painter().rect_filled(track, 3.0, overlay(0.2));
-        ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.bottom())), 3.0, BRAND);
+        ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.bottom())), 3.0, t.accent);
         let label = if q.completed() { crate::i18n::tr("Completed!").to_string() } else { crate::i18n::trf("{percent}% complete", &[("percent", &(frac * 100.0).round())]) };
         ui.painter().text(pos2(x, by - 30.0), Align2::LEFT_CENTER, label, strong(12.0), t.header_primary);
     }
@@ -772,13 +765,13 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     let (label, fill, hover) = if q.claimed() {
         ("Claimed", overlay(0.12), overlay(0.12))
     } else if q.completed() {
-        ("Claim Reward", BRAND, BRAND_HOVER)
+        ("Claim Reward", t.accent, t.accent_hover())
     } else if watchable {
-        ("Watch Video", BRAND, BRAND_HOVER)
+        ("Watch Video", t.accent, t.accent_hover())
     } else if q.enrolled() {
         ("Quest Accepted", overlay(0.12), overlay(0.16))
     } else {
-        ("Accept Quest", BRAND, BRAND_HOVER)
+        ("Accept Quest", t.accent, t.accent_hover())
     };
     let b = button_at(ui, right, egui::Id::new(("quest_main", q.id.0)), label, fill, hover, Color32::WHITE);
     let b = match label {

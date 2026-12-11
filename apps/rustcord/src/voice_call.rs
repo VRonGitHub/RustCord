@@ -217,6 +217,14 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
+    /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
+    pub stream_preset: u8,
+    /// Custom's Screen Resolution (720, 1080, 1440, or 0 for Source) and Frame Rate.
+    pub stream_resolution: u32,
+    pub stream_fps: u32,
+    /// Go Live's "Mute stream audio": share the picture without the computer's sound.
+    pub mute_stream_audio: bool,
 }
 
 impl Default for VoicePrefs {
@@ -248,6 +256,10 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            stream_preset: crate::golive::PRESET_GAMING,
+            stream_resolution: 720,
+            stream_fps: 30,
+            mute_stream_audio: false,
         }
     }
 }

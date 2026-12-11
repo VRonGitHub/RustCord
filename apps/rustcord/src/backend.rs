@@ -87,8 +87,10 @@ pub enum Command {
     /// The invite modal's per-friend "Invite": the link sent as a message to
     /// their DM (opened first when there isn't one yet), like Discord does.
     SendInvite { user: Id, dm: Option<Id>, content: String, nonce: String },
-    /// Changes to your own settings for servers: `{server id: change}`.
-    GuildSettings(serde_json::Value),
+    /// Changes to your own settings for servers: `{server id: change}`;
+    /// `notify`: the server whose notification change this carries (shown
+    /// already, so it hears back either way).
+    GuildSettings { guilds: serde_json::Value, notify: Option<Id> },
     LeaveGuild(Id),
     /// Leave a group DM (or close a DM); `silent` suppresses the system leave message.
     LeaveGroup { channel: Id, silent: bool },
@@ -210,8 +212,13 @@ pub enum Event {
     /// Accepting this person's friend request needs confirming: you share
     /// no friends or small servers with them.
     FriendStranger { user: Id },
-    /// A queued friend-list change for this person has been sent (or dropped).
-    RelationshipDone { user: Id },
+    /// A queued friend-list change for this person has been sent (`ok`:
+    /// Discord made it) or dropped.
+    RelationshipDone { user: Id, ok: bool },
+    /// Your status change was saved on Discord, or why not.
+    StatusSaved { error: Option<String> },
+    /// A server's notification change was saved on Discord, or why not.
+    GuildSettingsSaved { guild: Id, error: Option<String> },
     /// Discord wants a captcha solved before it takes this message.
     SendCaptcha { msg: Box<discord::model::OutgoingMessage>, challenge: crate::captcha_view::Challenge },
     /// "Add a Server" answered: the server's ID, or why not (with the
@@ -235,6 +242,12 @@ pub enum Event {
     /// Discord refused a pin / unpin (`pinned` is what was asked for): the
     /// message goes back to what it was.
     PinFailed { channel: Id, msg: Id, pinned: bool, error: String },
+    /// Discord refused a reaction RustCord already shows (`add`: what was
+    /// asked for): it goes back to what it was.
+    ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, error: String },
+    /// Discord's answer to an edit or delete RustCord already shows: on an
+    /// error the message goes back to what it was.
+    MessageChanged { channel: Id, msg: Id, deleted: bool, error: Option<String> },
     Search { query: String, result: Result<(u64, Vec<Message>), String> },
     Mentions(Result<Vec<Message>, String>),
     GuildProfile { guild: Id, result: Result<discord::model::GuildProfile, String> },
@@ -503,6 +516,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
         }
 
         let mut stop = None;
+        let ok = result.is_ok();
         if let Err(e) = result {
             let error = format!("{e:#}");
             let code = discord::http::ApiError::code_of(&e);
@@ -536,12 +550,12 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
                 },
             }
         }
-        em.emit(Event::RelationshipDone { user });
+        em.emit(Event::RelationshipDone { user, ok });
         if let Some(why) = stop {
             let mut dropped = 0;
             while let Ok(j) = rx.try_recv() {
                 dropped += 1;
-                em.emit(Event::RelationshipDone { user: j.user });
+                em.emit(Event::RelationshipDone { user: j.user, ok: false });
             }
             if dropped > 0 {
                 log::warn!("friends: {why}; dropped {dropped} queued friend-list changes");
@@ -887,9 +901,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.save_status(&status, custom.as_ref()).await {
-                        em.emit(Event::Error(crate::i18n::trf("Couldn't save your status: {e}", &[("e", &format!("{e:#}"))])));
-                    }
+                    let error = http.save_status(&status, custom.as_ref()).await.err().map(|e| format!("{e:#}"));
+                    em.emit(Event::StatusSaved { error });
                 });
             }
             Command::PresenceSettings(s) => {
@@ -987,11 +1000,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let kind = SendKind::Invite { user, dm, content, nonce };
                 let _ = send_queue.send(SendJob { http: http.clone(), em: em.clone(), kind });
             }
-            Command::GuildSettings(guilds) => {
+            Command::GuildSettings { guilds, notify } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.guild_settings(guilds).await {
-                        em.emit(Event::Error(crate::i18n::trf("Couldn't save the server setting: {e}", &[("e", &format!("{e:#}"))])));
+                    let error = http.guild_settings(guilds).await.err().map(|e| format!("{e:#}"));
+                    match (notify, error) {
+                        (Some(guild), error) => em.emit(Event::GuildSettingsSaved { guild, error }),
+                        (None, Some(e)) => em.emit(Event::Error(crate::i18n::trf("Couldn't save the server setting: {e}", &[("e", &e)]))),
+                        (None, None) => {}
                     }
                 });
             }
@@ -1662,17 +1678,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Edit { channel, id, content } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.edit_message(channel, id, &content).await {
-                        em.emit(Event::Error(crate::i18n::trf("Couldn't edit message: {e}", &[("e", &format!("{e:#}"))])));
-                    }
+                    let error = http.edit_message(channel, id, &content).await.err().map(|e| format!("{e:#}"));
+                    em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error });
                 });
             }
             Command::Delete { channel, id } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.delete_message(channel, id).await {
-                        em.emit(Event::Error(crate::i18n::trf("Couldn't delete message: {e}", &[("e", &format!("{e:#}"))])));
-                    }
+                    let error = http.delete_message(channel, id).await.err().map(|e| format!("{e:#}"));
+                    em.emit(Event::MessageChanged { channel, msg: id, deleted: true, error });
                 });
             }
             Command::Typing(channel) => {
@@ -1685,7 +1699,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.react(channel, msg, &emoji, add).await {
-                        em.emit(Event::Error(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &format!("{e:#}"))])));
+                        em.emit(Event::ReactFailed { channel, msg, emoji, add, error: format!("{e:#}") });
                     }
                 });
             }

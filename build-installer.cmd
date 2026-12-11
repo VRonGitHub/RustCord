@@ -23,14 +23,22 @@ rem registry-url.local (a file that stays on this PC). Neither: no registry.
 if not defined RUSTCORD_REGISTRY_URL if exist registry-url.local set /p RUSTCORD_REGISTRY_URL=<registry-url.local
 if defined RUSTCORD_REGISTRY_URL (echo Registry: built in) else (echo Registry: none)
 
-rem NASM gives OpenH264 (the video codec for Go Live and cameras) its fast
-rem assembly. Its installer doesn't add it to PATH: take it from its default
-rem folder then. (OpenH264 isn't rebuilt by itself when NASM turns up: after
-rem installing NASM, `cargo clean --release -p openh264-sys2` once.)
+rem NASM builds BoringSSL's assembly (the TLS library of RustCord's connection
+rem to Discord, crates\discord) and gives OpenH264 (the video codec for Go Live
+rem and cameras) its fast one. Its installer doesn't add it to PATH: take it
+rem from where it puts it then (per user since NASM 3). CMake finds it through
+rem ASM_NASM, OpenH264 through NASM.
+if not defined NASM if exist "%LOCALAPPDATA%\bin\NASM\nasm.exe" set "NASM=%LOCALAPPDATA%\bin\NASM\nasm.exe"
 if not defined NASM if exist "%ProgramFiles%\NASM\nasm.exe" set "NASM=%ProgramFiles%\NASM\nasm.exe"
-set "HAVE_NASM="
-if defined NASM (set "HAVE_NASM=1") else (where nasm >nul 2>nul && set "HAVE_NASM=1")
-if defined HAVE_NASM (echo NASM: found) else (echo NASM: none, OpenH264 is built from plain C)
+if not defined NASM for /f "delims=" %%n in ('where nasm 2^>nul') do if not defined NASM set "NASM=%%n"
+if not defined NASM (echo NASM is missing: install it, see the README's Quick Start. & exit /b 1)
+if not defined ASM_NASM set "ASM_NASM=%NASM%"
+echo NASM: found
+
+rem LLVM's libclang makes BoringSSL's Rust bindings.
+if not defined LIBCLANG_PATH if exist "%ProgramFiles%\LLVM\bin\libclang.dll" set "LIBCLANG_PATH=%ProgramFiles%\LLVM\bin"
+if not defined LIBCLANG_PATH (echo LLVM is missing: install it, see the README's Quick Start. & exit /b 1)
+echo LLVM: found
 
 cargo build --release %REMAP% -p rustcord || exit /b 1
 cargo build --release %REMAP% -p rustcord-setup || exit /b 1
