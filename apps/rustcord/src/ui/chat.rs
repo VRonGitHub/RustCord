@@ -521,6 +521,39 @@ fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
         .map(|d| d.with_timezone(&chrono::Local).date_naive())
 }
 
+/// What an image attachment shows at most `max_w` wide, and at what size:
+/// a right-sized copy from Discord's media proxy, a GIF's original file (so
+/// it plays), or the bytes of one being sent.
+fn attachment_picture(a: &Attachment, max_w: f32) -> (String, egui::Vec2) {
+    let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
+    let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
+    let url = if base.starts_with("bytes://") {
+        base.clone()
+    } else if is_gif_attachment(a) {
+        super::anim(&a.url)
+    } else {
+        let sep = if base.contains('?') { '&' } else { '?' };
+        format!("{base}{sep}width={}&height={}", w as u32, h as u32)
+    };
+    (url, vec2(w, h))
+}
+
+fn is_gif_attachment(a: &Attachment) -> bool {
+    a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif")
+}
+
+/// Start decoding a message's pictures before its row comes into view (in
+/// the background; the row draws them once there). Not GIFs, which play
+/// from their own file, nor spoilers.
+fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32) {
+    for a in m.attachments.iter().filter(|a| a.is_image() && !is_gif_attachment(a) && !a.filename.starts_with("SPOILER_")) {
+        let (url, _) = attachment_picture(a, max_w);
+        if url.starts_with("https://") {
+            let _ = ctx.try_load_image(&url, egui::load::SizeHint::default());
+        }
+    }
+}
+
 pub(super) fn fit(w: f32, h: f32, max_w: f32, max_h: f32) -> (f32, f32) {
     let scale = (max_w / w).min(max_h / h).min(1.0);
     ((w * scale).max(1.0), (h * scale).max(1.0))
@@ -1750,6 +1783,20 @@ impl RustCord {
                     heights.clear();
                 }
                 let near = viewport.expand2(vec2(0.0, 600.0));
+                // While the view moves, pictures one more view past that in its
+                // direction start decoding (in the background, no layout), so
+                // they're ready when they arrive; their files were already
+                // asked for when their rows were first laid out.
+                let view_top_id = egui::Id::new(("message_view_top", ch.0));
+                let last_top = ui.data(|d| d.get_temp::<f32>(view_top_id));
+                ui.data_mut(|d| d.insert_temp(view_top_id, viewport.top()));
+                let picture_w_id = egui::Id::new(("message_picture_w", ch.0));
+                let picture_w = ui.data(|d| d.get_temp::<f32>(picture_w_id));
+                let ahead = match (last_top, picture_w) {
+                    (Some(was), Some(_)) if viewport.top() > was + 0.5 => Some(near.bottom()..near.bottom() + viewport.height()),
+                    (Some(was), Some(_)) if viewport.top() < was - 0.5 => Some(near.top() - viewport.height()..near.top()),
+                    _ => None,
+                };
                 ui.add_space(8.0);
                 // Discord anchors a short conversation to the bottom, above the message
                 // box: leave the room it didn't fill last frame above it.
@@ -1830,6 +1877,7 @@ impl RustCord {
                     (None, _) => leaving.next().map(|(g, look)| (g, Some(*look))),
                 });
                 let mut moving = false;
+                self.picture_w.set(0.0);
                 for (m, gone_look) in rows {
                     if hidden(m) {
                         continue;
@@ -1868,6 +1916,11 @@ impl RustCord {
                     }
                     if let Some(&h) = heights.get(&m.id).filter(|_| !editing_this && !jump_here) {
                         if y + h < near.top() || y > near.bottom() {
+                            if let (Some(band), Some(w)) = (&ahead, picture_w) {
+                                if y + h > band.start && y < band.end {
+                                    decode_ahead(ui.ctx(), m, w);
+                                }
+                            }
                             if gone_look.is_some() {
                                 // Deleted out of sight: just gone.
                                 continue;
@@ -1936,6 +1989,10 @@ impl RustCord {
                 }
                 if moving {
                     ui.ctx().request_repaint();
+                }
+                // (The widest, as a forward's pictures sit in a narrower box.)
+                if self.picture_w.get() > 0.0 {
+                    ui.data_mut(|d| d.insert_temp(picture_w_id, self.picture_w.get()));
                 }
                 if let Some(compact) = self.wave_state(channel, cm) {
                     self.wave_prompt(ui, channel, compact, actions);
@@ -2323,6 +2380,7 @@ impl RustCord {
         let t = &self.theme;
         // Narrower than Discord's 550 px where the column is (a pin's card).
         let max_w = ui.available_width().clamp(160.0, 550.0);
+        self.picture_w.set(self.picture_w.get().max(max_w));
         for a in attachments {
             let video = crate::video_player::is_video(&a.filename, a.content_type.as_deref()) && a.width.is_some();
             let proxy = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
@@ -2349,20 +2407,10 @@ impl RustCord {
             } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
                 self.audio_card(ui, a, actions);
             } else if a.is_image() {
-                let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
                 let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-                let is_gif = a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif");
-                let url = if base.starts_with("bytes://") {
-                    base.clone()
-                } else if is_gif {
-                    // The original file, so it plays.
-                    super::anim(&a.url)
-                } else {
-                    // Ask Discord's media proxy for a right-sized copy.
-                    let sep = if base.contains('?') { '&' } else { '?' };
-                    format!("{base}{sep}width={}&height={}", w as u32, h as u32)
-                };
-                let r = super::media_image(ui, url, vec2(w, h), 8.0, a.placeholder.as_deref());
+                let is_gif = is_gif_attachment(a);
+                let (url, size) = attachment_picture(a, max_w);
+                let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
                 super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
                 // Discord's "ALT" tag: the picture's description on hover.
                 if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -3823,7 +3871,10 @@ impl RustCord {
                         if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
                             rt = rt.underline();
                         }
-                        ui.hyperlink_to(rt, url).on_hover_text(url);
+                        let r = ui.link(rt).on_hover_text(url);
+                        if super::leaving::link_clicked(&r, url) {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        }
                     }
                     Inline::User(id) => {
                         let chip = mention_chip(ui, t, format!("@{}", self.user_name(m, *id)), size, None);

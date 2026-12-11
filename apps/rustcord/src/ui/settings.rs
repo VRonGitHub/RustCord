@@ -1080,7 +1080,7 @@ impl RustCord {
                 false
             }
             None => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 4);
                 false
             }
         }
@@ -1272,7 +1272,7 @@ impl RustCord {
     fn profiles_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Profiles");
         let Some(me) = self.store.me.clone() else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
             return;
         };
         // The boxes start from your profile, so wait for it: boxes filled
@@ -1282,7 +1282,7 @@ impl RustCord {
             Some(r) => r.as_ref().ok().cloned(),
             None => {
                 self.want_profile(me.id, None);
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
                 return;
             }
         };
@@ -2025,7 +2025,7 @@ impl RustCord {
                 None
             }
             None => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 3, t.text_normal, 4);
                 None
             }
         }
@@ -2488,7 +2488,7 @@ impl RustCord {
             self.discord_toggle(ui, t, "render_embeds", "Show embeds and link previews", "", false, true);
             self.discord_toggle(ui, t, "render_reactions", "Show emoji reactions", "", false, true);
         } else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 4, t.text_normal, 3);
         }
         if self.proto_ready() {
             subheading(ui, t, "Show spoiler content");
@@ -2787,7 +2787,7 @@ impl RustCord {
                 }
             }
         } else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 5, t.text_normal, 4);
         }
 
         section(ui, t, 4, "Audio & Screen Reader");
@@ -2960,7 +2960,7 @@ impl RustCord {
             }
             _ if self.demo => Vec::new(),
             _ => {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 6, t.text_normal, 3);
                 Vec::new()
             }
         };

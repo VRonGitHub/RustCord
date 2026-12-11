@@ -1528,10 +1528,10 @@ impl RustCord {
 
                 match &products {
                     None => {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            ui.spinner();
-                        });
+                        // Stand-in cards (260+ wide, 250 tall, 14 apart) until the shop arrives.
+                        let (gap, w) = (14.0, ui.available_width());
+                        let cols = ((w + gap) / (260.0 + gap)).floor().max(1.0);
+                        super::chat_placeholder::tiles(ui, t.text_normal, vec2((w - gap * (cols - 1.0)) / cols, 250.0), gap, cols as usize, 8.0);
                     }
                     Some(list) if !list.is_empty() => {
                         let gap = 14.0;

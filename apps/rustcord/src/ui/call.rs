@@ -299,7 +299,8 @@ impl RustCord {
             .map(|(id, ringing)| {
                 let user = if Some(id) == me { self.store.me.clone() } else { self.store.users.get(&id).cloned() };
                 let nick = self.store.nick_in(gid, Some(channel), id);
-                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| crate::i18n::tr("Loading…").into());
+                // (Empty until their name arrives: the tile shows a stand-in bar.)
+                let name = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
                 let profile = self.profiles.get(&(id, gid)).or_else(|| self.profiles.get(&(id, None))).and_then(|r| r.as_ref().ok());
                 let color = profile
                     .and_then(|p| p.theme_colors().map(|(a, _)| a).or_else(|| p.accent_color()))
@@ -808,7 +809,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile) -> egui::Res
     // Name pill, bottom-left.
     let font = FontId::proportional(13.0);
     let mark = if tile.deafened { Some(crate::style::icon::DEAFENED) } else if tile.muted { Some(MIC_OFF) } else { None };
-    let name_w = p.layout_no_wrap(tile.name.clone(), font.clone(), Color32::WHITE).size().x;
+    let name_w = if tile.name.is_empty() { 64.0 } else { p.layout_no_wrap(tile.name.clone(), font.clone(), Color32::WHITE).size().x };
     let pill_w = (name_w + 20.0 + if mark.is_some() { 20.0 } else { 0.0 }).min(rect.width() - 20.0);
     let pill = Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 34.0), vec2(pill_w, 24.0));
     p.rect_filled(pill, 8.0, Color32::from_black_alpha(150));
@@ -817,6 +818,10 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile) -> egui::Res
         let c = if tile.server { t.danger } else { Color32::from_rgb(0xff, 0x6b, 0x6e) };
         p.text(pos2(x + 7.0, pill.center().y), Align2::CENTER_CENTER, glyph, icon_font(13.0), c);
         x += 20.0;
+    }
+    if tile.name.is_empty() {
+        super::chat_placeholder::name_bar(ui, pos2(x, pill.center().y), name_w, Color32::WHITE);
+        return resp;
     }
     let clip = ui.painter_at(pill.shrink2(vec2(6.0, 0.0)));
     paint_text_emoji(ui, &clip, pos2(x, pill.center().y), &tile.name, font, Color32::WHITE);

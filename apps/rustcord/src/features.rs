@@ -816,6 +816,15 @@ fn is_image_name(name: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| n.ends_with(e))
 }
 
+/// Your status as it was before changes still on their way to Discord.
+pub struct StatusUndo {
+    status: String,
+    chosen: String,
+    custom: Option<discord::settings_proto::CustomStatus>,
+    /// Changes sent and not answered yet.
+    on_way: u32,
+}
+
 impl RustCord {
     fn frame(&self) -> u64 {
         self.ctx.cumulative_pass_nr()
@@ -955,6 +964,8 @@ impl RustCord {
             .is_some_and(|m| m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji)));
         if !already {
             self.track_reaction(&emoji);
+            // Shown at once; taken back if Discord refuses (ReactFailed).
+            self.store.my_reaction(channel, msg, emoji.clone(), true);
             self.backend.send(Command::React { channel, msg, emoji, add: true });
         }
     }
@@ -1250,13 +1261,40 @@ impl RustCord {
 
     // ---- status -------------------------------------------------------------
 
-    /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom status.
+    /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom
+    /// status: shown at once, put back if Discord refuses.
     pub fn set_status(&mut self, status: &str, custom: Option<discord::settings_proto::CustomStatus>) {
+        let undo = self.status_undo.get_or_insert_with(|| StatusUndo {
+            status: self.store.my_status.clone(),
+            chosen: self.store.chosen_status.clone(),
+            custom: self.store.my_custom.clone(),
+            on_way: 0,
+        });
+        undo.on_way += 1;
         self.store.my_status = status.to_string();
         self.store.chosen_status = status.to_string();
         self.store.my_custom = custom.clone();
         let emoji = self.status_emoji(custom.as_ref());
         self.backend.send(Command::SetStatus { status: status.to_string(), custom, emoji });
+    }
+
+    /// Discord's answer to a status change: on a refusal, and with no other
+    /// change still on its way, your status goes back to what it was.
+    pub(crate) fn status_saved(&mut self, error: Option<String>) {
+        let last = self.status_undo.as_mut().is_some_and(|u| {
+            u.on_way = u.on_way.saturating_sub(1);
+            u.on_way == 0
+        });
+        let before = if last { self.status_undo.take() } else { None };
+        let Some(e) = error else { return };
+        self.toast(crate::i18n::trf("Couldn't save your status: {e}", &[("e", &e)]), true);
+        if let Some(b) = before {
+            self.store.my_status = b.status.clone();
+            self.store.chosen_status = b.chosen;
+            self.store.my_custom = b.custom.clone();
+            let emoji = self.status_emoji(b.custom.as_ref());
+            self.backend.send(Command::PresenceSettings(crate::presence::Settings { status: b.status, custom: b.custom, emoji, afk_timeout: None }));
+        }
     }
 
     /// A custom status's emoji as your presence carries it (looked up in your servers).
@@ -1393,7 +1431,15 @@ impl RustCord {
         if self.relationship_busy.len() == 3 {
             self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
         }
+        self.show_relationship(user, add);
         self.backend.send(Command::Relationship { user, add, location });
+    }
+
+    /// Show a friend-list change at once, keeping what was there to put
+    /// back if Discord doesn't make it (`Event::RelationshipDone`).
+    pub(crate) fn show_relationship(&mut self, user: Id, add: bool) {
+        let before = self.store.my_relationship(user, add);
+        self.relationship_undo.entry(user).or_insert(before);
     }
 
     /// A friend-list change for `user` is waiting or on its way.

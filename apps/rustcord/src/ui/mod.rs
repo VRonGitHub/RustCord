@@ -22,6 +22,7 @@ pub mod search;
 pub mod select;
 pub mod motion;
 pub mod message_motion;
+pub mod press;
 mod popups;
 pub mod process_viewer;
 mod profile;
@@ -1097,8 +1098,6 @@ fn rgb_u32(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
 
-/// Paint an image filling `rect`, cropped to keep its proportions (CSS
-/// `object-fit: cover`, how Discord shows banners).
 /// Discord's blurred preview for a picture, as a small texture (cached per preview).
 fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::TextureHandle> {
     use base64::Engine;
@@ -1117,8 +1116,6 @@ fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::Texture
     texture
 }
 
-/// A clickable picture of `size`. While it loads, Discord's blurred preview of it
-/// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner.
 /// Where a right-clicked picture waits for the message menu that opens on it.
 const MENU_MEDIA_CLICK: &str = "menu_media_click";
 const MENU_MEDIA: &str = "menu_media";
@@ -1150,22 +1147,72 @@ pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
     ctx.data(|d| d.get_temp(egui::Id::new(MENU_MEDIA)))
 }
 
+/// A clickable picture of `size`. While it loads, Discord's blurred preview of it
+/// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner;
+/// when it arrives it fades in over that preview (95 % in 0.2 s), unless it
+/// was already loaded or motion is off.
 pub fn media_image(ui: &mut Ui, url: String, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
+    let fade = egui::Id::new(("media_fade", url.as_str()));
     if ready {
-        return ui.add(egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).sense(Sense::click()));
+        let alpha = media_fade_in(ui, fade);
+        let under = (alpha < 1.0).then(|| ui.painter().add(egui::Shape::Noop));
+        let image = egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).tint(Color32::WHITE.gamma_multiply(alpha));
+        let resp = ui.add(image.sense(Sense::click()));
+        if let Some(slot) = under {
+            ui.painter().set(slot, media_stand_in(ui.ctx(), resp.rect, rounding, placeholder));
+        }
+        return resp;
     }
+    // (Waiting for it: it fades in when it comes.)
+    ui.ctx().data_mut(|d| d.insert_temp(fade, f64::NAN));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    match placeholder.and_then(|p| thumb_texture(ui.ctx(), p)) {
-        Some(texture) => egui::Image::new((texture.id(), rect.size())).rounding(rounding).paint_at(ui, rect),
-        None => {
-            ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-        }
-    }
+    ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
     resp
 }
 
+/// How far a picture that just arrived has faded in (kept under `fade`): 1
+/// once it's done, or when nothing was waiting for it.
+fn media_fade_in(ui: &Ui, fade: egui::Id) -> f32 {
+    let Some(since) = ui.ctx().data(|d| d.get_temp::<f64>(fade)) else { return 1.0 };
+    let now = ui.input(|i| i.time);
+    let t = if since.is_nan() {
+        // It was waiting and is here: the fade starts now.
+        if !animating() {
+            ui.ctx().data_mut(|d| d.remove::<f64>(fade));
+            return 1.0;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(fade, now));
+        0.0
+    } else {
+        (now - since) as f32
+    };
+    let (p, done) = motion::Spring::FADE.progress(t);
+    if done {
+        ui.ctx().data_mut(|d| d.remove::<f64>(fade));
+        return 1.0;
+    }
+    ui.ctx().request_repaint();
+    p.clamp(0.0, 1.0)
+}
+
+/// What stands in for a picture that isn't here (or is fading in): its
+/// blurred preview, or a quiet grey box.
+fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: Option<&str>) -> egui::Shape {
+    match placeholder.and_then(|p| thumb_texture(ctx, p)) {
+        Some(texture) => {
+            let mut shape = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE);
+            shape.fill_texture_id = texture.id();
+            shape.uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            shape.into()
+        }
+        None => egui::Shape::rect_filled(rect, rounding, crate::style::overlay(0.06)),
+    }
+}
+
+/// Paint an image filling `rect`, cropped to keep its proportions (CSS
+/// `object-fit: cover`, how Discord shows banners).
 pub fn paint_cover(ui: &Ui, rect: Rect, uri: &str, rounding: egui::Rounding) {
     let img = egui::Image::new(uri.to_string());
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {

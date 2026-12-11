@@ -261,6 +261,8 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
         return resp;
     }
     let icon_rect = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    // (Pressed, the icon shrinks; its selection pill stays.)
+    super::press::target(resp.id, icon_rect);
     let hot = a.selected || resp.hovered();
     let drawn = a.url.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_rect, url));
     if !drawn {
@@ -316,6 +318,7 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Respons
     let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    super::press::target(resp.id, tile);
     let fill = if resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
     super::fill_squircle(ui.painter(), tile, fill);
     // (Discord keeps the icon's colour on hover; only the tile changes.)
@@ -334,6 +337,7 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
         return resp;
     }
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+    super::press::target(resp.id, tile);
     super::fill_squircle(ui.painter(), tile, color.gamma_multiply(0.4));
     let mini_px = super::cdn_size(15.0 * ui.ctx().pixels_per_point());
     for (i, (url, label)) in icons.iter().take(4).enumerate() {
@@ -778,6 +782,7 @@ impl RustCord {
                         let top = ui.cursor().top();
                         let (rect, r) = ui.allocate_exact_size(vec2(72.0, 48.0), Sense::click_and_drag());
                         let header = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
+                        super::press::target(r.id, header);
                         let bg_idx = ui.painter().add(egui::Shape::Noop);
                         ui.painter().text(header.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), fcolor);
                         if let Some(first) = ids.first() {
@@ -1640,7 +1645,8 @@ impl RustCord {
                         for uid in in_voice {
                             let user = self.store.users.get(&uid).cloned();
                             let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
-                            let uname = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_else(|| crate::i18n::tr("Loading…").into());
+                            // (Empty until their name arrives: a stand-in bar meanwhile.)
+                            let uname = nick.or_else(|| user.as_ref().map(|u| u.display_name().to_string())).unwrap_or_default();
                             let (r, vresp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::click());
                             let vresp = vresp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             let row = Rect::from_min_max(pos2(r.left() + 36.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
@@ -1682,7 +1688,11 @@ impl RustCord {
                             }
                             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(right, row.bottom())));
                             let fg = if vresp.hovered() { t.interactive_hover } else { t.channel_default };
-                            super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
+                            if uname.is_empty() {
+                                super::chat_placeholder::name_bar(ui, pos2(av.right() + 8.0, r.center().y), 72.0, t.text_normal);
+                            } else {
+                                super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
+                            }
                             if flags.streaming && vresp.hovered() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
                             }

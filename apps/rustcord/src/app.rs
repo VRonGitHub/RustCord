@@ -183,6 +183,20 @@ pub struct RustCord {
     pub scroll_marks: std::cell::RefCell<HashMap<Id, (Id, f32)>>,
     /// Messages and reactions moving in and out of the open chat.
     pub message_motion: std::cell::RefCell<crate::ui::message_motion::MessageMotion>,
+    /// Your edits and deletes shown before Discord answered, oldest first:
+    /// (message, deleted, the message as it was), put back if it refuses.
+    unconfirmed: Vec<(Id, bool, Message)>,
+    /// Friend-list changes shown before Discord made them: person → what was
+    /// there, put back if it refuses.
+    pub(crate) relationship_undo: HashMap<Id, Option<discord::model::Relationship>>,
+    /// Your status before changes still on their way to Discord.
+    pub(crate) status_undo: Option<crate::features::StatusUndo>,
+    /// Poll votes on their way, oldest first: (channel, message, your
+    /// answers before), put back if Discord refuses.
+    pub(crate) poll_undo: Vec<(Id, Id, Vec<u32>)>,
+    /// Servers' notification settings before changes still on their way,
+    /// and how many are on their way.
+    pub(crate) notify_undo: HashMap<Id, (crate::store::NotifySnapshot, u32)>,
     /// Put a chat back where you were: (channel, message, px, older pages
     /// loaded looking for it).
     pub scroll_restore: std::cell::Cell<Option<(Id, Id, f32, u8)>>,
@@ -339,6 +353,9 @@ pub struct RustCord {
     /// Set when a line of markdown wrapped onto a second row (an embed
     /// whose text wraps is as wide as it can be).
     pub markup_wrapped: std::cell::Cell<bool>,
+    /// The widest a chat row's pictures could be drawn this frame (see
+    /// `attachments_ui`), for decoding the ones ahead of the scroll.
+    pub picture_w: std::cell::Cell<f32>,
     /// The bot button / select / form whose answer RustCord is waiting for.
     pub interaction: Option<crate::ui::interactions::PendingInteraction>,
     /// The message under which "This interaction failed" shows.
@@ -665,6 +682,11 @@ impl RustCord {
             fold_save_at: None,
             scroll_marks: Default::default(),
             message_motion: Default::default(),
+            unconfirmed: Vec::new(),
+            relationship_undo: HashMap::new(),
+            status_undo: None,
+            poll_undo: Vec::new(),
+            notify_undo: HashMap::new(),
             scroll_restore: Default::default(),
             restore_nav: nav.as_ref().map(|n| (n.guild, n.channel)),
             nav_dirty: Default::default(),
@@ -745,6 +767,7 @@ impl RustCord {
             markup_semibold: Default::default(),
             edited_suffix: Default::default(),
             markup_wrapped: Default::default(),
+            picture_w: Default::default(),
             interaction: None,
             interaction_failed: None,
             bot_modal: None,
@@ -1562,9 +1585,15 @@ impl RustCord {
                 self.backend.send(Command::Spotify(crate::backend::SpotifyRequest::State));
             }
             Event::FriendStranger { user } => self.stranger_confirm = Some(user),
-            Event::RelationshipDone { user } => {
+            Event::RelationshipDone { user, ok } => {
                 self.relationship_busy.remove(&user);
+                // Shown at once; put back if Discord didn't make it.
+                if let Some(before) = self.relationship_undo.remove(&user).filter(|_| !ok) {
+                    self.store.restore_relationship(user, before);
+                }
             }
+            Event::StatusSaved { error } => self.status_saved(error),
+            Event::GuildSettingsSaved { guild, error } => self.notify_saved(guild, error),
             Event::SendFailed { channel, nonce, error } => {
                 log::warn!("send: message to {channel} failed: {error}");
                 if let Some(cm) = self.store.messages.get_mut(&channel) {
@@ -1621,6 +1650,12 @@ impl RustCord {
                 }
                 self.toast(crate::i18n::trf(if pinned { "Couldn't pin the message: {error}" } else { "Couldn't unpin the message: {error}" }, &[("error", &error)]), true);
             }
+            Event::ReactFailed { channel, msg, emoji, add, error } => {
+                // Undo the reaction RustCord showed straight away.
+                self.store.my_reaction(channel, msg, emoji, !add);
+                self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &error)]), true);
+            }
+            Event::MessageChanged { channel, msg, deleted, error } => self.message_changed(channel, msg, deleted, error),
             Event::Search { query, result } => {
                 if self.search.as_ref().is_some_and(|s| s.0 == query) {
                     self.search = Some((query, Some(result)));
@@ -2101,7 +2136,11 @@ impl RustCord {
                 let Some(old) = self.store.message(channel, id).cloned() else { return };
                 let mut new = old.clone();
                 new.apply_partial(&d);
-                self.rencord.message_update(&old, &mut new);
+                // (An edit of yours RustCord already showed was logged then:
+                // Discord's copy of it only settles the text.)
+                if !self.unconfirmed.iter().any(|(m, deleted, _)| *m == id && !deleted) {
+                    self.rencord.message_update(&old, &mut new);
+                }
                 if let Some(slot) = self.store.message_mut(channel, id) {
                     *slot = new;
                 }
@@ -3323,6 +3362,8 @@ impl RustCord {
         if !mine {
             self.track_reaction(&emoji);
         }
+        // Shown at once; taken back if Discord refuses (ReactFailed).
+        self.store.my_reaction(channel, msg, emoji.clone(), !mine);
         self.backend.send(Command::React { channel, msg, emoji, add: !mine });
     }
 
@@ -3348,16 +3389,47 @@ impl RustCord {
             self.toast(crate::i18n::tr("A Rencord plugin blocked this edit."), false);
             return;
         }
+        // Shown at once (and logged, like Discord's echo of it would be);
+        // put back if Discord refuses.
+        if let Some(old) = self.store.message(e.channel, e.msg).cloned() {
+            let mut new = old.clone();
+            new.content = e.text.clone();
+            new.edited_timestamp = Some(chrono::Utc::now().to_rfc3339());
+            self.rencord.message_update(&old, &mut new);
+            if let Some(slot) = self.store.message_mut(e.channel, e.msg) {
+                *slot = new;
+            }
+            self.unconfirmed.push((e.msg, false, old));
+        }
         self.backend.send(Command::Edit { channel: e.channel, id: e.msg, content: e.text });
     }
 
     pub fn delete_message(&mut self, channel: Id, msg: Id) {
-        let failed = self.store.message(channel, msg).is_some_and(|m| m.meta.failed || m.meta.pending);
-        if failed {
+        let Some(m) = self.store.message(channel, msg).cloned() else { return };
+        if m.meta.failed || m.meta.pending {
             self.store.remove_message(channel, msg);
-        } else {
-            self.backend.send(Command::Delete { channel, id: msg });
+            return;
         }
+        // Gone at once (fading out in the open chat); back if Discord refuses.
+        self.unconfirmed.push((msg, true, m));
+        self.delete_message_locally(channel, msg);
+        self.backend.send(Command::Delete { channel, id: msg });
+    }
+
+    /// Discord's answer to an edit or delete RustCord already shows: kept,
+    /// or on an error the message as it was before, and a toast.
+    fn message_changed(&mut self, channel: Id, msg: Id, deleted: bool, error: Option<String>) {
+        let Some(i) = self.unconfirmed.iter().position(|(m, d, _)| *m == msg && *d == deleted) else { return };
+        let (_, _, before) = self.unconfirmed.remove(i);
+        let Some(error) = error else { return };
+        if let Some(slot) = self.store.message_mut(channel, msg) {
+            *slot = before;
+        } else if deleted {
+            self.message_motion.get_mut().restored(msg);
+            self.store.insert_message(before);
+        }
+        let text = if deleted { "Couldn't delete message: {e}" } else { "Couldn't edit message: {e}" };
+        self.toast(crate::i18n::trf(text, &[("e", &error)]), true);
     }
 
     pub fn run_plugin_action(&mut self, channel: Id, msg: Id, plugin: usize, action: &str) {
@@ -3894,7 +3966,10 @@ impl RustCord {
                 return;
             }
             match prompt.friend {
-                Some(user) => self.backend.send(Command::AddFriendSolved { user, captcha: answer, stranger: prompt.friend_stranger }),
+                Some(user) => {
+                    self.show_relationship(user, true);
+                    self.backend.send(Command::AddFriendSolved { user, captcha: answer, stranger: prompt.friend_stranger });
+                }
                 None => {
                     prompt.msg.captcha = Some(answer);
                     self.backend.send(Command::Send(prompt.msg));
@@ -4274,7 +4349,7 @@ impl eframe::App for RustCord {
             raw.focused = true;
         }
         dev_input(ctx, raw);
-        self.autoscroll.filter(raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
+        self.autoscroll.filter(ctx, raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -4406,7 +4481,9 @@ impl eframe::App for RustCord {
         self.toasts_ui(ctx);
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
         crate::style::fonts_follow_language(ctx);
-        // Everything floating is drawn: ease in what just opened, out what closed.
+        // Everything is drawn: shrink what's held down, ease in what just
+        // opened and out what closed.
+        crate::ui::press::end_frame(ctx);
         crate::ui::motion::end_frame(ctx);
         self.autoscroll.after_ui(ctx);
         // Typing indicators and toasts expire on their own; the audio seek bar moves.
@@ -4479,17 +4556,26 @@ impl eframe::App for RustCord {
             }
         });
         // A web link to somewhere that isn't Discord (or a site you trust)
-        // waits for "Leaving RustCord" first; the one just confirmed goes.
+        // waits for "Leaving RustCord" first; the one just confirmed goes,
+        // and so does one the middle button opened, as in a browser.
+        let at_once = crate::ui::leaving::take_opened_at_once(ctx);
         let pending = ctx.output_mut(|o| o.open_url.take());
         if let Some(u) = pending {
-            if self.allowed_link.take().is_some_and(|a| a == u.url) || self.link_trusted(&u.url) {
+            let middle = at_once.is_some_and(|a| a == u.url);
+            if self.allowed_link.take().is_some_and(|a| a == u.url) || middle || self.link_trusted(&u.url) {
+                // Dev aid: a test window logs the link instead of starting the
+                // browser of the person at the computer.
+                let dry_run = crate::diagnostics::dev_var_os("RUSTCORD_DEV_NO_BROWSER").is_some();
+                if dry_run {
+                    log::info!("dev: would open {} ({})", crate::login_view::short(&u.url), if middle { "middle click" } else { "click" });
+                }
                 // On Linux RustCord starts the browser itself, so that it gets
                 // the desktop's environment rather than the X11 one RustCord's
                 // window runs with (see `linux::prefer_x11`).
                 #[cfg(target_os = "linux")]
-                let opened = crate::linux::open_url(&u.url);
+                let opened = dry_run || crate::linux::open_url(&u.url);
                 #[cfg(not(target_os = "linux"))]
-                let opened = false;
+                let opened = dry_run;
                 if !opened {
                     ctx.output_mut(|o| o.open_url = Some(u));
                 }

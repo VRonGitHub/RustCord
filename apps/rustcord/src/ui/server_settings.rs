@@ -1930,10 +1930,7 @@ impl RustCord {
                 None
             }
             None => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-                });
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 4);
                 None
             }
         }
@@ -2147,7 +2144,7 @@ impl RustCord {
             }
             None => {
                 acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api_get_once(&tag_widget(g), format!("/guilds/{g}/widget")))));
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
             }
         }
     }
@@ -2245,7 +2242,7 @@ impl RustCord {
         let vtag = format!("ss:vanity:{g}");
         let Some(Ok(v)) = self.api_result(&vtag) else {
             acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api_get_once(&format!("ss:vanity:{g}"), format!("/guilds/{g}/vanity-url")))));
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 3, t.text_normal, 2);
             return;
         };
         let current = vstr(v, "code").to_string();
@@ -2753,7 +2750,7 @@ impl RustCord {
             })
             .unwrap_or(0);
         let Some(edit) = st.chan.as_mut() else {
-            ui.spinner();
+            super::chat_placeholder::text_rows(ui, 4, t.text_normal, 5);
             return;
         };
         let d = &mut edit.cur;
@@ -2832,7 +2829,7 @@ impl RustCord {
                     help(ui, t, "Higher bitrates sound better but use more bandwidth for everyone in the channel. Boosting the server raises the limit.");
                 }
                 None => {
-                    ui.spinner();
+                    super::chat_placeholder::text_rows(ui, 5, t.text_normal, 1);
                 }
             }
             if kind == channel_kind::GUILD_VOICE {
@@ -2852,7 +2849,7 @@ impl RustCord {
                         );
                     }
                     None => {
-                        ui.spinner();
+                        super::chat_placeholder::text_rows(ui, 6, t.text_normal, 1);
                     }
                 }
             }

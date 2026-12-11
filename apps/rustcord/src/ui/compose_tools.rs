@@ -876,19 +876,50 @@ impl RustCord {
         }
     }
 
-    /// Vote (or take your votes back with an empty list).
+    /// Vote (or take your votes back with an empty list): shown at once,
+    /// put back if Discord refuses.
     pub(super) fn vote_poll(&mut self, ch: Id, msg: Id, answers: Vec<u32>) {
-        if let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) {
-            let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
-            for a in mine.iter().filter(|a| !answers.contains(a)) {
-                poll.apply_vote(*a, false, true);
-            }
-            for a in answers.iter().filter(|a| !mine.contains(a)) {
-                poll.apply_vote(*a, true, true);
+        let before = self.set_poll_answers(ch, msg, &answers);
+        self.poll_undo.push((ch, msg, before));
+        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
+        self.api(&format!("poll:vote:{msg}"), Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
+    }
+
+    /// Make `answers` your votes in a poll here; gives back the ones before.
+    fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
+        let Some(poll) = self.store.message_mut(ch, msg).and_then(|m| m.poll.as_mut()) else { return Vec::new() };
+        let mine: Vec<u32> = poll.results.as_ref().map(|r| r.answer_counts.iter().filter(|c| c.me_voted).map(|c| c.id).collect()).unwrap_or_default();
+        for a in mine.iter().filter(|a| !answers.contains(a)) {
+            poll.apply_vote(*a, false, true);
+        }
+        for a in answers.iter().filter(|a| !mine.contains(a)) {
+            poll.apply_vote(*a, true, true);
+        }
+        mine
+    }
+
+    /// Discord's answers to poll votes: a refused vote goes back to the
+    /// answers before it (and any later vote on that poll is left to the
+    /// gateway's own vote events).
+    fn poll_votes_answered(&mut self) {
+        let mut i = 0;
+        while i < self.poll_undo.len() {
+            let (ch, msg, _) = self.poll_undo[i];
+            // The oldest vote on a poll is the one answered first.
+            let first = self.poll_undo.iter().position(|(_, m, _)| *m == msg) == Some(i);
+            match first.then(|| self.api_take(&format!("poll:vote:{msg}"))).flatten() {
+                None => i += 1,
+                Some(Ok(_)) => {
+                    self.poll_undo.remove(i);
+                }
+                Some(Err(e)) => {
+                    let (_, _, before) = self.poll_undo.remove(i);
+                    self.poll_undo.retain(|(_, m, _)| *m != msg);
+                    self.set_poll_answers(ch, msg, &before);
+                    self.toast(crate::i18n::trf("Couldn't vote: {error}", &[("error", &e)]), true);
+                }
             }
         }
-        let ids: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
-        self.api("poll:vote", Method::PUT, format!("/channels/{ch}/polls/{msg}/answers/@me"), Some(json!({ "answer_ids": ids })));
     }
 
     /// A poll in a message, Discord's card: question, answers to pick (then
@@ -1573,8 +1604,8 @@ impl RustCord {
                 Err(e) => self.toast(crate::i18n::trf("Couldn't post the poll: {error}", &[("error", &e)]), true),
             }
         }
-        if let Some(Err(e)) = self.api_take("poll:vote") {
-            self.toast(crate::i18n::trf("Couldn't vote: {error}", &[("error", &e)]), true);
+        if !self.poll_undo.is_empty() {
+            self.poll_votes_answered();
         }
         if let Some(Err(e)) = self.api_take("sticker:send") {
             self.toast(crate::i18n::trf("Couldn't send the sticker: {error}", &[("error", &e)]), true);

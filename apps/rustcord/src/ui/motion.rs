@@ -80,6 +80,9 @@ impl Spring {
     pub const SLIDE: Self = Self::critical(47.4);
     /// Fitted to the same recording: a new message fading in, 95 % in 0.2 s.
     pub const FADE: Self = Self::critical(23.7);
+    /// Phoenix's `press_look` on its buttons (clamped there: it stops at its
+    /// target instead of passing it).
+    pub const PRESS: Self = Self::new(300.0, 27.0);
 
     /// Natural frequency (radians per second) and damping ratio.
     fn canonical(self) -> (f32, f32) {

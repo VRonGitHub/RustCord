@@ -1266,6 +1266,7 @@ impl RustCord {
             ctx.memory_mut(|m| m.surrender_focus(ok_id));
             self.stranger_confirm = None;
             log::info!("friends: accepting {user}'s request (confirmed as a stranger's)");
+            self.show_relationship(user, true);
             self.backend.send(crate::backend::Command::AcceptStranger { user });
         } else if cancel {
             ctx.memory_mut(|m| m.surrender_focus(ok_id));

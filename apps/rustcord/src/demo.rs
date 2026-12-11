@@ -952,14 +952,18 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     }
                 });
             }
-            Command::Edit { channel, id, content } => dispatch(&em, "MESSAGE_UPDATE", json!({
-                "id": id.to_string(), "channel_id": channel.to_string(),
-                "guild_id": guild_of(channel.0).map(|g| g.to_string()),
-                "content": content, "edited_timestamp": iso(now_ms()),
-            })),
-            Command::Delete { channel, id } => dispatch(&em, "MESSAGE_DELETE", json!({
-                "id": id.to_string(), "channel_id": channel.to_string(),
-            })),
+            Command::Edit { channel, id, content } => {
+                dispatch(&em, "MESSAGE_UPDATE", json!({
+                    "id": id.to_string(), "channel_id": channel.to_string(),
+                    "guild_id": guild_of(channel.0).map(|g| g.to_string()),
+                    "content": content, "edited_timestamp": iso(now_ms()),
+                }));
+                em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error: None });
+            }
+            Command::Delete { channel, id } => {
+                dispatch(&em, "MESSAGE_DELETE", json!({ "id": id.to_string(), "channel_id": channel.to_string() }));
+                em.emit(Event::MessageChanged { channel, msg: id, deleted: true, error: None });
+            }
             Command::React { channel, msg, emoji, add } => {
                 let event = if add { "MESSAGE_REACTION_ADD" } else { "MESSAGE_REACTION_REMOVE" };
                 let (name, mut data) = reaction_event(event, channel, msg, ME, "");
@@ -1017,9 +1021,14 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::EditChannel { .. }
             | Command::DeleteChannel(_)
             | Command::CreateChannel { .. }
-            | Command::GuildSettings(_)
+            | Command::GuildSettings { notify: None, .. }
             | Command::LeaveGuild(_) => {
                 em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
+            }
+            // The demo has no account: a notification change stays as shown.
+            Command::GuildSettings { notify: Some(guild), .. } => {
+                em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
+                em.emit(Event::GuildSettingsSaved { guild, error: None });
             }
             Command::LeaveGroup { channel, .. } => {
                 dispatch(&em, "CHANNEL_DELETE", json!({ "id": channel.to_string(), "type": 3 }));
@@ -1176,6 +1185,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::SetStatus { status, .. } => {
                 dispatch(&em, "SESSIONS_REPLACE", json!([{ "session_id": "all", "status": status }]));
+                em.emit(Event::StatusSaved { error: None });
             }
             Command::AddFriendSolved { .. } => {}
             Command::AcceptStranger { user: who } => {
@@ -1187,7 +1197,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 } else {
                     dispatch(&em, "RELATIONSHIP_REMOVE", json!({ "id": who.to_string(), "type": 1 }));
                 }
-                em.emit(Event::RelationshipDone { user: who });
+                em.emit(Event::RelationshipDone { user: who, ok: true });
             }
             Command::Typing(_)
             | Command::Token(_)

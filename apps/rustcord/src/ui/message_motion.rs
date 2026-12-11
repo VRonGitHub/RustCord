@@ -145,6 +145,12 @@ impl MessageMotion {
         }
     }
 
+    /// A deleted message is back (Discord refused the delete): it stops
+    /// fading out.
+    pub fn restored(&mut self, id: Id) {
+        self.gone.retain(|(m, _)| m.id != id);
+    }
+
     /// `ch`'s deleted messages still fading, oldest message first, each with
     /// how it looks now.
     pub fn gone_rows(&self, ch: Id, now: f64) -> Vec<(Message, Look)> {
