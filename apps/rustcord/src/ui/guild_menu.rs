@@ -538,9 +538,10 @@ impl RustCord {
                 states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
             }
         }
-        // Discord's client sends at most 100 per request.
-        for chunk in states.chunks(100) {
-            self.api("gm:ack", Method::POST, "/read-states/ack-bulk", Some(json!({ "read_states": chunk })));
+        // Discord's client sends at most 100 per request, one after another.
+        if !states.is_empty() {
+            self.api_results.remove("gm:ack");
+            self.backend.send(crate::backend::Command::AckBulk(states.chunks(100).map(|chunk| json!(chunk)).collect()));
         }
     }
 
