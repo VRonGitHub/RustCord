@@ -304,6 +304,43 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
+/// Discord's brand colour (--brand-500): the accent of the built-in themes,
+/// and the colour Discord's other brand shades were made for.
+const BRAND: Color32 = hex(0x5865f2);
+
+/// A colour's straight channels (the inverse of [`rgba`]).
+fn unmultiplied(c: Color32) -> [u8; 4] {
+    let a = c.a();
+    if a == 0 || a == 255 {
+        return c.to_array();
+    }
+    let un = |v: u8| ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+    [un(c.r()), un(c.g()), un(c.b()), a]
+}
+
+/// `shade`, one of Discord's shades of [`BRAND`], carried over to `accent`:
+/// each channel moves toward black (or white) by the share its counterpart
+/// in [`BRAND`] moves to become `shade`. Counterparts are matched by
+/// brightness, so a red accent gets a darker or lighter red rather than a
+/// purple. [`BRAND`] itself gets `shade` back exactly.
+fn brand_shade(accent: Color32, shade: Color32) -> Color32 {
+    let [r, g, b, a] = unmultiplied(accent);
+    let mine = [r, g, b];
+    let (brand, shade) = (BRAND.to_array(), shade.to_array());
+    let by_brightness = |c: [u8; 3]| {
+        let mut i = [0, 1, 2];
+        i.sort_by_key(|&k| c[k]);
+        i
+    };
+    let mut out = [0u8; 3];
+    for (i, j) in by_brightness(mine).into_iter().zip(by_brightness([brand[0], brand[1], brand[2]])) {
+        let (c, from, to) = (mine[i] as u32, brand[j] as u32, shade[j] as u32);
+        let v = if to <= from { (c * to + from / 2) / from } else { c + ((255 - c) * (to - from) + (255 - from) / 2) / (255 - from) };
+        out[i] = v as u8;
+    }
+    rgba(out[0], out[1], out[2], a)
+}
+
 /// CSS `rgba()` blended the way a browser does it: premultiplied in sRGB
 /// (gamma) space. egui's `from_rgba_unmultiplied` premultiplies in linear
 /// space, which makes Discord's translucent overlays come out far too bright;
@@ -404,7 +441,7 @@ impl Theme {
             interactive_active: hex(k.text_strong),
             interactive_muted: modc(k.mod_strong + 0.15),
             text_link: hex(k.link),
-            accent: hex(0x5865f2),
+            accent: BRAND,
             danger: hex(0xf23f43),
             channel_default: hex(k.channels),
             border_subtle: modc(0.12),
@@ -427,6 +464,41 @@ impl Theme {
             Some(_) => thumb.lerp_to_gamma(self.bg_tertiary, 0.4),
             None => thumb,
         }
+    }
+
+    /// One of Discord's shades of its brand colour (`discord`: the value
+    /// Discord uses with #5865F2) in this theme's accent. The default accent
+    /// gets `discord` back exactly.
+    pub fn brand_shade(&self, discord: Color32) -> Color32 {
+        brand_shade(self.accent, discord)
+    }
+
+    /// A brand button while hovered (Discord's --brand-560).
+    pub fn accent_hover(&self) -> Color32 {
+        self.brand_shade(hex(0x4752c4))
+    }
+
+    /// Discord's solid brand buttons in its newer screens (--control-brand-*):
+    /// at rest, hovered and pressed.
+    pub fn accent_fills(&self) -> [Color32; 3] {
+        [self.accent, self.brand_shade(hex(0x4452bb)), self.brand_shade(hex(0x3a48a3))]
+    }
+
+    /// The lighter brand of selection and focus edges (--brand-400).
+    pub fn accent_light(&self) -> Color32 {
+        self.brand_shade(hex(0x7487f8))
+    }
+
+    /// Brand-coloured text (--brand-360).
+    pub fn accent_text(&self) -> Color32 {
+        self.brand_shade(hex(0x949cf7))
+    }
+
+    /// The accent at alpha `a`, blended like CSS `rgba()` (Discord's tinted
+    /// brand fills).
+    pub fn accent_alpha(&self, a: u8) -> Color32 {
+        let [r, g, b, own] = unmultiplied(self.accent);
+        rgba(r, g, b, ((a as u16 * own as u16 + 127) / 255) as u8)
     }
 
     /// A whole page's / panel's background: the colour, or nothing under a
@@ -1624,6 +1696,36 @@ mod tests {
     use eframe::egui::epaint::text::{FontData, FontDefinitions, LayoutJob, LayoutSection, TextFormat};
     use eframe::egui::epaint::Fonts;
     use eframe::egui::{FontFamily, FontId};
+
+    /// The default theme's brand shades are exactly the values RustCord used
+    /// to have written in, so it doesn't change by a pixel.
+    #[test]
+    fn default_accent_shades_are_discords() {
+        use super::hex;
+        let t = super::Theme::default();
+        assert_eq!(t.accent, hex(0x5865f2));
+        assert_eq!(t.accent_hover(), hex(0x4752c4));
+        assert_eq!(t.accent_fills(), [hex(0x5865f2), hex(0x4452bb), hex(0x3a48a3)]);
+        assert_eq!(t.accent_light(), hex(0x7487f8));
+        assert_eq!(t.accent_text(), hex(0x949cf7));
+        assert_eq!(t.brand_shade(hex(0xb9c8ff)), hex(0xb9c8ff));
+        for a in [26, 40, 61, 255] {
+            assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));
+        }
+    }
+
+    /// A theme's own accent gets shades of itself: a red accent hovers a
+    /// darker red and its brand text is a lighter red.
+    #[test]
+    fn brand_shades_follow_the_accent() {
+        let t = super::Theme { accent: super::hex(0xe0403c), ..Default::default() };
+        let hover = t.accent_hover();
+        assert!(hover.r() < t.accent.r() && hover.r() > hover.g() && hover.r() > hover.b(), "{hover:?}");
+        let text = t.accent_text();
+        assert!(text.r() >= t.accent.r() && text.g() > t.accent.g() && text.r() > text.b(), "{text:?}");
+        let [rest, hovered, pressed] = t.accent_fills();
+        assert!(rest == t.accent && pressed.r() < hovered.r() && hovered.r() < rest.r());
+    }
 
     /// The decorative characters servers put in their names (issue #3) have a
     /// font: Yi, Canadian syllabics, Vai, Tibetan, Bengali, historic scripts,

@@ -20,8 +20,6 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame,
 
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
 /// `revealed` keys for spoilered embeds: this + the embed's index.
 const SPOILER_KEY: usize = 1_000_000;
 /// The external-link glyph (Discord's "open in browser" on players).
@@ -652,7 +650,7 @@ impl RustCord {
                 };
                 painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
                 let filled = Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * shown, rail.max.y));
-                painter.rect_filled(filled, 3.0, BRAND);
+                painter.rect_filled(filled, 3.0, self.theme.accent);
                 if sr.hovered() || sr.dragged() {
                     painter.circle_filled(pos2(filled.right(), rail.center().y), 6.0, Color32::WHITE);
                 }
@@ -1109,7 +1107,7 @@ impl RustCord {
                 });
             }
             2 => {
-                if let Some(a) = component_button(ui, m, c, self.interaction_state(m.id, c.custom_id.as_deref())) {
+                if let Some(a) = component_button(ui, t, m, c, self.interaction_state(m.id, c.custom_id.as_deref())) {
                     actions.push(a);
                 }
             }
@@ -1238,7 +1236,7 @@ impl RustCord {
         let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
         let open = !off && self.open_select.as_ref().is_some_and(|(msg, id)| *msg == m.id && *id == custom_id);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
-        let border = if open { BRAND } else { overlay(0.2) };
+        let border = if open { t.accent } else { overlay(0.2) };
         ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31).gamma_multiply(fade), Stroke::new(1.0_f32, border.gamma_multiply(fade)));
         if waiting == Some(true) {
             super::interactions::loading_dots(ui, rect.center(), t.text_normal);
@@ -1302,7 +1300,7 @@ impl RustCord {
                             }
                             if o.default {
                                 let cc = pos2(r.right() - 20.0, r.center().y);
-                                ui.painter().circle_filled(cc, 10.0, BRAND);
+                                ui.painter().circle_filled(cc, 10.0, t.accent);
                                 ui.painter().text(cc, Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                             }
                             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1325,7 +1323,7 @@ impl RustCord {
 /// link buttons, half faded when disabled. `waiting` is the message's
 /// interaction in flight: three dots on the button that was clicked
 /// (`Some(true)`), the others off until the app answers.
-fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<bool>) -> Option<UiAction> {
+fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Component, waiting: Option<bool>) -> Option<UiAction> {
     let style = c.style.unwrap_or(2);
     let label = c.label.clone().unwrap_or_default();
     let emoji = c.emoji.as_ref().and_then(emoji_url);
@@ -1343,7 +1341,7 @@ fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<boo
     let (rect, resp): (Rect, Response) = ui.allocate_exact_size(vec2(w, 32.0), if off { Sense::hover() } else { Sense::click() });
     let hovered = resp.hovered() && !off;
     let (fill, hover_fill, stroke) = match style {
-        1 => (BRAND, BRAND_HOVER, crate::style::rgba(255, 255, 255, 20)),
+        1 => (t.accent, t.accent_hover(), crate::style::rgba(255, 255, 255, 20)),
         3 => (Color32::from_rgb(0x00, 0x86, 0x3a), Color32::from_rgb(0x01, 0x70, 0x31), crate::style::rgba(255, 255, 255, 20)),
         4 => (Color32::from_rgb(0xd2, 0x2d, 0x39), Color32::from_rgb(0xb4, 0x22, 0x2c), crate::style::rgba(255, 255, 255, 20)),
         _ => (overlay(0.12), overlay(0.2), overlay(0.04)),

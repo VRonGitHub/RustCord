@@ -550,7 +550,7 @@ impl RustCord {
                 crate::i18n::tr("Pin It. Pin It Good."),
                 crate::i18n::trf("Hey, just double-checking that you want to pin this message to {place} for posterity and greatness?", &[("place", &place)]),
                 crate::i18n::tr("Oh yeah. Pin it"),
-                Color32::from_rgb(0x58, 0x65, 0xf2),
+                t.accent,
             )
         } else {
             (crate::i18n::tr("Unpin Message"), crate::i18n::tr("You sure you want to remove this pinned message?").to_string(), crate::i18n::tr("Remove it please!"), Color32::from_rgb(210, 45, 57))
@@ -665,7 +665,7 @@ impl RustCord {
         let mut actions = Vec::new();
         // (channel, the mention to jump to)
         let mut goto: Option<(Id, Id)> = None;
-        let brand = Color32::from_rgb(0x94, 0x9c, 0xf7);
+        let brand = t.accent_text();
         let area = egui::Area::new(egui::Id::new("inbox_popout"))
             .order(Order::Foreground)
             .pivot(Align2::RIGHT_TOP)

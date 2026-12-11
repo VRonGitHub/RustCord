@@ -482,8 +482,6 @@ const MISSED_CALL: u8 = 253;
 
 /// Discord's NEW line colour (--background-feedback-notification).
 const NEW_RED: Color32 = Color32::from_rgb(210, 45, 57);
-/// --brand-500, the new-messages bar.
-const BRAND_500: Color32 = Color32::from_rgb(88, 101, 242);
 /// Discord's ChatCheckIcon (Mark As Read), in white.
 const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12.66 21.98c.4-.03.56-.51.28-.8l-.06-.06a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l2.53-2.52a3 3 0 0 1 .64-.5c.14-.07.24-.2.27-.34a10 10 0 1 0-18.24 3.32c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12c.22 0 .44 0 .66-.02Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 0 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
 
@@ -570,7 +568,7 @@ fn mention_chip(ui: &mut Ui, t: &crate::style::Theme, text: String, size: f32, r
 /// `interactive` off for mentions that do nothing when clicked (roles,
 /// @everyone): those don't light up or show a hand.
 fn mention_chip_with(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: String, size: f32, role: Option<Color32>, interactive: bool) -> Response {
-    let fg = role.unwrap_or(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) });
+    let fg = role.unwrap_or_else(|| t.brand_shade(if t.gradient.is_some() { Color32::from_rgb(187, 200, 255) } else { Color32::from_rgb(169, 187, 255) }));
     let font = crate::style::medium(size);
     let galley = ui.painter().layout_no_wrap(text.clone(), font.clone(), fg);
     // A channel's name is drawn as the channel list draws it: its emoji as
@@ -643,7 +641,7 @@ pub(super) fn request_bar(ui: &mut Ui, t: &crate::style::Theme) -> Option<bool> 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let accept = Button::new(RichText::new(crate::i18n::tr("Accept DM")).size(15.0).color(Color32::WHITE))
-                        .fill(Color32::from_rgb(0x58, 0x65, 0xf2))
+                        .fill(t.accent)
                         .stroke(Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)))
                         .rounding(8.0)
                         .min_size(vec2(0.0, 32.0));
@@ -1485,7 +1483,7 @@ impl RustCord {
                     // Friendship: 1 friend, 2 blocked, 3 incoming request, 4 outgoing.
                     let relation = self.store.relationships.get(&u.id).map(|r| r.kind);
                     let small = |label: &str, fill: Color32| Button::new(RichText::new(crate::i18n::tr(label)).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(0.0, 32.0));
-                    let brand = Color32::from_rgb(88, 101, 242);
+                    let brand = t.accent;
                     let grey = crate::style::rgba(151, 151, 159, 31);
                     match relation {
                         Some(1) => {
@@ -1621,8 +1619,7 @@ impl RustCord {
             let resp = if busy { resp } else { resp.on_hover_cursor(CursorIcon::PointingHand) };
             let sticker_hover = ui.rect_contains_pointer(s);
             super::expression::paint_sticker(ui, s, WAVE_STICKER, 3, sticker_anim == 0 || (sticker_anim == 1 && sticker_hover), None);
-            let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
-            let fill = if busy { brand.gamma_multiply(0.5) } else if resp.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { brand };
+            let fill = if busy { t.accent.gamma_multiply(0.5) } else if resp.hovered() { t.accent_hover() } else { t.accent };
             ui.painter().rect(b, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
             ui.painter().text(b.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
             clicked = resp.clicked();
@@ -2175,7 +2172,7 @@ impl RustCord {
                     p.rect_filled(r.translate(vec2(0.0, 2.0)), rounding, Color32::from_black_alpha(10));
                     p.rect_filled(r.translate(vec2(0.0, 1.0)), rounding, Color32::from_black_alpha(51));
                 }
-                p.rect_filled(r, rounding, BRAND_500);
+                p.rect_filled(r, rounding, self.theme.accent);
                 p.rect_stroke(r.shrink(0.5), rounding, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 31)));
                 if alt_resp.hovered() {
                     p.rect_filled(alt.translate(vec2(0.0, dy)), 8.0, crate::style::rgba(151, 151, 159, 41));
@@ -2473,7 +2470,8 @@ impl RustCord {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let grey = |a: u8| crate::style::rgba(151, 151, 159, a);
         let (fill, border, text_color) = if r.me {
-            (crate::style::rgba(88, 101, 242, 61), Color32::from_rgb(88, 101, 242), Color32::from_rgb(185, 200, 255))
+            let t = &self.theme;
+            (t.accent_alpha(61), t.accent, t.brand_shade(Color32::from_rgb(185, 200, 255)))
         } else if resp.hovered() {
             (grey(41), grey(10), Color32::from_rgb(251, 251, 251))
         } else {
@@ -4332,8 +4330,7 @@ impl RustCord {
                         let (r, b) = button(ui, false);
                         let ready = !draft.trim().is_empty();
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
-                        let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
-                        ui.painter().rect_filled(sq, 8.0, if !ready { brand.gamma_multiply(0.4) } else if b.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { brand });
+                        ui.painter().rect_filled(sq, 8.0, if !ready { t.accent.gamma_multiply(0.4) } else if b.hovered() { t.accent_hover() } else { t.accent });
                         let c = r.center();
                         let plane = [c + vec2(-7.0, -7.0), c + vec2(8.0, 0.0), c + vec2(-7.0, 7.0), c + vec2(-4.0, 0.0)];
                         let ink = if ready { Color32::WHITE } else { crate::style::rgba(255, 255, 255, 120) };
@@ -5050,7 +5047,7 @@ impl RustCord {
             ui.painter().galley(pos2(r.left() + 24.0, r.top() + 56.0), body, t.header_secondary);
             let ok = Rect::from_min_size(pos2(r.left() + 24.0, r.bottom() - 24.0 - 40.0), vec2(W - 48.0, 40.0));
             let okr = ui.interact(ok, ok_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            let fill = if okr.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { Color32::from_rgb(0x58, 0x65, 0xf2) };
+            let fill = if okr.hovered() { t.accent_hover() } else { t.accent };
             ui.painter().rect(ok, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
             ui.painter().text(ok.center(), Align2::CENTER_CENTER, crate::i18n::tr("Okay"), crate::style::medium(16.0), Color32::WHITE);
             close |= xr.clicked() || okr.clicked();

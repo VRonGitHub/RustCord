@@ -674,7 +674,7 @@ impl RustCord {
                     }
                     ui.painter().rect_filled(track, 3.0, overlay(0.2));
                     let fill_h = track.height() * v / 2.0;
-                    ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, super::voice_menu::BLURPLE);
+                    ui.painter().rect_filled(Rect::from_min_max(pos2(track.left(), track.bottom() - fill_h), track.max), 3.0, t.accent);
                     ui.painter().circle_filled(pos2(track.center().x, track.bottom() - fill_h), 8.0, Color32::WHITE);
                     ui.painter().text(pos2(r.center().x, r.bottom() - 16.0), Align2::CENTER_CENTER, format!("{:.0}%", v * 100.0), FontId::proportional(12.0), t.text_normal);
                     (v, tr.drag_stopped() || tr.clicked())

@@ -15,9 +15,6 @@ use eframe::egui::{
 const ACTIVE_NOW_W: f32 = 360.0;
 /// Below this content width the column is hidden, like Discord.
 const ACTIVE_NOW_MIN: f32 = 900.0;
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
-const BRAND_HOVER: Color32 = Color32::from_rgb(0x47, 0x52, 0xc4);
-const BRAND_TEXT: Color32 = Color32::from_rgb(0x94, 0x9c, 0xf7);
 
 fn strong(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(crate::style::BOLD.into()))
@@ -95,8 +92,8 @@ fn pill(ui: &mut Ui, t: &Theme, label: &str, kind: Pill, badge: usize) -> Respon
         Pill::Selected => (overlay(0.2), t.header_primary),
         Pill::Normal if hovered => (overlay(0.12), t.interactive_hover),
         Pill::Normal => (Color32::TRANSPARENT, t.interactive_normal),
-        Pill::Brand => (if hovered { BRAND_HOVER } else { BRAND }, Color32::WHITE),
-        Pill::BrandSelected => (crate::style::rgba(88, 101, 242, 40), BRAND_TEXT),
+        Pill::Brand => (if hovered { t.accent_hover() } else { t.accent }, Color32::WHITE),
+        Pill::BrandSelected => (t.accent_alpha(40), t.accent_text()),
     };
     ui.painter().rect_filled(rect, 8.0, fill);
     let text_w = galley.size().x;
@@ -982,7 +979,7 @@ impl RustCord {
                         send |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = !self.add_friend_input.trim().is_empty();
-                            let (fill, fg) = if ok { (BRAND, Color32::WHITE) } else { (BRAND.gamma_multiply(0.5), crate::style::rgba(255, 255, 255, 140)) };
+                            let (fill, fg) = if ok { (t.accent, Color32::WHITE) } else { (t.accent.gamma_multiply(0.5), crate::style::rgba(255, 255, 255, 140)) };
                             let button = egui::Button::new(RichText::new(crate::i18n::tr("Send Friend Request")).font(strong(14.0)).color(fg)).fill(fill).rounding(8.0).min_size(vec2(0.0, 32.0));
                             send |= ui.add_enabled(ok, button).clicked();
                         });
@@ -1162,7 +1159,7 @@ impl RustCord {
                     ui.painter().rect(decline_r, 8.0, if decline.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, overlay(0.04)));
                     ui.painter().text(decline_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), strong(14.0), t.header_primary);
                     let accept = ui.interact(accept_r, egui::Id::new(("req_accept", c.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { BRAND_HOVER } else { BRAND });
+                    ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { t.accent_hover() } else { t.accent });
                     ui.painter().text(accept_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept DM"), strong(14.0), Color32::WHITE);
                     if decline.clicked() {
                         action = Some((c.id, Some(false)));
@@ -1269,7 +1266,7 @@ impl RustCord {
             ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), crate::style::medium(16.0), t.header_primary);
             cancel |= nr.clicked();
             let yr = ui.interact(yes, ok_id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(yes, 8.0, if yr.hovered() { BRAND_HOVER } else { BRAND }, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
+            ui.painter().rect(yes, 8.0, if yr.hovered() { t.accent_hover() } else { t.accent }, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
             ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept"), crate::style::medium(16.0), Color32::WHITE);
             confirm |= yr.clicked();
         });

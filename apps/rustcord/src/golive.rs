@@ -1499,7 +1499,7 @@ fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: boo
     }
     let c = pos2(row.right() - 18.0, row.center().y);
     if on {
-        p.circle_filled(c, 9.0, crate::ui::voice_menu::BLURPLE.gamma_multiply(fade));
+        p.circle_filled(c, 9.0, t.accent.gamma_multiply(fade));
         p.circle_filled(c, 3.5, Color32::WHITE.gamma_multiply(fade));
     } else {
         p.circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal.gamma_multiply(fade)));
@@ -1522,7 +1522,7 @@ fn menu_check(ui: &mut Ui, t: &Theme, label: &str, on: bool) -> egui::Response {
     text.text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), fg);
     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(18.0, 18.0));
     if on {
-        p.rect_filled(b, 4.0, crate::ui::voice_menu::BLURPLE);
+        p.rect_filled(b, 4.0, t.accent);
         p.text(b.center(), Align2::CENTER_CENTER, crate::style::icon::CHECK, icon_font(11.0), Color32::WHITE);
     } else {
         p.rect_stroke(b.shrink(0.75), 4.0, Stroke::new(1.5_f32, t.interactive_normal));

@@ -448,7 +448,6 @@ fn create_channel_dialog(
     private: &mut bool,
     create: &mut bool,
 ) -> bool {
-    const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
     let strong = |s: f32| FontId::new(s, egui::FontFamily::Name(crate::style::BOLD.into()));
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     dim(ctx, 170);
@@ -488,9 +487,9 @@ fn create_channel_dialog(
                         let (row, resp) = ui.allocate_exact_size(vec2(412.0, 58.0), Sense::click());
                         let sel = *kind == k;
                         let c = pos2(row.left() + 10.0, row.top() + 14.0);
-                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { BRAND } else { t.interactive_normal }));
+                        ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, if sel { t.accent } else { t.interactive_normal }));
                         if sel {
-                            ui.painter().circle_filled(c, 9.0, BRAND);
+                            ui.painter().circle_filled(c, 9.0, t.accent);
                             ui.painter().circle_filled(c, 3.5, Color32::WHITE);
                         }
                         let ix = row.left() + 42.0;
@@ -515,7 +514,7 @@ fn create_channel_dialog(
                 let focused = ui.memory(|m| m.has_focus(id));
                 Frame::none()
                     .fill(Color32::from_black_alpha(46))
-                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { BRAND } else { overlay(0.2) }))
+                    .stroke(Stroke::new(if focused { 2.0_f32 } else { 1.0_f32 }, if focused { t.accent } else { overlay(0.2) }))
                     .rounding(8.0)
                     .inner_margin(Margin { left: 12.0, right: 12.0, top: 9.0, bottom: 9.0 })
                     .show(ui, |ui| {
@@ -573,7 +572,7 @@ fn create_channel_dialog(
                     let cancel = Button::new(RichText::new(tr("Cancel")).font(strong(15.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(w, 40.0));
                     close |= ui.add(cancel).clicked();
                     let ok = !name.trim().is_empty();
-                    let fill = if ok { BRAND } else { BRAND.gamma_multiply(0.5) };
+                    let fill = if ok { t.accent } else { t.accent.gamma_multiply(0.5) };
                     let label = if category { tr("Create Category") } else { tr("Create Channel") };
                     let b = Button::new(RichText::new(label).font(strong(15.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(w, 40.0));
                     *create |= ui.add_enabled(ok, b).clicked();

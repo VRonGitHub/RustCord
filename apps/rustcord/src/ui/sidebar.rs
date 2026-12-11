@@ -319,7 +319,7 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str) -> Respons
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let tile = Rect::from_min_size(pos2(rect.center().x - 20.0, rect.top()), vec2(40.0, 40.0));
     super::press::target(resp.id, tile);
-    let fill = if resp.hovered() { Color32::from_rgb(0x58, 0x65, 0xf2) } else { crate::style::rgba(151, 151, 159, 31) };
+    let fill = if resp.hovered() { t.accent } else { crate::style::rgba(151, 151, 159, 31) };
     super::fill_squircle(ui.painter(), tile, fill);
     // (Discord keeps the icon's colour on hover; only the tile changes.)
     egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
@@ -1368,7 +1368,7 @@ impl RustCord {
         } else if pos.y > bottom_edge {
             ui.scroll_with_delta(vec2(0.0, -((pos.y - bottom_edge) * 0.35).min(18.0)));
         }
-        let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
+        let brand = t.accent;
         if let Some((r, _, tcat)) = target {
             let after = pos.y > r.center().y;
             let y = if !is_cat && tcat { r.bottom() + 1.0 } else if after { r.bottom() + 1.0 } else { r.top() - 1.0 };
