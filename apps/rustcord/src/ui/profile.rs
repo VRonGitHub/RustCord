@@ -2723,7 +2723,7 @@ impl RustCord {
 
     /// "Invite to Server": make an invite to `server` (Discord's defaults:
     /// seven days, no limit) and send it to them once it exists.
-    fn invite_from_profile(&mut self, user: Id, server: Id) {
+    pub(super) fn invite_from_profile(&mut self, user: Id, server: Id) {
         let Some(channel) = self.store.first_text_channel(Some(server)) else { return };
         self.profile_invites.push((channel, user));
         self.backend.send(crate::backend::Command::CreateInvite { channel, max_age: 604_800, max_uses: 0, temporary: false });
