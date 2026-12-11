@@ -1,4 +1,4 @@
-<div align="center">
+﻿<div align="center">
 
 <img src="apps/rustcord/assets/rustcord.svg" width="128" alt="RustCord logo">
 
@@ -394,6 +394,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoBlockedMessages | NoBlockedMessages | Messages from people you've blocked (and, if you like, ignored) aren't shown, and don't count as missed. |
 | BetterNsfwTag | (none) | An NSFW badge after the name of age-restricted channels. |
 | GameActivityToggle | GameActivityToggle | A button beside Mute and Deafen that turns "Share my activity" on and off. |
+| FirstTimeChat | FirstTimeChat | Marks a user's first seen message in a channel so it is easy to spot when someone posts there for the first time. |
 | BetterFolders | BetterFolders | An open folder's servers get a column of their own beside the server list, plus rules for when folders open and close. |
 | NoPendingCount | NoPendingCount | No count badges for incoming friend requests and message requests (each can be kept). |
 
@@ -618,3 +619,4 @@ artwork and fonts belong to Discord Inc. and its licensors and aren't covered by
 <div align="center">
 <sub>Made with 🦀 and Rust. Not affiliated with Discord Inc.</sub>
 </div>
+
