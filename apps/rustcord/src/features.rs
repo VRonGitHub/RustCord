@@ -494,6 +494,8 @@ pub struct LocalPrefs {
     /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
     /// output volume; voices in a call are left alone.
     pub notification_volume: f32,
+    /// How loud videos in chat play (0–1): the player's volume slider.
+    pub media_volume: f32,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -665,6 +667,7 @@ impl Default for LocalPrefs {
             sound_ring: true,
             sounds_off: false,
             notification_volume: 100.0,
+            media_volume: 1.0,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),

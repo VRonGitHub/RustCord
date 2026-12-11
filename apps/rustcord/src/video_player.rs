@@ -127,6 +127,8 @@ pub struct VideoPlayer {
     sink: Option<rodio::Player>,
     audio_started: bool,
     pub muted: bool,
+    /// The volume slider (0–1); muting leaves it as it is.
+    pub volume: f32,
     /// Fill the window (Discord's full-screen button).
     pub fullscreen: bool,
     ctx: egui::Context,
@@ -271,14 +273,14 @@ impl rodio::Source for StreamSource {
 
 impl VideoPlayer {
     /// Start playing `url`.
-    pub fn start(ctx: &egui::Context, url: String, muted: bool) -> Self {
-        Self::launch(ctx, url, muted, None, false, None)
+    pub fn start(ctx: &egui::Context, url: String, muted: bool, volume: f32) -> Self {
+        Self::launch(ctx, url, muted, volume, None, false, None)
     }
 
     /// Start playing `url` (from its downloaded copy `local`, if there is
     /// one), from `at` seconds and paused if asked. The position is set
     /// before the threads start, so the sound never begins from the start.
-    fn launch(ctx: &egui::Context, url: String, muted: bool, at: Option<f64>, paused: bool, local: Option<String>) -> Self {
+    fn launch(ctx: &egui::Context, url: String, muted: bool, volume: f32, at: Option<f64>, paused: bool, local: Option<String>) -> Self {
         let shared = Arc::new(Mutex::new(Shared { loading: true, position: at.unwrap_or(0.0), local: local.clone(), ..Default::default() }));
         let ctl = Arc::new(Ctl::default());
         ctl.paused.store(paused, Ordering::Relaxed);
@@ -297,7 +299,7 @@ impl VideoPlayer {
                 ctx2.request_repaint();
             }
         });
-        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, fullscreen: false, ctx: ctx.clone(), idle_since: None, suspended: None }
+        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, volume: volume.clamp(0.0, 1.0), fullscreen: false, ctx: ctx.clone(), idle_since: None, suspended: None }
     }
 
     /// Whether it is suspended (nothing running, see [`Self::suspend`]).
@@ -328,7 +330,7 @@ impl VideoPlayer {
     /// A suspended video, running again at `at` (seconds), paused or not,
     /// from the copy it had downloaded if it had to.
     fn resume(&mut self, at: f64, paused: bool, local: Option<String>) {
-        let mut fresh = VideoPlayer::launch(&self.ctx, self.url.clone(), self.muted, (at > 0.0).then_some(at), paused, local);
+        let mut fresh = VideoPlayer::launch(&self.ctx, self.url.clone(), self.muted, self.volume, (at > 0.0).then_some(at), paused, local);
         fresh.texture = self.texture.take();
         fresh.fullscreen = self.fullscreen;
         *self = fresh;
@@ -383,7 +385,7 @@ impl VideoPlayer {
                 let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
                 match audio.open_source_sink(source) {
                     Ok(sink) => {
-                        sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+                        sink.set_volume(self.gain());
                         self.sink = Some(sink);
                         self.audio_started = false;
                     }
@@ -476,10 +478,32 @@ impl VideoPlayer {
         self.ctl.wake();
     }
 
+    /// What the sound plays at.
+    fn gain(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.volume
+        }
+    }
+
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
+        // Unmuting a slider pulled all the way down brings the sound back.
+        if !self.muted && self.volume <= 0.0 {
+            self.volume = 1.0;
+        }
         if let Some(s) = &self.sink {
-            s.set_volume(if self.muted { 0.0 } else { 1.0 });
+            s.set_volume(self.gain());
+        }
+    }
+
+    /// The volume slider: at the bottom it mutes, anywhere above unmutes.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.muted = self.volume <= 0.0;
+        if let Some(s) = &self.sink {
+            s.set_volume(self.gain());
         }
     }
 }
