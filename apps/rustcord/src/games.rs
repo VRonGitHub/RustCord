@@ -1,779 +1,805 @@
-//! Automatic running-game detection (via Discord's `/applications/detectable`
-//! catalog) and user-managed Registered Games (`<config>/games.json`).
+//! Running game detection (Settings → Experimental, off by default), as in
+//! Discord's desktop app: the programs running on this computer are matched
+//! against Discord's list of detectable games and the games added in
+//! Settings → Registered Games, and the game found shows as "Playing …" in
+//! your presence (when Share my activity is on).
 //!
-//! Periodically snapshots running OS processes on a background thread, matches
-//! executables against Discord's detectable database plus any manually added
-//! games, and reports the active game so RustCord can publish `"Playing …"`
-//! presence and allow toggling/renaming/adding games in Settings.
+//! Discord's list is the one its apps download (Discord web as well, though
+//! a browser can't see programs): `detectables/games-v1.json` from Discord's
+//! CDN, asked for again at most once a day, with its ETag. Discord web never
+//! asks the API for `/applications/detectable`, and neither does RustCord.
+//! RustCord keeps only this system's executables from the list, in a small
+//! file in the cache folder, and looks at the running programs every
+//! [`SCAN_EVERY`] on a thread of its own. While the experiment is off there
+//! is no thread, no download and no file written.
 
-use discord::model::DetectableApp;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const SCAN_INTERVAL: Duration = Duration::from_secs(6);
-const DB_REFRESH_SECS: u64 = 24 * 60 * 60;
+/// Where Discord's apps download the list from.
+pub const LIST_URL: &str = "https://cdn.discordapp.com/detectables/games-v1.json";
+/// The most of it that is read (it is a few megabytes).
+pub const LIST_MAX_BYTES: usize = 64 << 20;
+/// How long a downloaded list is used before it's asked for again (Discord's
+/// `detectableGamesTtl`).
+const LIST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// A download that didn't arrive is asked for again after this long.
+const LIST_RETRY: Duration = Duration::from_secs(60 * 60);
+/// How often the running programs are looked at.
+const SCAN_EVERY: Duration = Duration::from_secs(15);
+/// The cache folder's copy of the list (this system's executables only).
+const LIST_FILE: &str = "detectable-games.tsv";
+/// The config folder's Registered Games.
+const GAMES_FILE: &str = "games.json";
+/// The list file's first line starts with this.
+const LIST_HEADER: &str = "RustCord detectable games";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RegisteredGame {
-    /// Normalized executable key (filename, or relative suffix when disambiguated).
-    pub exe_key: String,
-    /// Display name shown in profile presence and Settings.
+/// Discord's name for this system in the list's executables.
+const OS: &str = if cfg!(windows) {
+    "win32"
+} else if cfg!(target_os = "macos") {
+    "darwin"
+} else {
+    "linux"
+};
+
+/// The game being played now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Playing {
     pub name: String,
-    /// Official Discord application ID when known.
-    pub app_id: Option<String>,
-    /// Whether automatic detection for this game is enabled.
-    pub enabled: bool,
-    /// Unix seconds when last seen running.
-    pub last_played_unix: u64,
+    /// Discord's ID for the game, when it's in Discord's list.
+    pub application_id: Option<String>,
+    /// The program's file name, lowercase.
+    pub exe: String,
+    /// When RustCord first saw it running (Unix milliseconds).
+    pub since_ms: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+impl Playing {
+    /// The game as a presence activity, as Discord's desktop app sends a
+    /// detected game: "Playing <name>", since when, and its application.
+    pub fn activity(&self) -> serde_json::Value {
+        let mut a = serde_json::json!({ "type": 0, "name": self.name, "timestamps": { "start": self.since_ms } });
+        if let Some(id) = &self.application_id {
+            a["application_id"] = id.clone().into();
+        }
+        a
+    }
+}
+
+/// A game in Registered Games: added by hand ("Add it!"), or one of
+/// Discord's list that was detected here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct GamesConfig {
-    pub games: Vec<RegisteredGame>,
-}
-
-impl GamesConfig {
-    fn path() -> Option<PathBuf> {
-        Some(directories::ProjectDirs::from("dev", "RustCord", "RustCord")?.config_dir().join("games.json"))
-    }
-
-    pub fn load() -> Self {
-        let Some(p) = Self::path() else { return Self::default() };
-        let Ok(text) = std::fs::read_to_string(p) else { return Self::default() };
-        serde_json::from_str(&text).unwrap_or_default()
-    }
-
-    pub fn save(&self) {
-        let Some(p) = Self::path() else { return };
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let Ok(json) = serde_json::to_string_pretty(self) else { return };
-        let tmp = p.with_extension("json.tmp");
-        if std::fs::write(&tmp, json).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
-    }
-
-    /// Find an entry matching a process executable key or filename.
-    pub fn find_for_process(&self, proc: &RunningProcess) -> Option<&RegisteredGame> {
-        self.games.iter().find(|g| matches_pattern(&g.exe_key, &proc.path_lower, &proc.exe_lower))
-    }
-
-    pub fn upsert(&mut self, game: RegisteredGame) {
-        if let Some(existing) = self.games.iter_mut().find(|g| g.exe_key.eq_ignore_ascii_case(&game.exe_key)) {
-            existing.name = game.name;
-            if game.app_id.is_some() {
-                existing.app_id = game.app_id;
-            }
-            existing.enabled = game.enabled;
-            if game.last_played_unix > existing.last_played_unix {
-                existing.last_played_unix = game.last_played_unix;
-            }
-        } else {
-            self.games.push(game);
-        }
-        self.save();
-    }
-
-    pub fn set_enabled(&mut self, exe_key: &str, enabled: bool) {
-        if let Some(g) = self.games.iter_mut().find(|g| g.exe_key.eq_ignore_ascii_case(exe_key)) {
-            g.enabled = enabled;
-            self.save();
-        }
-    }
-
-    pub fn remove(&mut self, exe_key: &str) {
-        let before = self.games.len();
-        self.games.retain(|g| !g.exe_key.eq_ignore_ascii_case(exe_key));
-        if self.games.len() != before {
-            self.save();
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunningProcess {
-    pub pid: u32,
-    /// Human-readable executable stem or filename (for the "Add it!" picker).
-    pub label: String,
-    /// Full normalized path in lowercase with `/` separators (empty if inaccessible).
-    pub path_lower: String,
-    /// Lowercase filename (e.g. `"geometrydash.exe"`).
-    pub exe_lower: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DetectedGame {
-    pub exe_key: String,
-    pub app_id: Option<String>,
+pub struct Registered {
+    /// The program's file name, lowercase ("mygame.exe").
+    pub exe: String,
+    /// The name it shows as ("Playing My Game").
     pub name: String,
-    pub started_ms: u64,
+    /// Discord's ID for it, when it's in Discord's list (such a game is
+    /// matched by the list, and this entry only holds its switch).
+    pub application_id: Option<String>,
+    /// Not detected (its switch in Registered Games is off).
+    pub off: bool,
 }
 
-impl DetectedGame {
-    /// Convert to Discord Gateway activity JSON (`type: 0` = Playing).
-    pub fn to_gateway(&self) -> serde_json::Value {
-        let mut v = serde_json::json!({
-            "type": 0,
-            "name": self.name,
-            "timestamps": { "start": self.started_ms },
-        });
-        if let Some(id) = &self.app_id {
-            v["application_id"] = serde_json::json!(id);
-        }
-        v
+/// The Registered Games, from the config folder (none when there's no file).
+fn load_registered() -> Vec<Registered> {
+    let Some(path) = crate::paths::config_dir().map(|d| d.join(GAMES_FILE)) else { return Vec::new() };
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Save the Registered Games (after a change).
+fn save_registered(games: &[Registered]) {
+    let Some(dir) = crate::paths::config_dir() else { return };
+    if let Ok(json) = serde_json::to_vec_pretty(games) {
+        let _ = write_replacing(&dir.join(GAMES_FILE), &json);
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct CachedDetectable {
-    updated_unix: u64,
-    apps: Vec<DetectableApp>,
+/// Write a file whole, through a temporary one, so a crash never leaves half of it.
+fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let partial = path.with_extension("partial");
+    let written = std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, path));
+    if let Err(e) = &written {
+        let _ = std::fs::remove_file(&partial);
+        log::warn!("games: couldn't write {} ({e})", path.display());
+    }
+    written
 }
 
-fn db_cache_path() -> Option<PathBuf> {
-    Some(directories::ProjectDirs::from("dev", "RustCord", "RustCord")?.cache_dir().join("detectable-games-v1.json"))
+fn unix_now() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
 }
 
-pub fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+// ---- Discord's list ---------------------------------------------------------
+
+/// Discord's list, as RustCord keeps it: this system's games in one text, a
+/// line each ("id\tname\texecutable\t…", the executables lowercase with `/`
+/// between folders), and the executables sorted by file name.
+#[derive(Debug, Default)]
+struct Catalog {
+    text: String,
+    exes: Vec<Exe>,
+    games: usize,
 }
 
-pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+/// An executable in [`Catalog::text`]: where it is, and where its game's line starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Exe {
+    at: u32,
+    len: u32,
+    line: u32,
 }
 
-/// Load the cached `/applications/detectable` catalog and report whether a refresh is due.
-pub fn load_cached_db() -> (Vec<DetectableApp>, bool) {
-    let Some(p) = db_cache_path() else { return (Vec::new(), true) };
-    let Ok(bytes) = std::fs::read(&p) else { return (Vec::new(), true) };
-    let Ok(cached) = serde_json::from_slice::<CachedDetectable>(&bytes) else { return (Vec::new(), true) };
-    let stale = now_unix().saturating_sub(cached.updated_unix) >= DB_REFRESH_SECS || cached.apps.is_empty();
-    (cached.apps, stale)
+/// The part of a list entry RustCord reads (the rest is skipped unread).
+#[derive(Deserialize)]
+struct Detectable {
+    id: String,
+    name: String,
+    #[serde(default)]
+    executables: Vec<Executable>,
 }
 
-pub fn save_cached_db(apps: &[DetectableApp]) {
-    let Some(p) = db_cache_path() else { return };
-    if let Some(dir) = p.parent() {
+#[derive(Deserialize)]
+struct Executable {
+    #[serde(default)]
+    os: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    is_launcher: bool,
+    /// Needed on the program's command line, which RustCord doesn't read:
+    /// such an executable is left out rather than matched too often.
+    #[serde(default)]
+    arguments: Option<String>,
+}
+
+/// An executable's file name (after its last `/`).
+fn file_name(exe: &str) -> &str {
+    exe.rsplit('/').next().unwrap_or(exe)
+}
+
+/// A program's path in the list's form: lowercase, `/` between folders.
+fn list_form(path: &str) -> String {
+    path.to_lowercase().replace('\\', "/")
+}
+
+/// Whether `path` (in the list's form) is `exe`: it ends with it, at a folder boundary.
+fn path_is(path: &str, exe: &str) -> bool {
+    path.len() >= exe.len() && path.ends_with(exe) && (path.len() == exe.len() || path.as_bytes()[path.len() - exe.len() - 1] == b'/')
+}
+
+/// Names and executables become one line of the list file: no tabs or line breaks in them.
+fn tsv_field(s: &str) -> String {
+    s.replace(['\t', '\r', '\n'], " ")
+}
+
+impl Catalog {
+    /// Discord's list (its JSON), keeping this system's games: entries are
+    /// read one at a time, so the whole list is never held parsed.
+    fn from_discord(json: &[u8]) -> serde_json::Result<Self> {
+        struct Entries<'a>(&'a mut Catalog);
+        impl<'de> serde::de::Visitor<'de> for Entries<'_> {
+            type Value = ();
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("Discord's list of detectable games")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while let Some(game) = seq.next_element::<Detectable>()? {
+                    self.0.add(game);
+                }
+                Ok(())
+            }
+        }
+        let mut catalog = Catalog::default();
+        let mut de = serde_json::Deserializer::from_slice(json);
+        serde::Deserializer::deserialize_seq(&mut de, Entries(&mut catalog))?;
+        de.end()?;
+        catalog.text.shrink_to_fit();
+        catalog.sort();
+        Ok(catalog)
+    }
+
+    fn add(&mut self, game: Detectable) {
+        let line = self.text.len() as u32;
+        let mut kept = false;
+        for e in game.executables.iter().filter(|e| e.os == OS && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()) {
+            if !kept {
+                self.text.push_str(&tsv_field(&game.id));
+                self.text.push('\t');
+                self.text.push_str(&tsv_field(&game.name));
+                kept = true;
+            }
+            self.text.push('\t');
+            let at = self.text.len();
+            self.text.push_str(&tsv_field(&list_form(&e.name)));
+            self.exes.push(Exe { at: at as u32, len: (self.text.len() - at) as u32, line });
+        }
+        if kept {
+            self.text.push('\n');
+            self.games += 1;
+        }
+    }
+
+    fn exe(&self, e: &Exe) -> &str {
+        &self.text[e.at as usize..(e.at + e.len) as usize]
+    }
+
+    fn sort(&mut self) {
+        let mut exes = std::mem::take(&mut self.exes);
+        exes.sort_by(|a, b| file_name(self.exe(a)).cmp(file_name(self.exe(b))));
+        exes.shrink_to_fit();
+        self.exes = exes;
+    }
+
+    /// The list file: a first line (header, ETag, when it was downloaded), then the games.
+    fn to_tsv(&self, etag: Option<&str>, fetched: u64) -> String {
+        format!("{LIST_HEADER}\t{}\t{fetched}\n{}", tsv_field(etag.unwrap_or("")), self.text)
+    }
+
+    /// The list file back: the list, its ETag, and when it was downloaded (Unix seconds).
+    fn from_tsv(mut file: String) -> Option<(Self, Option<String>, u64)> {
+        let head_len = file.find('\n')? + 1;
+        let head: String = file.drain(..head_len).collect();
+        let mut head = head.trim_end().split('\t');
+        if head.next()? != LIST_HEADER {
+            return None;
+        }
+        let etag = head.next().filter(|e| !e.is_empty()).map(String::from);
+        let fetched = head.next()?.parse().ok()?;
+        let mut catalog = Catalog { text: file, ..Default::default() };
+        let mut line = 0;
+        for l in catalog.text.split_inclusive('\n') {
+            let mut at = line;
+            let before = catalog.exes.len();
+            for (i, field) in l.trim_end_matches('\n').split('\t').enumerate() {
+                if i >= 2 && !field.is_empty() {
+                    catalog.exes.push(Exe { at: at as u32, len: field.len() as u32, line: line as u32 });
+                }
+                at += field.len() + 1;
+            }
+            catalog.games += usize::from(catalog.exes.len() > before);
+            line += l.len();
+        }
+        catalog.sort();
+        Some((catalog, etag, fetched))
+    }
+
+    fn len(&self) -> usize {
+        self.games
+    }
+
+    /// The game a running program is, (Discord's ID, name): by its file name
+    /// (lowercase), asking for its whole path (in the list's form) only when
+    /// an executable of that name names folders too.
+    fn find(&self, name: &str, path: &mut impl FnMut() -> Option<String>) -> Option<(&str, &str)> {
+        let from = self.exes.partition_point(|e| file_name(self.exe(e)) < name);
+        let mut full: Option<Option<String>> = None;
+        for e in self.exes[from..].iter().take_while(|e| file_name(self.exe(e)) == name) {
+            let exe = self.exe(e);
+            if exe.len() == name.len() || full.get_or_insert_with(&mut *path).as_deref().is_some_and(|p| path_is(p, exe)) {
+                let mut fields = self.text[e.line as usize..].splitn(3, '\t');
+                return Some((fields.next()?, fields.next()?));
+            }
+        }
+        None
+    }
+}
+
+/// The cache folder's copy of the list.
+fn list_path() -> Option<PathBuf> {
+    crate::paths::cache_dir().map(|d| d.join(LIST_FILE))
+}
+
+/// The saved list, its ETag and when it was downloaded (nothing saved: an empty list, never).
+fn load_list() -> (Catalog, Option<String>, u64) {
+    let file = list_path().and_then(|p| std::fs::read_to_string(p).ok());
+    file.and_then(Catalog::from_tsv).unwrap_or_default()
+}
+
+/// Discord's answer to the list request: the new list (saved in the cache
+/// folder) or, when it hasn't changed (304), the saved one kept another day.
+/// Runs on a blocking thread: the list is several megabytes of JSON.
+pub fn save_list(answer: Option<(&[u8], Option<&str>)>) -> Result<usize, String> {
+    let path = list_path().ok_or("no cache folder")?;
+    if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let payload = CachedDetectable { updated_unix: now_unix(), apps: apps.to_vec() };
-    let Ok(bytes) = serde_json::to_vec(&payload) else { return };
-    let tmp = p.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &p);
-    }
+    let fetched = unix_now().as_secs();
+    let (catalog, etag) = match answer {
+        Some((json, etag)) => (Catalog::from_discord(json).map_err(|e| format!("Discord's list didn't read: {e}"))?, etag.map(String::from)),
+        // (Not changed, but the saved list is gone, say the cache folder was
+        // cleared: nothing to keep. The next try asks without the ETag.)
+        None => {
+            let (catalog, etag, _) = std::fs::read_to_string(&path).ok().and_then(Catalog::from_tsv).ok_or("the saved list is gone")?;
+            (catalog, etag)
+        }
+    };
+    // (A list that couldn't be saved is a failed try: asked for again an
+    // hour later, not at once.)
+    write_replacing(&path, catalog.to_tsv(etag.as_deref(), fetched).as_bytes()).map_err(|e| format!("couldn't save the list: {e}"))?;
+    let games = catalog.len();
+    drop(catalog);
+    crate::diagnostics::release_this_threads_memory();
+    Ok(games)
 }
 
-#[derive(Clone, Debug)]
-struct IndexEntry {
-    app_id: String,
+// ---- The running programs -----------------------------------------------------
+
+/// A running program.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Program {
+    /// Its file name as it is, without the extension (a name to start from).
+    pub title: String,
+    /// Its file name, lowercase.
+    pub exe: String,
+}
+
+/// One running process: its file name (lowercase), and how to get its path.
+struct Process {
     name: String,
-    pattern: String,
+    /// The path, when listing the processes gave it.
+    path: Option<String>,
+    pid: u32,
 }
 
-#[derive(Clone, Default)]
-pub struct DetectableIndex {
-    entries: Vec<IndexEntry>,
-    by_filename: HashMap<String, Vec<usize>>,
+/// Whether the game was switched off in Registered Games.
+fn switched_off(games: &[Registered], exe: &str, application_id: Option<&str>) -> bool {
+    games.iter().any(|g| g.off && if g.application_id.is_some() { g.application_id.as_deref() == application_id } else { g.exe == exe })
 }
 
-pub fn current_os_tag() -> &'static str {
-    if cfg!(windows) {
-        "win32"
-    } else if cfg!(target_os = "macos") {
-        "darwin"
-    } else {
-        "linux"
+/// The game running now: the one already playing while it runs, else the
+/// first program that is a game added by hand or one in Discord's list.
+fn scan(catalog: &Catalog, games: &[Registered], before: Option<&Playing>) -> Option<Playing> {
+    let processes = os::processes();
+    let still = |b: &&Playing| processes.iter().any(|p| p.name == b.exe) && !switched_off(games, &b.exe, b.application_id.as_deref());
+    if let Some(b) = before.filter(still) {
+        return Some(b.clone());
     }
-}
-
-fn normalize_pattern(raw: &str) -> String {
-    raw.trim().trim_start_matches(['>', '/', '\\']).replace('\\', "/").to_lowercase()
-}
-
-fn matches_pattern(pattern: &str, path_lower: &str, exe_lower: &str) -> bool {
-    if pattern.is_empty() || exe_lower.is_empty() {
-        return false;
-    }
-    if pattern.contains('/') {
-        if !path_lower.is_empty() {
-            path_lower == pattern || path_lower.ends_with(&format!("/{pattern}"))
-        } else {
-            pattern.rsplit('/').next() == Some(exe_lower)
-        }
-    } else {
-        exe_lower == pattern
-    }
-}
-
-impl DetectableIndex {
-    pub fn build(apps: &[DetectableApp], os_tag: &str) -> Self {
-        let mut entries = Vec::new();
-        let mut by_filename: HashMap<String, Vec<usize>> = HashMap::new();
-        for app in apps {
-            if app.name.is_empty() {
+    let since_ms = unix_now().as_millis() as u64;
+    for p in &processes {
+        if let Some(g) = games.iter().find(|g| g.application_id.is_none() && g.exe == p.name) {
+            if g.off {
                 continue;
             }
-            for exec in &app.executables {
-                if exec.is_launcher || exec.os != os_tag {
-                    continue;
-                }
-                let pattern = normalize_pattern(&exec.name);
-                if pattern.is_empty() {
-                    continue;
-                }
-                let fname = pattern.rsplit('/').next().unwrap_or(&pattern).to_string();
-                let idx = entries.len();
-                entries.push(IndexEntry {
-                    app_id: app.id.to_string(),
-                    name: app.name.clone(),
-                    pattern,
-                });
-                by_filename.entry(fname).or_default().push(idx);
-            }
+            return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), since_ms });
         }
-        // Prefer more specific multi-segment path patterns over bare filename matches.
-        for list in by_filename.values_mut() {
-            list.sort_by(|&a, &b| {
-                let sa = entries[a].pattern.contains('/');
-                let sb = entries[b].pattern.contains('/');
-                sb.cmp(&sa).then_with(|| entries[b].pattern.len().cmp(&entries[a].pattern.len()))
-            });
-        }
-        Self { entries, by_filename }
-    }
-
-    fn match_process(&self, proc: &RunningProcess) -> Option<&IndexEntry> {
-        let candidates = self.by_filename.get(&proc.exe_lower)?;
-        candidates
-            .iter()
-            .map(|&i| &self.entries[i])
-            .find(|e| matches_pattern(&e.pattern, &proc.path_lower, &proc.exe_lower))
-    }
-}
-
-pub fn pick_running_game(procs: &[RunningProcess], index: &DetectableIndex, config: &GamesConfig) -> Option<(String, Option<String>, String)> {
-    // 1. User-registered overrides take precedence (allows renaming, disabling, or custom exes).
-    for proc in procs {
-        if let Some(reg) = config.find_for_process(proc) {
-            if reg.enabled {
-                return Some((reg.exe_key.clone(), reg.app_id.clone(), reg.name.clone()));
-            }
-            continue;
-        }
-    }
-    // 2. Otherwise match against Discord's detectable catalog, skipping entries the user turned off.
-    for proc in procs {
-        if let Some(reg) = config.find_for_process(proc) {
-            if !reg.enabled {
+        let mut path = || p.path.as_deref().map(list_form).or_else(|| os::path(p.pid).map(|s| list_form(&s)));
+        if let Some((id, name)) = catalog.find(&p.name, &mut path) {
+            if switched_off(games, &p.name, Some(id)) {
                 continue;
             }
-        }
-        if let Some(hit) = index.match_process(proc) {
-            return Some((hit.pattern.clone(), Some(hit.app_id.clone()), hit.name.clone()));
+            return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), since_ms });
         }
     }
     None
 }
 
-/// Snapshot updated by the background process scanner.
-pub struct ScanUpdate {
-    pub detected: Option<(String, Option<String>, String)>,
-    pub processes: Option<Vec<RunningProcess>>,
-}
-
-/// Manages local game detection state and background process scanning.
-pub struct GameTracker {
-    pub config: GamesConfig,
-    pub index_len: usize,
-    pub current: Option<DetectedGame>,
-    pub processes: Vec<RunningProcess>,
-    shared: Arc<Mutex<(Arc<DetectableIndex>, GamesConfig)>>,
-    want_processes: Arc<AtomicBool>,
-    rx: Receiver<ScanUpdate>,
-    wake_tx: Sender<()>,
-}
-
-impl GameTracker {
-    pub fn start(ctx: &eframe::egui::Context) -> Self {
-        let config = GamesConfig::load();
-        let index = Arc::new(DetectableIndex::default());
-        let shared = Arc::new(Mutex::new((index, config.clone())));
-        let want_processes = Arc::new(AtomicBool::new(false));
-        let (tx, rx) = mpsc::channel();
-        let (wake_tx, wake_rx) = mpsc::channel();
-        let shared_bg = shared.clone();
-        let want_bg = want_processes.clone();
-        let ctx = ctx.clone();
-        std::thread::Builder::new()
-            .name("rustcord-games".into())
-            .spawn(move || {
-                let mut last_detected: Option<(String, Option<String>, String)> = None;
-                loop {
-                    let (idx, cfg) = {
-                        let g = shared_bg.lock().expect("games lock");
-                        (g.0.clone(), g.1.clone())
-                    };
-                    let want_procs = want_bg.swap(false, Ordering::AcqRel);
-                    let (detected, processes) = scan_os(&idx, &cfg, want_procs);
-                    if detected != last_detected || processes.is_some() {
-                        last_detected = detected.clone();
-                        if tx.send(ScanUpdate { detected, processes }).is_err() {
-                            break;
-                        }
-                        ctx.request_repaint();
-                    }
-                    let _ = wake_rx.recv_timeout(SCAN_INTERVAL);
-                }
-            })
-            .ok();
-        Self {
-            config,
-            index_len: 0,
-            current: None,
-            processes: Vec::new(),
-            shared,
-            want_processes,
-            rx,
-            wake_tx,
-        }
-    }
-
-    pub fn set_database(&mut self, apps: &[DetectableApp]) {
-        let idx = Arc::new(DetectableIndex::build(apps, current_os_tag()));
-        self.index_len = idx.entries.len();
-        if let Ok(mut g) = self.shared.lock() {
-            g.0 = idx;
-        }
-        let _ = self.wake_tx.send(());
-    }
-
-    pub fn sync_config(&self) {
-        self.update_shared_config(true);
-    }
-
-    fn update_shared_config(&self, wake: bool) {
-        if let Ok(mut g) = self.shared.lock() {
-            g.1 = self.config.clone();
-        }
-        if wake {
-            let _ = self.wake_tx.send(());
-        }
-    }
-
-    pub fn refresh_now(&self) {
-        self.want_processes.store(true, Ordering::Release);
-        let _ = self.wake_tx.send(());
-    }
-
-    /// Drain scanner updates; returns `true` when `current` changed.
-    pub fn poll(&mut self) -> bool {
-        let mut latest = None;
-        while let Ok(u) = self.rx.try_recv() {
-            latest = Some(u);
-        }
-        let Some(u) = latest else { return false };
-        if let Some(procs) = u.processes {
-            self.processes = procs;
-        }
-
-        let changed = match (&self.current, &u.detected) {
-            (None, None) => false,
-            (Some(a), Some((key, id, name))) => &a.exe_key != key || &a.app_id != id || &a.name != name,
-            _ => true,
-        };
-        if !changed {
-            return false;
-        }
-
-        if let Some((exe_key, app_id, name)) = u.detected {
-            let started_ms = self
-                .current
-                .as_ref()
-                .filter(|c| c.exe_key.eq_ignore_ascii_case(&exe_key))
-                .map_or_else(now_ms, |c| c.started_ms);
-            self.config.upsert(RegisteredGame {
-                exe_key: exe_key.clone(),
-                name: name.clone(),
-                app_id: app_id.clone(),
-                enabled: true,
-                last_played_unix: now_unix(),
-            });
-            self.update_shared_config(false);
-            self.current = Some(DetectedGame { exe_key, app_id, name, started_ms });
-        } else {
-            self.current = None;
-        }
-        true
-    }
-}
-
-fn is_ignored_exe(exe_lower: &str, own_exe: &str) -> bool {
-    const IGNORED: &[&str] = &[
-        "system",
-        "idle",
-        "registry",
-        "smss.exe",
-        "csrss.exe",
-        "wininit.exe",
-        "services.exe",
-        "lsass.exe",
-        "svchost.exe",
-        "fontdrvhost.exe",
-        "dwm.exe",
-        "winlogon.exe",
-        "conhost.exe",
-        "runtimebroker.exe",
-        "dllhost.exe",
-        "sihost.exe",
-        "taskhostw.exe",
-        "explorer.exe",
-        "searchhost.exe",
-        "searchindexer.exe",
-        "startmenuexperiencehost.exe",
-        "shellexperiencehost.exe",
-        "applicationframehost.exe",
-        "lockapp.exe",
-        "ctfmon.exe",
-        "audiodg.exe",
-        "spoolsv.exe",
-        "wudfhost.exe",
-        "dashost.exe",
-        "smartscreen.exe",
-        "securityhealthservice.exe",
-        "msmpeng.exe",
-        "rustcord.exe",
-        "rustcord",
-        "discord.exe",
-        "discord",
-        "cmd.exe",
-        "powershell.exe",
-        "pwsh.exe",
-        "windowsterminal.exe",
-        "taskmgr.exe",
-        "regedit.exe",
-        "mmc.exe",
-        "msiexec.exe",
-        "chrome.exe",
-        "msedge.exe",
-        "firefox.exe",
-        "brave.exe",
-        "opera.exe",
-        "vivaldi.exe",
-        "code.exe",
-        "devenv.exe",
-        "cursor.exe",
-        "antigravity.exe",
-        "steamwebhelper.exe",
-        "epicwebhelper.exe",
-        "crashpad_handler.exe",
-        "webview2",
-        "msedgewebview2.exe",
-    ];
-    exe_lower.is_empty() || (!own_exe.is_empty() && exe_lower == own_exe) || IGNORED.contains(&exe_lower)
-}
-
-fn own_exe_lower() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .unwrap_or_default()
-}
-
-fn pretty_label(exe_name: &str) -> String {
-    let stem = exe_name.strip_suffix(".exe").or_else(|| exe_name.strip_suffix(".EXE")).unwrap_or(exe_name);
-    stem.to_string()
-}
-
-fn needs_full_path(exe_lower: &str, index: &DetectableIndex, config: &GamesConfig) -> bool {
-    config.games.iter().any(|g| g.exe_key.contains('/') && g.exe_key.rsplit('/').next() == Some(exe_lower))
-        || index
-            .by_filename
-            .get(exe_lower)
-            .is_some_and(|ids| ids.iter().any(|&i| index.entries[i].pattern.contains('/')))
-}
-
-/// Fast OS process scan: resolves full paths only for executables whose name
-/// matches a multi-segment pattern, avoiding ~250 `OpenProcess` calls on idle ticks.
-fn scan_os(index: &DetectableIndex, config: &GamesConfig, collect_picker: bool) -> (Option<(String, Option<String>, String)>, Option<Vec<RunningProcess>>) {
-    let own = own_exe_lower();
-    let raw = enumerate_os_processes();
-    let mut candidates = Vec::new();
-    let mut picker = Vec::new();
-    let mut seen_picker = HashSet::new();
-    let mut seen_cand = HashSet::new();
-
-    for (pid, raw_name, full_opt) in raw {
-        let exe_name = full_opt.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()).unwrap_or(&raw_name);
-        let exe_lower = exe_name.to_lowercase();
-        if is_ignored_exe(&exe_lower, &own) {
-            continue;
-        }
-        let is_reg = config.games.iter().any(|g| g.exe_key.rsplit('/').next() == Some(exe_lower.as_str()));
-        let in_db = index.by_filename.contains_key(&exe_lower);
-        if is_reg || in_db {
-            let full = if !full_opt.is_empty() {
-                full_opt.clone()
-            } else if needs_full_path(&exe_lower, index, config) {
-                query_process_path(pid)
-            } else {
-                String::new()
-            };
-            let path_lower = full.replace('\\', "/").to_lowercase();
-            let dedup = if path_lower.is_empty() { exe_lower.clone() } else { path_lower.clone() };
-            if seen_cand.insert(dedup) {
-                candidates.push(RunningProcess {
-                    pid,
-                    label: pretty_label(exe_name),
-                    path_lower,
-                    exe_lower: exe_lower.clone(),
-                });
-            }
-        }
-        if collect_picker && seen_picker.insert(exe_lower.clone()) {
-            picker.push(RunningProcess {
-                pid,
-                label: pretty_label(exe_name),
-                path_lower: full_opt.replace('\\', "/").to_lowercase(),
-                exe_lower,
-            });
-        }
-    }
-
-    let detected = pick_running_game(&candidates, index, config);
-    let out_picker = if collect_picker {
-        picker.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));
-        Some(picker)
+/// Folders whose programs are the system's own, never games (in the list's form).
+fn system_folders() -> Vec<String> {
+    if cfg!(windows) {
+        std::env::var("SystemRoot").map(|root| vec![format!("{}/", list_form(&root))]).unwrap_or_default()
+    } else if cfg!(target_os = "macos") {
+        ["/system/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].map(String::from).to_vec()
     } else {
-        None
-    };
-    (detected, out_picker)
-}
-
-#[cfg(windows)]
-fn query_process_path(pid: u32) -> String {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
-        fn QueryFullProcessImageNameW(process: isize, flags: u32, name: *mut u16, size: *mut u32) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
-    }
-    unsafe {
-        let h = OpenProcess(0x1000, 0, pid);
-        if h == 0 {
-            return String::new();
-        }
-        let mut buf = [0u16; 512];
-        let mut n = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
-        CloseHandle(h);
-        if ok != 0 && n > 0 {
-            String::from_utf16_lossy(&buf[..n as usize])
-        } else {
-            String::new()
-        }
+        ["/usr/sbin/", "/sbin/", "/usr/libexec/", "/usr/lib/systemd/", "/lib/systemd/"].map(String::from).to_vec()
     }
 }
 
-#[cfg(windows)]
-fn enumerate_os_processes() -> Vec<(u32, String, String)> {
-    #[repr(C)]
-    struct Entry {
-        size: u32,
-        usage: u32,
-        pid: u32,
-        default_heap: usize,
-        module: u32,
-        threads: u32,
-        parent: u32,
-        priority: i32,
-        flags: u32,
-        exe: [u16; 260],
-    }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
-        fn Process32FirstW(snapshot: isize, entry: *mut Entry) -> i32;
-        fn Process32NextW(snapshot: isize, entry: *mut Entry) -> i32;
-        fn CloseHandle(handle: isize) -> i32;
-    }
-    let mut out = Vec::new();
-    unsafe {
-        let snap = CreateToolhelp32Snapshot(2, 0);
-        if snap == -1 {
-            return out;
-        }
-        let mut e: Entry = std::mem::zeroed();
-        e.size = std::mem::size_of::<Entry>() as u32;
-        let mut more = Process32FirstW(snap, &mut e);
-        while more != 0 {
-            if e.pid > 4 {
-                let len = e.exe.iter().position(|c| *c == 0).unwrap_or(e.exe.len());
-                out.push((e.pid, String::from_utf16_lossy(&e.exe[..len]), String::new()));
-            }
-            more = Process32NextW(snap, &mut e);
-        }
-        CloseHandle(snap);
-    }
-    out
-}
-
-#[cfg(target_os = "linux")]
-fn query_process_path(pid: u32) -> String {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-#[cfg(target_os = "linux")]
-fn enumerate_os_processes() -> Vec<(u32, String, String)> {
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return out };
-    for entry in rd.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        let comm = std::fs::read_to_string(entry.path().join("comm")).map(|s| s.trim().to_string()).unwrap_or_default();
-        if !comm.is_empty() && !comm.starts_with("kworker") {
-            out.push((pid, comm, String::new()));
-        }
-    }
-    out
-}
-
-#[cfg(target_os = "macos")]
-fn query_process_path(_pid: u32) -> String {
-    String::new()
-}
-
-#[cfg(target_os = "macos")]
-fn enumerate_os_processes() -> Vec<(u32, String, String)> {
-    let Ok(out) = std::process::Command::new("ps").args(["-axo", "pid=,comm="]).output() else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let (pid_s, cmd) = line.split_once(char::is_whitespace)?;
-            let pid = pid_s.trim().parse::<u32>().ok()?;
-            let cmd = cmd.trim();
-            if cmd.starts_with("/System/") || cmd.starts_with("/usr/libexec/") || cmd.starts_with("/sbin/") {
+/// The running programs, each once, by name (for "Add it!"): the system's
+/// own and the ones whose path can't be read (protected ones) left out.
+fn programs() -> Vec<Program> {
+    let system = system_folders();
+    let mut out: Vec<Program> = os::processes()
+        .into_iter()
+        .filter_map(|p| {
+            let path = p.path.or_else(|| os::path(p.pid))?;
+            let form = list_form(&path);
+            if p.name.is_empty() || system.iter().any(|s| form.starts_with(s.as_str())) {
                 return None;
             }
-            let name = cmd.rsplit('/').next().unwrap_or(cmd).to_string();
-            Some((pid, name, cmd.to_string()))
+            // (The file name as it is, for a name to start from.)
+            let shown = file_name(&path.replace('\\', "/")).to_string();
+            let title = shown.rsplit_once('.').map_or(shown.as_str(), |(stem, _)| stem).to_string();
+            Some(Program { title, exe: p.name })
         })
-        .collect()
+        .collect();
+    out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then_with(|| a.exe.cmp(&b.exe)));
+    out.dedup_by(|a, b| a.exe == b.exe);
+    out
 }
 
+#[cfg(windows)]
+mod os {
+    use super::Process;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    /// The running processes by file name (Windows gives no paths here).
+    pub fn processes() -> Vec<Process> {
+        let me = std::process::id();
+        let mut out = Vec::new();
+        // SAFETY: a process snapshot (TH32CS_SNAPPROCESS) walked with a
+        // correctly sized entry, then closed.
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap == INVALID_HANDLE_VALUE {
+                return out;
+            }
+            let mut e: PROCESSENTRY32W = std::mem::zeroed();
+            e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snap, &mut e);
+            while more != 0 {
+                if e.th32ProcessID != 0 && e.th32ProcessID != me {
+                    let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                    out.push(Process { name: String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase(), path: None, pid: e.th32ProcessID });
+                }
+                more = Process32NextW(snap, &mut e);
+            }
+            CloseHandle(snap);
+        }
+        out
+    }
+
+    /// A process's whole path (asked for only when a game's executable
+    /// names folders, and for "Add it!").
+    pub fn path(pid: u32) -> Option<String> {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: the handle is checked, used for this query only, and
+        // closed; Windows is told the buffer's size and writes `len` back.
+        let ok = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(h);
+            ok
+        };
+        ok.then(|| String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    use super::Process;
+
+    /// The running processes this user may look at, with their paths (`/proc/<pid>/exe`).
+    pub fn processes() -> Vec<Process> {
+        let me = std::process::id();
+        let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+        dir.flatten()
+            .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+            .filter(|&pid| pid != me)
+            .filter_map(|pid| {
+                let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?.to_string_lossy().into_owned();
+                // (A program replaced while running reads "… (deleted)".)
+                let path = path.strip_suffix(" (deleted)").unwrap_or(&path).to_string();
+                Some(Process { name: super::file_name(&path).to_lowercase(), path: Some(path), pid })
+            })
+            .collect()
+    }
+
+    pub fn path(_pid: u32) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    use super::Process;
+
+    /// The running processes this user may look at, with their paths
+    /// (libproc: no program is started for it).
+    pub fn processes() -> Vec<Process> {
+        let me = std::process::id();
+        // SAFETY: a null buffer asks for the count only.
+        let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        // Room for processes started in between.
+        let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        // SAFETY: the buffer is `bytes` long and libproc is told so.
+        let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+        pids.truncate(n.max(0) as usize);
+        let mut out = Vec::new();
+        let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        for pid in pids.into_iter().filter(|&p| p > 0 && p as u32 != me) {
+            // SAFETY: the buffer is PROC_PIDPATHINFO_MAXSIZE bytes and libproc is told so.
+            let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+            if len > 0 {
+                let path = String::from_utf8_lossy(&buf[..(len as usize).min(buf.len())]).into_owned();
+                out.push(Process { name: super::file_name(&path).to_lowercase(), path: Some(path), pid: pid as u32 });
+            }
+        }
+        out
+    }
+
+    pub fn path(_pid: u32) -> Option<String> {
+        None
+    }
+}
+
+/// Elsewhere: no programs are seen.
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn enumerate_os_processes() -> Vec<(u32, String, String)> {
-    Vec::new()
+mod os {
+    use super::Process;
+
+    pub fn processes() -> Vec<Process> {
+        Vec::new()
+    }
+
+    pub fn path(_pid: u32) -> Option<String> {
+        None
+    }
+}
+
+// ---- The detection thread ---------------------------------------------------------
+
+/// What RustCord asks the detection thread.
+enum Ask {
+    /// The Registered Games changed.
+    Games(Vec<Registered>),
+    /// Discord's list was downloaded again (or found unchanged): read it.
+    Reload,
+    /// List the running programs (for "Add it!").
+    Programs,
+}
+
+/// What the detection thread tells RustCord.
+enum Report {
+    /// The game being played now changed (None: none).
+    Playing(Option<Playing>),
+    /// Discord's list is missing or a day old: download it (sending this ETag).
+    ListDue(Option<String>),
+    /// The running programs.
+    Programs(Vec<Program>),
+}
+
+/// The detection thread, while the experiment is on. Dropping it ends the thread.
+struct Detector {
+    asks: mpsc::Sender<Ask>,
+    reports: mpsc::Receiver<Report>,
+}
+
+impl Detector {
+    fn start(games: Vec<Registered>, ctx: eframe::egui::Context) -> Option<Self> {
+        let (asks, asked) = mpsc::channel();
+        let (report, reports) = mpsc::channel();
+        let tell = move |r: Report| {
+            let _ = report.send(r);
+            ctx.request_repaint();
+        };
+        std::thread::Builder::new().name("game detection".into()).spawn(move || run(&asked, tell, games)).ok()?;
+        Some(Self { asks, reports })
+    }
+
+    fn ask(&self, ask: Ask) {
+        let _ = self.asks.send(ask);
+    }
+}
+
+fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Registered>) {
+    let (mut catalog, mut etag, mut fetched) = load_list();
+    let can_save = list_path().is_some();
+    let mut asked_for_list: Option<Instant> = None;
+    let mut playing: Option<Playing> = None;
+    loop {
+        // Discord's list, once a day (a download that didn't come is asked
+        // for again an hour later).
+        let old = unix_now().saturating_sub(Duration::from_secs(fetched)) >= LIST_TTL;
+        if can_save && old && asked_for_list.is_none_or(|at| at.elapsed() >= LIST_RETRY) {
+            asked_for_list = Some(Instant::now());
+            // (The ETag only with the list still saved: the cache folder may
+            // have been cleared since, and "not changed" would leave nothing.)
+            let saved = list_path().is_some_and(|p| p.is_file());
+            tell(Report::ListDue(etag.clone().filter(|_| saved)));
+        }
+        let now = scan(&catalog, &games, playing.as_ref());
+        if now != playing {
+            playing = now;
+            tell(Report::Playing(playing.clone()));
+        }
+        match asked.recv_timeout(SCAN_EVERY) {
+            Ok(Ask::Games(g)) => games = g,
+            Ok(Ask::Reload) => {
+                (catalog, etag, fetched) = load_list();
+                asked_for_list = None;
+                crate::diagnostics::release_this_threads_memory();
+            }
+            Ok(Ask::Programs) => tell(Report::Programs(programs())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+// ---- In the app -------------------------------------------------------------------
+
+/// Game detection's side in the app: the thread while the experiment is
+/// on, and what it found.
+#[derive(Default)]
+pub struct Games {
+    detector: Option<Detector>,
+    /// Detection was started (the experiment is on).
+    pub on: bool,
+    pub registered: Vec<Registered>,
+    pub playing: Option<Playing>,
+    /// The running programs for "Add it!" (None until the thread answers).
+    pub programs: Option<Vec<Program>>,
+    /// "Add it!" is open: the program picked, and the name typed.
+    pub adding: Option<(Option<String>, String)>,
+    /// The detected game last put in your presence (None: nothing yet this session).
+    pub sent: Option<Option<serde_json::Value>>,
+}
+
+/// What [`Games::poll`] found.
+#[derive(Default)]
+pub struct Polled {
+    /// The game being played changed.
+    pub playing: bool,
+    /// Discord's list is due: download it, sending this ETag.
+    pub list_due: Option<Option<String>>,
+}
+
+impl Games {
+    pub fn start(&mut self, ctx: &eframe::egui::Context) {
+        self.on = true;
+        self.registered = load_registered();
+        self.detector = Detector::start(self.registered.clone(), ctx.clone());
+    }
+
+    /// Switched off: the thread ends, and the game it found is forgotten
+    /// (what went into your presence is kept, to be cleared).
+    pub fn stop(&mut self) {
+        *self = Self { sent: self.sent.take(), ..Self::default() };
+    }
+
+    /// What the thread said since the last look.
+    pub fn poll(&mut self) -> Polled {
+        let mut out = Polled::default();
+        let Some(d) = &self.detector else { return out };
+        for r in d.reports.try_iter() {
+            match r {
+                Report::Playing(p) => {
+                    self.playing = p;
+                    out.playing = true;
+                }
+                Report::ListDue(etag) => out.list_due = Some(etag),
+                Report::Programs(p) => self.programs = Some(p),
+            }
+        }
+        // A game of Discord's list played here for the first time joins
+        // Registered Games, where it can be switched off (as in Discord's app).
+        if let Some(p) = self.playing.as_ref().filter(|_| out.playing) {
+            if p.application_id.is_some() && !self.registered.iter().any(|g| g.application_id == p.application_id) {
+                self.registered.insert(0, Registered { exe: p.exe.clone(), name: p.name.clone(), application_id: p.application_id.clone(), off: false });
+                self.changed();
+            }
+        }
+        out
+    }
+
+    /// The Registered Games changed: saved, and the thread told.
+    pub fn changed(&mut self) {
+        save_registered(&self.registered);
+        if let Some(d) = &self.detector {
+            d.ask(Ask::Games(self.registered.clone()));
+        }
+    }
+
+    /// Discord's list was saved again: the thread reads it.
+    pub fn list_saved(&self) {
+        if let Some(d) = &self.detector {
+            d.ask(Ask::Reload);
+        }
+    }
+
+    /// "Add it!": the running programs are listed.
+    pub fn ask_programs(&mut self) {
+        self.programs = None;
+        if let Some(d) = &self.detector {
+            d.ask(Ask::Programs);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use discord::model::{DetectableExecutable, Id};
 
-    fn sample_apps() -> Vec<DetectableApp> {
-        vec![
-            DetectableApp {
-                id: Id(111),
-                name: "Launcher Only".into(),
-                icon_hash: None,
-                executables: vec![DetectableExecutable { name: "launcher.exe".into(), os: "win32".into(), is_launcher: true }],
-            },
-            DetectableApp {
-                id: Id(222),
-                name: "Generic Game".into(),
-                icon_hash: None,
-                executables: vec![DetectableExecutable { name: "game.exe".into(), os: "win32".into(), is_launcher: false }],
-            },
-            DetectableApp {
-                id: Id(333),
-                name: "Specific Studio Game".into(),
-                icon_hash: None,
-                executables: vec![DetectableExecutable { name: "win64/game.exe".into(), os: "win32".into(), is_launcher: false }],
-            },
-            DetectableApp {
-                id: Id(444),
-                name: "Geometry Dash".into(),
-                icon_hash: None,
-                executables: vec![DetectableExecutable { name: "GeometryDash.exe".into(), os: "win32".into(), is_launcher: false }],
-            },
-        ]
+    const LIST: &str = r#"[
+        {"id": "1", "name": "Solo Game", "aliases": ["Solo"], "executables": [
+            {"os": "win32", "name": "solo.exe", "is_launcher": false},
+            {"os": "linux", "name": "solo", "is_launcher": false},
+            {"os": "darwin", "name": "solo.app/contents/macos/solo", "is_launcher": false}]},
+        {"id": "2", "name": "Deep Game", "executables": [
+            {"os": "win32", "name": "deep/bin/game.exe", "is_launcher": false},
+            {"os": "linux", "name": "deep/bin/game", "is_launcher": false},
+            {"os": "darwin", "name": "deep/bin/game", "is_launcher": false}]},
+        {"id": "3", "name": "A Launcher", "executables": [
+            {"os": "win32", "name": "launcher.exe", "is_launcher": true},
+            {"os": "linux", "name": "launcher", "is_launcher": true},
+            {"os": "darwin", "name": "launcher", "is_launcher": true}]},
+        {"id": "4", "name": "Picky Game", "executables": [
+            {"os": "win32", "name": "game.exe", "is_launcher": false, "arguments": "--picky"},
+            {"os": "linux", "name": "game", "is_launcher": false, "arguments": "--picky"},
+            {"os": "darwin", "name": "game", "is_launcher": false, "arguments": "--picky"}]},
+        {"id": "5", "name": "Elsewhere", "executables": [{"os": "nintendo", "name": "x.exe"}]}
+    ]"#;
+
+    fn exe(name: &str) -> String {
+        if cfg!(windows) {
+            format!("{name}.exe")
+        } else {
+            name.to_string()
+        }
     }
 
+    /// The list keeps this system's games, launchers and argument-only
+    /// executables left out, and matches by file name, a folder-naming
+    /// executable by its path's end only.
     #[test]
-    fn skips_launchers_and_prefers_specific_path_suffix() {
-        let index = DetectableIndex::build(&sample_apps(), "win32");
-        let launcher_proc = RunningProcess {
-            pid: 10,
-            label: "launcher".into(),
-            path_lower: "c:/games/launcher.exe".into(),
-            exe_lower: "launcher.exe".into(),
-        };
-        assert!(pick_running_game(&[launcher_proc], &index, &GamesConfig::default()).is_none());
-
-        let specific_proc = RunningProcess {
-            pid: 11,
-            label: "game".into(),
-            path_lower: "d:/steamlibrary/steamapps/common/studio/win64/game.exe".into(),
-            exe_lower: "game.exe".into(),
-        };
-        let hit = pick_running_game(&[specific_proc], &index, &GamesConfig::default()).unwrap();
-        assert_eq!(hit.1.as_deref(), Some("333"));
-        assert_eq!(hit.2, "Specific Studio Game");
+    fn the_list_matches_programs() {
+        let catalog = Catalog::from_discord(LIST.as_bytes()).unwrap();
+        assert_eq!(catalog.len(), 2, "{catalog:?}");
+        let no_path = &mut || None;
+        if cfg!(target_os = "macos") {
+            let mut solo = || Some("/applications/solo.app/contents/macos/solo".to_string());
+            assert_eq!(catalog.find("solo", &mut solo), Some(("1", "Solo Game")));
+        } else {
+            assert_eq!(catalog.find(&exe("solo"), no_path), Some(("1", "Solo Game")));
+        }
+        assert_eq!(catalog.find(&exe("launcher"), no_path), None);
+        // "game" names folders: the path decides.
+        assert_eq!(catalog.find(&exe("game"), no_path), None);
+        let mut deep = || Some(format!("c:/games/deep/bin/{}", exe("game")));
+        assert_eq!(catalog.find(&exe("game"), &mut deep), Some(("2", "Deep Game")));
+        let mut elsewhere = || Some(format!("c:/games/notdeep/bin/{}", exe("game")));
+        assert_eq!(catalog.find(&exe("game"), &mut elsewhere), None);
+        assert!(path_is("c:/x/deep/bin/game.exe", "deep/bin/game.exe"));
+        assert!(!path_is("c:/x/undeep/bin/game.exe", "deep/bin/game.exe"));
+        assert_eq!(list_form(r"C:\Games\Deep\Bin\Game.exe"), "c:/games/deep/bin/game.exe");
     }
 
+    /// The list file reads back as it was written, ETag and age included,
+    /// and a file that isn't one reads as nothing.
     #[test]
-    fn registered_override_can_disable_rename_or_add_custom_game() {
-        let index = DetectableIndex::build(&sample_apps(), "win32");
-        // Elevated/anti-cheat game where full path is unavailable still matches by exe_lower.
-        let gd = RunningProcess {
-            pid: 12,
-            label: "GeometryDash".into(),
-            path_lower: String::new(),
-            exe_lower: "geometrydash.exe".into(),
-        };
-        let hit = pick_running_game(&[gd.clone()], &index, &GamesConfig::default()).unwrap();
-        assert_eq!(hit.2, "Geometry Dash");
+    fn the_list_file_reads_back() {
+        let catalog = Catalog::from_discord(LIST.as_bytes()).unwrap();
+        let tsv = catalog.to_tsv(Some("\"abc\""), 1_700_000_000);
+        let (back, etag, fetched) = Catalog::from_tsv(tsv).expect("a list file");
+        assert_eq!((&back.text, &back.exes, back.games, etag.as_deref(), fetched), (&catalog.text, &catalog.exes, 2, Some("\"abc\""), 1_700_000_000));
+        assert!(Catalog::from_tsv("something else\t1\t2\n".into()).is_none());
+        assert!(Catalog::from_discord(b"{\"not\": \"a list\"}").is_err());
+    }
 
-        // Turning off detection hides it from presence.
-        let mut cfg = GamesConfig {
-            games: vec![RegisteredGame {
-                exe_key: "geometrydash.exe".into(),
-                name: "Geometry Dash".into(),
-                app_id: Some("444".into()),
-                enabled: false,
-                last_played_unix: 100,
-            }],
-        };
-        assert!(pick_running_game(&[gd.clone()], &index, &cfg).is_none());
+    /// A game switched off stays undetected: one added by hand by its
+    /// program, one of Discord's list by its ID.
+    #[test]
+    fn switched_off_games_are_skipped() {
+        let by_hand = Registered { exe: "mine.exe".into(), name: "Mine".into(), application_id: None, off: true };
+        let listed = Registered { exe: "game.exe".into(), name: "Deep Game".into(), application_id: Some("2".into()), off: true };
+        let games = [by_hand, listed];
+        assert!(switched_off(&games, "mine.exe", None));
+        assert!(switched_off(&games, "other.exe", Some("2")));
+        assert!(!switched_off(&games, "game.exe", Some("3")), "another game with the same program name");
+        assert!(!switched_off(&games, "solo.exe", None));
+    }
 
-        // Custom manually-added executable works with custom name and no app_id.
-        cfg.games.push(RegisteredGame {
-            exe_key: "myindie.exe".into(),
-            name: "My Indie Game".into(),
-            app_id: None,
-            enabled: true,
-            last_played_unix: 200,
-        });
-        let custom = RunningProcess {
-            pid: 13,
-            label: "myindie".into(),
-            path_lower: "c:/games/myindie.exe".into(),
-            exe_lower: "myindie.exe".into(),
-        };
-        let hit = pick_running_game(&[gd, custom], &index, &cfg).unwrap();
-        assert_eq!(hit.1, None);
-        assert_eq!(hit.2, "My Indie Game");
+    /// A detected game goes out as Discord's desktop app sends one.
+    #[test]
+    fn a_game_is_an_activity() {
+        let p = Playing { name: "Deep Game".into(), application_id: Some("2".into()), exe: "game.exe".into(), since_ms: 5 };
+        assert_eq!(p.activity(), serde_json::json!({ "type": 0, "name": "Deep Game", "application_id": "2", "timestamps": { "start": 5 } }));
+        let own = Playing { application_id: None, ..p };
+        assert!(own.activity().get("application_id").is_none());
     }
 }

@@ -8,6 +8,10 @@
 //! Running it again over an existing install updates it. The window closes a
 //! running RustCord first; a silent update leaves it open, and the new
 //! version starts the next time RustCord does.
+//!
+//! The programs it installs are in a ZIP archive appended to this file by
+//! rustcord-pack (build-installer.cmd runs it), as in a self-extracting ZIP:
+//! any ZIP tool opens the installer and shows what it would install.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
@@ -15,13 +19,7 @@ fn main() {
     eprintln!("RustCord's installer is for Windows.");
 }
 
-#[cfg(all(windows, not(has_payload)))]
-fn main() {
-    rustcord_setup::error("This installer has no RustCord inside it", "Build it with build-installer.cmd, which builds RustCord and the uninstaller first and packs them into the installer.");
-    std::process::exit(2);
-}
-
-#[cfg(all(windows, has_payload))]
+#[cfg(windows)]
 mod setup {
     use rustcord_setup::*;
     use std::io::{Read, Write};
@@ -29,13 +27,29 @@ mod setup {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
 
-    /// The programs to install, gzip-compressed by rustcord-pack.
-    const RUSTCORD_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/rustcord.exe.gz"));
-    const UNINSTALL_GZ: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/release/rustcord-uninstall.exe.gz"));
+    /// The programs to install, in the archive at the end of this file.
+    #[derive(Clone)]
+    struct Payload {
+        file: PathBuf,
+        rustcord: archive::Entry,
+        uninstaller: archive::Entry,
+    }
 
-    /// How large a .gz file's contents are (its last four bytes say).
-    fn unpacked_len(gz: &[u8]) -> u64 {
-        gz.last_chunk::<4>().map_or(0, |b| u32::from_le_bytes(*b) as u64)
+    impl Payload {
+        fn open() -> Result<Self, String> {
+            let file = std::env::current_exe().map_err(|e| e.to_string())?;
+            let entries = archive::entries(&file).map_err(|e| format!("This installer couldn't read itself ({e}). Download it again."))?;
+            let find = |name: &str| entries.iter().find(|e| e.name == name).cloned();
+            let (Some(rustcord), Some(uninstaller)) = (find(EXE), find(UNINSTALLER)) else {
+                return Err("This installer has no RustCord inside it. Build it with build-installer.cmd, which packs RustCord and the uninstaller into it.".into());
+            };
+            Ok(Self { file, rustcord, uninstaller })
+        }
+
+        /// The programs' size once installed, in bytes.
+        fn size(&self) -> u64 {
+            self.rustcord.size + self.uninstaller.size
+        }
     }
 
     enum Failure {
@@ -52,17 +66,19 @@ mod setup {
         result: Mutex<Option<Result<(), Failure>>>,
     }
 
-    /// Unpack `gz` to `path`, moving the job's progress from `from` to `to`.
+    /// Unpack `entry` of the archive in `archive` to `path`, moving the job's
+    /// progress from `from` to `to`.
     /// The file is written next to `path` first and swapped in when complete,
     /// so a failure leaves the installed one as it was. A file that is in use
     /// (RustCord is running) can't be replaced but can be renamed: it is moved
     /// aside as `.old` and cleaned up by a later install.
-    fn unpack(gz: &[u8], path: &Path, job: &Job, (from, to): (u32, u32), cancellable: bool) -> Result<(), Failure> {
+    fn unpack(archive: &Path, entry: &archive::Entry, path: &Path, job: &Job, (from, to): (u32, u32), cancellable: bool) -> Result<(), Failure> {
         let failed = |e: std::io::Error| Failure::Error(format!("Couldn't write {}: {e}", path.display()));
+        let damaged = |e: std::io::Error| Failure::Error(format!("This installer is damaged ({e}). Download it again."));
         let new = path.with_extension("new");
         let write = || -> Result<(), Failure> {
-            let total = unpacked_len(gz).max(1);
-            let mut source = flate2::read::GzDecoder::new(gz);
+            let total = entry.size.max(1);
+            let mut source = archive::Reader::open(archive, entry).map_err(damaged)?;
             let mut file = std::fs::File::create(&new).map_err(failed)?;
             let mut buf = vec![0u8; 256 * 1024];
             let mut done = 0u64;
@@ -70,8 +86,8 @@ mod setup {
                 if cancellable && job.cancel.load(Ordering::Relaxed) {
                     return Err(Failure::Cancelled);
                 }
-                // (A damaged installer shows up here: gzip carries a checksum.)
-                let n = source.read(&mut buf).map_err(|e| Failure::Error(format!("This installer is damaged ({e}). Download it again.")))?;
+                // (A damaged installer shows up here: the archive carries a checksum.)
+                let n = source.read(&mut buf).map_err(damaged)?;
                 if n == 0 {
                     break;
                 }
@@ -96,7 +112,7 @@ mod setup {
         result
     }
 
-    fn install(dir: &Path, desktop: bool, close_rustcord: bool, job: &Job) -> Result<(), Failure> {
+    fn install(payload: &Payload, dir: &Path, desktop: bool, close_rustcord: bool, job: &Job) -> Result<(), Failure> {
         let updating = dir.join(EXE).exists();
         let result = (|| {
             std::fs::create_dir_all(dir).map_err(|e| Failure::Error(format!("Couldn't create {}: {e}", dir.display())))?;
@@ -105,8 +121,8 @@ mod setup {
                 close_running(dir);
             }
             let exe = dir.join(EXE);
-            unpack(RUSTCORD_GZ, &exe, job, (0, 950), true)?;
-            unpack(UNINSTALL_GZ, &dir.join(UNINSTALLER), job, (950, 980), false)?;
+            unpack(&payload.file, &payload.rustcord, &exe, job, (0, 950), true)?;
+            unpack(&payload.file, &payload.uninstaller, &dir.join(UNINSTALLER), job, (950, 980), false)?;
 
             let start = start_menu_link().ok_or(Failure::Error("Couldn't find the Start menu folder.".into()))?;
             create_shortcut(&start, &exe).map_err(|e| Failure::Error(format!("Couldn't create the Start menu shortcut: {e}")))?;
@@ -118,7 +134,7 @@ mod setup {
                     let _ = create_shortcut(&link, &exe);
                 }
             }
-            let size_kb = ((unpacked_len(RUSTCORD_GZ) + unpacked_len(UNINSTALL_GZ)) / 1024) as u32;
+            let size_kb = (payload.size() / 1024) as u32;
             register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add RustCord to Installed apps: {e}")))?;
             refresh_icons();
             job.progress.store(1000, Ordering::Relaxed);
@@ -152,6 +168,7 @@ mod setup {
     }
 
     struct Wizard {
+        payload: Payload,
         dir: PathBuf,
         updating: bool,
         desktop: bool,
@@ -164,12 +181,10 @@ mod setup {
 
     impl Wizard {
         fn asking(&self) -> Page {
-            let mb = (unpacked_len(RUSTCORD_GZ) + unpacked_len(UNINSTALL_GZ)).div_ceil(1024 * 1024);
+            let mb = self.payload.size().div_ceil(1024 * 1024);
             let folder = format!("Folder: {}", self.dir.display());
             let (heading, text, go) = if self.updating {
-                let running = if running_from(&self.dir).is_empty() { "" } else { "
-
-RustCord is open: it is closed first." };
+                let running = if running_from(&self.dir).is_empty() { "" } else { "\n\nRustCord is open: it is closed first." };
                 let kept = "Your settings and login are kept.";
                 // What is there now decides what this is: an update, the same
                 // version again, or (worth a warning) a step back.
@@ -181,9 +196,7 @@ RustCord is open: it is closed first." };
                     Some(_) => (format!("Reinstall {APP} {VERSION}"), format!("This version is already installed here; its files are replaced. {kept}"), "Reinstall"),
                     None => (format!("Update {APP} to version {VERSION}"), format!("{APP} is already installed here. {kept}"), "Update"),
                 };
-                (heading, format!("{about}
-
-{folder}{running}"), go)
+                (heading, format!("{about}\n\n{folder}{running}"), go)
             } else {
                 (
                     format!("Install {APP} {VERSION}"),
@@ -208,10 +221,10 @@ RustCord is open: it is closed first." };
             match (&self.stage, button) {
                 (Stage::Asking, INSTALL) => {
                     let job = Arc::new(Job::default());
-                    let (dir, desktop, worker) = (self.dir.clone(), self.desktop, job.clone());
+                    let (payload, dir, desktop, worker) = (self.payload.clone(), self.dir.clone(), self.desktop, job.clone());
                     std::thread::spawn(move || {
                         init_com();
-                        let result = install(&dir, desktop, true, &worker);
+                        let result = install(&payload, &dir, desktop, true, &worker);
                         *worker.result.lock().unwrap() = Some(result);
                     });
                     self.stage = Stage::Installing(job);
@@ -278,6 +291,16 @@ RustCord is open: it is closed first." };
         system_dlls_only();
         let opts = Options::from_args();
         init_com();
+        remove_old_uninstallers();
+        let payload = match Payload::open() {
+            Ok(payload) => payload,
+            Err(e) => {
+                if !opts.silent {
+                    error(&format!("{APP} can't be installed"), &e);
+                }
+                std::process::exit(2);
+            }
+        };
         // Where it goes: where the script says, else where it already is, else the usual place.
         let installed = registered_dir().filter(|d| d.join(EXE).exists());
         let Some(dir) = opts.dir.clone().or(installed).or_else(default_dir) else {
@@ -291,14 +314,14 @@ RustCord is open: it is closed first." };
         let desktop = !opts.no_desktop && (!updating || desktop_link().is_some_and(|l| l.exists()));
         if opts.silent {
             // (RustCord's own updates come this way: what was chosen before is kept.)
-            let installed = install(&dir, desktop, false, &Job::default());
+            let installed = install(&payload, &dir, desktop, false, &Job::default());
             if let (Ok(()), Some(on)) = (&installed, opts.auto_update) {
                 let _ = set_auto_update(on);
             }
             std::process::exit(if installed.is_ok() { 0 } else { 1 });
         }
         let auto_update = opts.auto_update.unwrap_or_else(auto_update);
-        let mut wizard = Wizard { dir, updating, desktop, auto_update, offer_launch: !opts.no_launch, stage: Stage::Asking };
+        let mut wizard = Wizard { payload, dir, updating, desktop, auto_update, offer_launch: !opts.no_launch, stage: Stage::Asking };
         let first = wizard.asking();
         let (button, _) = run(first, &mut wizard);
         match wizard.stage {
@@ -315,7 +338,7 @@ RustCord is open: it is closed first." };
     }
 }
 
-#[cfg(all(windows, has_payload))]
+#[cfg(windows)]
 fn main() {
     setup::main();
 }

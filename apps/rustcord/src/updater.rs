@@ -1,16 +1,30 @@
-//! Automatic updates, for a RustCord installed with RustCordSetup on Windows.
+//! Automatic updates, for an installed RustCord:
+//! - **Windows:** installed with RustCordSetup (the uninstaller is beside the
+//!   program). The new version's installer runs silently; it moves the
+//!   running program aside, as `rustcord.old`.
+//! - **Linux:** installed with the release download's `install.sh`, which
+//!   records where it put the program. The new program from the release's
+//!   `.tar.gz` is renamed over it (the running one carries on from the old
+//!   file). Copies from a package manager, such as the AUR's, have no record
+//!   and are left to it.
+//! - **macOS:** RustCord.app in a folder RustCord may write to, such as
+//!   Applications (not the disk image itself). The new RustCord.app is copied
+//!   out of the release's `.dmg` beside it and swapped in; the old one is
+//!   kept as `.RustCord-old.app` until the next start.
 //!
 //! A minute after it starts, and every six hours after that, RustCord asks
-//! GitHub for its latest release. A newer version's installer is downloaded,
-//! checked against the SHA-256 published beside it and run silently: the new
-//! version is in place for the next start (the running program is moved
-//! aside, as `rustcord.old`), and the title bar shows Discord's green
-//! "Update Ready!" button, which restarts into it.
+//! GitHub for its latest release. A newer version's download (the Windows
+//! installer, the Linux .tar.gz or the macOS .dmg) is checked against the
+//! SHA-256 and the signature published beside it (made with RustCord's
+//! update key, which isn't on GitHub, see [`UPDATE_KEY`]) and installed for
+//! the next start, and the title bar shows Discord's green "Update Ready!"
+//! button, which restarts into it.
 //!
-//! Whether it does this is one registry value, `HKCU\Software\RustCord\
-//! AutoUpdate` (0 = off, missing = on), set on the installer's last page and
-//! in Settings → About. "Check for Updates" there works either way. Copies
-//! that weren't installed (development builds, the Linux and macOS builds)
+//! Whether it does this is one switch in Settings → About (on unless turned
+//! off): on Windows the registry value `HKCU\Software\RustCord\AutoUpdate`
+//! (0 = off), also set on the installer's last page; elsewhere the file
+//! `auto-update` in the config folder ("0" = off). "Check for Updates" works
+//! either way. Copies that weren't installed (development builds among them)
 //! never check.
 
 use std::path::{Path, PathBuf};
@@ -20,12 +34,29 @@ use std::time::{Duration, Instant};
 
 /// The latest published (not draft, not pre-release) release.
 const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
-/// Where installers are downloaded from (nothing else is run).
+/// The public page that redirects to the latest release's tag: read when the
+/// API's allowance (60 an hour per address without a login) is used up (#275).
+const LATEST_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases/latest";
+/// Where downloads come from (nothing else is installed).
 const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/download/";
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
+/// RustCord's GitHub page (Settings → About → GitHub).
+pub const REPO_PAGE: &str = "https://github.com/VRonGitHub/RustCord";
+/// The public half of RustCord's update key. A download is installed only
+/// with a `.sig` made with its secret half (`rustcord-sign` in apps/setup, run
+/// on the maintainer's PC by build-installer.cmd for the Windows installer and
+/// by sign-release-downloads.ps1 for the Linux and macOS downloads): publishing
+/// a release on GitHub, the account's or a stolen login's, isn't enough to put
+/// code on every installed RustCord.
+const UPDATE_KEY: [u8; 32] = [
+    0xcf, 0x95, 0x49, 0x8b, 0x3f, 0xfe, 0xd4, 0xcd, 0x28, 0xdc, 0x07, 0x77, 0x41, 0x33, 0x30, 0x14,
+    0x65, 0x5a, 0xf6, 0x0b, 0xa2, 0x92, 0x9f, 0x45, 0x5a, 0x8c, 0x26, 0x12, 0x45, 0xe9, 0xf0, 0x5a,
+];
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
+#[cfg(windows)]
 const EXE: &str = "rustcord.exe";
+#[cfg(windows)]
 const UNINSTALLER: &str = "rustcord-uninstall.exe";
 
 #[derive(Clone, PartialEq)]
@@ -53,40 +84,27 @@ pub struct Updater {
     status: Arc<Mutex<Status>>,
     enabled: bool,
     check_now: Sender<()>,
-    dir: PathBuf,
+    install: Install,
 }
 
 impl Updater {
-    /// Start checking in the background, if this copy was installed (the
-    /// uninstaller sits beside it). None otherwise.
+    /// Start checking in the background, if this copy was installed (see the
+    /// module's notes). None otherwise.
     pub fn start(ctx: &eframe::egui::Context) -> Option<Self> {
-        if !cfg!(windows) {
-            return None;
-        }
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
-        // so an update can be tried from start to end (it goes to the real
-        // install, in %LOCALAPPDATA%\Programs\RustCord).
+        // so an update can be tried from start to end. On Windows it goes to
+        // the real install, in %LOCALAPPDATA%\Programs\RustCord; elsewhere
+        // the build itself has to be installed.
         let pretend = crate::diagnostics::dev_var("RUSTCORD_DEV_UPDATE_FROM").ok();
-        let dir = if pretend.is_some() {
-            PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("RustCord")
-        } else {
-            let exe = std::env::current_exe().ok()?;
-            if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE)) {
-                return None;
-            }
-            exe.parent()?.to_path_buf()
-        };
-        if !dir.join(UNINSTALLER).exists() {
-            return None;
-        }
+        let install = Install::find(pretend.is_some())?;
         let first = if pretend.is_some() { Duration::from_secs(5) } else { FIRST_CHECK };
         let version = pretend.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let status = Arc::new(Mutex::new(Status::Idle));
         let (check_now, wake) = std::sync::mpsc::channel();
-        let (shared, ctx, folder) = (status.clone(), ctx.clone(), dir.clone());
-        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &folder, version, first)).ok()?;
-        Some(Self { status, enabled: enabled(), check_now, dir })
+        let (shared, ctx, place) = (status.clone(), ctx.clone(), install.clone());
+        std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, &place, version, first)).ok()?;
+        Some(Self { status, enabled: enabled(), check_now, install })
     }
 
     pub fn status(&self) -> Status {
@@ -126,13 +144,271 @@ impl Updater {
 
     /// The installed program (the new version, once one is ready).
     pub fn exe(&self) -> PathBuf {
-        self.dir.join(EXE)
+        self.install.exe()
+    }
+}
+
+/// Where this copy is installed, and so how a new version replaces it.
+#[derive(Clone, Debug, PartialEq)]
+enum Install {
+    /// RustCordSetup's folder.
+    #[cfg(windows)]
+    Windows(PathBuf),
+    /// The program `install.sh` put in place.
+    #[cfg(target_os = "linux")]
+    Linux(PathBuf),
+    /// The RustCord.app the program runs from.
+    #[cfg(target_os = "macos")]
+    Mac(PathBuf),
+}
+
+impl Install {
+    /// This copy's install; None for a copy that doesn't update itself.
+    #[cfg(windows)]
+    fn find(pretend: bool) -> Option<Self> {
+        let dir = if pretend {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("RustCord")
+        } else {
+            let exe = std::env::current_exe().ok()?;
+            if !exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(EXE)) {
+                return None;
+            }
+            exe.parent()?.to_path_buf()
+        };
+        dir.join(UNINSTALLER).exists().then_some(Self::Windows(dir))
+    }
+
+    /// The program `install.sh` recorded, when it is the one running.
+    /// (Releases are built for x86-64 only.)
+    #[cfg(target_os = "linux")]
+    fn find(_pretend: bool) -> Option<Self> {
+        if !cfg!(target_arch = "x86_64") {
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        let recorded = std::fs::read_to_string(linux_install_record()?).ok()?;
+        let recorded = Path::new(recorded.trim()).canonicalize().ok()?;
+        (recorded == exe).then_some(Self::Linux(exe))
+    }
+
+    /// The app bundle around the program, when RustCord may replace it:
+    /// not on a disk image, not in a translocated (quarantined) copy, and
+    /// in a folder it can write to.
+    #[cfg(target_os = "macos")]
+    fn find(_pretend: bool) -> Option<Self> {
+        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+        let macos = exe.parent()?;
+        let app = macos.parent()?.parent()?;
+        if macos.file_name()? != "MacOS" || app.extension()? != "app" {
+            return None;
+        }
+        let place = app.to_string_lossy();
+        if place.starts_with("/Volumes/") || place.contains("/AppTranslocation/") {
+            return None;
+        }
+        writable(app.parent()?).then(|| Self::Mac(app.to_path_buf()))
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    fn find(_pretend: bool) -> Option<Self> {
+        None
+    }
+
+    /// The installed program.
+    fn exe(&self) -> PathBuf {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(dir) => dir.join(EXE),
+            #[cfg(target_os = "linux")]
+            Self::Linux(exe) => exe.clone(),
+            #[cfg(target_os = "macos")]
+            Self::Mac(app) => app.join("Contents").join("MacOS").join("rustcord"),
+        }
+    }
+
+    /// The release file this install updates from.
+    fn asset(&self, version: &str) -> String {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(_) => format!("RustCordSetup-{version}.exe"),
+            #[cfg(target_os = "linux")]
+            Self::Linux(_) => format!("RustCord-{version}-linux-x86_64.tar.gz"),
+            #[cfg(target_os = "macos")]
+            Self::Mac(_) => format!("RustCord-{version}-macos-universal.dmg"),
+        }
+    }
+
+    /// Removes what the last update left behind: the program it moved aside
+    /// (it was running then), or a half-finished copy.
+    fn clean_up(&self) {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(dir) => {
+                let _ = std::fs::remove_file(dir.join("rustcord.old"));
+            }
+            #[cfg(target_os = "linux")]
+            Self::Linux(exe) => {
+                let _ = std::fs::remove_file(staged_program(exe));
+            }
+            #[cfg(target_os = "macos")]
+            Self::Mac(app) => {
+                let _ = std::fs::remove_dir_all(aside_app(app, "old"));
+            }
+        }
+    }
+
+    /// Installs the checked download `file` (RustCord `version`) for the next start.
+    fn install(&self, file: &Path, version: &str) -> Result<(), String> {
+        match self {
+            #[cfg(windows)]
+            Self::Windows(dir) => run_installer(file, dir, version),
+            #[cfg(target_os = "linux")]
+            Self::Linux(exe) => install_tarball(file, exe, version),
+            #[cfg(target_os = "macos")]
+            Self::Mac(app) => install_dmg(file, app, version),
+        }
+    }
+}
+
+/// Where `install.sh` records the program it installed:
+/// `~/.local/share/rustcord/install-path` (or under `$XDG_DATA_HOME`).
+#[cfg(target_os = "linux")]
+fn linux_install_record() -> Option<PathBuf> {
+    let data = match std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".local").join("share"),
+    };
+    Some(data.join("rustcord").join("install-path"))
+}
+
+/// The new program's name while it is copied in, beside the old one.
+#[cfg(target_os = "linux")]
+fn staged_program(exe: &Path) -> PathBuf {
+    exe.with_file_name(".rustcord.new")
+}
+
+/// Unpacks the release's .tar.gz and renames its program over `exe`. The
+/// running RustCord keeps the old file open, so it carries on until it
+/// restarts.
+#[cfg(target_os = "linux")]
+fn install_tarball(file: &Path, exe: &Path, version: &str) -> Result<(), String> {
+    let unpack_failed = |e: &dyn std::fmt::Display| crate::i18n::trf("Couldn't unpack RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
+    // (Next to the download, in the update's own folder: see `work_dir`.)
+    let unpack = file.with_file_name("unpacked");
+    std::fs::create_dir(&unpack).map_err(|e| unpack_failed(&e))?;
+    let result = (|| {
+        let tar = std::process::Command::new("tar").arg("-xzf").arg(file).arg("-C").arg(&unpack).status().map_err(|e| unpack_failed(&e))?;
+        if !tar.success() {
+            return Err(unpack_failed(&tar));
+        }
+        let program = unpack.join(format!("RustCord-{version}-linux-x86_64")).join("rustcord");
+        replace_program(&program, exe).map_err(|e| crate::i18n::trf("Couldn't put RustCord {version} in place ({e})", &[("version", &version), ("e", &e)]))
+    })();
+    let _ = std::fs::remove_dir_all(&unpack);
+    result
+}
+
+/// Copies `new` beside `exe` and renames it over it, so `exe` is always
+/// either the old program or the whole new one.
+#[cfg(target_os = "linux")]
+fn replace_program(new: &Path, exe: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let staged = staged_program(exe);
+    let copied = std::fs::copy(new, &staged).and_then(|_| std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))).and_then(|()| std::fs::rename(&staged, exe));
+    if copied.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    copied
+}
+
+/// `app` with a dot and `what` in its name, beside it (`.RustCord-old.app`):
+/// hidden in the Finder, and never taken for the real app.
+#[cfg(target_os = "macos")]
+fn aside_app(app: &Path, what: &str) -> PathBuf {
+    let stem = app.file_stem().map_or_else(|| "RustCord".into(), |s| s.to_string_lossy().into_owned());
+    app.with_file_name(format!(".{stem}-{what}.app"))
+}
+
+/// Can files be made in `dir`?
+#[cfg(target_os = "macos")]
+fn writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".rustcord-write-test-{}", std::process::id()));
+    let ok = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// Copies RustCord.app out of the release's .dmg to beside `app`, then swaps
+/// the two.
+#[cfg(target_os = "macos")]
+fn install_dmg(file: &Path, app: &Path, version: &str) -> Result<(), String> {
+    use std::process::Command;
+    let unpack_failed = |e: &dyn std::fmt::Display| crate::i18n::trf("Couldn't unpack RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
+    // (Next to the download, in the update's own folder: see `work_dir`.)
+    let mount = file.with_file_name("mounted");
+    std::fs::create_dir(&mount).map_err(|e| unpack_failed(&e))?;
+    let attached = Command::new("hdiutil").arg("attach").arg(file).args(["-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&mount).output().map_err(|e| unpack_failed(&e))?;
+    if !attached.status.success() {
+        let _ = std::fs::remove_dir(&mount);
+        return Err(unpack_failed(&String::from_utf8_lossy(&attached.stderr).trim()));
+    }
+    let staged = aside_app(app, version);
+    let _ = std::fs::remove_dir_all(&staged);
+    // ditto keeps the bundle's signature, attributes and links as they are.
+    let copied = Command::new("ditto").arg(mount.join("RustCord.app")).arg(&staged).status();
+    let detached = Command::new("hdiutil").arg("detach").arg(&mount).arg("-quiet").status();
+    if !detached.is_ok_and(|s| s.success()) {
+        let _ = Command::new("hdiutil").arg("detach").arg(&mount).args(["-quiet", "-force"]).status();
+    }
+    let _ = std::fs::remove_dir(&mount);
+    match copied {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(unpack_failed(&s));
+        }
+        Err(e) => return Err(unpack_failed(&e)),
+    }
+    swap_app(&staged, app).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staged);
+        crate::i18n::trf("Couldn't put RustCord {version} in place ({e})", &[("version", &version), ("e", &e)])
+    })
+}
+
+/// Puts `staged` where `app` is and keeps the old app beside it until the
+/// next start (the running RustCord is still using it). If the new one
+/// can't be moved in, the old one goes back.
+#[cfg(target_os = "macos")]
+fn swap_app(staged: &Path, app: &Path) -> std::io::Result<()> {
+    let old = aside_app(app, "old");
+    let _ = std::fs::remove_dir_all(&old);
+    std::fs::rename(app, &old)?;
+    std::fs::rename(staged, app).inspect_err(|_| {
+        let _ = std::fs::rename(&old, app);
+    })
+}
+
+/// RustCordSetup's silent mode: it keeps the shortcuts and the settings, and
+/// moves the running program aside instead of closing it.
+#[cfg(windows)]
+fn run_installer(file: &Path, dir: &Path, version: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let result = std::process::Command::new(file)
+        .arg("/S")
+        .arg("--dir")
+        .arg(dir)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .status();
+    match result {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(crate::i18n::trf("RustCord {version}'s installer failed (exit code {code})", &[("version", &version), ("code", &s.code().unwrap_or(-1))])),
+        Err(e) => Err(crate::i18n::trf("Couldn't start RustCord {version}'s installer ({e})", &[("version", &version), ("e", &e)])),
     }
 }
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, dir: &Path, mut installed: String, first: Duration) {
+fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, install: &Install, mut installed: String, first: Duration) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -141,8 +417,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).user_agent("RustCord").build() else { return };
-    // The program the last update moved aside (it was running then).
-    let _ = std::fs::remove_file(dir.join("rustcord.old"));
+    install.clean_up();
     let mut next = Instant::now() + first;
     loop {
         let asked = match wake.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -158,7 +433,7 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         }
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
-        match runtime.block_on(update(&client, dir, &installed, &set)) {
+        match runtime.block_on(update(&client, install, &installed, &set)) {
             Ok(Some(version)) => {
                 log::info!("updater: RustCord {version} is installed and starts next time");
                 installed = version.clone();
@@ -174,51 +449,96 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     }
 }
 
+/// The release a `/releases/tag/<tag>` page is for, with its installer and
+/// checksum where releases keep them (the installer is still checked
+/// against that checksum).
+fn release_at(page: &str) -> Option<serde_json::Value> {
+    let tag = page.strip_prefix(RELEASES_PAGE)?.strip_prefix("/tag/")?.split(['?', '#']).next().filter(|t| !t.is_empty() && !t.contains('/'))?;
+    let setup = format!("RustCordSetup-{}.exe", tag.trim_start_matches('v'));
+    let asset = |name: String| serde_json::json!({ "name": name, "browser_download_url": format!("{DOWNLOADS}{tag}/{name}"), "size": 0 });
+    Some(serde_json::json!({ "tag_name": tag, "assets": [asset(format!("{setup}.sha256")), asset(format!("{setup}.sig")), asset(setup)] }))
+}
+
+/// What an installer's signature covers: its version and its SHA-256
+/// (lowercase hex), so a signed installer can't be published again as
+/// another version. `rustcord-sign` signs the same text.
+fn update_message(version: &str, sha256: &str) -> String {
+    format!("RustCordSetup {version} {sha256}")
+}
+
+/// Whether `signature` (a `.sig` file: 128 hex digits) is `key`'s signature
+/// of `version`'s installer with this SHA-256.
+fn signed_by(key: &[u8; 32], version: &str, sha256: &str, signature: &str) -> bool {
+    use ed25519_dalek::{Signature, VerifyingKey};
+    let signature = signature.trim();
+    if signature.len() != 128 || !signature.is_ascii() {
+        return false;
+    }
+    let mut bytes = [0u8; 64];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        let Ok(b) = u8::from_str_radix(&signature[i * 2..i * 2 + 2], 16) else { return false };
+        *byte = b;
+    }
+    let Ok(key) = VerifyingKey::from_bytes(key) else { return false };
+    key.verify_strict(update_message(version, sha256).as_bytes(), &Signature::from_bytes(&bytes)).is_ok()
+}
+
 /// Install the latest release if it is newer than `installed`: its version
 /// when it was.
-async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
-    let offline = |e: reqwest::Error| format!("Couldn't reach GitHub ({e})");
-    let release: serde_json::Value = client
-        .get(LATEST)
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(offline)?
-        .json()
-        .await
-        .map_err(offline)?;
-    let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or("GitHub's answer had no version in it")?;
+async fn update(client: &reqwest::Client, install: &Install, installed: &str, set: &impl Fn(Status)) -> Result<Option<String>, String> {
+    let offline = |e: reqwest::Error| crate::i18n::trf("Couldn't reach GitHub ({e})", &[("e", &e)]);
+    let answer = client.get(LATEST).header("Accept", "application/vnd.github+json").send().await.map_err(offline)?;
+    let release: serde_json::Value = if matches!(answer.status().as_u16(), 403 | 429) {
+        log::info!("updater: GitHub's API allowance is used up, reading the release page instead");
+        let page = client.get(LATEST_PAGE).send().await.and_then(|r| r.error_for_status()).map_err(offline)?;
+        release_at(page.url().as_str()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?
+    } else {
+        answer.error_for_status().map_err(offline)?.json().await.map_err(offline)?
+    };
+    let version = release["tag_name"].as_str().map(|t| t.trim_start_matches('v').to_string()).ok_or_else(|| crate::i18n::tr("GitHub's answer had no version in it").to_string())?;
     if !newer(&version, installed) {
         return Ok(None);
     }
-    let name = format!("RustCordSetup-{version}.exe");
+    let name = install.asset(&version);
     let asset = |file: &str| {
         release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == file).and_then(|a| Some((a["browser_download_url"].as_str()?.to_string(), a["size"].as_u64().unwrap_or(0))))
     };
     let (Some((url, size)), Some((sum_url, _))) = (asset(&name), asset(&format!("{name}.sha256"))) else {
-        return Err(format!("RustCord {version} has no Windows installer yet"));
+        let missing = if cfg!(windows) { "RustCord {version} has no Windows installer yet" } else { "RustCord {version} has no download for this system yet" };
+        return Err(crate::i18n::trf(missing, &[("version", &version)]));
     };
-    if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) {
-        return Err(format!("RustCord {version}'s installer isn't on RustCord's release page"));
+    let unsigned = if cfg!(windows) { "RustCord {version}'s installer isn't signed" } else { "RustCord {version}'s download isn't signed" };
+    let Some((sig_url, _)) = asset(&format!("{name}.sig")) else {
+        return Err(crate::i18n::trf(unsigned, &[("version", &version)]));
+    };
+    if !url.starts_with(DOWNLOADS) || !sum_url.starts_with(DOWNLOADS) || !sig_url.starts_with(DOWNLOADS) {
+        let elsewhere = if cfg!(windows) { "RustCord {version}'s installer isn't on RustCord's release page" } else { "RustCord {version}'s download isn't on RustCord's release page" };
+        return Err(crate::i18n::trf(elsewhere, &[("version", &version)]));
     }
-    let failed = |e: reqwest::Error| format!("Couldn't download RustCord {version} ({e})");
+    let failed = |e: reqwest::Error| crate::i18n::trf("Couldn't download RustCord {version} ({e})", &[("version", &version), ("e", &e)]);
     let sums = client.get(&sum_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
-    let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or(format!("RustCord {version}'s checksum file is unreadable"))?.to_ascii_lowercase();
+    let expected = sums.split_whitespace().next().filter(|h| h.len() == 64).ok_or_else(|| crate::i18n::trf("RustCord {version}'s checksum file is unreadable", &[("version", &version)]))?.to_ascii_lowercase();
+    let signature = client.get(&sig_url).send().await.and_then(|r| r.error_for_status()).map_err(failed)?.text().await.map_err(failed)?;
+    // (Checked before downloading too: an unsigned release isn't downloaded at all.)
+    if !signed_by(&UPDATE_KEY, &version, &expected, &signature) {
+        log::warn!("updater: RustCord {version}'s {name} isn't signed with RustCord's update key; not installed");
+        return Err(crate::i18n::trf(unsigned, &[("version", &version)]));
+    }
 
     log::info!("updater: downloading RustCord {version}");
-    let file = std::env::temp_dir().join(&name);
+    let work = work_dir().map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
+    let file = work.join(&name);
     let mut response = client.get(&url).timeout(Duration::from_secs(30 * 60)).send().await.and_then(|r| r.error_for_status()).map_err(failed)?;
     let total = response.content_length().unwrap_or(size);
     let downloaded = async {
         use sha2::Digest;
         use std::io::Write;
-        let mut out = std::fs::File::create(&file).map_err(|e| format!("Couldn't save the download ({e})"))?;
+        let mut out = std::fs::File::create(&file).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
         let mut hash = sha2::Sha256::new();
         let mut done = 0u64;
         let mut shown = u64::MAX;
         while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            out.write_all(&chunk).map_err(|e| format!("Couldn't save the download ({e})"))?;
+            out.write_all(&chunk).map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
             hash.update(&chunk);
             done += chunk.len() as u64;
             // (The page shows whole percents: no repaint for less.)
@@ -228,37 +548,51 @@ async fn update(client: &reqwest::Client, dir: &Path, installed: &str, set: &imp
                 set(Status::Downloading { version: version.clone(), done, total });
             }
         }
-        out.flush().map_err(|e| format!("Couldn't save the download ({e})"))?;
+        out.flush().map_err(|e| crate::i18n::trf("Couldn't save the download ({e})", &[("e", &e)]))?;
         let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if got == expected {
+        // `expected` is what the signature covers.
+        if got == expected && signed_by(&UPDATE_KEY, &version, &got, &signature) {
             Ok(())
         } else {
-            Err(format!("RustCord {version}'s download was damaged (its checksum doesn't match)"))
+            Err(crate::i18n::trf("RustCord {version}'s download was damaged (its checksum doesn't match)", &[("version", &version)]))
         }
     }
     .await;
     if let Err(e) = downloaded {
-        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir_all(&work);
         return Err(e);
     }
 
-    // The installer's silent mode: it keeps the shortcuts and the settings,
-    // and moves the running program aside instead of closing it.
     set(Status::Installing(version.clone()));
     log::info!("updater: installing RustCord {version}");
-    let mut setup = std::process::Command::new(&file);
-    setup.arg("/S").arg("--dir").arg(dir);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        setup.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let result = setup.status();
-    let _ = std::fs::remove_file(&file);
-    match result {
-        Ok(s) if s.success() => Ok(Some(version)),
-        Ok(s) => Err(format!("RustCord {version}'s installer failed (exit code {})", s.code().unwrap_or(-1))),
-        Err(e) => Err(format!("Couldn't start RustCord {version}'s installer ({e})")),
+    let result = install.install(&file, &version);
+    let _ = std::fs::remove_dir_all(&work);
+    result.map(|()| Some(version))
+}
+
+/// A new folder for one update's download and unpacking, which only this
+/// user can open, removed once the update is in. Its name is random and it
+/// is made new, never reused: on Linux the temporary folder is shared by
+/// everyone on the computer, and a fixed name there could be made
+/// beforehand by someone else, who could then change the program between
+/// its check and its install.
+fn work_dir() -> std::io::Result<PathBuf> {
+    use rand::Rng;
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let base = std::env::temp_dir();
+    let mut tries = 0;
+    loop {
+        let dir = base.join(format!("rustcord-update-{:016x}", rand::thread_rng().gen::<u64>()));
+        // (`create`, not `create_all`: it fails on anything already there,
+        // a link included.)
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 3 => tries += 1,
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -302,17 +636,146 @@ fn set_enabled(on: bool) {
     }
 }
 
+/// The switch's file, in the config folder.
+#[cfg(not(windows))]
+fn switch_file() -> Option<PathBuf> {
+    crate::paths::config_dir().map(|d| d.join("auto-update"))
+}
+
+/// Automatic updates are on (unless Settings turned them off).
 #[cfg(not(windows))]
 fn enabled() -> bool {
-    false
+    switch_file().and_then(|f| std::fs::read_to_string(f).ok()).is_none_or(|s| s.trim() != "0")
 }
 
 #[cfg(not(windows))]
-fn set_enabled(_on: bool) {}
+fn set_enabled(on: bool) {
+    let Some(file) = switch_file() else { return };
+    if let Err(e) = std::fs::write(&file, if on { "1\n" } else { "0\n" }) {
+        log::warn!("updater: couldn't save the setting ({e})");
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::newer;
+
+    #[test]
+    fn the_release_page_names_the_latest_release() {
+        let r = release_at("https://github.com/VRonGitHub/RustCord/releases/tag/v0.4.48").unwrap();
+        assert_eq!(r["tag_name"], "v0.4.48");
+        let urls: Vec<&str> = r["assets"].as_array().unwrap().iter().filter_map(|a| a["browser_download_url"].as_str()).collect();
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe"));
+        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe.sha256"));
+        // (Not redirected: no tag, no release.)
+        assert!(release_at("https://github.com/VRonGitHub/RustCord/releases/latest").is_none());
+        assert!(release_at("https://example.com/releases/tag/v9").is_none());
+    }
+    use super::{newer, release_at, signed_by, update_message, work_dir, UPDATE_KEY};
+
+    #[test]
+    fn each_update_gets_a_new_folder_only_its_user_can_open() {
+        let (a, b) = (work_dir().unwrap(), work_dir().unwrap());
+        assert_ne!(a, b);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        for dir in [a, b] {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_signed_text_is_the_signers() {
+        // The same text as rustcord-sign's test (apps/setup/src/bin/sign.rs).
+        assert_eq!(update_message("0.4.48", "ab01"), "RustCordSetup 0.4.48 ab01");
+    }
+
+    #[test]
+    fn only_the_update_keys_signature_of_that_version_passes() {
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let public = key.verifying_key().to_bytes();
+        let sha = "3f".repeat(32);
+        let hex = |s: ed25519_dalek::Signature| s.to_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let good = hex(key.sign(update_message("0.4.48", &sha).as_bytes()));
+        assert!(signed_by(&public, "0.4.48", &sha, &good));
+        assert!(signed_by(&public, "0.4.48", &sha, &format!("{good}\n")));
+        // Another version, another installer, another key, or no signature.
+        assert!(!signed_by(&public, "0.4.49", &sha, &good));
+        assert!(!signed_by(&public, "0.4.48", &"40".repeat(32), &good));
+        assert!(!signed_by(&UPDATE_KEY, "0.4.48", &sha, &good));
+        assert!(!signed_by(&public, "0.4.48", &sha, ""));
+        assert!(!signed_by(&public, "0.4.48", &sha, &"zz".repeat(64)));
+        assert!(!signed_by(&public, "0.4.48", &sha, &"é".repeat(64)));
+    }
+
+    #[cfg(unix)]
+    use std::path::Path;
+
+    /// An empty folder of the test's own under the system's temp folder.
+    #[cfg(unix)]
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustcord-updater-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    fn sh(cmd: &str, dir: &Path) {
+        let ok = std::process::Command::new("sh").arg("-c").arg(cmd).current_dir(dir).status().unwrap();
+        assert!(ok.success(), "{cmd}");
+    }
+
+    /// A release .tar.gz, made like package.sh makes one, replaces the
+    /// installed program (made executable) and leaves nothing behind.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_update_replaces_the_program() {
+        let dir = scratch("linux");
+        sh("mkdir -p pack/RustCord-9.9.9-linux-x86_64 bin && printf 'new' > pack/RustCord-9.9.9-linux-x86_64/rustcord && tar -C pack -czf release.tar.gz RustCord-9.9.9-linux-x86_64 && printf 'old' > bin/rustcord", &dir);
+        let exe = dir.join("bin").join("rustcord");
+        super::install_tarball(&dir.join("release.tar.gz"), &exe, "9.9.9").unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::read_dir(dir.join("bin")).unwrap().count(), 1, "only the program is left");
+        // A damaged download leaves the program alone.
+        std::fs::write(dir.join("broken.tar.gz"), "not a tarball").unwrap();
+        assert!(super::install_tarball(&dir.join("broken.tar.gz"), &exe, "9.9.9").is_err());
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A .dmg made like package.sh makes one (RustCord.app beside a link to
+    /// Applications) replaces the installed app; the old one stays aside
+    /// until the next start cleans it up.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_update_swaps_the_app() {
+        let dir = scratch("mac");
+        sh("mkdir -p stage/RustCord.app/Contents/MacOS Applications/RustCord.app/Contents/MacOS \
+            && printf 'new' > stage/RustCord.app/Contents/MacOS/rustcord \
+            && printf 'old' > Applications/RustCord.app/Contents/MacOS/rustcord \
+            && ln -s /Applications stage/Applications \
+            && hdiutil create -volname RustCord -srcfolder stage -fs HFS+ -format UDZO release.dmg >/dev/null", &dir);
+        let app = dir.join("Applications").join("RustCord.app");
+        let install = super::Install::Mac(app.clone());
+        install.install(&dir.join("release.dmg"), "9.9.9").unwrap();
+        assert_eq!(std::fs::read_to_string(install.exe()).unwrap(), "new");
+        let old = dir.join("Applications").join(".RustCord-old.app");
+        assert_eq!(std::fs::read_to_string(old.join("Contents/MacOS/rustcord")).unwrap(), "old");
+        install.clean_up();
+        assert!(!old.exists());
+        assert_eq!(std::fs::read_dir(dir.join("Applications")).unwrap().count(), 1, "only RustCord.app is left");
+        // A damaged download leaves the app alone.
+        std::fs::write(dir.join("broken.dmg"), "not a disk image").unwrap();
+        assert!(install.install(&dir.join("broken.dmg"), "9.9.9").is_err());
+        assert_eq!(std::fs::read_to_string(install.exe()).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn versions_compare_by_number() {

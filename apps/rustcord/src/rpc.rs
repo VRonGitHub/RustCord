@@ -378,41 +378,6 @@ pub fn spotify_same(a: Option<&Value>, b: Option<&Value>) -> bool {
     }
 }
 
-/// Your presence with the games' activities added (none while invisible).
-pub fn compose(base: &Value, extra: &[Value]) -> Value {
-    let mut p = base.clone();
-    if p["status"].as_str() == Some("invisible") || extra.is_empty() {
-        return p;
-    }
-    if let Some(list) = p["activities"].as_array_mut() {
-        list.extend(extra.iter().cloned());
-    } else {
-        p["activities"] = Value::Array(extra.to_vec());
-    }
-    p
-}
-
-/// Combine Rich Presence (`discord-ipc`), an auto-detected running game
-/// (skipped when Rich Presence already covers it), and Spotify into one presence.
-pub fn compose_all(base: &Value, rpc: &[Value], detected: Option<&Value>, spotify: Option<&Value>) -> Value {
-    let mut extra = rpc.to_vec();
-    if let Some(d) = detected {
-        let app_id = d["application_id"].as_str();
-        let name = d["name"].as_str().unwrap_or("");
-        let covered = rpc.iter().any(|r| {
-            app_id.is_some_and(|id| r["application_id"].as_str() == Some(id))
-                || (!name.is_empty() && r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))
-        });
-        if !covered {
-            extra.push(d.clone());
-        }
-    }
-    if let Some(s) = spotify {
-        extra.push(s.clone());
-    }
-    compose(base, &extra)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,16 +450,6 @@ mod tests {
         assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/w"]));
         assert_eq!(g["flags"], 1);
         assert_eq!(image_urls(&a), vec!["https://example.com/a.png".to_string()]);
-    }
-
-    #[test]
-    fn presence_keeps_custom_status_and_hides_games_when_invisible() {
-        let base = json!({ "status": "online", "since": 0, "activities": [{ "type": 4, "name": "Custom Status" }], "afk": false });
-        let game = json!({ "type": 0, "name": "Game" });
-        let p = compose(&base, &[game.clone()]);
-        assert_eq!(p["activities"].as_array().unwrap().len(), 2);
-        let inv = json!({ "status": "invisible", "since": 0, "activities": [], "afk": false });
-        assert_eq!(compose(&inv, &[game])["activities"].as_array().unwrap().len(), 0);
     }
 
     #[tokio::test]

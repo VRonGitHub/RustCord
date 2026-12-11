@@ -50,14 +50,14 @@ impl RustCord {
         let mut confirm = ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter));
         cancel |= super::guild_pages::modal_frame(ctx, &t, "update_confirm", W, |ui| {
             let mut job = egui::text::LayoutJob::single_section(
-                LEAVE_BODY.into(),
+                crate::i18n::tr(LEAVE_BODY).into(),
                 egui::TextFormat { font_id: FontId::proportional(16.0), color: t.header_secondary, line_height: Some(20.0), ..Default::default() },
             );
             job.wrap.max_width = W - 48.0;
             let body = ui.fonts(|f| f.layout_job(job));
             let h = 24.0 + 24.0 + 8.0 + body.size().y + 8.0 + 16.0 + 40.0 + 8.0 + 16.0;
             let (r, _) = ui.allocate_exact_size(vec2(W, h), Sense::hover());
-            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, LEAVE_TITLE, strong(20.0), t.header_primary);
+            ui.painter().text(pos2(r.left() + 24.0, r.top() + 36.0), Align2::LEFT_CENTER, crate::i18n::tr(LEAVE_TITLE), strong(20.0), t.header_primary);
             let x = Rect::from_min_size(pos2(r.right() - 8.0 - 40.0, r.top() + 8.0), vec2(40.0, 40.0));
             let xr = ui.interact(x, egui::Id::new("update_confirm_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if xr.hovered() {
@@ -71,11 +71,11 @@ impl RustCord {
             let yes = no.translate(vec2(bw + 8.0, 0.0));
             let nr = ui.interact(no, egui::Id::new("update_confirm_cancel"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect(no, 8.0, overlay(if nr.hovered() { 0.2 } else { 0.12 }), Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
-            ui.painter().text(no.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), t.header_primary);
+            ui.painter().text(no.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), t.header_primary);
             cancel |= nr.clicked();
             let yr = ui.interact(yes, ok_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             ui.painter().rect(yes, 8.0, if yr.hovered() { CRITICAL_HOVER } else { CRITICAL }, Stroke::new(1.0_f32, rgba(255, 255, 255, 20)));
-            ui.painter().text(yes.center(), Align2::CENTER_CENTER, LEAVE_CONFIRM, medium(16.0), Color32::WHITE);
+            ui.painter().text(yes.center(), Align2::CENTER_CENTER, crate::i18n::tr(LEAVE_CONFIRM), medium(16.0), Color32::WHITE);
             confirm |= yr.clicked();
         });
         if confirm || cancel {
@@ -85,7 +85,7 @@ impl RustCord {
             ctx.memory_mut(|m| m.request_focus(ok_id));
         }
         if confirm && crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("update-confirm") {
-            self.toast("Update anyway (test): nothing restarted.", false);
+            self.toast(crate::i18n::tr("Update anyway (test): nothing restarted."), false);
         } else if confirm {
             log::info!("updater: leaving the call to restart into the new version");
             self.leave_voice();
