@@ -96,7 +96,7 @@ unsafe impl GlobalAlloc for Prof {
     }
 }
 
-/// The frames of a backtrace that say something: ours and our libraries',
+/// The frames of a backtrace that say something: RustCord's and its libraries',
 /// without the allocator's and the runtime's own.
 fn short(trace: &str) -> String {
     let skip = ["memprof", "alloc::", "core::", "std::", "__rust", "backtrace", "hashbrown", "BaseThreadInitThunk", "RtlUserThreadStart", "mimalloc"];

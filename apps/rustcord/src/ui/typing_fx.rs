@@ -214,7 +214,7 @@ impl Fx<'_> {
     /// ranges (first, count) that aren't text (the gaps emoji pictures go in).
     ///
     /// The letters go out as a copy of the galley (a text shape), not a mesh
-    /// of our own: a glyph's texture coordinates are font-atlas pixels, and
+    /// of RustCord's own: a glyph's texture coordinates are font-atlas pixels, and
     /// egui turns them into 0–1 only when it draws the frame, with the atlas
     /// size *then*. A mesh made here had to use the size at this moment, and
     /// when later text in the same frame grew the atlas (lots of new letters

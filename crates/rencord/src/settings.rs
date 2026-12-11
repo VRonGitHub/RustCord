@@ -67,6 +67,10 @@ impl SettingDef {
         }
     }
 
+    pub fn number(key: &'static str, label: &'static str, description: &'static str, default: f64, min: f64, max: f64) -> Self {
+        Self { key, label, description, kind: SettingKind::Number { default, min, max } }
+    }
+
     pub fn select(
         key: &'static str,
         label: &'static str,

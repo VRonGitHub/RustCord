@@ -8,6 +8,7 @@
 //!
 //! A program can't delete the folder it runs from, so the copy in the install
 //! folder hands over to a copy of itself in %TEMP%, which does the removing.
+//! That copy can't delete itself either: the next setup or uninstall does.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(not(windows))]
@@ -43,7 +44,8 @@ fn main() {
         if delete_data {
             log_out_everywhere(&dir);
         }
-        let temp = std::env::temp_dir().join(format!("rustcord-uninstall-{}.exe", std::process::id()));
+        remove_old_uninstallers();
+        let temp = temp_uninstaller();
         if let Err(e) = std::fs::copy(&me, &temp) {
             if !opts.silent {
                 error(&format!("{APP} wasn't removed"), &format!("Couldn't start removing it: {e}"));
@@ -88,6 +90,9 @@ fn main() {
     if removed {
         // (Fails, as it should, when the folder holds something else.)
         let _ = std::fs::remove_dir(&dir);
+        // "Automatically open RustCord when your computer starts up": no
+        // sign-in entry left pointing at the removed program.
+        remove_from_startup(&dir);
         // The shortcuts and the Installed apps entry belong to the install
         // they point at, which may be another one than this.
         if registered_dir().is_none_or(|registered| same_path(&registered, &dir)) {
@@ -107,6 +112,5 @@ fn main() {
     } else if !opts.silent {
         error(&format!("{APP} wasn't removed"), &format!("Files in {} are still in use.", dir.display()));
     }
-    delete_after_exit(&me);
     std::process::exit(if removed { 0 } else { 1 });
 }

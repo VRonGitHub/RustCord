@@ -133,9 +133,9 @@ fn replace_names(text: &str, sigil: char, names: &[(String, String)]) -> String 
 }
 
 impl RustCord {
-    /// Everyone we know who can be mentioned in a channel, most recent
+    /// Everyone RustCord knows who can be mentioned in a channel, most recent
     /// speakers first: (user, server nickname).
-    fn mention_pool(&self, ch: Id) -> Vec<(User, Option<String>)> {
+    pub(super) fn mention_pool(&self, ch: Id) -> Vec<(User, Option<String>)> {
         let Some(channel) = self.store.channels.get(&ch) else { return Vec::new() };
         let mut seen: HashSet<Id> = HashSet::new();
         let mut out: Vec<(User, Option<String>)> = Vec::new();
@@ -177,9 +177,9 @@ impl RustCord {
         out
     }
 
-    /// The server's channels "#" can name: the text-like ones we can see (in
+    /// The server's channels "#" can name: the text-like ones you can see (in
     /// sidebar order), then its threads. Discord's list has no voice channels.
-    fn channel_pool(&self, ch: Id) -> Vec<&discord::model::Channel> {
+    pub(super) fn channel_pool(&self, ch: Id) -> Vec<&discord::model::Channel> {
         let Some(guild) = self.store.channels.get(&ch).and_then(|c| c.guild_id) else { return Vec::new() };
         let mut out: Vec<&discord::model::Channel> = self
             .store
@@ -420,7 +420,7 @@ impl RustCord {
         }
         self.compose.mention_dismissed = None;
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
-        // Members we haven't met yet: ask Discord for ones matching the text
+        // Members RustCord hasn't met yet: ask Discord for ones matching the text
         // (they arrive as a member chunk and show up on a later frame).
         if let Some(g) = guild.filter(|_| m.sigil == '@' && !m.query.is_empty()) {
             let key = (g, m.query.clone());
@@ -456,11 +456,11 @@ impl RustCord {
             Entry::Channel { .. } | Entry::Emoji { .. } => 3,
         };
         let title = match (m.sigil, m.query.is_empty()) {
-            ('#', true) => Some("Text Channels".to_string()),
-            ('#', false) => Some(format!("Text channels matching #{}", m.query)),
-            (':', _) => Some(format!("Emoji matching :{}", m.query)),
-            (_, true) => entries.iter().any(|e| group(e) == 0).then(|| "Members".to_string()),
-            (_, false) => entries.iter().any(|e| group(e) == 0).then(|| format!("Members matching @{}", m.query)),
+            ('#', true) => Some(crate::i18n::tr("Text Channels").to_string()),
+            ('#', false) => Some(crate::i18n::trf("Text channels matching #{query}", &[("query", &m.query)])),
+            (':', _) => Some(crate::i18n::trf("Emoji matching :{query}", &[("query", &m.query)])),
+            (_, true) => entries.iter().any(|e| group(e) == 0).then(|| crate::i18n::tr("Members").to_string()),
+            (_, false) => entries.iter().any(|e| group(e) == 0).then(|| crate::i18n::trf("Members matching @{query}", &[("query", &m.query)])),
         };
         let mut items: Vec<Item> = title.into_iter().map(Item::Title).collect();
         for (i, e) in entries.iter().enumerate() {
@@ -513,7 +513,7 @@ impl RustCord {
                 let e = &entries[i];
                 let row = Rect::from_min_size(pos2(rect.left() + 8.0, y), vec2(rect.width() - 16.0, h));
                 y += h;
-                let resp = ui.interact(row, egui::Id::new(("mention_row", i)), Sense::click());
+                let resp = ui.interact(row, egui::Id::new(("mention_row", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() && ui.input(|inp| inp.pointer.delta() != egui::Vec2::ZERO) {
                     self.compose.mention_sel = i;
                 }
@@ -533,15 +533,15 @@ impl RustCord {
                     }
                     Entry::Role { name, color } => {
                         let c = if *color == 0 { t.header_primary } else { Color32::from_rgb((*color >> 16) as u8, (*color >> 8) as u8, *color as u8) };
-                        (row.left() + 8.0, format!("@{name}"), c, "Notify users with this role who have permission to view this channel.".to_string())
+                        (row.left() + 8.0, format!("@{name}"), c, crate::i18n::tr("Notify users with this role who have permission to view this channel.").to_string())
                     }
-                    Entry::Everyone => (row.left() + 8.0, "@everyone".to_string(), t.header_primary, "Notify everyone who has permission to view this channel.".to_string()),
-                    Entry::Here => (row.left() + 8.0, "@here".to_string(), t.header_primary, "Notify everyone online who has permission to view this channel.".to_string()),
+                    Entry::Everyone => (row.left() + 8.0, "@everyone".to_string(), t.header_primary, crate::i18n::tr("Notify everyone who has permission to view this channel.").to_string()),
+                    Entry::Here => (row.left() + 8.0, "@here".to_string(), t.header_primary, crate::i18n::tr("Notify everyone online who has permission to view this channel.").to_string()),
                     Entry::Channel { name, kind, category } => {
                         let ic = Rect::from_min_size(pos2(row.left() + 8.0, mid - 8.0), vec2(16.0, 16.0));
                         super::paint_icon(&rp, ic, super::channel_icon(*kind), t.header_secondary);
                         // (A channel outside any category says "Text channels".)
-                        let place = category.as_deref().map(dot).unwrap_or_else(|| "Text channels".to_string());
+                        let place = category.as_deref().map(dot).unwrap_or_else(|| crate::i18n::tr("Text channels").to_string());
                         (ic.right() + 8.0, dot(name), t.header_primary, place)
                     }
                     Entry::Emoji { name, url, from, .. } => {

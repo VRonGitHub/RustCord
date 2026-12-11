@@ -304,8 +304,8 @@ impl Encoder {
     }
 
     fn take_output(&self) -> Result<(Vec<u8>, bool), &'static str> {
-        // SAFETY: The output struct is fully initialized. We take ownership of either the
-        // transform-provided sample or our cloned sample before releasing its native fields.
+        // SAFETY: The output struct is fully initialized. RustCord takes ownership of either the
+        // transform-provided sample or RustCord's cloned sample before releasing its native fields.
         unsafe {
             let own = if self.provides_samples {
                 None
