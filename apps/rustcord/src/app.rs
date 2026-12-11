@@ -302,6 +302,8 @@ pub struct RustCord {
     session: u64,
     /// When the login page last handed over a login (see `login_ended`).
     login_handed_at: Option<Instant>,
+    /// The login page's discord.com cookies, for the session its login starts.
+    login_cookies: Option<String>,
     /// The login page was opened by "Add an account" (closing it goes back).
     pub adding_account: bool,
     /// The "Manage Accounts" window.
@@ -644,7 +646,8 @@ impl Launch {
         let session = accounts.active.and_then(|id| Some((id, crate::accounts::token(id)?)));
         if let Some((id, token)) = &session {
             log::info!("login: connecting with the saved login {}", crate::accounts::token_tag(token));
-            backend.send(Command::Login { session: LAUNCH_SESSION, account: Some(*id), token: token.clone() });
+            let cookies = crate::accounts::cookies(*id).unwrap_or_default();
+            backend.send(Command::Login { session: LAUNCH_SESSION, account: Some(*id), token: token.clone(), cookies });
         }
         Self { accounts, session }
     }
@@ -789,6 +792,7 @@ impl RustCord {
             token: None,
             session: 0,
             login_handed_at: None,
+            login_cookies: None,
             adding_account: false,
             manage_accounts: None,
             switcher: None,
@@ -999,6 +1003,9 @@ impl RustCord {
                 Some(id) => {
                     log::info!("login: saving session to {CREDENTIAL_STORE}");
                     self.keep_login(id, &token);
+                    if let Some(cookies) = &self.login_cookies {
+                        crate::accounts::store_cookies(id, cookies);
+                    }
                 }
                 // Kept once READY says whose it is.
                 None => log::info!("login: the token doesn't say whose it is; saved once Discord does"),
@@ -1034,7 +1041,8 @@ impl RustCord {
         self.login.notice = None;
         self.adding_account = false;
         self.screen = Screen::Main;
-        self.backend.send(Command::Login { session: self.session, account, token });
+        let cookies = self.login_cookies.take().or_else(|| account.and_then(crate::accounts::cookies)).unwrap_or_default();
+        self.backend.send(Command::Login { session: self.session, account, token, cookies });
     }
 
     /// Switch to another saved account, as Discord's "Switch Accounts" does:
@@ -3991,6 +3999,11 @@ impl RustCord {
         }
         if let Some(token) = token {
             log::info!("login: got login {} from the login page", crate::accounts::token_tag(&token));
+            // The page's device goes on with its login (to Discord, a login
+            // that changes device at once looks taken).
+            let cookies = v.cookies();
+            log::info!("login: {} of the page's discord.com cookies go with it", cookies.split(';').filter(|p| p.contains('=')).count());
+            self.login_cookies = Some(cookies);
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);

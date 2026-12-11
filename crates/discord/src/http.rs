@@ -61,6 +61,9 @@ pub struct Http {
     login: std::sync::Arc<LoginState>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
     pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
+    /// discord.com's cookies, shared by the copies: sent with every request
+    /// and updated from Discord's answers, as a browser does.
+    jar: std::sync::Arc<wreq::cookie::Jar>,
 }
 
 /// What a client knows about its login, shared by its copies.
@@ -441,11 +444,24 @@ fn sends_origin(method: &Method) -> bool {
 
 impl Http {
     pub fn new(token: Option<String>) -> Self {
+        Self::with_cookies(token, "")
+    }
+
+    /// [`Http::new`] with discord.com's cookies as a `Cookie` header
+    /// ("name=value; …"): the login page's, or the last session's. A browser
+    /// sends them with every request; a request without them, Discord answers
+    /// with a new device id (`__dcfduid`), as if from another device.
+    pub fn with_cookies(token: Option<String>, cookies: &str) -> Self {
+        let jar = std::sync::Arc::new(wreq::cookie::Jar::default());
+        for pair in cookies.split(';').map(str::trim).filter(|p| p.contains('=')) {
+            jar.add(format!("{pair}; Path=/; Secure; HttpOnly"), "https://discord.com/");
+        }
         // (The emulation first: it sets the default headers, which RustCord's own replace.)
         let client = wreq::Client::builder()
             .emulation(crate::fingerprint::browser_emulation())
             .default_headers(discord_headers())
             .user_agent(crate::fingerprint::user_agent())
+            .cookie_provider(jar.clone())
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");
@@ -455,7 +471,13 @@ impl Http {
             .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
+        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default(), jar }
+    }
+
+    /// discord.com's cookies now, as a `Cookie` header: kept with the login
+    /// for the next start, as a browser keeps them.
+    pub fn cookies(&self) -> String {
+        self.jar.matches(API_BASE).map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; ")
     }
 
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
@@ -1268,6 +1290,15 @@ impl Http {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cookies_given_are_sent_and_kept() {
+        let http = Http::with_cookies(None, "__dcfduid=abc; __sdcfduid=def; not a cookie");
+        let kept = http.cookies();
+        assert!(kept.contains("__dcfduid=abc") && kept.contains("__sdcfduid=def"), "{kept}");
+        assert_eq!(kept.matches('=').count(), 2, "{kept}");
+        assert_eq!(Http::new(None).cookies(), "");
+    }
 
     /// Requests carry what a browser adds to a page's own API calls, and the
     /// origin only on writes.

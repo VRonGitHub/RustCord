@@ -138,6 +138,15 @@ impl LoginView {
         self.tokens.try_recv().ok()
     }
 
+    /// The page's discord.com cookies (its device, to Discord), as a
+    /// `Cookie` header: they go on with the login it hands over.
+    pub fn cookies(&self) -> String {
+        self.view
+            .cookies_for_url("https://discord.com")
+            .map(|list| list.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "))
+            .unwrap_or_default()
+    }
+
     /// Latest problem the page reported, if any arrived.
     pub fn note(&self) -> Option<String> {
         self.notes.try_iter().last()
