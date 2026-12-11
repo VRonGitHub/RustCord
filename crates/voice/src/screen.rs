@@ -145,7 +145,8 @@ impl Settings {
             width: even(width),
             height: even(height),
             fps: match quality.fps {
-                0..=22 => 15,
+                0..=9 => 5,
+                10..=22 => 15,
                 23..=45 => 30,
                 _ => 60,
             },
@@ -168,12 +169,13 @@ impl Settings {
             && self.height <= MAX_SHARE_HEIGHT
             && self.width.is_multiple_of(2)
             && self.height.is_multiple_of(2)
-            && matches!(self.fps, 15 | 30 | 60 | 90 | 120)
+            && matches!(self.fps, 5 | 15 | 30 | 60 | 90 | 120)
     }
 
     /// Discord-like targets. At 30 fps: 2.5 Mbit/s at 480p, 4 at 720p, 7 at 1080p, 10 at
     /// 1440p and 14 at 4K, interpolated by pixel count in between. Closer frames predict
-    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x.
+    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x and
+    /// 5 fps (Discord's "Clearer text" without Nitro) 0.4x.
     /// Never above 20 Mbit/s (4K60).
     pub fn bit_rate(self) -> u32 {
         const POINTS: [(u64, u64); 5] = [
@@ -197,7 +199,8 @@ impl Settings {
             )
         };
         let scaled = match self.fps {
-            0..=15 => base * 7 / 10,
+            0..=5 => base * 2 / 5,
+            6..=15 => base * 7 / 10,
             16..=30 => base,
             31..=60 => base * 3 / 2,
             61..=90 => base * 2,
@@ -286,10 +289,14 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
     }
 }
 
+/// A new source or quality for a running share, and where its outcome goes.
+type Change = (Settings, std::sync::mpsc::SyncSender<Result<(), &'static str>>);
+
 /// The capture/encode worker of one share. Dropping it stops capture.
 pub(crate) struct Worker {
     stop: Arc<AtomicBool>,
     ready: Arc<AtomicBool>,
+    changes: std::sync::mpsc::Sender<Change>,
 }
 
 impl Worker {
@@ -316,12 +323,15 @@ impl Worker {
         stats.set_size(settings.width as usize, settings.height as usize);
         // A few frames of slack absorbs send jitter without forcing keyframes on every hiccup.
         let (send, frames) = tokio::sync::mpsc::channel(3);
-        let (audio_send, audio) = if settings.audio {
+        // A screen share can turn its system audio on later (`change`), so its queue is there
+        // from the start; a camera has none.
+        let (audio_send, audio) = if matches!(settings.source, SourceId::Camera(_)) {
+            (None, None)
+        } else {
             let (send, receive) = tokio::sync::mpsc::channel(4);
             (Some(send), Some(receive))
-        } else {
-            (None, None)
         };
+        let (changes, changed) = std::sync::mpsc::channel();
         let shared = Shared {
             settings,
             stop: stop.clone(),
@@ -340,7 +350,7 @@ impl Worker {
                 let _resolution = crate::timer::Resolution::acquire();
                 // Ahead of a game that keeps every core busy (#43).
                 let _priority = crate::timer::Realtime::capture("screen encoding");
-                let result = encode_loop(&shared, &send, audio_send);
+                let result = encode_loop(&shared, &send, audio_send, &changed);
                 shared.ready.store(false, Ordering::Release);
                 if let Err(reason) = result {
                     let _ = worker_failure.set(reason);
@@ -353,6 +363,7 @@ impl Worker {
             Self {
                 stop,
                 ready: ready.clone(),
+                changes,
             },
             Video {
                 settings,
@@ -366,6 +377,20 @@ impl Worker {
                 stats,
             },
         ))
+    }
+
+    /// Share `settings` instead (another source, quality or system audio) without ending the
+    /// share: the capture thread stops the old capture first, starts the new one, and goes
+    /// back to the old one when that fails. The outcome arrives on the returned channel, which
+    /// closes instead when the share has ended.
+    pub fn change(&self, settings: Settings) -> std::sync::mpsc::Receiver<Result<(), &'static str>> {
+        let (reply, outcome) = std::sync::mpsc::sync_channel(1);
+        if settings.valid() {
+            let _ = self.changes.send((settings, reply));
+        } else {
+            let _ = reply.send(Err("Screen sharing is unavailable for these settings"));
+        }
+        outcome
     }
 
     pub fn stop(&self) {
@@ -398,8 +423,85 @@ fn encode_loop(
     _shared: &Shared,
     _send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     _audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    _changes: &std::sync::mpsc::Receiver<Change>,
 ) -> Result<(), &'static str> {
     Err("Screen sharing is available on Windows only")
+}
+
+/// One running capture and the queues between it and the encoder.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct Capturing {
+    frames: std::sync::mpsc::Receiver<RawFrame>,
+    recycle: std::sync::mpsc::SyncSender<Vec<u8>>,
+    /// Set by the capture when its source closes or fails, and on drop to stop it.
+    stopped: Arc<AtomicBool>,
+    /// A picture the encoder has not taken yet; the capture skips pictures meanwhile.
+    pending: Arc<AtomicBool>,
+    /// Dropping it ends the capture.
+    _source: Box<dyn std::any::Any>,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Capturing {
+    fn start(
+        settings: Settings,
+        shared: &Shared,
+        audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    ) -> Result<Self, &'static str> {
+        let (frames_send, frames) = std::sync::mpsc::sync_channel(1);
+        let (recycle, recycled) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicBool::new(false));
+        let source: Box<dyn std::any::Any> = match settings.source {
+            SourceId::Camera(id) => {
+                let _ = audio;
+                Box::new(camera::Camera::start(
+                    id,
+                    (settings.width, settings.height),
+                    camera::Outputs {
+                        frames: frames_send,
+                        recycle: recycled,
+                        stop: stopped.clone(),
+                        pending: pending.clone(),
+                        cancel: shared.stop.clone(),
+                    },
+                )?)
+            }
+            #[cfg(target_os = "windows")]
+            _ => Box::new(capture::Capture::start(
+                settings,
+                capture::Outputs {
+                    frames: frames_send,
+                    recycle: recycled,
+                    audio: audio.filter(|_| settings.audio),
+                    stop: stopped.clone(),
+                    ready: shared.ready.clone(),
+                    audio_epoch: shared.audio_epoch.clone(),
+                    pending: pending.clone(),
+                    cancel: shared.stop.clone(),
+                },
+            )?),
+            #[cfg(not(target_os = "windows"))]
+            _ => {
+                let _ = audio;
+                return Err("Screen sharing is available on Windows only");
+            }
+        };
+        Ok(Self {
+            frames,
+            recycle,
+            stopped,
+            pending,
+            _source: source,
+        })
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Release);
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -407,11 +509,11 @@ fn encode_loop(
     shared: &Shared,
     send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    changes: &std::sync::mpsc::Receiver<Change>,
 ) -> Result<(), &'static str> {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
     let Shared {
-        settings,
         stop,
         ready,
         keyframe,
@@ -419,49 +521,15 @@ fn encode_loop(
         audio_epoch,
         preview,
         preview_wanted,
+        ..
     } = shared;
-    let settings = *settings;
+    let mut settings = shared.settings;
     if stop.load(Ordering::Acquire) || send.is_closed() {
         return Ok(());
     }
+    // RTP timestamps count from the start of this share, across changes of what it shows.
     let origin = Instant::now();
-    let (raw_send, raw) = mpsc::sync_channel(1);
-    let (recycle_send, recycle) = mpsc::sync_channel::<Vec<u8>>(2);
-    let capture_stop = Arc::new(AtomicBool::new(false));
-    let raw_pending = Arc::new(AtomicBool::new(false));
-    // Kept alive for the loop: dropping it stops capture.
-    let _capture: Box<dyn std::any::Any> = match settings.source {
-        SourceId::Camera(id) => Box::new(camera::Camera::start(
-            id,
-            (settings.width, settings.height),
-            camera::Outputs {
-                frames: raw_send,
-                recycle,
-                stop: capture_stop.clone(),
-                pending: raw_pending.clone(),
-                cancel: stop.clone(),
-            },
-        )?),
-        #[cfg(target_os = "windows")]
-        _ => Box::new(capture::Capture::start(
-            settings,
-            capture::Outputs {
-                frames: raw_send,
-                recycle,
-                audio,
-                stop: capture_stop.clone(),
-                ready: ready.clone(),
-                audio_epoch: audio_epoch.clone(),
-                pending: raw_pending.clone(),
-                cancel: stop.clone(),
-            },
-        )?),
-        #[cfg(not(target_os = "windows"))]
-        _ => {
-            let _ = (audio, audio_epoch);
-            return Err("Screen sharing is available on Windows only");
-        }
-    };
+    let mut capture = Capturing::start(settings, shared, audio.clone())?;
     let mut encoding: Option<ScreenEncoder> = None;
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
     let mut next_frame = Instant::now();
@@ -470,16 +538,42 @@ fn encode_loop(
     let mut last_preview: Option<Instant> = None;
 
     while !stop.load(Ordering::Acquire) && !send.is_closed() {
-        if capture_stop.load(Ordering::Acquire) {
+        if let Ok((next, reply)) = changes.try_recv() {
+            // The old capture ends before the new one starts: Windows 10 duplicates a screen
+            // for one capture at a time.
+            drop(capture);
+            let started = Capturing::start(next, shared, audio.clone());
+            let _ = reply.send(started.as_ref().map(|_| ()).map_err(|error| *error));
+            capture = match started {
+                Ok(started) => {
+                    settings = next;
+                    started
+                }
+                // What was shared before carries on; if even that fails, the share ends.
+                Err(_) => Capturing::start(settings, shared, audio.clone())?,
+            };
+            // A new size or rate needs a new encoder, which starts with a keyframe; system
+            // audio from the old capture is left behind.
+            audio_epoch.fetch_add(1, Ordering::AcqRel);
+            preview
+                .stats
+                .set_size(settings.width as usize, settings.height as usize);
+            encoding = None;
+            keyframe.store(true, Ordering::Release);
+            latest_frame = None;
+            first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
+            next_frame = Instant::now();
+        }
+        if capture.stopped.load(Ordering::Acquire) {
             return Err(if matches!(settings.source, SourceId::Camera(_)) {
                 "The camera stopped; it may have been unplugged"
             } else {
                 "The selected screen or window stopped sharing"
             });
         }
-        let frame = match raw.recv_timeout(Duration::from_millis(100)) {
+        let frame = match capture.frames.recv_timeout(Duration::from_millis(100)) {
             Ok(frame) => {
-                raw_pending.store(false, Ordering::Release);
+                capture.pending.store(false, Ordering::Release);
                 Some(frame)
             }
             Err(_) if stop.load(Ordering::Acquire) || send.is_closed() => break,
@@ -520,7 +614,7 @@ fn encode_loop(
             frame,
             ready.load(Ordering::Acquire),
             keyframe.load(Ordering::Acquire),
-            &recycle_send,
+            &capture.recycle,
         )?;
         // Local capture remains available while alone; only secure media is encoded or queued.
         if !ready.load(Ordering::Acquire) {
@@ -582,7 +676,6 @@ fn encode_loop(
             keyframe.store(true, Ordering::Release);
         }
     }
-    capture_stop.store(true, Ordering::Release);
     Ok(())
 }
 
@@ -1009,6 +1102,7 @@ mod tests {
             ((1920, 1080), 30, 7_000_000),
             ((1280, 720), 60, 6_000_000),
             ((1280, 720), 15, 2_800_000),
+            ((1920, 1080), 5, 2_800_000),
             ((3840, 2160), 30, 14_000_000),
             ((3840, 2160), 60, 20_000_000),
             ((640, 360), 30, 1_405_152),
@@ -1025,6 +1119,9 @@ mod tests {
             (ultrawide.width, ultrawide.height, ultrawide.fps),
             (1720, 720, 15)
         );
+        // "Clearer text" without Nitro: Source at 5 fps.
+        let text = Settings::new(source, (2560, 1440), quality(0, 5), false).unwrap();
+        assert_eq!((text.width, text.height, text.fps), (2560, 1440, 5));
         // A small window is never upscaled; odd sizes become even.
         let window =
             Settings::new(SourceId::Window(9), (801, 601), quality(1080, 30), false).unwrap();

@@ -596,10 +596,7 @@ impl RustCord {
 
         // A new first page on its way: don't show the old list meanwhile.
         if self.api_busy(&tag_audit_page(g)) && !st.appending {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(tr("Loading…")).color(t.text_muted));
-            });
+            crate::ui::chat_placeholder::text_rows(ui, 1, t.text_normal, 6);
             return;
         }
         let log = match self.api_result(&tag_audit(g)) {
@@ -625,7 +622,7 @@ impl RustCord {
         if st.more {
             ui.add_space(8.0);
             if st.appending {
-                ui.spinner();
+                crate::ui::chat_placeholder::text_rows(ui, 2, t.text_normal, 2);
             } else if btn(ui, t, Btn::Secondary, tr("Load More"), true).clicked() {
                 let last = entries.last().and_then(|e| vid(e, "id"));
                 st.appending = true;

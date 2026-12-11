@@ -134,8 +134,8 @@ impl RustCord {
                             let w = right_w;
                             match &users {
                                 None => {
-                                    ui.add_space(24.0);
-                                    ui.vertical_centered(|ui| ui.spinner());
+                                    // Stand-in people until the list arrives.
+                                    super::chat_placeholder::user_rows(ui, selected as u64, t.text_normal, 24.0, false);
                                 }
                                 Some(Err(e)) => {
                                     ui.add_space(16.0);

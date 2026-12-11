@@ -82,7 +82,7 @@ use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
 pub use audio::call_input_level_db;
-pub use ogg_opus::decode_ogg_opus;
+pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
@@ -715,7 +715,7 @@ pub fn screen_thumbnail(source: &ScreenSource, max_width: u32) -> Option<VideoFr
 pub struct StreamQuality {
     /// 720, 1080, 1440, or 0 for the source resolution (at most 3840x2160). Never upscaled.
     pub max_height: u32,
-    /// 15, 30 or 60 (other values round to the nearest of these).
+    /// 5, 15, 30 or 60 (other values round to the nearest of these).
     pub fps: u32,
 }
 impl Default for StreamQuality {
@@ -776,6 +776,9 @@ pub enum StreamEvent {
     Connected,
     /// Stream gateway heartbeat round trip (ms).
     Ping(u32),
+    /// How [`StreamHandle::change`] went: `None` once the new source or quality is shared,
+    /// else a short user-facing reason (the stream carries on as it was).
+    Changed { error: Option<String> },
     /// Ended. `None` after stop()/drop; otherwise a short user-facing reason. Always last.
     Disconnected { reason: Option<String> },
 }
@@ -839,6 +842,9 @@ struct StreamInner {
     worker: Mutex<Option<screen::Worker>>,
     preview: video_receive::VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    /// What the running connection announces, once the capture has switched to it.
+    changes: tokio::sync::mpsc::Sender<screen::Settings>,
+    events: Arc<Events<StreamEvent>>,
 }
 impl StreamInner {
     fn stop_worker(&self) {
@@ -849,6 +855,33 @@ impl StreamInner {
                 .take(),
         );
     }
+    /// Blocking: finding the source enumerates windows, and the capture thread takes a moment
+    /// to switch.
+    fn change(
+        &self,
+        source: &ScreenSource,
+        quality: StreamQuality,
+        with_audio: bool,
+    ) -> Result<(), &'static str> {
+        let id = screen::SourceId::parse(&source.id)
+            .filter(|id| !matches!(id, screen::SourceId::Camera(_)))
+            .ok_or("Unknown screen source")?;
+        let settings = screen::Settings::new(id, screen::source_size(id)?, quality, with_audio)?;
+        let outcome = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .ok_or("Screen sharing is not running")?
+            .change(settings);
+        outcome
+            .recv()
+            .map_err(|_| "Screen sharing is not running")??;
+        // (On this thread of its own, outside the runtime.) A closed queue means the
+        // connection ended, which its own event reports.
+        let _ = self.changes.blocking_send(settings);
+        Ok(())
+    }
 }
 impl StreamHandle {
     /// Stop sharing. Idempotent; also on drop. `Disconnected { reason: None }` follows unless
@@ -856,6 +889,26 @@ impl StreamHandle {
     pub fn stop(&self) {
         self.inner.stopper.stop();
         self.inner.stop_worker();
+    }
+    /// Share another screen or window, or change the quality or the system audio, without
+    /// ending the stream: the same connection carries on, and Discord is not asked for a new
+    /// stream. Returns at once (finding a window and switching the capture happen on a thread
+    /// of their own); the outcome arrives as `StreamEvent::Changed`.
+    pub fn change(&self, source: ScreenSource, quality: StreamQuality, with_audio: bool) {
+        let inner = self.inner.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rustcord-share-change".into())
+            .spawn(move || {
+                let error = inner.change(&source, quality, with_audio).err();
+                inner.events.emit(StreamEvent::Changed {
+                    error: error.map(String::from),
+                });
+            });
+        if spawned.is_err() {
+            self.inner.events.emit(StreamEvent::Changed {
+                error: Some("Could not start screen capture worker".into()),
+            });
+        }
     }
     /// The latest captured frame, downscaled to at most 1280 wide (cheap: a shared picture).
     /// Previews are rendered only while this is being read, at most 15 per second.
@@ -941,11 +994,14 @@ impl VoiceHandle {
         let (stopper, mut stop) = Stopper::new();
         let preview = video_receive::Output::new(wake);
         let preview_wanted = Arc::new(AtomicBool::new(true));
+        let (changes, changed) = tokio::sync::mpsc::channel(1);
         let inner = Arc::new(StreamInner {
             stopper,
             worker: Mutex::new(None),
             preview: preview.clone(),
             preview_wanted: preview_wanted.clone(),
+            changes,
+            events: events.clone(),
         });
         let supervisor = inner.clone();
         let identity = self.shared.identity.clone();
@@ -989,6 +1045,7 @@ impl VoiceHandle {
                         move |status| forward_stream(status, &emitter, &connected),
                         url,
                         false,
+                        Some(changed),
                     )
                     .await
                 })
@@ -1074,6 +1131,7 @@ impl VoiceHandle {
                         move |status| forward_stream(status, &emitter, &connected),
                         url,
                         false,
+                        None,
                     )
                     .await
                 })
