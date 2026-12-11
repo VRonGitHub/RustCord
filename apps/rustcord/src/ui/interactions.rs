@@ -4,13 +4,14 @@
 //! opens in answer, which are filled in and sent back.
 
 use crate::app::RustCord;
+use crate::backend::Command;
 use crate::style::{icon, icon_font, medium, Theme};
-use discord::model::{Component, Id, SelectOption};
+use discord::model::{Component, Id, SelectOption, Upload, UploadData};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const BRAND: Color32 = Color32::from_rgb(0x58, 0x65, 0xf2);
 /// A click that got no answer at all (connection trouble) gives up after this.
 const GIVE_UP: Duration = Duration::from_secs(15);
 
@@ -27,9 +28,123 @@ pub struct PendingInteraction {
 pub enum Field {
     Text { custom_id: String, id: Option<u64>, label: String, description: Option<String>, paragraph: bool, placeholder: String, min: usize, max: usize, required: bool, value: String, in_label: bool },
     Select { custom_id: String, id: Option<u64>, label: String, description: Option<String>, placeholder: String, options: Vec<SelectOption>, min: usize, max: usize, required: bool, picked: Vec<String>, open: bool },
+    Files(FileField),
     /// Plain text between the inputs.
     Display(String),
 }
+
+/// Files for the app (`FILE_UPLOAD`): what may be picked, and what was.
+pub struct FileField {
+    custom_id: String,
+    id: Option<u64>,
+    label: String,
+    description: Option<String>,
+    min: usize,
+    max: usize,
+    required: bool,
+    /// The extensions the app takes (empty: any file), and how the form
+    /// names them ("image or .pdf").
+    exts: Vec<String>,
+    types: Option<String>,
+    /// Discord's size cap for the form's files ("20 MB").
+    max_size: String,
+    files: Vec<PathBuf>,
+    /// Why the last files picked weren't taken.
+    error: Option<String>,
+}
+
+impl FileField {
+    fn new(c: &Component, raw: &Value, label: String, description: Option<String>, max_size: String) -> Self {
+        let (exts, types) = file_types(&raw["file_types"]);
+        let max = c.max_values.unwrap_or(1).clamp(1, 10) as usize;
+        Self {
+            custom_id: c.custom_id.clone().unwrap_or_default(),
+            id: raw["id"].as_u64(),
+            label,
+            description,
+            min: (c.min_values.unwrap_or(1) as usize).min(max),
+            max,
+            required: c.required.unwrap_or(false),
+            exts,
+            types,
+            max_size,
+            files: Vec::new(),
+            error: None,
+        }
+    }
+
+    /// Takes picked or dropped files the way Discord's field does: never
+    /// past the limit, and only the types the app asked for.
+    fn add(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if self.files.len() + paths.len() > self.max {
+            let n = if self.max == 1 { "1 file".to_string() } else { format!("{} files", self.max) };
+            self.error = Some(format!("Too many uploads! You can upload up to {n}."));
+            return;
+        }
+        let allowed = |p: &PathBuf| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            self.exts.is_empty() || self.exts.iter().any(|e| name.ends_with(&format!(".{e}")))
+        };
+        if !paths.iter().all(allowed) {
+            self.error = Some(format!("Invalid file type. File must be {}.", self.types.as_deref().unwrap_or_default()));
+            return;
+        }
+        self.error = None;
+        self.files.extend(paths);
+    }
+
+    /// Discord's line under "Drop files here" (web module 257249 `fw`).
+    fn subtitle(&self) -> String {
+        let (min, max, size) = (self.min, self.max, &self.max_size);
+        match &self.types {
+            Some(types) if min <= 1 && max == 1 => format!("Upload 1 {types} file under {size}."),
+            Some(types) if min <= 1 => format!("Upload up to {max} {types} files under {size}."),
+            Some(types) if min == max => format!("Upload {min} {types} files under {size}."),
+            Some(types) => format!("Upload {min}\u{2013}{max} {types} files under {size}."),
+            None if min > 1 && min == max => format!("Upload {min} files under {size}."),
+            None if min > 1 => format!("Upload {min}\u{2013}{max} files under {size}."),
+            None if max == 1 => format!("Upload a file under {size}."),
+            None => format!("Upload up to {max} files under {size}."),
+        }
+    }
+}
+
+/// An upload field's `file_types` ("image", "video", "audio", ".pdf"…):
+/// the extensions they allow, and how Discord names them in the form
+/// (web module 424170).
+fn file_types(raw: &Value) -> (Vec<String>, Option<String>) {
+    const KINDS: [(&str, &[&str]); 3] = [
+        ("image", &["png", "gif", "jpg", "jpeg", "jfif", "webp", "avif"]),
+        ("video", &["mp4", "mov", "qt", "webm"]),
+        ("audio", &["mp3", "m4a", "wav", "ogg", "opus", "flac"]),
+    ];
+    let types: Vec<&str> = raw.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut dotted: Vec<&str> = types.iter().copied().filter(|t| t.starts_with('.')).collect();
+    let mut exts: Vec<String> = dotted.iter().map(|t| t[1..].to_lowercase()).collect();
+    let mut names = Vec::new();
+    for (kind, list) in KINDS {
+        if types.contains(&kind) {
+            exts.extend(list.iter().map(|e| e.to_string()));
+            names.push(kind);
+        }
+    }
+    dotted.sort_unstable();
+    names.extend(dotted);
+    let named = match names.as_slice() {
+        [] => None,
+        [one] => Some(one.to_string()),
+        [a, b] => Some(format!("{a} or {b}")),
+        [rest @ .., last] => Some(format!("{}, or {last}", rest.join(", "))),
+    };
+    (exts, named)
+}
+
+/// Discord's 24 px FileUpIcon and CircleCheckIcon, white for tinting.
+const FILE_UP_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#fff" d="M13.82 21.7c.17.05.14.3-.04.3H6a4 4 0 0 1-4-4V6a4 4 0 0 1 4-4h7.5c.28 0 .5.22.5.5V5a5 5 0 0 0 5 5h2.5c.28 0 .5.22.5.5v2.3a.4.4 0 0 1-.68.27l-.2-.2a3 3 0 0 0-4.24 0l-4 4a3 3 0 0 0 0 4.25c.3.3.6.46.94.58Z"/><path fill="#fff" d="M21.66 8c.03 0 .05-.03.04-.06a3 3 0 0 0-.58-.82l-4.24-4.24a3 3 0 0 0-.82-.58.04.04 0 0 0-.06.04V5a3 3 0 0 0 3 3h2.66ZM18.3 14.3a1 1 0 0 1 1.4 0l4 4a1 1 0 0 1-1.4 1.4L20 17.42V23a1 1 0 1 1-2 0v-5.59l-2.3 2.3a1 1 0 0 1-1.4-1.42l4-4Z"/></svg>"##;
+const CIRCLE_CHECK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#fff" d="M12 23a11 11 0 1 0 0-22 11 11 0 0 0 0 22Zm5.7-13.3a1 1 0 0 0-1.4-1.4L10 14.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l7-7Z"/></svg>"##;
 
 /// A form an app opened (`INTERACTION_MODAL_CREATE`).
 pub struct BotModal {
@@ -44,6 +159,8 @@ pub struct BotModal {
     fields: Vec<Field>,
     /// Sent, waiting for the app (the nonce).
     submitting: Option<String>,
+    /// The form, waiting for its files to be stored first.
+    awaiting_files: Option<Value>,
     error: Option<String>,
     focus: bool,
 }
@@ -104,7 +221,7 @@ impl RustCord {
         let (application, flags) = (m.application_id.unwrap_or(m.author.id), m.flags);
         let nonce = new_nonce();
         let Some(mut body) = self.interaction_base(channel, application, &nonce) else {
-            self.toast("Not connected yet, try again in a moment.", true);
+            self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
             return;
         };
         let mut data = json!({ "component_type": component_type, "custom_id": custom_id });
@@ -137,7 +254,7 @@ impl RustCord {
                 self.bot_modal = None;
             } else if let Some(m) = &mut self.bot_modal {
                 m.submitting = None;
-                m.error = Some("Something went wrong. Try again.".into());
+                m.error = Some(crate::i18n::tr("Something went wrong. Try again.").into());
             }
             ours = true;
         }
@@ -177,14 +294,15 @@ impl RustCord {
                             id: id_of(&v["component"]),
                             label,
                             description,
-                            placeholder: child.placeholder.clone().unwrap_or_else(|| "Make a selection".into()),
+                            placeholder: child.placeholder.clone().unwrap_or_else(|| crate::i18n::tr("Make a selection").into()),
                             options: child.options.clone(),
                             min: child.min_values.unwrap_or(1) as usize,
                             max: child.max_values.unwrap_or(1).max(1) as usize,
-                            required: child.required.unwrap_or(true),
+                            required: child.required.unwrap_or(false),
                             picked: child.options.iter().filter(|o| o.default).map(|o| o.value.clone()).collect(),
                             open: false,
                         }),
+                        Some(child) if child.kind == 19 => fields.push(Field::Files(FileField::new(child, &v["component"], label, description, self.form_file_cap(channel)))),
                         _ => {}
                     }
                 }
@@ -196,13 +314,14 @@ impl RustCord {
         self.bot_modal = Some(BotModal {
             id: d["id"].as_str().unwrap_or_default().to_string(),
             custom_id: d["custom_id"].as_str().unwrap_or_default().to_string(),
-            title: d["title"].as_str().unwrap_or("Form").to_string(),
+            title: d["title"].as_str().unwrap_or(crate::i18n::tr("Form")).to_string(),
             application,
-            app_name: app["name"].as_str().unwrap_or("this app").to_string(),
+            app_name: app["name"].as_str().unwrap_or(crate::i18n::tr("this app")).to_string(),
             app_icon,
             channel,
             fields,
             submitting: None,
+            awaiting_files: None,
             error: None,
             focus: true,
         });
@@ -215,8 +334,17 @@ impl RustCord {
             self.interaction_done(&nonce, false);
         }
         let Some(mut modal) = self.bot_modal.take() else { return };
+        self.send_with_stored_files(&mut modal);
         let t = self.theme.clone();
         let busy = modal.submitting.is_some();
+        // Files dropped on the window go to the form's first file field
+        // with room (the composer behind the form doesn't take them).
+        let drop_to = modal.fields.iter().position(|f| matches!(f, Field::Files(ff) if ff.files.len() < ff.max)).filter(|_| !busy);
+        let dragging = drop_to.filter(|_| ctx.input(|i| !i.raw.hovered_files.is_empty()));
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(Field::Files(ff)) = drop_to.and_then(|i| modal.fields.get_mut(i)) {
+            ff.add(dropped);
+        }
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut submit = false;
         let screen = ctx.screen_rect();
@@ -261,7 +389,7 @@ impl RustCord {
                         let mut focus = std::mem::take(&mut modal.focus);
                         for (i, f) in modal.fields.iter_mut().enumerate() {
                             ui.add_space(if i == 0 { 16.0 } else { 24.0 });
-                            submit |= field_ui(ui, &t, i, f, &mut focus, busy);
+                            submit |= field_ui(ui, &t, i, f, &mut focus, busy, dragging == Some(i));
                         }
                         if let Some(e) = &modal.error {
                             ui.add_space(12.0);
@@ -277,16 +405,16 @@ impl RustCord {
                         let bw = (w - 8.0) / 2.0;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), Sense::click());
                         ui.painter().rect(r, 8.0, crate::style::rgba(151, 151, 159, if b.hovered() { 51 } else { 31 }), Stroke::new(1.0_f32, crate::style::overlay(0.04)));
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "Cancel", medium(16.0), Color32::from_rgb(251, 251, 251));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), medium(16.0), Color32::from_rgb(251, 251, 251));
                         close |= b.on_hover_cursor(CursorIcon::PointingHand).clicked();
                         let on = ready && !busy;
                         let (r, b) = ui.allocate_exact_size(vec2(bw, 40.0), if on { Sense::click() } else { Sense::hover() });
-                        let fill = if b.hovered() && on { Color32::from_rgb(0x47, 0x52, 0xc4) } else { BRAND };
+                        let fill = if b.hovered() && on { t.accent_hover() } else { t.accent };
                         ui.painter().rect(r, 8.0, fill.gamma_multiply(if on || busy { 1.0 } else { 0.5 }), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                         if busy {
                             loading_dots(ui, r.center(), Color32::WHITE);
                         } else {
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, "Submit", medium(16.0), Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.6 }));
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Submit"), medium(16.0), Color32::WHITE.gamma_multiply(if on { 1.0 } else { 0.6 }));
                         }
                         submit |= b.on_hover_cursor(if on { CursorIcon::PointingHand } else { CursorIcon::NotAllowed }).clicked();
                         submit &= on;
@@ -305,7 +433,7 @@ impl RustCord {
     fn submit_bot_modal(&mut self, modal: &mut BotModal) {
         let nonce = new_nonce();
         let Some(mut body) = self.interaction_base(modal.channel, modal.application, &nonce) else {
-            modal.error = Some("Not connected yet, try again in a moment.".into());
+            modal.error = Some(crate::i18n::tr("Not connected yet, try again in a moment.").into());
             return;
         };
         let with_id = |mut v: Value, id: &Option<u64>| {
@@ -314,15 +442,32 @@ impl RustCord {
             }
             v
         };
+        // Discord's client stores the files first; each file field then names
+        // its files by their place in the form's `attachments`.
+        let mut uploads = Vec::new();
         let components: Vec<Value> = modal
             .fields
             .iter()
             .filter_map(|f| match f {
+                // An unanswered input goes out as null, like Discord web's.
                 Field::Text { custom_id, id, value, in_label, .. } => {
+                    let value = (!value.is_empty()).then_some(value);
                     let input = with_id(json!({ "type": 4, "custom_id": custom_id, "value": value }), id);
                     Some(if *in_label { json!({ "type": 18, "component": input }) } else { json!({ "type": 1, "components": [input] }) })
                 }
-                Field::Select { custom_id, id, picked, .. } => Some(json!({ "type": 18, "component": with_id(json!({ "type": 3, "custom_id": custom_id, "values": picked }), id) })),
+                Field::Select { custom_id, id, picked, .. } => {
+                    let values = (!picked.is_empty()).then_some(picked);
+                    Some(json!({ "type": 18, "component": with_id(json!({ "type": 3, "custom_id": custom_id, "values": values }), id) }))
+                }
+                Field::Files(f) => {
+                    let first = uploads.len();
+                    uploads.extend(f.files.iter().map(|p| Upload {
+                        filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()),
+                        data: UploadData::Disk(p.clone()),
+                    }));
+                    let values: Vec<usize> = (first..uploads.len()).collect();
+                    Some(json!({ "type": 18, "component": with_id(json!({ "type": 19, "custom_id": f.custom_id, "values": values }), &f.id) }))
+                }
                 Field::Display(_) => None,
             })
             .collect();
@@ -330,7 +475,60 @@ impl RustCord {
         body["data"] = json!({ "id": modal.id, "custom_id": modal.custom_id, "components": components });
         modal.error = None;
         modal.submitting = Some(nonce.clone());
-        self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        if uploads.is_empty() {
+            self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+            return;
+        }
+        let tag = format!("formfiles:{nonce}");
+        self.api_results.remove(&tag);
+        self.api_pending.insert(tag.clone());
+        self.backend.send(Command::StoreFiles { tag, channel: modal.channel, uploads });
+        modal.awaiting_files = Some(body);
+    }
+
+    /// The form's files are stored: send it, naming them (or say why they
+    /// couldn't be).
+    fn send_with_stored_files(&mut self, modal: &mut BotModal) {
+        let Some(nonce) = modal.submitting.clone().filter(|_| modal.awaiting_files.is_some()) else { return };
+        let Some(stored) = self.api_results.remove(&format!("formfiles:{nonce}")) else { return };
+        let Some(mut body) = modal.awaiting_files.take() else { return };
+        match stored {
+            Ok(attachments) => {
+                body["data"]["attachments"] = attachments;
+                self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+            }
+            Err(e) => {
+                modal.submitting = None;
+                modal.error = Some(e);
+            }
+        }
+    }
+
+    /// Discord's size cap for a form's files (web module 453771 `o2`, and
+    /// 20 MB at least): the larger of your Nitro's and the server's boost
+    /// limit.
+    fn form_file_cap(&self, channel: Id) -> String {
+        const MB: u64 = 1024 * 1024;
+        let mine = match self.store.me.as_ref().and_then(|u| u.premium_type) {
+            Some(2) => 500 * MB,
+            Some(1 | 3) => 50 * MB,
+            _ => 10 * MB,
+        };
+        let features = self.store.channels.get(&channel).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g)).and_then(|g| g.guild.features.as_ref());
+        let has = |f: &str| features.is_some_and(|l| l.iter().any(|x| x == f));
+        let server = if has("MAX_FILE_SIZE_100_MB") {
+            100 * MB
+        } else if has("MAX_FILE_SIZE_50_MB") {
+            50 * MB
+        } else {
+            10 * MB
+        };
+        let mb = mine.max(server).max(20 * MB).div_ceil(MB);
+        if mb < 1024 {
+            format!("{mb} MB")
+        } else {
+            format!("{} GB", (mb as f64 / 1024.0 * 10.0).round() / 10.0)
+        }
     }
 }
 
@@ -344,7 +542,10 @@ fn text_field(c: &Component, id: Option<u64>, label: String, description: Option
         placeholder: c.placeholder.clone().unwrap_or_default(),
         min: c.min_length.unwrap_or(0) as usize,
         max: c.max_length.unwrap_or(4000).clamp(1, 4000) as usize,
-        required: c.required.unwrap_or(true),
+        // Discord sends `required: true` for required inputs; a missing one is
+        // optional (Discord web reads it as `required ?? false`), so an empty
+        // optional field doesn't hold the form back (#49).
+        required: c.required.unwrap_or(false),
         value: c.value.clone().unwrap_or_default(),
         in_label,
     }
@@ -366,6 +567,13 @@ fn field_ready(f: &Field) -> bool {
                 !*required
             } else {
                 picked.len() >= *min
+            }
+        }
+        Field::Files(f) => {
+            if f.files.is_empty() {
+                !f.required
+            } else {
+                (f.min..=f.max).contains(&f.files.len())
             }
         }
         Field::Display(_) => true,
@@ -392,16 +600,17 @@ fn warning(ui: &mut Ui, t: &Theme, app: &str) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     let text = |s: &str| RichText::new(s).size(14.0).line_height(Some(18.0)).color(t.header_primary);
-                    ui.label(text("This form will be submitted to "));
+                    ui.label(text(crate::i18n::tr("This form will be submitted to ")));
                     ui.label(text(app).family(egui::FontFamily::Name(crate::style::BOLD.into())));
-                    ui.label(text(". Do not share passwords or other sensitive information."));
+                    ui.label(text(crate::i18n::tr(". Do not share passwords or other sensitive information.")));
                 });
             });
         });
 }
 
 /// One input with its label. True when Enter asked to send the form.
-fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut bool, busy: bool) -> bool {
+/// `dropping`: files are dragged over the window, for this field.
+fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut bool, busy: bool, dropping: bool) -> bool {
     let label_row = |ui: &mut Ui, label: &str, description: &Option<String>, required: bool| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -421,13 +630,18 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             ui.label(RichText::new(text.as_str()).size(16.0).color(t.text_normal));
             false
         }
+        Field::Files(f) => {
+            label_row(ui, &f.label, &f.description, f.required);
+            files_ui(ui, t, index, f, busy, dropping);
+            false
+        }
         Field::Text { label, description, paragraph, placeholder, max, required, value, .. } => {
             label_row(ui, label, description, *required);
             let id = egui::Id::new(("bot_modal_field", index));
             let focused = ui.memory(|m| m.has_focus(id));
             let out = Frame::none()
                 .fill(Color32::from_black_alpha(31))
-                .stroke(Stroke::new(1.0_f32, if focused { BRAND } else { crate::style::overlay(0.2) }))
+                .stroke(Stroke::new(1.0_f32, if focused { t.accent } else { crate::style::overlay(0.2) }))
                 .rounding(8.0)
                 .inner_margin(Margin::symmetric(12.0, 9.0))
                 .show(ui, |ui| {
@@ -448,7 +662,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             let shown: Vec<&str> = options.iter().filter(|o| picked.contains(&o.value)).map(|o| o.label.as_str()).collect();
             let text = if shown.is_empty() { placeholder.clone() } else { shown.join(", ") };
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), if busy { Sense::hover() } else { Sense::click() });
-            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { BRAND } else { crate::style::overlay(0.2) }));
+            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { t.accent } else { crate::style::overlay(0.2) }));
             let p = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
             super::paint_text_emoji(ui, &p, pos2(rect.left() + 12.0, rect.center().y), &text, medium(16.0), if shown.is_empty() { t.text_muted } else { t.text_normal });
             ui.painter().text(pos2(rect.right() - 17.0, rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(11.0), t.interactive_normal);
@@ -473,7 +687,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
                                 super::paint_text_emoji(ui, &p, pos2(r.left() + 10.0, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted);
                             }
                             if on {
-                                ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), BRAND);
+                                ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), t.accent);
                             }
                             if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 if on {
@@ -491,5 +705,175 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             }
             false
         }
+    }
+}
+
+/// Discord's file field (web module 713235): a box to drop files on or
+/// browse for them, with the picked files in two columns under it. A field
+/// for one file shows just that file once picked.
+fn files_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut FileField, busy: bool, dropping: bool) {
+    let mut remove = None;
+    if f.max == 1 && f.files.len() == 1 {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+        if file_chip(ui, t, r, egui::Id::new(("bot_modal_file", index, 0)), &f.files[0], true, busy) {
+            remove = Some(0);
+        }
+    } else {
+        let border = if f.error.is_some() { t.danger } else { crate::style::overlay(0.2) };
+        Frame::none()
+            .fill(if dropping { t.bg_floating } else { Color32::from_black_alpha(31) })
+            .stroke(Stroke::new(1.0_f32, border))
+            .rounding(8.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let w = ui.available_width();
+                ui.add_space(24.0);
+                let line = |ui: &mut Ui, text: &str, font: FontId, color: Color32| {
+                    let g = ui.painter().layout(text.to_string(), font, color, w - 24.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+                    ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.top()), g, color);
+                };
+                let svg_icon = |ui: &mut Ui, name: &str, svg: &'static [u8]| {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                    egui::Image::from_bytes(format!("bytes://{name}.svg"), svg).tint(t.header_primary).paint_at(ui, Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
+                    ui.add_space(8.0);
+                };
+                if dropping {
+                    svg_icon(ui, "file-up", FILE_UP_SVG);
+                    line(ui, "Drop here to upload", FontId::proportional(16.0), t.header_primary);
+                    ui.add_space(24.0);
+                } else if f.files.len() >= f.max {
+                    svg_icon(ui, "circle-check", CIRCLE_CHECK_SVG);
+                    line(ui, "File upload limit reached", FontId::proportional(16.0), t.header_primary);
+                    ui.add_space(8.0);
+                    line(ui, "Remove some files to upload new ones.", FontId::proportional(12.0), t.text_muted);
+                    ui.add_space(24.0);
+                } else {
+                    svg_icon(ui, "file-up", FILE_UP_SVG);
+                    // "Drop files here or browse", "browse" opening the file dialog.
+                    let font = FontId::proportional(16.0);
+                    let lead = ui.painter().layout_no_wrap(format!("Drop {} here or ", if f.max == 1 { "file" } else { "files" }), font.clone(), t.text_muted);
+                    let link = ui.painter().layout_no_wrap("browse".into(), font, t.text_link);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+                    let x = r.center().x - (lead.size().x + link.size().x) / 2.0;
+                    let link_rect = Rect::from_min_size(pos2(x + lead.size().x, r.top()), link.size());
+                    let browse = ui.interact(link_rect, egui::Id::new(("bot_modal_browse", index)), if busy { Sense::hover() } else { Sense::click() });
+                    if browse.hovered() && !busy {
+                        ui.painter().hline(link_rect.x_range(), link_rect.bottom() - 1.0, Stroke::new(1.0_f32, t.text_link));
+                    }
+                    ui.painter().galley(pos2(x, r.top()), lead, t.text_muted);
+                    ui.painter().galley(link_rect.min, link, t.text_link);
+                    if browse.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        let mut dialog = rfd::FileDialog::new().set_title(if f.max == 1 { "Upload File" } else { "Upload Files" });
+                        if !f.exts.is_empty() {
+                            dialog = dialog.add_filter(f.types.as_deref().unwrap_or("Files"), &f.exts);
+                        }
+                        let picked = if f.max == 1 { dialog.pick_file().map(|p| vec![p]) } else { dialog.pick_files() };
+                        f.add(picked.unwrap_or_default());
+                    }
+                    ui.add_space(8.0);
+                    line(ui, &f.subtitle(), FontId::proportional(12.0), t.text_muted);
+                    ui.add_space(24.0);
+                }
+                if !f.files.is_empty() {
+                    // Two columns, 8 px apart, 12 px in from the box.
+                    let col = (w - 24.0 - 8.0) / 2.0;
+                    let rows = f.files.len().div_ceil(2);
+                    let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * 50.0 - 8.0 + 12.0), Sense::hover());
+                    for (k, path) in f.files.iter().enumerate() {
+                        let min = pos2(area.left() + 12.0 + (k % 2) as f32 * (col + 8.0), area.top() + (k / 2) as f32 * 50.0);
+                        if file_chip(ui, t, Rect::from_min_size(min, vec2(col, 42.0)), egui::Id::new(("bot_modal_file", index, k)), path, false, busy) {
+                            remove = Some(k);
+                        }
+                    }
+                }
+            });
+    }
+    if let Some(k) = remove {
+        f.files.remove(k);
+        f.error = None;
+    }
+    if let Some(e) = &f.error {
+        ui.add_space(8.0);
+        ui.label(RichText::new(e).size(14.0).color(t.danger));
+    }
+}
+
+/// A picked file: its icon and name, with a remove button over its corner
+/// while hovered. `large`: a one-file field's. True when removed.
+fn file_chip(ui: &mut Ui, t: &Theme, r: Rect, id: egui::Id, path: &std::path::Path, large: bool, busy: bool) -> bool {
+    ui.painter().rect(r, 8.0, t.bg_floating, Stroke::new(1.0_f32, t.border_subtle));
+    let icon_size = if large { 32.0 } else { 24.0 };
+    let icon_rect = Rect::from_min_size(pos2(r.left() + 9.0, r.center().y - icon_size / 2.0), vec2(icon_size, icon_size));
+    ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, icon::FILE, icon_font(icon_size * 0.8), t.interactive_normal);
+    let font = medium(if large { 16.0 } else { 12.0 });
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Unknown file".into());
+    let x = icon_rect.right() + 12.0;
+    let name = super::elide_text_emoji(ui, &name, &font, r.right() - 9.0 - x);
+    super::paint_text_emoji(ui, &ui.painter_at(r), pos2(x, r.center().y), &name, font, t.header_primary);
+    // Discord's mini popover: a trash button, 6 px out past the corner.
+    let pop = Rect::from_min_size(pos2(r.right() - 22.0, r.top() - 6.0), vec2(28.0, 28.0));
+    if busy || !ui.rect_contains_pointer(r.union(pop)) {
+        return false;
+    }
+    let b = ui.interact(pop, id, Sense::click());
+    ui.painter().rect(pop, 8.0, t.surface_high, Stroke::new(1.0_f32, t.border_subtle));
+    if b.hovered() {
+        ui.painter().rect_filled(pop.shrink(2.0), 6.0, t.bg_hover);
+    }
+    ui.painter().text(pop.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if b.hovered() { t.danger } else { t.interactive_normal });
+    b.on_hover_text(crate::i18n::tr("Remove")).on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(v: Value) -> Field {
+        let c: Component = serde_json::from_value(v).unwrap();
+        text_field(&c, None, String::new(), None, true)
+    }
+
+    #[test]
+    fn fields_without_required_are_optional() {
+        // #49: Discord's client lets these be left empty.
+        assert!(field_ready(&input(json!({ "type": 4, "custom_id": "url", "style": 1 }))));
+        assert!(field_ready(&input(json!({ "type": 4, "custom_id": "url", "required": false }))));
+        assert!(field_ready(&input(json!({ "type": 4, "custom_id": "a", "min_length": 5 }))));
+        assert!(!field_ready(&input(json!({ "type": 4, "custom_id": "text", "required": true }))));
+    }
+
+    fn files(v: Value) -> FileField {
+        let c: Component = serde_json::from_value(v.clone()).unwrap();
+        FileField::new(&c, &v, String::new(), None, "20 MB".into())
+    }
+
+    #[test]
+    fn file_fields_take_what_discord_takes() {
+        let mut f = files(json!({ "type": 19, "custom_id": "f", "max_values": 2, "file_types": [".PDF", "image"] }));
+        assert_eq!(f.types.as_deref(), Some("image or .PDF"));
+        assert_eq!(f.subtitle(), "Upload up to 2 image or .PDF files under 20 MB.");
+        f.add(vec!["notes.txt".into()]);
+        assert!(f.files.is_empty() && f.error.is_some());
+        f.add(vec!["a.pdf".into(), "b.PNG".into()]);
+        assert_eq!(f.files.len(), 2);
+        f.add(vec!["c.png".into()]);
+        assert_eq!((f.files.len(), f.error.as_deref()), (2, Some("Too many uploads! You can upload up to 2 files.")));
+        assert!(field_ready(&Field::Files(f)));
+    }
+
+    #[test]
+    fn file_field_limits() {
+        // Optional and empty is fine; fewer than `min_values` isn't.
+        let mut f = files(json!({ "type": 19, "custom_id": "f", "min_values": 2, "max_values": 4 }));
+        assert_eq!(f.subtitle(), "Upload 2\u{2013}4 files under 20 MB.");
+        assert!(f.types.is_none() && field_ready(&Field::Files(files(json!({ "type": 19, "custom_id": "f", "min_values": 2, "max_values": 4 })))));
+        f.add(vec!["a.bin".into()]);
+        assert!(!field_ready(&Field::Files(f)));
+        let one = files(json!({ "type": 19, "custom_id": "f", "required": true }));
+        assert_eq!(one.subtitle(), "Upload a file under 20 MB.");
+        assert!(!field_ready(&Field::Files(one)));
+        let kinds = files(json!({ "type": 19, "custom_id": "f", "file_types": ["audio", "video", ".zip", ".7z"] }));
+        assert_eq!(kinds.types.as_deref(), Some("video, audio, .7z, or .zip"));
     }
 }

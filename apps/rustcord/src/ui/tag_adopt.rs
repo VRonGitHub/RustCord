@@ -4,6 +4,7 @@
 //! Also the sample chat both this modal and Server Settings → Server Tag show.
 
 use crate::app::{RustCord, SettingsTab};
+use crate::i18n::tr;
 use crate::style::{medium, rgba, Theme};
 use discord::model::Id;
 use eframe::egui::{
@@ -15,9 +16,6 @@ fn bold_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(crate::style::BOLD.into()))
 }
 
-/// Discord's --brand-500 and --brand-400.
-const BRAND: Color32 = Color32::from_rgb(88, 101, 242);
-const BRAND_400: Color32 = Color32::from_rgb(116, 135, 248);
 /// Left column: 24 px in, 320 px wide. Right: 24 px in, the 312 px sample.
 const LEFT_W: f32 = 368.0;
 const RIGHT_W: f32 = 344.0;
@@ -38,10 +36,10 @@ pub fn chat_preview(ui: &Ui, p: &Painter, t: &Theme, card: Rect, chip: impl FnOn
     p.rect_filled(card, 4.0, t.bg_tertiary);
     let lily = Color32::from_rgb(241, 165, 121);
     let people: [(&str, &[u8], &str, Color32, &str); 5] = [
-        ("roka", include_bytes!("../../assets/server-tag/roka.png"), "Roka", BRAND_400, "anyone down for aram"),
+        ("roka", include_bytes!("../../assets/server-tag/roka.png"), "Roka", t.accent_light(), "anyone down for aram"),
         ("hongo", include_bytes!("../../assets/server-tag/hongo.png"), "hongo", Color32::from_rgb(146, 219, 166), "count me in"),
         ("lily", include_bytes!("../../assets/server-tag/lily.png"), "Lily", lily, "check out my tag!"),
-        ("sharon", include_bytes!("../../assets/server-tag/sharon.png"), "sharon", BRAND_400, "woah how did you get that"),
+        ("sharon", include_bytes!("../../assets/server-tag/sharon.png"), "sharon", t.accent_light(), "woah how did you get that"),
         ("lily", include_bytes!("../../assets/server-tag/lily.png"), "Lily", lily, "anyone here can get it!"),
     ];
     let mut chip = Some(chip);
@@ -59,7 +57,7 @@ pub fn chat_preview(ui: &Ui, p: &Painter, t: &Theme, card: Rect, chip: impl FnOn
                 chip(&rp, pos2(nr.right() + 4.0, at.y + 1.0));
             }
         }
-        rp.text(pos2(tx, at.y + 30.0), Align2::LEFT_CENTER, message, medium(16.0), t.text_normal);
+        rp.text(pos2(tx, at.y + 30.0), Align2::LEFT_CENTER, tr(message), medium(16.0), t.text_normal);
     }
 }
 
@@ -124,7 +122,7 @@ impl RustCord {
             // Left: heading, the server and its tag, the two buttons.
             let w = LEFT_W - 48.0;
             let mut job = LayoutJob::single_section(
-                "Represent your favorite server, everywhere you go on Discord.".into(),
+                tr("Represent your favorite server, everywhere you go on Discord.").into(),
                 TextFormat { font_id: FontId::proportional(16.0), color: t.text_normal, line_height: Some(20.0), ..Default::default() },
             );
             job.wrap.max_width = w;
@@ -133,7 +131,7 @@ impl RustCord {
             let content_h = 24.0 + 4.0 + body_h + 24.0 + 50.0 + 24.0 + 88.0;
             let x = card.left() + 24.0;
             let mut y = card.center().y - content_h / 2.0;
-            p.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, "Adopt this server's tag", bold_font(20.0), t.header_primary);
+            p.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, tr("Adopt this server's tag"), bold_font(20.0), t.header_primary);
             y += 28.0;
             p.galley(pos2(x, y), body, t.text_normal);
             y += body_h + 24.0;
@@ -177,7 +175,7 @@ impl RustCord {
             let b1 = Rect::from_min_size(pos2(x, y), vec2(w, 40.0));
             let can = !wearing && !st.adopting;
             let r1 = ui.interact(b1, egui::Id::new("tag_adopt_btn"), if can { Sense::click() } else { Sense::hover() });
-            let fill = if can && r1.hovered() { Color32::from_rgb(71, 82, 196) } else { BRAND };
+            let fill = if can && r1.hovered() { t.accent_hover() } else { t.accent };
             let mut bp = p.clone();
             if wearing {
                 bp.set_opacity(0.5);
@@ -186,17 +184,17 @@ impl RustCord {
             if st.adopting {
                 egui::Spinner::new().size(16.0).color(Color32::WHITE).paint_at(ui, Rect::from_center_size(b1.center(), vec2(16.0, 16.0)));
             } else {
-                bp.text(b1.center(), Align2::CENTER_CENTER, "Adopt Tag", medium(16.0), Color32::WHITE);
+                bp.text(b1.center(), Align2::CENTER_CENTER, tr("Adopt Tag"), medium(16.0), Color32::WHITE);
             }
             if wearing {
-                r1.on_hover_text("You've already adopted this server's tag");
+                r1.on_hover_text(tr("You've already adopted this server's tag"));
             } else if can && r1.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 adopt = true;
             }
             let b2 = Rect::from_min_size(pos2(x, y + 48.0), vec2(w, 40.0));
             let r2 = ui.interact(b2, egui::Id::new("tag_adopt_edit"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             p.rect_filled(b2, 8.0, rgba(151, 151, 159, if r2.hovered() { 51 } else { 31 }));
-            p.text(b2.center(), Align2::CENTER_CENTER, "Edit Profile", medium(16.0), Color32::from_rgb(220, 220, 223));
+            p.text(b2.center(), Align2::CENTER_CENTER, tr("Edit Profile"), medium(16.0), Color32::from_rgb(220, 220, 223));
             edit = r2.clicked();
 
             close = super::guild_pages::close_button(ui, &t, pos2(card.right() - 32.0, card.top() + 32.0), "tag_adopt");
