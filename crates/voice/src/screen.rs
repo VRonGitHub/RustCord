@@ -145,7 +145,8 @@ impl Settings {
             width: even(width),
             height: even(height),
             fps: match quality.fps {
-                0..=22 => 15,
+                0..=9 => 5,
+                10..=22 => 15,
                 23..=45 => 30,
                 _ => 60,
             },
@@ -168,12 +169,13 @@ impl Settings {
             && self.height <= MAX_SHARE_HEIGHT
             && self.width.is_multiple_of(2)
             && self.height.is_multiple_of(2)
-            && matches!(self.fps, 15 | 30 | 60 | 90 | 120)
+            && matches!(self.fps, 5 | 15 | 30 | 60 | 90 | 120)
     }
 
     /// Discord-like targets. At 30 fps: 2.5 Mbit/s at 480p, 4 at 720p, 7 at 1080p, 10 at
     /// 1440p and 14 at 4K, interpolated by pixel count in between. Closer frames predict
-    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x.
+    /// better, so 60 fps needs 1.5x (1080p60 10.5, 1440p60 15), not 2x; 15 fps 0.7x and
+    /// 5 fps (Discord's "Clearer text" without Nitro) 0.4x.
     /// Never above 20 Mbit/s (4K60).
     pub fn bit_rate(self) -> u32 {
         const POINTS: [(u64, u64); 5] = [
@@ -197,7 +199,8 @@ impl Settings {
             )
         };
         let scaled = match self.fps {
-            0..=15 => base * 7 / 10,
+            0..=5 => base * 2 / 5,
+            6..=15 => base * 7 / 10,
             16..=30 => base,
             31..=60 => base * 3 / 2,
             61..=90 => base * 2,
@@ -1009,6 +1012,7 @@ mod tests {
             ((1920, 1080), 30, 7_000_000),
             ((1280, 720), 60, 6_000_000),
             ((1280, 720), 15, 2_800_000),
+            ((1920, 1080), 5, 2_800_000),
             ((3840, 2160), 30, 14_000_000),
             ((3840, 2160), 60, 20_000_000),
             ((640, 360), 30, 1_405_152),
@@ -1025,6 +1029,9 @@ mod tests {
             (ultrawide.width, ultrawide.height, ultrawide.fps),
             (1720, 720, 15)
         );
+        // "Clearer text" without Nitro: Source at 5 fps.
+        let text = Settings::new(source, (2560, 1440), quality(0, 5), false).unwrap();
+        assert_eq!((text.width, text.height, text.fps), (2560, 1440, 5));
         // A small window is never upscaled; odd sizes become even.
         let window =
             Settings::new(SourceId::Window(9), (801, 601), quality(1080, 30), false).unwrap();

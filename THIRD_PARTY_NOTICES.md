@@ -202,6 +202,16 @@ for its own prebuilt OpenH264 binaries; a build from source, as here, carries no
 licence. Screen capture uses [windows-capture](https://github.com/NiiightmareXD/windows-capture)
 2.0.1 (MIT); the hardware encoder is Windows' own Media Foundation.
 
+## BoringSSL
+
+RustCord's connection to Discord (`crates/discord`: the API and the gateway) is made with
+[BoringSSL](https://boringssl.googlesource.com/boringssl), Google's TLS library, the one Chrome
+uses, so that the connection looks like the browser RustCord names. It is compiled from source by
+the [btls-sys](https://github.com/0x676e67/btls) 0.5.6 crate and used through
+[wreq](https://github.com/0x676e67/wreq) 0.16.5 and wreq-util 0.2.1 (all Apache-2.0).
+BoringSSL is under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0); its
+`third_party/fiat` code (fiat-crypto) is MIT OR Apache-2.0 OR BSD-1-Clause.
+
 ## Simple Icons
 
 The platform logos directly in `apps/rustcord/assets/connections/` (the `.svg` files shown

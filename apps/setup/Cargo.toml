@@ -22,13 +22,27 @@ path = "src/bin/uninstall.rs"
 name = "rustcord-pack"
 path = "src/bin/pack.rs"
 
+# Signs the installer for the auto-updater (build-installer.cmd runs it when
+# the maintainer's update key is on the PC).
+[[bin]]
+name = "rustcord-sign"
+path = "src/bin/sign.rs"
+
 [dependencies]
 flate2 = "1"
+# rustcord-sign (all three already in the build: ed25519-dalek and sha2
+# through the voice crate's MLS, getrandom through rand).
+ed25519-dalek = { version = "2.2", default-features = false, features = ["std"] }
+sha2 = "0.10"
+getrandom = "0.2"
 
 [build-dependencies]
 embed-resource = "2"
 
 [target.'cfg(windows)'.dependencies]
+# rustcord-sign's key, sealed to the Windows account (DPAPI), as RustCord's
+# caches are; the version and features RustCord already uses.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security",

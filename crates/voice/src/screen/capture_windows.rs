@@ -26,6 +26,12 @@ use windows_capture::{
     },
     window::Window,
 };
+// windows-capture's own `windows` (a later version than the crate's), whose
+// Direct3D 11 objects its frames come in.
+use windows_capture_d3d::Win32::Graphics::Direct3D11::{
+    D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_USAGE_STAGING,
+    ID3D11Texture2D,
+};
 
 #[path = "audio_windows.rs"]
 mod audio;
@@ -277,56 +283,126 @@ fn frame_bytes(width: u32, height: u32) -> Result<(usize, usize), &'static str> 
     Ok((row_bytes, data_len))
 }
 
-struct Handler(Flags);
+struct Handler {
+    flags: Flags,
+    /// The processor-readable copy of the frames, kept while they keep their size and
+    /// format: `Frame::buffer` makes one the size of the frame for every frame (8 MB at
+    /// 1080p, 33 MB at 4K) and drops it, and Direct3D 11 frees what is dropped only
+    /// later (#276). The Desktop Duplication path keeps one the same way.
+    staging: Option<Staging>,
+}
+
+struct Staging {
+    texture: ID3D11Texture2D,
+    width: u32,
+    height: u32,
+    format: i32,
+}
+
+impl Handler {
+    /// Copies the frame into the staging texture and hands it on.
+    #[allow(unsafe_code)] // Direct3D 11 calls on the frame's own device and context.
+    fn read(&mut self, frame: &Frame, width: u32, height: u32) -> Result<(), &'static str> {
+        const UNREADABLE: &str = "Captured frame could not be read";
+        let format = frame.desc().Format.0;
+        let reusable = self.staging.as_ref().is_some_and(|staging| {
+            (staging.width, staging.height, staging.format) == (width, height, format)
+        });
+        if !reusable {
+            self.staging = None;
+            let mut desc = *frame.desc();
+            desc.MipLevels = 1;
+            desc.ArraySize = 1;
+            desc.SampleDesc.Count = 1;
+            desc.SampleDesc.Quality = 0;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.BindFlags = 0;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+            desc.MiscFlags = 0;
+            let mut texture = None;
+            // SAFETY: a plain staging texture description, for the frame's own device.
+            unsafe { frame.device().CreateTexture2D(&desc, None, Some(&mut texture)) }
+                .map_err(|_| UNREADABLE)?;
+            let texture = texture.ok_or(UNREADABLE)?;
+            self.staging = Some(Staging {
+                texture,
+                width,
+                height,
+                format,
+            });
+        }
+        let staging = &self.staging.as_ref().ok_or(UNREADABLE)?.texture;
+        let context = frame.device_context();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: both textures are the frame's device's, of the same size and format, and
+        // the staging one isn't mapped (each Map below has its Unmap).
+        unsafe {
+            context.CopyResource(staging, frame.as_raw_texture());
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+        }
+        .map_err(|_| UNREADABLE)?;
+        let stride = mapped.RowPitch as usize;
+        let delivered = if mapped.pData.is_null() {
+            Err(UNREADABLE)
+        } else {
+            // SAFETY: Map gives `RowPitch` readable bytes for each of the texture's rows,
+            // until the Unmap below.
+            let source = unsafe {
+                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
+            };
+            self.flags.deliver(source, stride, width, height)
+        };
+        // SAFETY: mapped above. Then the work is sent on (Direct3D 11 frees what was
+        // released only when its context is flushed).
+        unsafe {
+            context.Unmap(staging, 0);
+            context.Flush();
+        }
+        delivered
+    }
+}
 
 impl GraphicsCaptureApiHandler for Handler {
     type Flags = Flags;
     type Error = &'static str;
 
     fn new(context: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self(context.flags))
+        Ok(Self {
+            flags: context.flags,
+            staging: None,
+        })
     }
 
-    #[allow(unsafe_code)] // The context Flush below.
     fn on_frame_arrived(
         &mut self,
         frame: &mut Frame,
         control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        if self.0.stop.load(Ordering::Acquire) {
+        if self.flags.stop.load(Ordering::Acquire) {
             control.stop();
             return Ok(());
         }
-        if !self.0.due() {
+        if !self.flags.due() {
             return Ok(());
         }
         let (width, height) = (frame.width(), frame.height());
         if let Err(error) = frame_bytes(width, height) {
-            self.0.stop.store(true, Ordering::Release);
+            self.flags.stop.store(true, Ordering::Release);
             control.stop();
             return Err(error);
         }
-        let mut buffer = frame.buffer().map_err(|_| {
-            self.0.stop.store(true, Ordering::Release);
-            "Captured frame could not be read"
-        })?;
-        let stride = buffer.row_pitch() as usize;
-        let delivered = self.0.deliver(buffer.as_raw_buffer(), stride, width, height);
-        drop(buffer);
-        // RustCord: `buffer` made a staging texture the size of the frame, and Direct3D 11
-        // destroys a released object only when its context is flushed. Nothing else
-        // flushes this one, so every frame's texture could stay in memory (#276).
-        // SAFETY: the frame's own immediate context, on the capture thread that uses it.
-        unsafe { frame.device_context().Flush() };
-        delivered?;
-        if self.0.once {
+        if let Err(error) = self.read(frame, width, height) {
+            self.flags.stop.store(true, Ordering::Release);
+            return Err(error);
+        }
+        if self.flags.once {
             control.stop();
         }
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        self.0.stop.store(true, Ordering::Release);
+        self.flags.stop.store(true, Ordering::Release);
         Ok(())
     }
 }

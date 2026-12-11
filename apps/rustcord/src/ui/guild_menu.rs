@@ -243,6 +243,12 @@ impl RustCord {
     /// Do what a server menu row asked.
     pub fn guild_act(&mut self, g: Id, act: GuildAct) {
         let settings = |app: &mut RustCord, patch: Value| app.save_guild_settings(g, patch);
+        // Notification changes show at once; the copy puts them back if
+        // Discord refuses.
+        use GuildAct as A;
+        if matches!(act, A::Mute(_) | A::Unmute | A::Notify(_) | A::SuppressEveryone | A::SuppressRoles | A::Highlights | A::MuteEvents | A::MobilePush | A::HideMuted | A::ShowAllChannels) {
+            self.before_notify_change(g);
+        }
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
             GuildAct::MarkRead => self.mark_guild_read(g),
@@ -633,6 +639,7 @@ impl RustCord {
 
     /// Change one channel's notification override (here and on Discord).
     fn set_channel_override(&mut self, g: Id, ch: Id, v: Value) {
+        self.before_notify_change(g);
         if let Some(m) = v["muted"].as_bool() {
             if m {
                 self.store.muted_channels.insert(ch);
@@ -667,7 +674,7 @@ impl RustCord {
         let mut done = false;
         let out = dialog(ctx, &t, &crate::i18n::trf("Privacy Settings\u{2014}{name}", &[("name", &name)]), None, 440.0, |ui| {
             let Some(_) = &settings else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                 return;
             };
             for (key, title, desc) in [
@@ -721,7 +728,7 @@ impl RustCord {
         let mut cancel = false;
         let out = dialog(ctx, &t, "Security Actions", None, 440.0, |ui| {
             let (Some(inv), Some(dm)) = (invites.as_mut(), dms.as_mut()) else {
-                ui.spinner();
+                super::chat_placeholder::text_rows(ui, 2, t.text_normal, 3);
                 return;
             };
             crate::ui::select::Select::from_id_salt("gm_pause_hours").width(ui.available_width()).selected_text(hours_label(*hours)).show_ui(ui, |ui| {
