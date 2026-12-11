@@ -353,7 +353,7 @@ impl RustCord {
                             ui.add(TextEdit::multiline(b).desired_width(f32::INFINITY).desired_rows(4).char_limit(190).hint_text(tr("You can use markdown and links if you'd like.")));
                         } else {
                             ui.add_space(8.0);
-                            ui.spinner();
+                            super::chat_placeholder::text_rows(ui, 1, t.text_normal, 3);
                         }
                     }
                     ui.add_space(16.0);

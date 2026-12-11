@@ -872,7 +872,7 @@ impl RustCord {
             }
             let r = ui.add(egui::Label::new(text).sense(Sense::hover()));
             if let Some(url) = p.url.as_deref() {
-                if ui.interact(r.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if super::leaving::link_clicked(&ui.interact(r.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand), url) {
                     actions.push(UiAction::OpenUrl(url.to_string()));
                 }
             }
@@ -896,7 +896,7 @@ impl RustCord {
                 if over {
                     ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0_f32, color));
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    if resp.clicked() {
+                    if super::leaving::link_clicked(&resp, url) {
                         actions.push(UiAction::OpenUrl(url.to_string()));
                     }
                 }
@@ -916,7 +916,7 @@ impl RustCord {
                     // Underlined while hovered, like Discord's links.
                     ui.painter().hline(r.rect.x_range(), r.rect.bottom() - 1.0, Stroke::new(1.0_f32, color));
                 }
-                if click.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if super::leaving::link_clicked(&click.on_hover_cursor(CursorIcon::PointingHand), url) {
                     actions.push(UiAction::OpenUrl(url.to_string()));
                 }
             }
@@ -1371,11 +1371,13 @@ fn component_button(ui: &mut Ui, m: &Message, c: &Component, waiting: Option<boo
         ui.painter().text(pos2(x + 12.0, rect.center().y), Align2::CENTER_CENTER, EXTERNAL, crate::style::icon_font(13.0), fg);
     }
     let resp = if link { resp.on_hover_text(c.url.clone().unwrap_or_default()) } else { resp };
-    if !resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() {
-        return None;
-    }
+    let resp = resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand });
     if link {
-        return c.url.clone().map(UiAction::OpenUrl);
+        let url = c.url.clone().filter(|_| !off)?;
+        return super::leaving::link_clicked(&resp, &url).then_some(UiAction::OpenUrl(url));
+    }
+    if !resp.clicked() {
+        return None;
     }
     Some(UiAction::Interact {
         channel: m.channel_id,

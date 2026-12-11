@@ -110,6 +110,11 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames that weren't drawn as
+    // on a 200 Hz screen, whatever screen the (test) window is on.
+    if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {
+        eframe::DISPLAY_HZ.store(hz, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let result = eframe::run_native(
         "RustCord",
