@@ -4,6 +4,7 @@ mod accounts;
 mod app;
 mod cache;
 mod clipboard;
+mod i18n;
 mod quest_video;
 mod registry;
 mod rpc;
@@ -12,7 +13,9 @@ mod voice_call;
 mod camera;
 mod golive;
 mod audio;
+mod backdrop;
 mod backend;
+mod browser_locale;
 mod demo;
 mod diagnostics;
 mod emoji;
@@ -25,8 +28,12 @@ mod memprof;
 mod embed_view;
 mod video_player;
 mod net_images;
+#[cfg(windows)]
+mod overlay;
 mod lottie;
 mod palette;
+mod paths;
+mod presence;
 mod shortcodes;
 mod spellcheck;
 mod highlight;
@@ -37,9 +44,12 @@ mod markdown;
 mod media_copy;
 mod store;
 mod style;
+mod system_fonts;
 mod ui;
 mod updater;
 mod video;
+mod window_frame;
+mod window_place;
 
 use eframe::egui;
 
@@ -81,6 +91,7 @@ fn main() -> eframe::Result<()> {
     linux::init();
     diagnostics::close_other_instances();
     diagnostics::idle::start();
+    i18n::init();
     let demo = std::env::args().any(|a| a == "--demo");
     // The network thread and the saved login's session start now, while the
     // window, its GPU context and the fonts are being set up.
@@ -95,19 +106,30 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([940.0, 560.0])
         .with_icon(app_icon());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
-    // window's traffic lights, over the left end of that bar.
+    // window's traffic lights, over the left end of that bar. On Windows it
+    // can be Windows' own instead (see window_frame.rs).
     #[cfg(not(target_os = "macos"))]
-    let viewport = viewport.with_decorations(false);
+    let viewport = viewport.with_decorations(cfg!(windows) && features::windows_title_bar(paths::config_dir().as_deref()));
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Dev aid: RUSTCORD_DEV_DISPLAY_HZ=200 paces frames that weren't drawn as
+    // on a 200 Hz screen, whatever screen the (test) window is on.
+    if let Some(hz) = diagnostics::dev_var("RUSTCORD_DEV_DISPLAY_HZ").ok().and_then(|v| v.parse().ok()) {
+        eframe::DISPLAY_HZ.store(hz, std::sync::atomic::Ordering::Relaxed);
+    }
 
     let result = eframe::run_native(
         "RustCord",
         options,
         Box::new(move |cc| {
             #[cfg(target_os = "linux")]
-            linux::keep_x_errors_apart(cc);
+            {
+                linux::keep_x_errors_apart(cc);
+                linux::wake_on_quit_request(&cc.egui_ctx);
+            }
+            #[cfg(target_os = "macos")]
+            tray::add_edit_menu();
             Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))
         }),
     );

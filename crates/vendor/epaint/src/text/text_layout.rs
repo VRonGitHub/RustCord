@@ -184,7 +184,7 @@ fn layout_section(
             continue; // laid out with its run
         }
         if emoji_rest == 0 && starts_shaped_run(chr) {
-            if let Some(end) = layout_shaped_run(font, section_text, byte, paragraph, line_height, section_index) {
+            if let Some(end) = layout_shaped_run(font, section_text, byte, paragraph, line_height, section_index, pixels_per_point) {
                 shaped_end = end;
                 last_glyph_id = None;
                 continue;
@@ -276,25 +276,37 @@ fn place_on_pixel_grid(x_pixels: f32, uv_rect: &mut UvRect) -> f32 {
 }
 
 /// RustCord: a letter of a script whose letters join (bidi class AL: Arabic,
-/// Syriac, Thaana, N'Ko), which starts a run laid out by
-/// [`layout_shaped_run`].
+/// Syriac, Thaana, N'Ko) or of a Brahmic script (see [`is_brahmic`]), which
+/// starts a run laid out by [`layout_shaped_run`].
 fn starts_shaped_run(c: char) -> bool {
-    c >= '\u{600}' && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL
+    is_brahmic(c) || c >= '\u{600}' && unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::AL
 }
 
 /// RustCord: what a shaped run goes on with: more such letters, the marks on
 /// them and the joiners between them.
 fn continues_shaped_run(c: char) -> bool {
     use unicode_bidi::BidiClass::{AL, NSM};
-    matches!(c, '\u{200C}' | '\u{200D}') || matches!(unicode_bidi::bidi_class(c), AL | NSM)
+    matches!(c, '\u{200C}' | '\u{200D}') || is_brahmic(c) || matches!(unicode_bidi::bidi_class(c), AL | NSM)
+}
+
+/// RustCord: the scripts of South and South-East Asia, written left to right,
+/// whose letters change with their neighbours: consonants join into
+/// conjuncts, and vowel signs go before, above or below the consonant they
+/// follow in the text. Devanagari to Sinhala (Bengali, Tamil, Telugu…), Thai,
+/// Lao, Tibetan, Myanmar and Khmer.
+fn is_brahmic(c: char) -> bool {
+    matches!(c, '\u{900}'..='\u{DFF}' | '\u{E00}'..='\u{FFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
 }
 
 /// RustCord: lays out a run of joining letters from `start` as a whole
 /// (laid out a character at a time they would all take their standalone
 /// forms): shaped (see `FontImpl::shape_run`), one glyph per character in the
 /// text's order, the first of each cluster carrying its picture and width and
-/// the rest none. They are placed on the pixel grid by [`reorder_bidi_row`].
-/// Returns where the run ends, or `None` when no font draws its first letter.
+/// the rest none, at the cluster's end (so a row's last glyph ends where its
+/// ink does). Left-to-right clusters go on the pixel grid here, like other
+/// glyphs; right-to-left ones once [`reorder_bidi_row`] has put them in
+/// visual order. Returns where the run ends, or `None` when no font draws its
+/// first letter.
 fn layout_shaped_run(
     font: &Font,
     text: &str,
@@ -302,8 +314,11 @@ fn layout_shaped_run(
     paragraph: &mut Paragraph,
     line_height: f32,
     section_index: u32,
+    pixels_per_point: f32,
 ) -> Option<usize> {
-    let font_impl = font.font_impl_for(text[start..].chars().next()?)?;
+    let first = text[start..].chars().next()?;
+    let font_impl = font.font_impl_for(first)?;
+    let ltr = is_brahmic(first);
     // As far as this font draws it.
     let end = text[start..]
         .char_indices()
@@ -314,21 +329,27 @@ fn layout_shaped_run(
     let mut byte = start;
     for cluster in clusters {
         let cluster_end = (byte + cluster.byte_len).min(end);
+        let mut uv_rect = cluster.uv_rect;
+        let x = if ltr {
+            place_on_pixel_grid(paragraph.cursor_x * pixels_per_point, &mut uv_rect) / pixels_per_point
+        } else {
+            paragraph.cursor_x
+        };
         for (i, chr) in text[byte..cluster_end].chars().enumerate() {
             let first = i == 0;
             paragraph.glyphs.push(Glyph {
                 chr,
-                pos: pos2(paragraph.cursor_x, f32::NAN),
+                pos: pos2(if first { x } else { paragraph.cursor_x + cluster.advance_width }, f32::NAN),
                 advance_width: if first { cluster.advance_width } else { 0.0 },
                 line_height,
                 font_impl_height: font_impl.row_height(),
                 font_impl_ascent: font_impl.ascent(),
                 font_height: font.row_height(),
                 font_ascent: font.ascent(),
-                uv_rect: if first { cluster.uv_rect } else { UvRect::default() },
+                uv_rect: if first { uv_rect } else { UvRect::default() },
                 section_index,
                 bidi_level: 0,
-                unsnapped: true,
+                unsnapped: !ltr,
             });
         }
         paragraph.cursor_x += cluster.advance_width;

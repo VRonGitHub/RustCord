@@ -106,7 +106,7 @@ pub(crate) struct Decoder {
     transform: IMFTransform,
     staging: Option<Staging>,
     gpu: Option<Gpu>,
-    /// Our reusable output sample when the transform does not allocate its own.
+    /// RustCord's reusable output sample when the transform does not allocate its own.
     own: Option<(IMFSample, u32)>,
     format: Option<Format>,
     provides_samples: bool,
@@ -191,7 +191,7 @@ impl Decoder {
         self.hardware_output
     }
 
-    /// Whether GPU pictures are read through our staging texture (not Media Foundation's
+    /// Whether GPU pictures are read through RustCord's staging texture (not Media Foundation's
     /// slower fallback read-back).
     #[cfg(test)]
     pub fn staged(&self) -> bool {
@@ -301,7 +301,7 @@ impl Decoder {
         }
     }
 
-    /// Our output sample, reused while the transform asks for the same buffer size.
+    /// RustCord's output sample, reused while the transform asks for the same buffer size.
     fn output_sample(&mut self) -> Result<IMFSample, &'static str> {
         // SAFETY: Stream info and allocations on the owning thread; sizes are bounded.
         unsafe {
@@ -344,8 +344,8 @@ impl Decoder {
                 Some(self.output_sample()?)
             };
             // SAFETY: The output struct is fully initialized. A sample the transform
-            // provides is owned by us after the call and released at the end of this
-            // iteration; our own sample is only borrowed by the call.
+            // provides is owned by RustCord after the call and released at the end of this
+            // iteration; RustCord's own sample is only borrowed by the call.
             let sample = unsafe {
                 let mut output = MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,

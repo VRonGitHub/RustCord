@@ -3,11 +3,27 @@
 // Discord performs the entire login / 2FA / captcha / passkey / QR flow itself.
 // This only picks up the session token Discord gives its own page (from the
 // login response, or the Authorization header the page then sends to Discord's
-// API) and hands it to RustCord over the webview's private IPC channel.
+// API, or the IDENTIFY it would send on the gateway) and hands it to RustCord
+// over the webview's private IPC channel. The page itself never connects as a
+// client: RustCord is the only one using the login.
 (() => {
   if (window !== window.top || location.origin !== "https://discord.com") return;
   const capability = "__RUSTCORD_LOGIN_CAPABILITY__";
   let delivered = false;
+  // Set when Discord answers the login with a suspended account's token: that
+  // one only opens Discord's appeal pages, so it is never handed over.
+  let suspended = false;
+
+  // Every login page starts signed out. The pages one RustCord run opens share
+  // the engine's private storage, so a page would otherwise sign in by itself
+  // with the login an earlier page left there, even one Discord has ended.
+  // (A new page has empty sessionStorage; the page's own reloads keep it.)
+  try {
+    if (sessionStorage.getItem("rustcord-login") === null) {
+      localStorage.clear();
+      sessionStorage.setItem("rustcord-login", "1");
+    }
+  } catch {}
   const apiPath = value => {
     try {
       const url = new URL(value, location.href);
@@ -43,10 +59,56 @@
   const diag = post("diag:");
   const note = post("note:");
 
-  const deliver = value => {
-    if (delivered || typeof value !== "string" || value.length < 16 || value.length > 2048 || /\s/.test(value)) return;
+  // For logins Discord ends at once (#75, #37), the log says what the page did
+  // with the login after handing it over, and which login each step used. A
+  // login is only ever named by a tag: the first 8 hex digits of its SHA-256,
+  // as RustCord's own log names it. Never the token itself.
+  const started = performance.now();
+  const since = () => Math.round(performance.now() - started) + " ms";
+  const tags = new Set();
+  const sawLogin = (value, where) => {
+    if (typeof value !== "string" || value.length < 16) return;
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)).then(d => {
+      const tag = Array.from(new Uint8Array(d).slice(0, 4), b => b.toString(16).padStart(2, "0")).join("");
+      if (!tags.has(tag)) {
+        tags.add(tag);
+        diag("page used login " + tag + " (" + where + ", " + since() + ")");
+      }
+    }).catch(() => {});
+  };
+  let traced = 0;
+  const shape = url => { try { return new URL(url, location.href).pathname.replace(/\/\d{7,}/g, "/:id"); } catch { return "?"; } };
+  const trace = (method, url) => {
+    if (!delivered || traced >= 25) return false;
+    traced++;
+    diag("page request after sign-in: " + String(method || "GET").toUpperCase() + " " + shape(url) + " (" + since() + ")");
+    return true;
+  };
+  // The browser's languages and time zone, which Discord's page sends with
+  // the login (system_locale, Accept-Language, X-Discord-Timezone): RustCord's
+  // own requests send the same, or Discord sees the login change hands
+  // (#153). Language tags, a zone name and the account's language only.
+  const env = extra => {
+    try {
+      const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+      window.ipc.postMessage("env:" + capability + JSON.stringify(Object.assign({ languages: [...navigator.languages], zone }, extra)));
+    } catch {}
+  };
+  env({});
+  diag("page loaded: " + location.pathname);
+  // How the page presents itself to Discord (and to its captcha): the browser
+  // the user agent names, and the one the client hints name. Nothing personal.
+  try {
+    const hints = navigator.userAgentData ? navigator.userAgentData.brands.map(b => b.brand + " " + b.version).join(", ") : "none";
+    diag("page identity: " + (navigator.userAgent.match(/(Chrome|Edg|Firefox|Version)\/\d+/g) || []).join(" ") + "; client hints: " + hints);
+  } catch {}
+
+  // `how`: from the login answer, or from a request the page made with it.
+  const deliver = (value, how) => {
+    if (delivered || suspended || typeof value !== "string" || value.length < 16 || value.length > 2048 || /\s/.test(value)) return;
     delivered = true;
-    diag("signed in");
+    diag("signed in (" + how + ", " + since() + ")");
+    sawLogin(value, how);
     window.ipc.postMessage(capability + value);
   };
   // Look at a login response: token → done; otherwise say what Discord wants.
@@ -54,27 +116,77 @@
     let data = null;
     try { data = JSON.parse(text); } catch { return; }
     if (!data || typeof data !== "object") return;
-    if (typeof data.token === "string") return deliver(data.token);
+    if (typeof data.token === "string") {
+      // What Discord wants done before the account is used normally (such as
+      // UPDATE_PASSWORD, which web asks for once connected): names only.
+      const actions = Array.isArray(data.required_actions) ? data.required_actions.filter(a => /^[A-Z_]{1,48}$/.test(a)) : [];
+      if (actions.length) diag("Discord's login answer lists required actions: " + actions.join(", "));
+      // The account's language, which web's requests carry from here on.
+      const locale = data.user_settings && data.user_settings.locale;
+      if (!delivered && typeof locale === "string") env({ locale });
+      return deliver(data.token, "login answer");
+    }
+    if (typeof data.suspended_user_token === "string") {
+      suspended = true;
+      return note("Discord has suspended this account. Log in on discord.com to see why and to appeal.");
+    }
     if (data.mfa === true) return diag("Discord asked for a 2FA code");
     if (data.captcha_key) return diag("Discord asked for a captcha");
     if (status >= 400) diag("Discord answered " + status + " " + (data.message || ""));
   };
 
+  // The page is a login form and nothing more: once signed in, Discord's page
+  // starts its app and connects as a client of its own, with the login
+  // RustCord has just been handed. Discord can answer that second session
+  // with a replacement token, and the one RustCord holds stops working a
+  // second later (#75). So no session starts here: what the page sends on
+  // Discord's gateway is held back, and its IDENTIFY (or RESUME) only hands
+  // RustCord the token, which is how a QR code login, whose token the page
+  // decrypts itself, gets through too. The QR code's own connection
+  // (remote-auth-gateway) is left alone. (Discord web speaks JSON there.)
+  const isGateway = value => {
+    try {
+      const host = new URL(value).hostname;
+      return host.endsWith(".discord.gg") && host !== "remote-auth-gateway.discord.gg";
+    } catch { return false; }
+  };
+  let heldBack = 0;
+  const wsSend = WebSocket.prototype.send;
+  WebSocket.prototype.send = function(data) {
+    if (!isGateway(this.url)) return wsSend.call(this, data);
+    let payload = null;
+    try { payload = typeof data === "string" ? JSON.parse(data) : null; } catch {}
+    if (payload && (payload.op === 2 || payload.op === 6) && payload.d) {
+      deliver(payload.d.token, "gateway");
+      sawLogin(payload.d.token, "gateway op " + payload.op);
+    }
+    if (heldBack++ < 6) diag("kept the page from connecting to Discord: held back op " + (payload ? payload.op : "?") + " (" + since() + ")");
+  };
+
   // XMLHttpRequest (Discord's page mostly uses this).
   const urls = new WeakMap();
+  const methods = new WeakMap();
   const open = XMLHttpRequest.prototype.open;
   const send = XMLHttpRequest.prototype.send;
   const setHeader = XMLHttpRequest.prototype.setRequestHeader;
   XMLHttpRequest.prototype.open = function(method, url, ...rest) {
     urls.set(this, String(url));
+    methods.set(this, method);
     return open.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
-    if (allowed(urls.get(this)) && String(name).toLowerCase() === "authorization") deliver(value);
+    if (allowed(urls.get(this)) && String(name).toLowerCase() === "authorization") {
+      deliver(value, "page request");
+      sawLogin(value, "page request");
+    }
     return setHeader.call(this, name, value);
   };
   XMLHttpRequest.prototype.send = function(...args) {
     if (isTracking(urls.get(this))) { failLocally(this); return; }
+    if (allowed(urls.get(this)) && trace(methods.get(this), urls.get(this))) {
+      const where = shape(urls.get(this));
+      this.addEventListener("loadend", () => { if (this.status >= 400) diag("Discord answered " + this.status + " to the page's " + where); });
+    }
     if (isAuth(urls.get(this))) {
       this.addEventListener("load", () => {
         try { inspectAuth(this.status, typeof this.response === "string" ? this.response : this.responseText); } catch {}
@@ -90,7 +202,9 @@
     if (isTracking(url)) return Promise.reject(new TypeError("Failed to fetch"));
     if (allowed(url)) {
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-      deliver(headers.get("authorization"));
+      deliver(headers.get("authorization"), "page request");
+      sawLogin(headers.get("authorization"), "page request");
+      trace(init?.method ?? (input instanceof Request ? input.method : "GET"), url);
     }
     const result = originalFetch.apply(this, arguments);
     if (isAuth(url)) {
