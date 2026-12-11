@@ -4132,8 +4132,12 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
             return Err(trf("Animated GIFs must be under {kb} KB.", &[("kb", &(max_bytes / 1024))]));
         }
     }
-    let img = image::load_from_memory(&bytes).map_err(|e| trf("That file isn't an image RustCord can read ({e}).", &[("e", &e)]))?;
+    let img = crate::net_images::decode_limited(&bytes).map_err(|e| trf("That file isn't an image RustCord can read ({e}).", &[("e", &e)]))?;
     let img = if img.width() > max_dim || img.height() > max_dim {
+        // A big photo: a fast shrink to twice the size first, then Lanczos3 for
+        // the last step. (Lanczos3 over a whole 50-megapixel photo took seconds,
+        // with the window stopped meanwhile; this looks the same.)
+        let img = if img.width() > max_dim * 2 || img.height() > max_dim * 2 { img.thumbnail(max_dim * 2, max_dim * 2) } else { img };
         img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {
         img

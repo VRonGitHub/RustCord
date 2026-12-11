@@ -1042,7 +1042,7 @@ impl Cjk {
     /// The forms a CJK fallback font (by its key) draws.
     fn of_font(key: &str) -> Option<Cjk> {
         match key {
-            "yu-gothic" => Some(Cjk::Japanese),
+            "yu-gothic" | "meiryo" => Some(Cjk::Japanese),
             "malgun" | "apple-sd-gothic-neo" => Some(Cjk::Korean),
             "microsoft-jhenghei" => Some(Cjk::TraditionalChinese),
             "microsoft-yahei" | "hiragino-sans-gb" => Some(Cjk::SimplifiedChinese),
@@ -1099,14 +1099,19 @@ struct Fallback {
 fn fallback_fonts(language: Option<Cjk>) -> Vec<Fallback> {
     let mut fonts: Vec<Fallback> = SYSTEM_FALLBACKS
         .iter()
-        .map(|&(key, path, primary)| Fallback { key, path, primary, face: key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) })
+        .map(|&(key, path, primary)| {
+            let face = if key == "meiryo" { Some("Meiryo") } else { key.starts_with("noto-cjk").then(|| Cjk::noto_face(language)) };
+            Fallback { key, path, primary, face }
+        })
         .collect();
     if let Some(language) = language {
         let is_cjk = |f: &Fallback| Cjk::of_font(f.key).is_some();
         if let Some(start) = fonts.iter().position(is_cjk) {
             let end = start + fonts[start..].iter().take_while(|f| is_cjk(f)).count();
             // (A stable sort: fonts of the same rank keep their order.)
-            fonts[start..end].sort_by_key(|f| language.rank(Cjk::of_font(f.key)));
+            // Discord's Japanese stack asks Meiryo before Yu Gothic (#268).
+            let not_meiryo_in_japanese = |f: &Fallback| !(language == Cjk::Japanese && f.key == "meiryo");
+            fonts[start..end].sort_by_key(|f| (language.rank(Cjk::of_font(f.key)), not_meiryo_in_japanese(f)));
         }
     }
     fonts
@@ -1153,6 +1158,9 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         // font first (see `Cjk`). Each is asked for what those before it
         // lack.
         ("yu-gothic", "YuGothR.ttc", false),
+        // Discord's own for Japanese text in Japanese (`:lang(ja)`); Windows
+        // has it with Japanese language support.
+        ("meiryo", "meiryo.ttc", false),
         ("malgun", "malgun.ttf", false),
         ("microsoft-jhenghei", "msjh.ttc", false),
         ("microsoft-yahei", "msyh.ttc", false),
@@ -1798,11 +1806,13 @@ mod tests {
         assert_eq!(fallback_fonts(None).iter().map(|f| (f.key, f.path, f.primary)).collect::<Vec<_>>(), super::SYSTEM_FALLBACKS);
         #[cfg(windows)]
         {
-            assert_eq!(cjk(None), ["yu-gothic", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
-            assert_eq!(cjk(Some(Cjk::Japanese)), cjk(None));
-            assert_eq!(cjk(Some(Cjk::Korean)), ["malgun", "yu-gothic", "microsoft-jhenghei", "microsoft-yahei"]);
-            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), ["microsoft-jhenghei", "microsoft-yahei", "yu-gothic", "malgun"]);
-            assert_eq!(cjk(Some(Cjk::SimplifiedChinese)), ["microsoft-yahei", "microsoft-jhenghei", "yu-gothic", "malgun"]);
+            assert_eq!(cjk(None), ["yu-gothic", "meiryo", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Japanese)), ["meiryo", "yu-gothic", "malgun", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::Korean)), ["malgun", "yu-gothic", "meiryo", "microsoft-jhenghei", "microsoft-yahei"]);
+            assert_eq!(cjk(Some(Cjk::TraditionalChinese)), ["microsoft-jhenghei", "microsoft-yahei", "yu-gothic", "meiryo", "malgun"]);
+            assert_eq!(cjk(Some(Cjk::SimplifiedChinese)), ["microsoft-yahei", "microsoft-jhenghei", "yu-gothic", "meiryo", "malgun"]);
+            let meiryo = fallback_fonts(Some(Cjk::Japanese)).into_iter().find(|f| f.key == "meiryo").and_then(|f| f.face);
+            assert_eq!(meiryo, Some("Meiryo"));
         }
         #[cfg(target_os = "macos")]
         {

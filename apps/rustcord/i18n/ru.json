@@ -2211,6 +2211,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Загрузка RustCord {version} повреждена (контрольная сумма не совпадает)",
   "RustCord {version}'s installer failed (exit code {code})": "Установщик RustCord {version} завершился с ошибкой (код выхода {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Установщика RustCord {version} нет на странице релизов RustCord",
+  "RustCord {version}'s installer isn't signed": "Установщик RustCord {version} не подписан",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "Встроенные сочетания клавиш RustCord. {keys} показывает их везде.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Встроенная система модов RustCord. Плагины с пометкой «порт Vencord» работают как одноимённый плагин Vencord.",
   "SAFETY NOTIFICATIONS CHANNEL": "Канал уведомлений об угрозах",

@@ -2207,6 +2207,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "RustCord {version} 的下載已損毀（總和檢查碼不符）",
   "RustCord {version}'s installer failed (exit code {code})": "RustCord {version} 的安裝程式失敗（結束代碼 {code}）",
   "RustCord {version}'s installer isn't on RustCord's release page": "RustCord 的發佈頁面上沒有 RustCord {version} 的安裝程式",
+  "RustCord {version}'s installer isn't signed": "RustCord {version} 的安裝程式沒有簽署",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCord 內建的鍵盤快速鍵。{keys} 可在任何地方顯示它們。",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCord 內建的模組系統。標有「Vencord 移植版」的外掛程式與同名的 Vencord 外掛程式運作方式相同。",
   "SAFETY NOTIFICATIONS CHANNEL": "安全通知頻道",

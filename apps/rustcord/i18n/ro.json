@@ -2178,6 +2178,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Descărcarea RustCord {version} a fost deteriorată (suma de control nu se potrivește)",
   "RustCord {version}'s installer failed (exit code {code})": "Programul de instalare RustCord {version} a eșuat (cod de ieșire {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Programul de instalare RustCord {version} nu se află pe pagina de versiuni RustCord",
+  "RustCord {version}'s installer isn't signed": "Programul de instalare RustCord {version} nu este semnat",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "Comenzile rapide încorporate ale RustCord. {keys} le afișează oriunde.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "Sistemul de moduri încorporat al RustCord. Plugin-urile marcate „Port Vencord” funcționează ca plugin-ul Vencord cu același nume.",
   "SAFETY NOTIFICATIONS CHANNEL": "Canal notificări de siguranță",

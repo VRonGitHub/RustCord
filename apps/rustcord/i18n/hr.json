@@ -2182,6 +2182,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "Preuzimanje RustCorda {version} je oštećeno (kontrolni zbroj se ne podudara)",
   "RustCord {version}'s installer failed (exit code {code})": "Instalacijski program RustCorda {version} nije uspio (izlazni kod {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "Instalacijskog programa RustCorda {version} nema na RustCordovoj stranici izdanja",
+  "RustCord {version}'s installer isn't signed": "Instalacijski program RustCorda {version} nije potpisan",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "RustCordovi ugrađeni prečaci na tipkovnici. {keys} ih prikazuje bilo gdje.",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "RustCordov ugrađeni sustav modova. Dodaci označeni „port iz Vencorda” rade kao Vencord dodatak istog naziva.",
   "SAFETY NOTIFICATIONS CHANNEL": "Kanal za sigurnosne obavijesti",

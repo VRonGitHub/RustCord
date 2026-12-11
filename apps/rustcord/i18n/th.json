@@ -2205,6 +2205,7 @@
   "RustCord {version}'s download was damaged (its checksum doesn't match)": "การดาวน์โหลด RustCord {version} เสียหาย (checksum ไม่ตรงกัน)",
   "RustCord {version}'s installer failed (exit code {code})": "ตัวติดตั้งของ RustCord {version} ล้มเหลว (รหัสออก {code})",
   "RustCord {version}'s installer isn't on RustCord's release page": "ไม่มีตัวติดตั้งของ RustCord {version} ในหน้าเผยแพร่ของ RustCord",
+  "RustCord {version}'s installer isn't signed": "ตัวติดตั้งของ RustCord {version} ไม่ได้ลงนาม",
   "RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.": "แป้นพิมพ์ลัดในตัวของ RustCord {keys} แสดงแป้นลัดได้ทุกที่",
   "RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.": "ระบบม็อดในตัวของ RustCord ปลั๊กอินที่ติดแท็ก \"Vencord port\" ทำงานเหมือนปลั๊กอิน Vencord ที่มีชื่อเดียวกัน",
   "SAFETY NOTIFICATIONS CHANNEL": "ช่องแจ้งเตือนความปลอดภัย",

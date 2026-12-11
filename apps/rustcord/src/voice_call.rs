@@ -677,10 +677,21 @@ impl RustCord {
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
     /// activities with others" is off. Only sends when something changed.
+    ///
+    /// Any program on the PC can connect and change its activity as often as it
+    /// likes, and each change can mean API requests (its name, its pictures) and a
+    /// presence update. So, as Discord's own client does, at most 5 updates go out
+    /// in 20 seconds (a change past that goes out when the limit allows, see
+    /// `rpc_tick`), with the 4 games that connected last.
     pub fn sync_rpc_presence(&mut self) {
+        const RPC_SENDS: usize = 5;
+        const RPC_WINDOW: Duration = Duration::from_secs(20);
+        const MAX_GAMES: usize = 4;
         let share = self.discord_setting("show_current_game", true);
-        let now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().cloned().collect() } else { Vec::new() };
+        let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
+        now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {
+            self.rpc_due = None;
             return;
         }
         // Nothing to clear on a fresh session.
@@ -688,8 +699,27 @@ impl RustCord {
             self.rpc_sent = Some(now);
             return;
         }
+        let at = Instant::now();
+        while self.rpc_sends.front().is_some_and(|sent| at.duration_since(*sent) >= RPC_WINDOW) {
+            self.rpc_sends.pop_front();
+        }
+        if self.rpc_sends.len() >= RPC_SENDS {
+            let due = self.rpc_sends[0] + RPC_WINDOW;
+            self.rpc_due = Some(due);
+            self.ctx.request_repaint_after(due.saturating_duration_since(at));
+            return;
+        }
+        self.rpc_sends.push_back(at);
+        self.rpc_due = None;
         self.rpc_sent = Some(now.clone());
         self.backend.send(Command::RpcActivities(now));
+    }
+
+    /// A game's change held back by `sync_rpc_presence`'s limit goes out once it's due.
+    pub fn rpc_tick(&mut self) {
+        if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
+            self.sync_rpc_presence();
+        }
     }
 
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.

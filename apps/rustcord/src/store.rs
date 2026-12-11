@@ -1247,6 +1247,29 @@ impl Store {
         }
     }
 
+    /// Each server's red number for the rail (drawn every frame), counted as
+    /// [`Self::guild_mentions`] counts it, but from the few channels that have
+    /// mentions rather than by looking up each of every server's channels
+    /// (thousands of lookups a frame on a big account). Counts what a server
+    /// lists among its channels, like `guild_channel_ids`.
+    pub fn mentions_by_guild(&self) -> HashMap<Id, u32> {
+        let mut out = HashMap::new();
+        let mut bases: HashMap<Id, Option<u64>> = HashMap::new();
+        for (ch, _) in self.read_states.iter().filter(|(_, rs)| rs.mentions > 0) {
+            let Some(c) = self.channels.get(ch) else { continue };
+            let Some(gid) = c.guild_id else { continue };
+            if !self.guilds.get(&gid).is_some_and(|g| g.channels.contains(ch)) {
+                continue;
+            }
+            let base = *bases.entry(gid).or_insert_with(|| self.base_perms(gid));
+            let n = self.countable_mentions(c, base);
+            if n > 0 {
+                *out.entry(gid).or_default() += n;
+            }
+        }
+        out
+    }
+
     /// Mark a channel read locally. Returns the message to ack, if it changed.
     pub fn mark_read(&mut self, ch: Id) -> Option<Id> {
         let last = self.channels.get(&ch)?.last_message_id?;
@@ -1432,10 +1455,17 @@ impl Store {
 
     /// The member list id for a guild channel.
     pub fn list_id_for(&self, channel: Id) -> Option<(Id, String)> {
-        let c = self.channels.get(&channel)?;
+        let c = self.channels.get(&self.member_list_channel(channel))?;
         let gid = c.guild_id?;
         let everyone = self.guilds.get(&gid)?.guild.roles.iter().find(|r| r.id == gid).map(Role::permission_bits).unwrap_or(0);
         Some((gid, member_list_id(everyone, &c.permission_overwrites)))
+    }
+
+    /// The channel whose member list `channel` shows: a thread (a forum post
+    /// too) shows its parent's, the channel its permissions come from (#264:
+    /// the thread's own came up empty).
+    pub fn member_list_channel(&self, channel: Id) -> Id {
+        self.channels.get(&channel).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id).unwrap_or(channel)
     }
 
     /// GUILD_MEMBER_LIST_UPDATE: SYNC / INSERT / UPDATE / DELETE / INVALIDATE.
