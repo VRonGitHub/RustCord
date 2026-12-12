@@ -1993,7 +1993,7 @@ impl GstSource {
             let bytes: Arc<[u8]> = Arc::from(bytes);
             feed = Some(std::thread::Builder::new().name("rustcord-video-feed".into()).spawn(move || {
                 for piece in bytes.chunks(64 << 10) {
-                    if appsrc.push_buffer(gstreamer::Buffer::from_slice(piece)).is_err() {
+                    if appsrc.push_buffer(gstreamer::Buffer::from_slice(piece.to_vec())).is_err() {
                         return;
                     }
                 }
