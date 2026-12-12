@@ -49,13 +49,18 @@ administrator rights needed.
 - Check your download against its `.sha256` file with
   `(Get-FileHash -Algorithm SHA256 .\RustCordSetup-<version>.exe).Hash`.
 - Updating is running a newer installer: your settings and login stay.
+- Or install it with [Scoop](https://scoop.sh):
+  `scoop bucket add rustcord https://github.com/VRonGitHub/RustCord`, then
+  `scoop install rustcord/rustcord`. Scoop keeps that copy up to date (`scoop update rustcord`).
 
 **Linux (experimental):** download **`RustCord-<version>-linux-x86_64.tar.gz`**, unpack it and run
 `./install.sh` (for your account only, no root). It adds RustCord to your app menu;
 `./install.sh --uninstall` removes it again.
 
 - RustCord installed this way keeps itself up to date (turn that off in **Settings → About**).
-  A copy from a package manager, such as the AUR's, is updated by the package manager instead.
+  A copy from a package manager is updated by the package manager instead: on Arch, for one,
+  the AUR's [`rustcord-bin`](https://aur.archlinux.org/packages/rustcord-bin), which a member
+  of the community packs from this download.
 
 - Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
   with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
@@ -518,6 +523,7 @@ removes it.
 | `apps/setup` | The Windows installer and uninstaller |
 | `packaging/linux` | The Linux package: desktop entry, install script, packing script |
 | `packaging/macos` | The macOS app bundle and .dmg, and the smoke test GitHub runs on it |
+| `packaging/winget`, `bucket` | The winget manifests and the Scoop bucket, which `package-managers.yml` brings up to date for every release |
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
