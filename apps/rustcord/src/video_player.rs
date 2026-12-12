@@ -1,8 +1,9 @@
 //! Discord's inline video player, natively: video attachments and embeds that
-//! carry a real video file (`embed.video.proxy_url`). Windows' Media
-//! Foundation reads the video straight from its address (streaming it, with
-//! range requests for seeking), so playback starts without waiting for a
-//! download and the file is never held in RustCord's memory. The picture is
+//! carry a real video file (`embed.video.proxy_url`). The platform decoder
+//! (Windows' Media Foundation; on Linux, GStreamer) reads the video straight
+//! from its address (streaming it, with range requests for seeking), so
+//! playback starts without waiting for a download and the file is never held
+//! in RustCord's memory. The picture is
 //! decoded at real speed on one thread, the sound on another as the audio
 //! output asks for it, and kept in step with the picture by its timestamps;
 //! play / pause, seeking, mute and a window-filling mode are driven from the
@@ -457,7 +458,7 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
 
 /// The sound thread: decodes blocks into a small queue the audio output
 /// drains; a full queue (paused, or simply ahead) makes it wait.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     let _ = std::thread::Builder::new().name("rustcord-video-audio".into()).spawn(move || {
         let (tx, rx) = sync_channel::<Block>(AUDIO_QUEUE);
@@ -509,11 +510,11 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn spawn_audio(_: String, _: Arc<Mutex<Shared>>, _: Arc<Ctl>) {}
 
 /// Decode from the start (or the pending seek) to the end, at real speed.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Context) -> Result<(), String> {
     use std::cell::Cell;
     // (wall clock, video time) that frames are paced against.
@@ -592,7 +593,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
     crate::video::mp4_frames_ctl(crate::video::MediaSrc::Url(source), &fit, &mut seek, &mut on_duration, &mut on_frame)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
     Err(crate::i18n::tr("Videos play on Windows only for now.").into())
 }
