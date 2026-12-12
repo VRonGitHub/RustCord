@@ -7,14 +7,14 @@ pub struct BetterNsfwTag;
 
 impl Plugin for BetterNsfwTag {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "BetterNsfwTag",
-            name: "BetterNsfwTag",
-            description: "Adds a clear NSFW badge next to age-restricted channels in the channel list.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: None,
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "BetterNsfwTag",
+            "BetterNsfwTag",
+            "Adds a clear NSFW badge next to age-restricted channels in the channel list.",
+            &["RustCord", "p4han"],
+            None,
+            false,
+        )
     }
 
 }

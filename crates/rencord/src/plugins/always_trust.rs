@@ -8,14 +8,14 @@ pub struct AlwaysTrust;
 
 impl Plugin for AlwaysTrust {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "AlwaysTrust",
-            name: "AlwaysTrust",
-            description: "Opens links to other sites without the \"Leaving RustCord\" prompt. That prompt shows where a link really goes, so only switch this on if you don't need that.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: Some("AlwaysTrust"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "AlwaysTrust",
+            "AlwaysTrust",
+            "Opens links to other sites without the \"Leaving RustCord\" prompt. That prompt shows where a link really goes, so only switch this on if you don't need that.",
+            &["RustCord", "p4han"],
+            Some("AlwaysTrust"),
+            false,
+        )
     }
 
 }

@@ -18,14 +18,14 @@ const ENGINES: &[(&str, &str, &str)] = &[
 
 impl Plugin for ReverseImageSearch {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "ReverseImageSearch",
-            name: "ReverseImageSearch",
-            description: "Adds \"Reverse Image Search\" to the menu of messages with a picture: it opens the picture in Google Lens, Yandex, TinEye and others.",
-            authors: &["RustCord", "MidnightKingg"],
-            vencord_equivalent: Some("ReverseImageSearch"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "ReverseImageSearch",
+            "ReverseImageSearch",
+            "Adds \"Reverse Image Search\" to the menu of messages with a picture: it opens the picture in Google Lens, Yandex, TinEye and others.",
+            &["RustCord", "MidnightKingg"],
+            Some("ReverseImageSearch"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -43,7 +43,7 @@ impl Plugin for ReverseImageSearch {
             return Vec::new();
         }
         let engine = engine(&cx.settings.text("engine"));
-        vec![MessageAction { id: "search", label: format!("Reverse Image Search ({})", engine.1), danger: false }]
+        vec![MessageAction::new("search", format!("Reverse Image Search ({})", engine.1), false)]
     }
 
     fn run_message_action(&mut self, cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {

@@ -14,14 +14,14 @@ pub struct BetterFolders;
 
 impl Plugin for BetterFolders {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: ID,
-            name: "BetterFolders",
-            description: "Shows the servers of an open folder in a column of their own beside the server list, and adds rules for when folders open and close.",
-            authors: &["RustCord", "illnoobis"],
-            vencord_equivalent: Some("BetterFolders"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            ID,
+            "BetterFolders",
+            "Shows the servers of an open folder in a column of their own beside the server list, and adds rules for when folders open and close.",
+            &["RustCord", "illnoobis"],
+            Some("BetterFolders"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -170,7 +170,7 @@ mod tests {
         let meta = BetterFolders.meta();
         assert_eq!(meta.id, "BetterFolders");
         assert!(!meta.default_enabled);
-        assert_eq!(meta.vencord_equivalent, Some("BetterFolders"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("BetterFolders"));
         let defaults = PluginSettings::new(BetterFolders.settings(), Default::default());
         for key in ["closeAllFolders", "closeAllHomeButton", "closeOthers", "closeServerFolder", "forceOpen"] {
             assert!(!defaults.bool(key), "{key} should start off, like Vencord's");
