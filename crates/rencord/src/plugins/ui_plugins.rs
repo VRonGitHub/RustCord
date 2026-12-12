@@ -11,7 +11,7 @@ pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const DOCK_ID: &str = "Dock";
 
 fn meta(id: &'static str, description: &'static str) -> PluginMeta {
-    PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
+    PluginMeta::builtin(id, id, description, &["RustCord", "MidnightKingg"], Some(id), false)
 }
 
 /// Vencord's ReadAllNotificationsButton: "Read All" under Home in the server
@@ -93,14 +93,14 @@ pub struct Dock;
 
 impl Plugin for Dock {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: DOCK_ID,
-            name: DOCK_ID,
-            description: "Magnifies the server list under the pointer like macOS's Dock, in any UI theme. The macOS UI theme has it on already.",
-            authors: &["RustCord"],
-            vencord_equivalent: None,
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            DOCK_ID,
+            DOCK_ID,
+            "Magnifies the server list under the pointer like macOS's Dock, in any UI theme. The macOS UI theme has it on already.",
+            &["RustCord"],
+            None,
+            false,
+        )
     }
 }
 

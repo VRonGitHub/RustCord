@@ -8,14 +8,14 @@ pub struct GameActivityToggle;
 
 impl Plugin for GameActivityToggle {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "GameActivityToggle",
-            name: "GameActivityToggle",
-            description: "Adds a button in the user panel to quickly toggle sharing your game activity.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: Some("GameActivityToggle"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "GameActivityToggle",
+            "GameActivityToggle",
+            "Adds a button in the user panel to quickly toggle sharing your game activity.",
+            &["RustCord", "p4han"],
+            Some("GameActivityToggle"),
+            false,
+        )
     }
 
 }

@@ -84,14 +84,14 @@ fn replace_timestamps(content: &str, now: DateTime<Local>) -> String {
 
 impl Plugin for SendTimestamps {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "SendTimestamps",
-            name: "SendTimestamps",
-            description: "Turns a time like 18:30 in your message into a live Discord timestamp.",
-            authors: &["RustCord", "krppd"],
-            vencord_equivalent: Some("SendTimestamps"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "SendTimestamps",
+            "SendTimestamps",
+            "Turns a time like 18:30 in your message into a live Discord timestamp.",
+            &["RustCord", "krppd"],
+            Some("SendTimestamps"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -139,7 +139,7 @@ mod tests {
         let meta = SendTimestamps.meta();
         assert_eq!(meta.id, "SendTimestamps");
         assert_eq!(meta.name, "SendTimestamps");
-        assert_eq!(meta.vencord_equivalent, Some("SendTimestamps"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("SendTimestamps"));
         assert!(!meta.default_enabled);
     }
 

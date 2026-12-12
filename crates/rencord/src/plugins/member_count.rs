@@ -7,14 +7,14 @@ pub struct MemberCount;
 
 impl Plugin for MemberCount {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "MemberCount",
-            name: "MemberCount",
-            description: "Shows how many members a server has, and how many are online, in its tooltip in the server list.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: Some("MemberCount"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "MemberCount",
+            "MemberCount",
+            "Shows how many members a server has, and how many are online, in its tooltip in the server list.",
+            &["RustCord", "p4han"],
+            Some("MemberCount"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {

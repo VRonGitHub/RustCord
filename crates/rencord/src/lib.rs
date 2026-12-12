@@ -8,7 +8,9 @@
 //! deletions, typing and message context menus), so Vencord plugins can be
 //! ported natively. Settings are declarative and rendered by the client.
 
+pub mod external;
 pub mod plugins;
+pub mod script;
 pub mod settings;
 pub mod theme;
 
@@ -16,19 +18,111 @@ pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
 use discord::model::{Id, Message, OutgoingMessage};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginSource {
+    #[default]
+    BuiltIn,
+    Vencord,
+    Equicord,
+    Illegalcord,
+    BetterDiscord,
+    User,
+}
+
+impl PluginSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            PluginSource::BuiltIn => "Rencord",
+            PluginSource::Vencord => "Vencord",
+            PluginSource::Equicord => "Equicord",
+            PluginSource::Illegalcord => "Illegalcord",
+            PluginSource::BetterDiscord => "BetterDiscord",
+            PluginSource::User => "User",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum CompatStatus {
+    #[default]
+    Native,
+    Full,
+    Partial(Vec<String>),
+    PendingRuntime(String),
+    Unsupported(String),
+}
+
+impl CompatStatus {
+    pub fn runnable(&self) -> bool {
+        matches!(self, CompatStatus::Native | CompatStatus::Full | CompatStatus::Partial(_))
+    }
+
+    pub fn badge(&self) -> Option<&'static str> {
+        match self {
+            CompatStatus::Native => None,
+            CompatStatus::Full => Some("Full"),
+            CompatStatus::Partial(_) => Some("Partial"),
+            CompatStatus::PendingRuntime(_) => Some("JS subset failed"),
+            CompatStatus::Unsupported(_) => Some("Unsupported"),
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct PluginMeta {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
-    pub authors: &'static [&'static str],
+    pub id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
+    pub description: Cow<'static, str>,
+    pub authors: Vec<Cow<'static, str>>,
     /// The Vencord plugin this recreates, if any.
-    pub vencord_equivalent: Option<&'static str>,
+    pub vencord_equivalent: Option<Cow<'static, str>>,
     pub default_enabled: bool,
+    pub source: PluginSource,
+    pub version: Option<Cow<'static, str>>,
+    pub tags: Vec<Cow<'static, str>>,
+    pub compat: CompatStatus,
+    /// Slash-command names a JS/BetterDiscord plugin registers. RustCord has
+    /// no plugin command dispatch yet, so these are recorded metadata (shown
+    /// in the Plugins tab), not runnable commands.
+    pub commands: Vec<Cow<'static, str>>,
+    /// Illegalcord/Vencord `required`: always on, the user cannot disable it.
+    pub required: bool,
+    /// Plugin names/ids this plugin depends on (Illegalcord `dependencies`):
+    /// enabling this plugin enables them first.
+    pub dependencies: Vec<Cow<'static, str>>,
+}
+
+impl PluginMeta {
+    pub fn builtin(
+        id: &'static str,
+        name: &'static str,
+        description: &'static str,
+        authors: &'static [&'static str],
+        vencord_equivalent: Option<&'static str>,
+        default_enabled: bool,
+    ) -> Self {
+        Self {
+            id: Cow::Borrowed(id),
+            name: Cow::Borrowed(name),
+            description: Cow::Borrowed(description),
+            authors: authors.iter().copied().map(Cow::Borrowed).collect(),
+            vencord_equivalent: vencord_equivalent.map(Cow::Borrowed),
+            default_enabled,
+            source: PluginSource::BuiltIn,
+            version: None,
+            tags: Vec::new(),
+            compat: CompatStatus::Native,
+            commands: Vec::new(),
+            required: false,
+            dependencies: Vec::new(),
+        }
+    }
 }
 
 /// Context handed to every hook.
@@ -48,9 +142,19 @@ pub enum DeleteAction {
 
 #[derive(Clone, Debug)]
 pub struct MessageAction {
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     pub label: String,
     pub danger: bool,
+}
+
+impl MessageAction {
+    pub fn new(id: impl Into<Cow<'static, str>>, label: impl Into<String>, danger: bool) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            danger,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,14 +224,29 @@ pub struct Entry {
     pub plugin: Box<dyn Plugin>,
     pub meta: PluginMeta,
     pub enabled: bool,
+    pub favorite: bool,
     pub settings: PluginSettings,
     /// Set if the plugin panicked; it is disabled until restart.
     pub crashed: Option<String>,
+    /// File or directory on disk for externally loaded plugins (`None` for built-in).
+    pub origin_path: Option<PathBuf>,
+}
+
+impl Entry {
+    pub fn is_external(&self) -> bool {
+        self.origin_path.is_some()
+    }
+
+    pub fn runnable(&self) -> bool {
+        self.meta.compat.runnable()
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PluginConfig {
     pub enabled: bool,
+    #[serde(default)]
+    pub favorite: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
 }
@@ -153,9 +272,17 @@ struct ConfigFile {
     theme: ThemeConfig,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ReloadReport {
+    pub loaded: usize,
+    pub errors: Vec<String>,
+}
+
 pub struct Rencord {
     entries: Vec<Entry>,
     path: Option<PathBuf>,
+    plugins_dir: Option<PathBuf>,
+    load_errors: Vec<String>,
     me: Option<Id>,
     pub theme: ThemeConfig,
 }
@@ -178,34 +305,80 @@ impl Entry {
     }
 }
 
+fn entry_from_plugin(
+    plugin: Box<dyn Plugin>,
+    saved: Option<&PluginConfig>,
+    origin_path: Option<PathBuf>,
+) -> Entry {
+    let meta = plugin.meta();
+    let runnable = meta.compat.runnable();
+    let enabled = runnable && (meta.required || saved.map(|s| s.enabled).unwrap_or(meta.default_enabled));
+    Entry {
+        enabled,
+        favorite: saved.map(|s| s.favorite).unwrap_or(false),
+        settings: PluginSettings::new(
+            plugin.settings(),
+            saved.map(|s| s.settings.clone()).unwrap_or_default(),
+        ),
+        plugin,
+        meta,
+        crashed: None,
+        origin_path,
+    }
+}
+
 impl Rencord {
-    /// Load built-in plugins and saved settings from `path` (if any).
+    /// Load built-in plugins, external plugins from `<config_dir>/plugins/`, and saved settings from `path` (if any).
     pub fn load(path: Option<PathBuf>) -> Self {
+        let plugins_dir = path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|p| p.join("plugins"));
+        Self::load_with_plugins_dir(path, plugins_dir)
+    }
+
+    /// Load built-in and external plugins using an explicit `plugins_dir`.
+    pub fn load_with_plugins_dir(path: Option<PathBuf>, plugins_dir: Option<PathBuf>) -> Self {
         let file: ConfigFile = path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        let entries = plugins::builtin()
+        let mut entries: Vec<Entry> = plugins::builtin()
             .into_iter()
             .map(|plugin| {
-                let meta = plugin.meta();
-                let saved = file.plugins.get(meta.id);
-                Entry {
-                    enabled: saved.map(|s| s.enabled).unwrap_or(meta.default_enabled),
-                    settings: PluginSettings::new(
-                        plugin.settings(),
-                        saved.map(|s| s.settings.clone()).unwrap_or_default(),
-                    ),
-                    plugin,
-                    meta,
-                    crashed: None,
-                }
+                let id = plugin.meta().id;
+                entry_from_plugin(plugin, file.plugins.get(id.as_ref()), None)
             })
             .collect();
 
-        let mut r = Self { entries, path, me: None, theme: file.theme };
+        let mut load_errors = Vec::new();
+        if let Some(dir) = plugins_dir.as_deref().filter(|d| d.exists()) {
+            let reserved: HashSet<String> = entries
+                .iter()
+                .map(|e| e.meta.id.as_ref().to_string())
+                .collect();
+            let (ext, errors) = external::load_dir(dir, &reserved);
+            load_errors = errors;
+            for (plugin, origin) in ext {
+                let id = plugin.meta().id;
+                entries.push(entry_from_plugin(
+                    plugin,
+                    file.plugins.get(id.as_ref()),
+                    Some(origin),
+                ));
+            }
+        }
+
+        let mut r = Self {
+            entries,
+            path,
+            plugins_dir,
+            load_errors,
+            me: None,
+            theme: file.theme,
+        };
         let me = r.me;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
@@ -222,7 +395,11 @@ impl Rencord {
                 .map(|e| {
                     (
                         e.meta.id.to_string(),
-                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone() },
+                        PluginConfig {
+                            enabled: e.enabled,
+                            favorite: e.favorite,
+                            settings: e.settings.values().clone(),
+                        },
                     )
                 })
                 .collect(),
@@ -239,6 +416,14 @@ impl Rencord {
             }
             Err(e) => log::error!("couldn't serialize Rencord config: {e}"),
         }
+    }
+
+    pub fn plugins_dir(&self) -> Option<&Path> {
+        self.plugins_dir.as_deref()
+    }
+
+    pub fn load_errors(&self) -> &[String] {
+        &self.load_errors
     }
 
     pub fn set_me(&mut self, me: Option<Id>) {
@@ -258,6 +443,13 @@ impl Rencord {
     pub fn set_enabled(&mut self, index: usize, enabled: bool) {
         let me = self.me;
         let Some(e) = self.entries.get_mut(index) else { return };
+        if enabled && !e.runnable() {
+            return;
+        }
+        // Illegalcord `required` plugins cannot be turned off.
+        if !enabled && e.meta.required {
+            return;
+        }
         if e.enabled == enabled {
             return;
         }
@@ -271,6 +463,51 @@ impl Rencord {
             e.guarded(me, (), |p, cx| p.stop(cx));
         }
         self.save();
+        if enabled {
+            // Illegalcord `dependencies`: enabling a plugin enables (and
+            // starts) the plugins it names, recursively.
+            let deps: Vec<String> = self.entries[index]
+                .meta
+                .dependencies
+                .iter()
+                .map(|d| d.to_string())
+                .collect();
+            for dep in deps {
+                if let Some(di) = self
+                    .entries
+                    .iter()
+                    .position(|e| e.meta.name == dep || e.meta.id == dep)
+                {
+                    if di != index {
+                        self.set_enabled(di, true);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_favorite(&mut self, index: usize, favorite: bool) {
+        let Some(e) = self.entries.get_mut(index) else { return };
+        if e.favorite == favorite {
+            return;
+        }
+        e.favorite = favorite;
+        self.save();
+    }
+
+    pub fn disable_all(&mut self) {
+        let me = self.me;
+        let mut changed = false;
+        for e in self.entries.iter_mut() {
+            if e.enabled && !e.meta.required {
+                e.enabled = false;
+                e.guarded(me, (), |p, cx| p.stop(cx));
+                changed = true;
+            }
+        }
+        if changed {
+            self.save();
+        }
     }
 
     pub fn set_setting(&mut self, index: usize, key: &str, value: SettingValue) {
@@ -278,6 +515,114 @@ impl Rencord {
             e.settings.set(key, value);
             self.save();
         }
+    }
+
+    /// Stop external plugins, rescan `plugins_dir`, and start newly loaded enabled plugins.
+    pub fn reload_external(&mut self) -> ReloadReport {
+        let me = self.me;
+        let mut saved: BTreeMap<String, PluginConfig> = self
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<ConfigFile>(&s).ok())
+            .map(|f| f.plugins)
+            .unwrap_or_default();
+
+        for e in self.entries.iter_mut() {
+            saved.insert(
+                e.meta.id.to_string(),
+                PluginConfig {
+                    enabled: e.enabled,
+                    favorite: e.favorite,
+                    settings: e.settings.values().clone(),
+                },
+            );
+            if e.is_external() && e.enabled {
+                e.enabled = false;
+                e.guarded(me, (), |p, cx| p.stop(cx));
+            }
+        }
+
+        self.entries.retain(|e| !e.is_external());
+        self.load_errors.clear();
+
+        let mut loaded = 0usize;
+        if let Some(dir) = self.plugins_dir.as_deref() {
+            if dir.exists() {
+                let reserved: HashSet<String> = self
+                    .entries
+                    .iter()
+                    .map(|e| e.meta.id.as_ref().to_string())
+                    .collect();
+                let (ext, errors) = external::load_dir(dir, &reserved);
+                self.load_errors = errors;
+                for (plugin, origin) in ext {
+                    let id = plugin.meta().id;
+                    let mut entry =
+                        entry_from_plugin(plugin, saved.get(id.as_ref()), Some(origin));
+                    if entry.enabled {
+                        entry.guarded(me, (), |p, cx| p.start(cx));
+                    }
+                    self.entries.push(entry);
+                    loaded += 1;
+                }
+            }
+        }
+
+        ReloadReport {
+            loaded,
+            errors: self.load_errors.clone(),
+        }
+    }
+
+    pub fn install_plugin_file(&mut self, src: &Path) -> Result<String, String> {
+        let dir = self
+            .plugins_dir
+            .clone()
+            .ok_or_else(|| "No plugins folder is available.".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create plugins folder: {e}"))?;
+        let installed = external::install_file(src, &dir)?;
+        self.reload_external();
+        Ok(installed)
+    }
+
+    pub fn remove_external(&mut self, index: usize) -> Result<String, String> {
+        let dir = self
+            .plugins_dir
+            .as_ref()
+            .ok_or_else(|| "No plugins folder is available.".to_string())?;
+        let dir_canon =
+            std::fs::canonicalize(dir).map_err(|e| format!("couldn't locate plugins folder: {e}"))?;
+        let origin = self
+            .entries
+            .get(index)
+            .and_then(|e| e.origin_path.clone())
+            .ok_or_else(|| "Built-in plugins cannot be removed.".to_string())?;
+        let origin_canon = std::fs::canonicalize(&origin)
+            .map_err(|e| format!("couldn't locate plugin on disk: {e}"))?;
+        if origin_canon == dir_canon || !origin_canon.starts_with(&dir_canon) {
+            return Err("Refusing to remove a file outside the plugins folder.".into());
+        }
+
+        let me = self.me;
+        if let Some(e) = self.entries.get_mut(index) {
+            if e.enabled {
+                e.enabled = false;
+                e.guarded(me, (), |p, cx| p.stop(cx));
+            }
+        }
+
+        if origin_canon.is_dir() {
+            std::fs::remove_dir_all(&origin_canon)
+                .map_err(|e| format!("couldn't remove plugin folder: {e}"))?;
+        } else {
+            std::fs::remove_file(&origin_canon)
+                .map_err(|e| format!("couldn't remove plugin file: {e}"))?;
+        }
+
+        let removed = self.entries.remove(index);
+        self.save();
+        Ok(removed.meta.name.into_owned())
     }
 
     /// Run `f` for every enabled plugin, isolating panics: a crashing plugin

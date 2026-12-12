@@ -8,14 +8,14 @@ pub struct SilentTyping;
 
 impl Plugin for SilentTyping {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "SilentTyping",
-            name: "SilentTyping",
-            description: "Prevents sending typing indicators so others don't see when you're typing.",
-            authors: &["RustCord", "DevModee"],
-            vencord_equivalent: Some("SilentTyping"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "SilentTyping",
+            "SilentTyping",
+            "Prevents sending typing indicators so others don't see when you're typing.",
+            &["RustCord", "DevModee"],
+            Some("SilentTyping"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -48,7 +48,7 @@ mod tests {
         let meta = SilentTyping.meta();
         assert_eq!(meta.id, "SilentTyping");
         assert_eq!(meta.name, "SilentTyping");
-        assert_eq!(meta.vencord_equivalent, Some("SilentTyping"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("SilentTyping"));
         assert!(!meta.default_enabled);
     }
 

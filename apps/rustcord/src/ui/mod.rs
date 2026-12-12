@@ -30,7 +30,7 @@ pub mod process_viewer;
 mod profile;
 pub use profile::ProfileMore;
 pub mod profile_editor;
-pub use settings::mic_meter;
+pub use settings::{mic_meter, PluginFilter};
 mod profile_effect;
 mod profile_theme;
 mod server;

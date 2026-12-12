@@ -12,14 +12,14 @@ pub const ID: &str = "MessageSelect";
 
 impl Plugin for MessageSelect {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: ID,
-            name: "MessageSelect",
-            description: "Hold Ctrl + Shift and click messages to check them off, then press Ctrl + C to copy them all. Esc clears the selection.",
-            authors: &["RustCord"],
-            vencord_equivalent: None,
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            ID,
+            "MessageSelect",
+            "Hold Ctrl + Shift and click messages to check them off, then press Ctrl + C to copy them all. Esc clears the selection.",
+            &["RustCord"],
+            None,
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {

@@ -7,14 +7,14 @@ pub struct PlatformIndicators;
 
 impl Plugin for PlatformIndicators {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "PlatformIndicators",
-            name: "PlatformIndicators",
-            description: "Shows which devices people are online from: desktop, mobile, web or console.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: Some("PlatformIndicators"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "PlatformIndicators",
+            "PlatformIndicators",
+            "Shows which devices people are online from: desktop, mobile, web or console.",
+            &["RustCord", "p4han"],
+            Some("PlatformIndicators"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
