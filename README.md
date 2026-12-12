@@ -212,13 +212,15 @@ than 1.98), Git and the development libraries:
 ```sh
 # Ubuntu 22.04+ / Debian 12+
 sudo apt install build-essential pkg-config cmake nasm clang libclang-dev libwebkit2gtk-4.1-dev libgtk-3-dev \
-  libasound2-dev libdbus-1-dev libxdo-dev libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+  libasound2-dev libdbus-1-dev libxdo-dev libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
 # Fedora
 sudo dnf install gcc gcc-c++ pkgconf-pkg-config cmake nasm clang-devel webkit2gtk4.1-devel gtk3-devel \
-  alsa-lib-devel dbus-devel libxdo-devel pulseaudio-libs-devel gstreamer1-devel gstreamer1-plugins-base-devel
+  alsa-lib-devel dbus-devel libxdo-devel pulseaudio-libs-devel gstreamer1-devel gstreamer1-plugins-base-devel \
+  ffmpeg-free-devel
 # Arch
 sudo pacman -S --needed base-devel cmake nasm clang webkit2gtk-4.1 gtk3 alsa-lib dbus xdotool libpulse \
-  gstreamer gst-plugins-base
+  gstreamer gst-plugins-base ffmpeg
 ```
 
 Then build it, and pack it if you like:
