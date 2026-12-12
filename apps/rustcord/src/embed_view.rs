@@ -20,8 +20,12 @@ use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{WebContext, WebView, WebViewBuilder};
 
-/// The wrapper page's origin (wry serves `rustcord://localhost` there).
+/// The wrapper page's origin (wry serves `rustcord://localhost` there; on
+/// Windows `with_https_scheme(true)` maps it to `https://rustcord.localhost`).
+#[cfg(windows)]
 const ORIGIN: &str = "https://rustcord.localhost";
+#[cfg(not(windows))]
+const ORIGIN: &str = "rustcord://localhost";
 /// The iframe's host page, as Twitch wants it named (`parent=`).
 pub const PARENT_HOST: &str = "rustcord.localhost";
 /// How long a webview nobody plays in is kept (hidden) for the next play:
