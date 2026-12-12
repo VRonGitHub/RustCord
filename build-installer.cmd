@@ -13,7 +13,9 @@ cd /d "%~dp0"
 
 rem Paths on the building PC (its user folder, where the code is) stay out of
 rem the programs: file names in panic messages start at "~" or "rustcord".
-set "REMAP=--config "build.rustflags=['--remap-path-prefix=%USERPROFILE%=~','--remap-path-prefix=%CD%=rustcord']""
+rem (Set as Windows' flags, next to .cargo\config.toml's: with those set, Cargo
+rem would ignore the same flags given as build.rustflags.)
+set "REMAP=--config "target.'cfg(windows)'.rustflags=['--remap-path-prefix=%USERPROFILE%=~','--remap-path-prefix=%CD%=rustcord']""
 rem (The same for C code built along the way, such as Opus: MSVC's file-name trim.)
 set "CFLAGS=/d1trimfile:%USERPROFILE%\"
 
