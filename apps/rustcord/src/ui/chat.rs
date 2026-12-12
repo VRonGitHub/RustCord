@@ -4170,10 +4170,20 @@ impl RustCord {
                                 let galley = ui.fonts(|f| f.layout_no_wrap(rest[..cut].trim_end().to_string(), mono.clone(), c));
                                 // (Discord's chip makes a small-text line 1 px taller.)
                                 let chip_h = lh.map_or(galley.size().y + 2.0, |h| h + 1.0);
-                                let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 6.0, chip_h), Sense::hover());
+                                // Selectable like the text around it (a drag across both
+                                // copies the code's text, without backticks, as Discord does).
+                                let selectable = ui.style().interaction.selectable_labels;
+                                let sense = if selectable { Sense::click_and_drag() } else { Sense::hover() };
+                                let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 6.0, chip_h), sense);
                                 let r = Rect::from_center_size(r.center(), vec2(r.width(), galley.size().y + 2.0));
                                 ui.painter().rect(r, 4.0, code_fill(), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
-                                ui.painter().galley(pos2(r.left() + 3.0, r.center().y - galley.size().y / 2.0), galley, c);
+                                let at = pos2(r.left() + 3.0, r.center().y - galley.size().y / 2.0);
+                                if selectable {
+                                    let resp = resp.on_hover_cursor(CursorIcon::Text);
+                                    egui::text_selection::LabelSelectionState::label_text_selection(ui, &resp, at, galley, c, Stroke::NONE);
+                                } else {
+                                    ui.painter().galley(at, galley, c);
+                                }
                                 rest = &rest[cut..];
                                 first = false;
                             }
