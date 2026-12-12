@@ -80,12 +80,12 @@ pub fn load_dir(
 fn is_plugin_file(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
-        Some("json" | "js" | "ts" | "tsx")
+        Some("json" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
     )
 }
 
 fn resolve_dir_entry(dir: &Path) -> Option<PathBuf> {
-    for candidate in ["plugin.json", "index.ts", "index.tsx", "index.js"] {
+    for candidate in ["plugin.json", "index.ts", "index.tsx", "index.js", "index.jsx", "index.mjs"] {
         let p = dir.join(candidate);
         if p.is_file() {
             return Some(p);
@@ -99,7 +99,11 @@ fn resolve_dir_entry(dir: &Path) -> Option<PathBuf> {
             p.is_file()
                 && p.file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".plugin.js") || n.ends_with(".rencord.json"))
+                    .is_some_and(|n| {
+                        n.ends_with(".plugin.js")
+                            || n.ends_with(".rencord.json")
+                            || is_plugin_file(p)
+                    })
         })
         .collect();
     files.sort();
@@ -121,11 +125,24 @@ fn load_plugin_file(path: &Path) -> Result<Box<dyn Plugin>, String> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("plugin.js");
-        Ok(Box::new(inspect_script_plugin(&raw, filename, path)))
+        // Run it in the sandboxed QuickJS subset first; a file the subset
+        // cannot handle (JSX, exotic TS, timeout) still lists as a preview
+        // entry with the reason, instead of failing to load at all.
+        match crate::script::ScriptPlugin::load(&raw, filename, path) {
+            Ok(plugin) => Ok(Box::new(plugin)),
+            Err(e) => {
+                let mut preview = inspect_script_plugin(&raw, filename, path);
+                if let CompatStatus::PendingRuntime(s) = &mut preview.meta.compat {
+                    s.push_str(&format!(" Could not run in the JS runtime: {e}"));
+                }
+                Ok(Box::new(preview))
+            }
+        }
     }
 }
 
-/// Install a plugin file (`.json`, `.js`, `.ts`, `.tsx`) or plugin folder into `plugins_dir`.
+/// Install a plugin file (`.json`/`.js`/`.mjs`/`.cjs`/`.ts`/`.tsx`/`.jsx`) or
+/// a plugin folder (Illegalcord-style, copied recursively) into `plugins_dir`.
 pub fn install_file(src: &Path, plugins_dir: &Path) -> Result<String, String> {
     let fname = src
         .file_name()
@@ -140,15 +157,7 @@ pub fn install_file(src: &Path, plugins_dir: &Path) -> Result<String, String> {
         let dest_dir = plugins_dir.join(fname);
         std::fs::create_dir_all(&dest_dir)
             .map_err(|e| format!("couldn't create {}: {e}", dest_dir.display()))?;
-        for item in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
-            let p = item.path();
-            if p.is_file() {
-                if let Some(name) = p.file_name() {
-                    std::fs::copy(&p, dest_dir.join(name))
-                        .map_err(|e| format!("couldn't copy {}: {e}", p.display()))?;
-                }
-            }
-        }
+        copy_plugin_tree(src, &dest_dir, 0)?;
         return Ok(fname.to_string());
     }
 
@@ -156,12 +165,35 @@ pub fn install_file(src: &Path, plugins_dir: &Path) -> Result<String, String> {
         return Err("Selected path is not a file or plugin folder.".into());
     }
     if !is_plugin_file(src) {
-        return Err("Supported plugin files are .json, .js, .ts, and .tsx.".into());
+        return Err("Supported plugin files are .json, .js, .mjs, .cjs, .ts, .tsx, and .jsx.".into());
     }
     let _ = load_plugin_file(src)?;
     let dest = plugins_dir.join(fname);
     std::fs::copy(src, &dest).map_err(|e| format!("couldn't copy plugin: {e}"))?;
     Ok(fname.to_string())
+}
+
+/// Recursively copy a plugin folder (Illegalcord plugins have component
+/// subfolders), skipping VCS/dependency dirs.
+fn copy_plugin_tree(src: &Path, dest: &Path, depth: usize) -> Result<(), String> {
+    if depth > 4 {
+        return Err("plugin folder is nested too deeply".into());
+    }
+    std::fs::create_dir_all(dest).map_err(|e| format!("couldn't create {}: {e}", dest.display()))?;
+    for item in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+        let p = item.path();
+        let name = item.file_name();
+        if name.to_str().is_some_and(|n| n == ".git" || n == "node_modules") {
+            continue;
+        }
+        if p.is_dir() {
+            copy_plugin_tree(&p, &dest.join(name), depth + 1)?;
+        } else if p.is_file() {
+            std::fs::copy(&p, dest.join(name))
+                .map_err(|e| format!("couldn't copy {}: {e}", p.display()))?;
+        }
+    }
+    Ok(())
 }
 
 // ---- Declarative JSON plugins -----------------------------------------------
@@ -187,6 +219,9 @@ struct JsonPluginFile {
     settings: Vec<JsonSetting>,
     #[serde(default)]
     hooks: JsonHooks,
+    /// Slash-command names this plugin would register (metadata only).
+    #[serde(default)]
+    commands: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -237,6 +272,8 @@ struct JsonHooks {
     keep_deleted_messages_setting: Option<String>,
     #[serde(default)]
     message_actions: Vec<ActionRule>,
+    #[serde(default)]
+    message_create_replace: Vec<ReplaceRule>,
 }
 
 #[derive(Deserialize)]
@@ -286,6 +323,7 @@ pub struct DeclarativePlugin {
     meta: PluginMeta,
     settings: Vec<SettingDef>,
     send_replace: Vec<CompiledReplace>,
+    create_replace: Vec<CompiledReplace>,
     edit_replace: Vec<CompiledReplace>,
     send_prefix: Option<String>,
     send_suffix: Option<String>,
@@ -418,6 +456,12 @@ pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
         .into_iter()
         .map(compile_replace)
         .collect::<Result<Vec<_>, _>>()?;
+    let create_replace = parsed
+        .hooks
+        .message_create_replace
+        .into_iter()
+        .map(compile_replace)
+        .collect::<Result<Vec<_>, _>>()?;
     let block_patterns = parsed
         .hooks
         .before_send_block_patterns
@@ -442,12 +486,16 @@ pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
         version: parsed.version.map(Cow::Owned),
         tags: parsed.tags.into_iter().map(Cow::Owned).collect(),
         compat: CompatStatus::Full,
+        commands: parsed.commands.into_iter().map(Cow::Owned).collect(),
+        required: false,
+        dependencies: Vec::new(),
     };
 
     Ok(DeclarativePlugin {
         meta,
         settings,
         send_replace,
+        create_replace,
         edit_replace,
         send_prefix: parsed.hooks.before_send_prefix,
         send_suffix: parsed.hooks.before_send_suffix,
@@ -559,6 +607,10 @@ impl Plugin for DeclarativePlugin {
         !is_blocked(content, &self.block_patterns)
     }
 
+    fn message_create(&mut self, cx: &Cx, msg: &mut Message) {
+        apply_replaces(&mut msg.content, &self.create_replace, cx);
+    }
+
     fn message_delete(&mut self, cx: &Cx, msg: &mut Message) -> DeleteAction {
         if !msg.meta.pending
             && flag_active(
@@ -623,7 +675,8 @@ impl Plugin for DeclarativePlugin {
     }
 }
 
-// ---- Multi-source JS/TS inspector (Phase 2 runtime preview) -----------------
+// ---- Multi-source JS/TS inspector (fallback preview when the JS subset
+// cannot run a file — JSX, exotic TS; see crate::script) ---------------------
 
 pub struct ScriptPreviewPlugin {
     meta: PluginMeta,
@@ -635,7 +688,7 @@ impl Plugin for ScriptPreviewPlugin {
     }
 }
 
-fn detect_script_source(src: &str, filename: &str) -> PluginSource {
+pub(crate) fn detect_script_source(src: &str, filename: &str) -> PluginSource {
     if (filename.ends_with(".plugin.js") || src.contains("BdApi") || src.contains("module.exports"))
         && (src.contains("@name") || src.contains("BdApi"))
     {
@@ -663,7 +716,7 @@ fn detect_script_source(src: &str, filename: &str) -> PluginSource {
     PluginSource::User
 }
 
-fn jsdoc_tag(src: &str, tag: &str) -> Option<String> {
+pub(crate) fn jsdoc_tag(src: &str, tag: &str) -> Option<String> {
     let needle = format!("@{tag}");
     for line in src.lines().take(60) {
         let trimmed = line.trim().trim_start_matches('*').trim();
@@ -694,7 +747,7 @@ fn extract_js_string_prop(src: &str, prop: &str) -> Option<String> {
     (!raw.is_empty()).then(|| raw.replace("\\\"", "\"").replace("\\'", "'"))
 }
 
-fn extract_authors(src: &str) -> Vec<Cow<'static, str>> {
+pub(crate) fn extract_authors(src: &str) -> Vec<Cow<'static, str>> {
     if let Some(author) = jsdoc_tag(src, "author") {
         let list: Vec<Cow<'static, str>> = author
             .split(',')
@@ -788,7 +841,7 @@ pub fn inspect_script_plugin(src: &str, filename: &str, path: &Path) -> ScriptPr
         }
     }
 
-    let mut summary = String::from("JS/TS runtime activates in Phase 2 (QuickJS).");
+    let mut summary = String::from("This plugin needs JS features the RustCord subset runtime does not support.");
     if !detected_hooks.is_empty() {
         summary.push_str(&format!(" Detected hooks: {}.", detected_hooks.join(", ")));
     }
@@ -799,10 +852,9 @@ pub fn inspect_script_plugin(src: &str, filename: &str, path: &Path) -> ScriptPr
         ));
     }
 
-    let id = format!("ext:{}", name);
     ScriptPreviewPlugin {
         meta: PluginMeta {
-            id: Cow::Owned(id),
+            id: Cow::Owned(name.clone()),
             name: Cow::Owned(name),
             description: Cow::Owned(description),
             authors,
@@ -812,6 +864,9 @@ pub fn inspect_script_plugin(src: &str, filename: &str, path: &Path) -> ScriptPr
             version: version.map(Cow::Owned),
             tags: Vec::new(),
             compat: CompatStatus::PendingRuntime(summary),
+            commands: Vec::new(),
+            required: false,
+            dependencies: Vec::new(),
         },
     }
 }
@@ -1109,27 +1164,238 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {name}"))
         };
 
+        // All four formats now run in the JS subset runtime; VencordSample is
+        // Partial only because its webpack patches cannot apply.
         let vc = &r.entries()[find("VencordSample")];
         assert_eq!(vc.meta.source, PluginSource::Vencord);
-        assert!(!vc.runnable());
-        assert!(matches!(vc.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("webpack patches") && s.contains("before_send")));
+        assert!(vc.runnable());
+        assert_eq!(vc.meta.authors, vec!["Ven"]);
+        assert!(matches!(&vc.meta.compat, CompatStatus::Partial(notes) if notes.iter().any(|n| n.contains("webpack patches"))));
 
         let eq = &r.entries()[find("EquicordSample")];
         assert_eq!(eq.meta.source, PluginSource::Equicord);
+        assert!(eq.runnable());
 
         let il = &r.entries()[find("IllegalSample")];
         assert_eq!(il.meta.source, PluginSource::Illegalcord);
-        assert!(matches!(il.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("commands")));
+        assert!(il.runnable());
 
         let bd_idx = find("BdSample");
         let bd = &r.entries()[bd_idx];
         assert_eq!(bd.meta.source, PluginSource::BetterDiscord);
         assert_eq!(bd.meta.version.as_deref(), Some("2.1.0"));
-        assert!(matches!(bd.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("DataStore")));
+        assert!(bd.runnable());
 
-        // Cannot enable PendingRuntime plugins in Phase 1
+        // BetterDiscord samples enable and their start() runs against BdApi.
         r.set_enabled(bd_idx, true);
+        assert!(r.entries()[bd_idx].enabled);
+        r.set_enabled(bd_idx, false);
         assert!(!r.entries()[bd_idx].enabled);
+    }
+
+    #[test]
+    fn js_ts_plugin_hooks_settings_and_flux() {
+        let dir = TempDir::new("js-hooks");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("hooksample.ts"),
+            r#"
+            import definePlugin from "@utils/types";
+            import { definePluginSettings } from "@api/Settings";
+            import { OptionType } from "@utils/types";
+            interface SendOpts { content: string }
+            const settings = definePluginSettings({
+                suffix: { type: OptionType.STRING, description: "Suffix", default: "!" },
+                shout: { type: OptionType.BOOLEAN, description: "Shout", default: false },
+                mode: { type: OptionType.SELECT, description: "Mode", default: "a", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }] }
+            });
+            export default definePlugin({
+                name: "HookSample",
+                description: "Exercises hooks, settings and flux",
+                authors: [Devs.Ven],
+                settings: settings,
+                flux: {
+                    MESSAGE_CREATE(msg: any) {
+                        if (msg.content.includes("hi")) msg.content = msg.content.replace("hi", "hello");
+                    }
+                },
+                onBeforeMessageSend(channelId: string, msg: SendOpts) {
+                    if (msg.content === "cancelme") return { cancel: true };
+                    msg.content += settings.store.suffix;
+                    if (settings.store.shout) msg.content = msg.content.toUpperCase();
+                }
+            });
+            "#,
+        )
+        .unwrap();
+
+        let cfg = dir.0.join("rencord.json");
+        let mut r = Rencord::load_with_plugins_dir(Some(cfg.clone()), Some(plugins_dir.clone()));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+        let idx = r
+            .entries()
+            .iter()
+            .position(|e| e.meta.name == "HookSample")
+            .expect("JS plugin loaded");
+        assert!(r.entries()[idx].runnable(), "{:?}", r.entries()[idx].meta.compat);
+        assert_eq!(r.entries()[idx].settings.defs().len(), 3);
+        assert_eq!(r.entries()[idx].settings.text("suffix"), "!");
+
+        r.set_enabled(idx, true);
+        let send = |r: &mut Rencord, text: &str| {
+            let mut out = OutgoingMessage { channel_id: Id(10), content: text.into(), ..Default::default() };
+            let ok = r.before_send(&mut out);
+            (ok, out.content)
+        };
+        assert_eq!(send(&mut r, "hi"), (true, "hi!".to_string()));
+        assert_eq!(send(&mut r, "cancelme"), (false, "cancelme".to_string()));
+
+        // Persisted settings reach settings.store on the next dispatch.
+        r.set_setting(idx, "suffix", SettingValue::Text("?".into()));
+        r.set_setting(idx, "shout", SettingValue::Bool(true));
+        assert_eq!(send(&mut r, "hi"), (true, "HI?".to_string()));
+
+        // Flux MESSAGE_CREATE mutates the incoming message copy.
+        let mut m = msg_with("say hi there");
+        r.message_create(&mut m);
+        assert_eq!(m.content, "say hello there");
+    }
+
+    #[test]
+    fn betterdiscord_plugin_start_stop_and_data() {
+        let dir = TempDir::new("bd-hooks");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("bdhook.plugin.js"),
+            r#"
+            module.exports = class BdHook {
+                start() {
+                    BdApi.Data.save("BdHook", "greeting", "hi");
+                    this.greeting = BdApi.Data.load("BdHook", "greeting");
+                    BdApi.UI.showToast("started");
+                }
+                stop() { this.greeting = null; }
+                getName() { return "BdHook"; }
+                getAuthor() { return "Tester"; }
+                getVersion() { return "3.0.0"; }
+                getDescription() { return "BD lifecycle sample"; }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut r = Rencord::load_with_plugins_dir(None, Some(plugins_dir));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+        let idx = r
+            .entries()
+            .iter()
+            .position(|e| e.meta.name == "BdHook")
+            .expect("BD plugin loaded");
+        assert!(r.entries()[idx].runnable(), "{:?}", r.entries()[idx].meta.compat);
+        assert_eq!(r.entries()[idx].meta.version.as_deref(), Some("3.0.0"));
+        assert_eq!(r.entries()[idx].meta.authors, vec!["Tester"]);
+
+        r.set_enabled(idx, true);
+        assert!(r.entries()[idx].enabled);
+        r.set_enabled(idx, false);
+        assert!(!r.entries()[idx].enabled);
+    }
+
+    #[test]
+    fn jsx_folder_falls_back_to_preview_and_plain_folder_runs() {
+        let dir = TempDir::new("folders");
+        let plugins_dir = dir.0.join("plugins");
+        let jsx_dir = plugins_dir.join("jsxplug");
+        std::fs::create_dir_all(&jsx_dir).unwrap();
+        std::fs::write(
+            jsx_dir.join("index.tsx"),
+            r#"
+            export default definePlugin({
+                name: "JsxPlug",
+                description: "Has JSX the subset cannot parse",
+                render() { return <div>hello</div>; }
+            });
+            "#,
+        )
+        .unwrap();
+        let plain_dir = plugins_dir.join("plainplug");
+        std::fs::create_dir_all(&plain_dir).unwrap();
+        std::fs::write(
+            plain_dir.join("index.ts"),
+            r#"
+            export default definePlugin({
+                name: "PlainPlug",
+                description: "Folder plugin",
+                onBeforeMessageSend(channelId: string, msg: any) { msg.content = msg.content + " [plain]"; }
+            });
+            "#,
+        )
+        .unwrap();
+
+        let mut r = Rencord::load_with_plugins_dir(None, Some(plugins_dir));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+
+        let jsx = r.entries().iter().position(|e| e.meta.name == "JsxPlug").expect("JSX plugin listed");
+        assert!(!r.entries()[jsx].runnable());
+        assert!(matches!(r.entries()[jsx].meta.compat, CompatStatus::PendingRuntime(_)));
+        r.set_enabled(jsx, true);
+        assert!(!r.entries()[jsx].enabled);
+
+        let plain = r.entries().iter().position(|e| e.meta.name == "PlainPlug").expect("folder plugin loaded");
+        assert!(r.entries()[plain].runnable(), "{:?}", r.entries()[plain].meta.compat);
+        r.set_enabled(plain, true);
+        let mut out = OutgoingMessage { channel_id: Id(10), content: "hey".into(), ..Default::default() };
+        assert!(r.before_send(&mut out));
+        assert_eq!(out.content, "hey [plain]");
+    }
+
+    #[test]
+    fn infinite_loop_plugin_does_not_hang_loading() {
+        let dir = TempDir::new("loop");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("loop.ts"),
+            "export default definePlugin({ name: \"LoopPlug\" });\nwhile (true) {}\n",
+        )
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        let r = Rencord::load_with_plugins_dir(None, Some(plugins_dir));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "load hung: {:?}", started.elapsed());
+        let idx = r.entries().iter().position(|e| e.meta.name == "LoopPlug").expect("loop plugin listed as preview");
+        assert!(!r.entries()[idx].runnable());
+    }
+
+    #[test]
+    fn declarative_message_create_replace_and_commands() {
+        let dir = TempDir::new("json-create");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("fixer.rencord.json"),
+            r#"{
+                "name": "Fixer",
+                "description": "Fixes received typos",
+                "default_enabled": true,
+                "commands": ["fixme"],
+                "hooks": {
+                    "message_create_replace": [{ "find": "teh", "replace": "the" }]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let mut r = Rencord::load_with_plugins_dir(None, Some(plugins_dir));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+        let idx = r.entries().iter().position(|e| e.meta.name == "Fixer").expect("loaded");
+        assert_eq!(r.entries()[idx].meta.commands, vec!["fixme"]);
+        assert!(r.entries()[idx].enabled);
+        let mut m = msg_with("teh cat");
+        r.message_create(&mut m);
+        assert_eq!(m.content, "the cat");
     }
 
     #[test]
