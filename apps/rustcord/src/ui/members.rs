@@ -128,7 +128,7 @@ impl RustCord {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                         }
                         if !dim {
-                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { t.bg_hover } else { t.bg_primary });
+                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
                         }
                         let sub = super::SubLine::of(presence);
                         let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));

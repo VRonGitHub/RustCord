@@ -2325,8 +2325,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, glyph: &str, color: Color
     painter.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, crate::style::icon_font(rect.height()), color);
 }
 
+/// `top` painted over an opaque `base`: the colour a row's see-through
+/// hover or selection highlight makes, for a status dot's ring and cut-outs.
+/// (Painted in the highlight itself, the offline dot's hole showed the grey
+/// dot through it, #352.)
+pub fn over(base: Color32, top: Color32) -> Color32 {
+    let k = 255 - top.a() as u16;
+    let mix = |b: u8, t: u8| (t as u16 + b as u16 * k / 255).min(255) as u8;
+    Color32::from_rgb(mix(base.r(), top.r()), mix(base.g(), top.g()), mix(base.b(), top.b()))
+}
+
 /// Discord's status dot: filled (online), crescent (idle), bar (dnd), hollow
 /// (offline), or a little phone ("mobile": online only on their phone).
+/// `ring` is opaque: it is also the colour of the cut-outs.
 pub fn paint_status_dot(ui: &Ui, center: egui::Pos2, r: f32, status: &str, ring: Color32) {
     let p = ui.painter();
     let c = status_color(status);
@@ -2730,6 +2741,23 @@ mod name_gradient_tests {
         assert!(near(to_right_bottom(egui::pos2(0.0, 24.0), size), 0.5));
         // Halfway down a wide name, it runs a quarter to three quarters.
         assert!(near(to_right_bottom(egui::pos2(0.0, 12.0), size), 0.25));
+    }
+}
+
+#[cfg(test)]
+mod status_ring_tests {
+    use eframe::egui::Color32;
+
+    /// A selected or hovered row's highlight is see-through: the status
+    /// dot's ring and cut-outs get the opaque colour it makes over the row's
+    /// background, so the offline dot keeps its hole (#352).
+    #[test]
+    fn a_highlight_over_its_background_is_opaque() {
+        let base = Color32::from_rgb(30, 31, 34);
+        let selected = crate::style::rgba(151, 151, 159, 41);
+        assert_eq!(super::over(base, selected), Color32::from_rgb(49, 50, 54));
+        assert_eq!(super::over(base, Color32::TRANSPARENT), base);
+        assert_eq!(super::over(base, Color32::from_rgb(1, 2, 3)), Color32::from_rgb(1, 2, 3));
     }
 }
 

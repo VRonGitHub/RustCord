@@ -1,7 +1,7 @@
 //! Home → Friends page (Online / All / Pending / Add Friend tabs, with the
 //! Active Now column) and Home → Message Requests.
 
-use super::{paint_avatar, paint_status_dot, paint_tag_chip, status_label};
+use super::{over, paint_avatar, paint_status_dot, paint_tag_chip, status_label};
 use crate::app::RustCord;
 use crate::features::FriendsTab;
 use crate::style::{bold, bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
@@ -15,13 +15,6 @@ use eframe::egui::{
 const ACTIVE_NOW_W: f32 = 360.0;
 /// Below this content width the column is hidden, like Discord.
 const ACTIVE_NOW_MIN: f32 = 900.0;
-
-/// `top` painted over an opaque `base` (for status-dot rings on hover).
-fn over(base: Color32, top: Color32) -> Color32 {
-    let k = 255 - top.a() as u16;
-    let mix = |b: u8, t: u8| (t as u16 + b as u16 * k / 255).min(255) as u8;
-    Color32::from_rgb(mix(base.r(), top.r()), mix(base.g(), top.g()), mix(base.b(), top.b()))
-}
 
 /// "just now", "20m", "3h", "1d": how long an activity has been going.
 fn ago(ms: u64) -> String {
