@@ -623,7 +623,7 @@ impl RustCord {
                     }
                 }
                 if !vr.dragged() {
-                    vr.on_hover_text(format!("{:.0}%", shown * 100.0));
+                    vr.clone().on_hover_text(format!("{:.0}%", shown * 100.0));
                 }
                 vr.on_hover_cursor(CursorIcon::PointingHand);
             }
