@@ -1147,6 +1147,33 @@ pub fn animated_or_still(ui: &Ui, animated: Option<&str>, still: &str, size: egu
 /// Discord's channel names), left edge at `pos.x`, centred on `pos.y`.
 /// Returns the drawn rect.
 pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, color: Color32) -> Rect {
+    paint_emoji_line(ui, painter, pos, text, font, color, false)
+}
+
+/// A channel topic on one line, as Discord's header shows it: its emoji
+/// (custom ones too) as pictures, newlines as spaces, cut with "…" to fit
+/// `max_w`. Returns the drawn rect and whether it was cut.
+pub fn paint_topic(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, topic: &str, font: FontId, color: Color32, max_w: f32) -> (Rect, bool) {
+    let one_line = topic.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = elide_emoji_line(ui, &one_line, &font, max_w, true);
+    let cut = shown != one_line;
+    (paint_emoji_line(ui, painter, pos, &shown, font, color, true), cut)
+}
+
+/// Emoji at `chars[i]`: (char count, Some((ID, animated)) for a custom one).
+/// With `custom`, also Discord's `<:name:id>` / `<a:name:id>`, which names
+/// show as typed. No image URL here: layout runs inside `ui.fonts`, and an
+/// animated emoji's URL asks the context for its frame, which deadlocks there.
+fn emoji_at(chars: &[char], i: usize, custom: bool) -> Option<(usize, Option<(discord::model::Id, bool)>)> {
+    if custom && chars[i] == '<' {
+        if let Some((n, id, animated)) = chat::custom_emoji_parts(&chars[i..]) {
+            return Some((n, Some((id, animated))));
+        }
+    }
+    Some((crate::emoji::emoji_len(chars, i)?, None))
+}
+
+fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &str, font: FontId, color: Color32, custom: bool) -> Rect {
     let chars: Vec<char> = text.chars().collect();
     let size = font.size * 1.15;
     let mut x = pos.x;
@@ -1161,12 +1188,15 @@ pub fn paint_text_emoji(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text:
     let mut i = 0;
     let mut after_emoji = false;
     while i < chars.len() {
-        if let Some(n) = crate::emoji::emoji_len(&chars, i) {
+        if let Some((n, found)) = emoji_at(&chars, i, custom) {
             flush(&mut run, &mut x);
-            let seq: String = chars[i..i + n].iter().collect();
+            let url = match found {
+                Some((id, animated)) => emoji_img(id, animated, 48),
+                None => crate::emoji::twemoji_url(&chars[i..i + n].iter().collect::<String>()),
+            };
             let r = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
             if painter.clip_rect().contains_rect(r) {
-                egui::Image::new(crate::emoji::twemoji_url(&seq)).paint_at(ui, r);
+                egui::Image::new(url).paint_at(ui, r);
             }
             x = r.right() + 1.0;
             i += n;
@@ -1250,11 +1280,11 @@ fn separator_bar(c: char) -> Option<f32> {
 /// calls `step(end, x)` after each emoji or character with the index reached
 /// and the width so far, and returns the whole width. Every measurement of
 /// such text goes through here, so measuring and drawing can't drift apart.
-fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, mut step: impl FnMut(usize, f32)) -> f32 {
+fn text_emoji_layout(f: &egui::text::Fonts, chars: &[char], font: &FontId, custom: bool, mut step: impl FnMut(usize, f32)) -> f32 {
     let emoji_w = font.size * 1.15 + 2.0;
     let (mut x, mut i, mut after_emoji) = (0.0, 0, false);
     while i < chars.len() {
-        if let Some(n) = crate::emoji::emoji_len(chars, i) {
+        if let Some((n, _)) = emoji_at(chars, i, custom) {
             x += emoji_w;
             i += n;
             after_emoji = true;
@@ -1288,17 +1318,21 @@ fn is_combining_diacritic(c: char) -> bool {
 /// Width of `text` as `paint_text_emoji` draws it on one line.
 pub fn text_emoji_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     let chars: Vec<char> = text.chars().collect();
-    ui.fonts(|f| text_emoji_layout(f, &chars, font, |_, _| {}))
+    ui.fonts(|f| text_emoji_layout(f, &chars, font, false, |_, _| {}))
 }
 
 /// `text` as `paint_text_emoji` draws it, cut with "…" to fit `max_w`
 /// (Discord's `text-overflow: ellipsis`). Emoji and a letter's combining
 /// marks are never split.
 pub fn elide_text_emoji<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32) -> std::borrow::Cow<'a, str> {
+    elide_emoji_line(ui, text, font, max_w, false)
+}
+
+fn elide_emoji_line<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32, custom: bool) -> std::borrow::Cow<'a, str> {
     let chars: Vec<char> = text.chars().collect();
     // (end index in `chars`, width up to there)
     let mut ends: Vec<(usize, f32)> = Vec::with_capacity(chars.len());
-    let (dots, total) = ui.fonts(|f| (f.glyph_width(font, '…'), text_emoji_layout(f, &chars, font, |end, x| ends.push((end, x)))));
+    let (dots, total) = ui.fonts(|f| (f.glyph_width(font, '…'), text_emoji_layout(f, &chars, font, custom, |end, x| ends.push((end, x)))));
     // (Half a pixel of slack: kerning and rounding.)
     if total <= max_w + 0.5 {
         return text.into();
@@ -2769,7 +2803,17 @@ mod name_gradient_tests {
 
 #[cfg(test)]
 mod separator_tests {
-    use super::bracket_separator;
+    use super::{bracket_separator, emoji_at};
+
+    #[test]
+    fn custom_emoji_only_where_asked() {
+        let chars: Vec<char> = "<a:pepe_pog:1126160979865120818>x".chars().collect();
+        assert!(emoji_at(&chars, 0, false).is_none());
+        let (n, found) = emoji_at(&chars, 0, true).unwrap();
+        assert_eq!(n, 32);
+        assert_eq!(found, Some((discord::model::Id(1126160979865120818), true)));
+        assert!(emoji_at(&"<not emoji>".chars().collect::<Vec<_>>(), 0, true).is_none());
+    }
 
     #[test]
     fn corner_brackets_are_separators_only_beside_an_emoji() {
