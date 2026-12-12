@@ -652,6 +652,16 @@ fn is_gif_attachment(a: &Attachment) -> bool {
     a.content_type.as_deref() == Some("image/gif") || a.filename.to_ascii_lowercase().ends_with(".gif")
 }
 
+/// What screen readers say for a picture, as Discord labels it: the
+/// description its sender wrote, else "GIF" for a GIF and "Image" for the rest.
+pub(super) fn media_alt(description: Option<&str>, gif: bool) -> &str {
+    match description.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => d,
+        None if gif => "GIF",
+        None => crate::i18n::tr("Image"),
+    }
+}
+
 /// Start decoding a message's pictures before its row comes into view (in
 /// the background; the row draws them once there). Not GIFs, which play
 /// from their own file, nor spoilers.
@@ -2755,6 +2765,7 @@ impl RustCord {
                 let (url, size) = attachment_picture(a, max_w);
                 let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
                 super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
+                super::a11y(&r, egui::WidgetType::ImageButton, self.picture_alt(a.description.as_deref(), is_gif, &a.url));
                 // Discord's "ALT" tag: the picture's description on hover.
                 if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
                     let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
@@ -2804,6 +2815,20 @@ impl RustCord {
     /// 20 px emoji and the count (14 px semibold) 6 px after it.
     /// A reaction's pill; `pop`: a new one on its way in (Phoenix: the pill
     /// shows, then its emoji, then its count as it widens for it).
+    /// A picture's name for screen readers (see [`media_alt`]); `url`: where
+    /// the GIF is.
+    pub(super) fn picture_alt<'a>(&self, description: Option<&'a str>, gif: bool, url: &str) -> std::borrow::Cow<'a, str> {
+        match media_alt(description, gif) {
+            "GIF" if gif => self.gif_alt(url),
+            alt => alt.into(),
+        }
+    }
+
+    /// A GIF's name for screen readers: Discord's is just "GIF".
+    pub(super) fn gif_alt<'a>(&self, _url: &str) -> std::borrow::Cow<'a, str> {
+        "GIF".into()
+    }
+
     /// A super reaction's burst over its pill: when one is added while it's on
     /// screen, and again when the pointer comes onto it.
     #[allow(clippy::too_many_arguments)]
@@ -5551,6 +5576,14 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_named_like_discords() {
+        assert_eq!(media_alt(None, true), "GIF");
+        assert_eq!(media_alt(Some("  "), true), "GIF", "an empty description counts as none");
+        assert_eq!(media_alt(Some("a cat dancing"), true), "a cat dancing");
+        assert_eq!(media_alt(None, false), "Image");
+    }
 
     #[test]
     fn messages_over_discords_limit_are_held_back() {
