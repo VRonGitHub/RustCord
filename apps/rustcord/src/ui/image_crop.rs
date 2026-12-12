@@ -1,7 +1,7 @@
 //! Discord's "Edit Image" dialog, shown when a new avatar or banner is
 //! chosen: drag the picture to move it, the slider zooms, and Apply uploads
-//! what's inside the frame (a circle for avatars). Skip keeps the whole
-//! picture; Cancel keeps the old one.
+//! what's inside the frame (a circle for avatars). Reset puts the picture
+//! back as it opened; Cancel keeps the old one.
 
 use crate::style::{icon, icon_font, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Order, Rect, Sense, Stroke, Vec2};
@@ -14,6 +14,8 @@ pub const MAX_ZOOM: f32 = 2.0;
 /// The dialog's width, and the height of the area the picture is moved in.
 const WIDTH: f32 = 520.0;
 const AREA_H: f32 = 320.0;
+/// The zoom slider's length.
+const SLIDER_W: f32 = 160.0;
 /// The avatar's circle, and the banner's frame (Discord's 680 × 240 shape).
 const AVATAR: f32 = 256.0;
 const BANNER_W: f32 = 448.0;
@@ -71,6 +73,23 @@ pub struct ImageCrop {
     frame: Vec2,
     /// Where the picture's centre is from the frame's, in points.
     offset: Vec2,
+    /// Quarter turns clockwise, from the rotate button.
+    turns: u8,
+}
+
+/// `size` after `turns` quarter turns.
+fn turned(size: Vec2, turns: u8) -> Vec2 {
+    if turns % 2 == 1 { vec2(size.y, size.x) } else { size }
+}
+
+/// `image` turned `turns` quarter turns clockwise.
+fn rotate(image: &DynamicImage, turns: u8) -> DynamicImage {
+    match turns % 4 {
+        1 => image.rotate90(),
+        2 => image.rotate180(),
+        3 => image.rotate270(),
+        _ => image.clone(),
+    }
 }
 
 /// The scale at which the picture just covers the frame.
@@ -114,7 +133,7 @@ impl ImageCrop {
         let rgba = preview.to_rgba8();
         let pixels = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
         let texture = ctx.load_texture("image-crop", pixels, egui::TextureOptions::LINEAR);
-        Ok(Self { shape, bytes, mime, animated: mime == "image/gif", size: vec2(w as f32, h as f32), texture, zoom: 1.0, max_zoom: max_zoom.max(1.0), frame: shape.frame(), offset: Vec2::ZERO })
+        Ok(Self { shape, bytes, mime, animated: mime == "image/gif", size: vec2(w as f32, h as f32), texture, zoom: 1.0, max_zoom: max_zoom.max(1.0), frame: shape.frame(), offset: Vec2::ZERO, turns: 0 })
     }
 
     /// The file as chosen and its MIME type, for Skip.
@@ -150,18 +169,19 @@ impl ImageCrop {
                 }
 
                 let (row, _) = ui.allocate_exact_size(vec2(width, AREA_H), Sense::hover());
-                self.crop_area(ui, row.shrink2(vec2(16.0, 0.0)));
+                self.crop_area(ui, t, row.shrink2(vec2(16.0, 0.0)));
 
                 ui.add_space(16.0);
                 self.zoom_slider(ui, t, width);
                 ui.add_space(16.0);
 
-                // Footer: Skip on the left; Cancel and Apply on the right.
+                // Footer: Reset on the left; Cancel and Apply on the right.
                 let (foot, _) = ui.allocate_exact_size(vec2(width, 68.0), Sense::hover());
-                ui.painter().rect_filled(foot, egui::Rounding { nw: 0.0, ne: 0.0, sw: 12.0, se: 12.0 }, t.bg_secondary);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(vec2(16.0, 16.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                if link_button(&mut child, t, "Skip").clicked() {
-                    out = Some(Outcome::Skip);
+                if link_button(&mut child, t, "Reset").clicked() {
+                    self.zoom = 1.0;
+                    self.offset = Vec2::ZERO;
+                    self.turns = 0;
                 }
                 child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -178,10 +198,11 @@ impl ImageCrop {
     }
 
     /// The picture under its frame; dragging moves it.
-    fn crop_area(&mut self, ui: &mut egui::Ui, area: Rect) {
+    fn crop_area(&mut self, ui: &mut egui::Ui, t: &Theme, area: Rect) {
         let frame_size = self.shape.frame().min(area.size() - vec2(16.0, 16.0));
         self.frame = frame_size;
-        let scale = cover(self.size, frame_size) * self.zoom;
+        let size = turned(self.size, self.turns);
+        let scale = cover(size, frame_size) * self.zoom;
         let resp = ui.interact(area, ui.id().with("crop_drag"), Sense::drag()).on_hover_cursor(CursorIcon::Grab);
         super::a11y(&resp, egui::WidgetType::Other, crate::i18n::tr("Edit Image"));
         if resp.dragged() {
@@ -193,30 +214,41 @@ impl ImageCrop {
             let step = ui.input(|i| vec2(f32::from(i.key_down(Key::ArrowLeft)) - f32::from(i.key_down(Key::ArrowRight)), f32::from(i.key_down(Key::ArrowUp)) - f32::from(i.key_down(Key::ArrowDown))));
             self.offset += step * 4.0;
         }
-        self.offset = clamp_offset(self.size, frame_size, scale, self.offset);
+        self.offset = clamp_offset(size, frame_size, scale, self.offset);
 
         let painter = ui.painter_at(area);
-        painter.rect_filled(area, 0.0, Color32::BLACK);
+        painter.rect_filled(area, 8.0, t.bg_tertiary);
         let frame = Rect::from_center_size(area.center(), frame_size);
-        let shown = Rect::from_center_size(frame.center() + self.offset, self.size * scale);
-        painter.image(self.texture.id(), shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        // Everything outside the frame dimmed.
+        let shown = Rect::from_center_size(frame.center() + self.offset, size * scale);
+        // The texture stays as loaded; each corner shows the one it turned from.
+        let uv = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+        let corners = [shown.left_top(), shown.right_top(), shown.right_bottom(), shown.left_bottom()];
+        let mut mesh = egui::Mesh::with_texture(self.texture.id());
+        for (i, corner) in corners.into_iter().enumerate() {
+            mesh.vertices.push(egui::epaint::Vertex { pos: corner, uv: uv[(i + 4 - usize::from(self.turns % 4)) % 4], color: Color32::WHITE });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+        // Everything outside the frame dimmed, and the frame outlined in white.
         let dim = Color32::from_black_alpha(153);
-        painter.rect_filled(Rect::from_min_max(area.min, pos2(area.right(), frame.top())), 0.0, dim);
-        painter.rect_filled(Rect::from_min_max(pos2(area.left(), frame.bottom()), area.max), 0.0, dim);
-        painter.rect_filled(Rect::from_min_max(pos2(area.left(), frame.top()), pos2(frame.left(), frame.bottom())), 0.0, dim);
-        painter.rect_filled(Rect::from_min_max(pos2(frame.right(), frame.top()), pos2(area.right(), frame.bottom())), 0.0, dim);
         if self.shape == Shape::Avatar {
-            // The square's corners outside the circle: a ring cut to the square.
             let r = frame.width() / 2.0;
-            ui.painter_at(frame).circle_stroke(frame.center(), r * 1.25, Stroke::new(r * 0.5, dim));
+            painter.add(ring(frame.center(), r, area.size().length(), dim));
+            painter.circle_stroke(frame.center(), r, Stroke::new(4.0_f32, Color32::WHITE));
+        } else {
+            painter.rect_filled(Rect::from_min_max(area.min, pos2(area.right(), frame.top())), 0.0, dim);
+            painter.rect_filled(Rect::from_min_max(pos2(area.left(), frame.bottom()), area.max), 0.0, dim);
+            painter.rect_filled(Rect::from_min_max(pos2(area.left(), frame.top()), pos2(frame.left(), frame.bottom())), 0.0, dim);
+            painter.rect_filled(Rect::from_min_max(pos2(frame.right(), frame.top()), pos2(area.right(), frame.bottom())), 0.0, dim);
+            painter.rect_stroke(frame, 0.0, Stroke::new(4.0_f32, Color32::WHITE));
         }
     }
 
-    /// Discord's zoom slider between a small and a big picture.
+    /// Discord's short zoom slider, centred between a small and a big picture.
     fn zoom_slider(&mut self, ui: &mut egui::Ui, t: &Theme, width: f32) {
         let (row, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-        let inner = row.shrink2(vec2(40.0, 0.0));
+        let inner = Rect::from_center_size(row.center(), vec2(SLIDER_W, row.height()));
         picture_glyph(ui, pos2(inner.left() - 16.0, row.center().y), 12.0, t.interactive_normal);
         picture_glyph(ui, pos2(inner.right() + 16.0, row.center().y), 20.0, t.interactive_normal);
         let before = self.zoom;
@@ -229,16 +261,28 @@ impl ImageCrop {
         if self.zoom != before {
             self.offset *= self.zoom / before;
         }
+        // Discord's rotate button at the row's right end.
+        let b = Rect::from_center_size(pos2(row.right() - 28.0, row.center().y), vec2(28.0, 28.0));
+        let br = ui.interact(b, ui.id().with("rotate"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        super::a11y(&br, egui::WidgetType::Button, crate::i18n::tr("Rotate"));
+        rotate_glyph(ui, b.center(), if br.hovered() { t.interactive_hover } else { t.interactive_normal });
+        if br.clicked() {
+            self.turns = (self.turns + 1) % 4;
+            // The spot in the middle turns with the picture.
+            self.offset = vec2(-self.offset.y, self.offset.x);
+        }
     }
 
     /// The picture inside the frame, ready to send.
     fn apply(&self) -> Outcome {
         let frame = self.frame;
-        let scale = cover(self.size, frame) * self.zoom;
-        let [x, y, w, h] = source_rect(self.size, frame, scale, self.offset);
+        let size = turned(self.size, self.turns);
+        let scale = cover(size, frame) * self.zoom;
+        let [x, y, w, h] = source_rect(size, frame, scale, self.offset);
+        let turns = self.turns;
         let (ow, oh) = output_size(w, h, self.shape.largest());
         let cut = |image: &DynamicImage| {
-            let part = image.crop_imm(x, y, w, h);
+            let part = rotate(image, turns).crop_imm(x, y, w, h);
             if (ow, oh) == (w, h) { part } else { part.resize_exact(ow, oh, image::imageops::FilterType::Lanczos3) }
         };
         if self.animated {
@@ -271,16 +315,35 @@ fn crop_gif(bytes: &[u8], cut: impl Fn(image::RgbaImage) -> image::RgbaImage) ->
     Some(out)
 }
 
-/// Discord's plain text button (Skip): its label, underlined on hover.
+/// The dim around the avatar's circle: a ring from `r` out past the area's
+/// corners, built as a strip so its inner edge stays round at any size.
+fn ring(centre: egui::Pos2, r: f32, outer: f32, colour: Color32) -> egui::Shape {
+    const STEPS: u32 = 128;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..=STEPS {
+        let a = std::f32::consts::TAU * i as f32 / STEPS as f32;
+        let d = vec2(a.cos(), a.sin());
+        mesh.colored_vertex(centre + d * r, colour);
+        mesh.colored_vertex(centre + d * outer, colour);
+    }
+    for k in (0..STEPS * 2).step_by(2) {
+        mesh.add_triangle(k, k + 1, k + 2);
+        mesh.add_triangle(k + 1, k + 3, k + 2);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// Discord's plain text button (Reset): its label in the link colour,
+/// underlined on hover.
 fn link_button(ui: &mut egui::Ui, t: &Theme, label: &str) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), crate::style::medium(14.0), t.text_normal);
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), crate::style::medium(14.0), t.text_link);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 8.0, 36.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
     if resp.hovered() {
-        ui.painter().hline(at.x..=at.x + g.size().x, at.y + g.size().y, Stroke::new(1.0_f32, t.text_normal));
+        ui.painter().hline(at.x..=at.x + g.size().x, at.y + g.size().y, Stroke::new(1.0_f32, t.text_link));
     }
-    ui.painter().galley(at, g, t.text_normal);
+    ui.painter().galley(at, g, t.text_link);
     resp
 }
 
@@ -293,9 +356,38 @@ fn picture_glyph(ui: &egui::Ui, centre: egui::Pos2, size: f32, colour: Color32) 
     p.add(egui::Shape::convex_polygon(vec![r.left_bottom() + vec2(size * 0.12, -size * 0.12), pos2(r.center().x, r.center().y), r.right_bottom() - vec2(size * 0.12, size * 0.12)], colour, Stroke::NONE));
 }
 
+/// Discord's rotate icon: a square with an arrow curling over its corner.
+fn rotate_glyph(ui: &egui::Ui, centre: egui::Pos2, colour: Color32) {
+    let p = ui.painter();
+    let stroke = Stroke::new(1.5_f32, colour);
+    p.rect_filled(Rect::from_min_size(centre + vec2(-3.0, -1.0), vec2(10.0, 10.0)), 2.0, colour);
+    // A quarter arc from the left, up and over to the right, then its head.
+    let (c, r) = (centre + vec2(2.0, -1.0), 7.0_f32);
+    let arc: Vec<_> = (0..=8).map(|i| {
+        let a = std::f32::consts::PI * (1.0 + 0.5 * i as f32 / 8.0);
+        c + vec2(a.cos(), a.sin()) * r
+    }).collect();
+    let end = *arc.last().unwrap_or(&c);
+    p.add(egui::Shape::line(arc, stroke));
+    p.line_segment([end, end + vec2(-3.0, -2.5)], stroke);
+    p.line_segment([end, end + vec2(-3.0, 2.5)], stroke);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_picture_is_cut_from_its_turned_pixels() {
+        assert_eq!(turned(vec2(400.0, 200.0), 1), vec2(200.0, 400.0));
+        assert_eq!(turned(vec2(400.0, 200.0), 2), vec2(400.0, 200.0));
+        let image = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(4, 2, |x, _| image::Rgba([x as u8, 0, 0, 255])));
+        let turned_once = rotate(&image, 1);
+        assert_eq!(turned_once.dimensions(), (2, 4));
+        // Clockwise: the left column becomes the top row.
+        assert_eq!(turned_once.get_pixel(0, 0)[0], 0);
+        assert_eq!(turned_once.get_pixel(0, 3)[0], 3);
+    }
 
     #[test]
     fn the_picture_always_covers_the_frame() {
