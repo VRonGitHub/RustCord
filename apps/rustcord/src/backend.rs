@@ -707,7 +707,7 @@ fn client_build_file() -> Option<std::path::PathBuf> {
 const BUILD_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
 
 /// Bring the identity RustCord presents up to date before the first request
-/// (see `discord::fingerprint`): the Chrome version of this PC's WebView2,
+/// (see `discord::fingerprint`): the version of this PC's WebView2,
 /// and the web client build number last looked up. A lookup older than
 /// [`BUILD_CHECK_EVERY`] is redone in the background, for the next start:
 /// the identity never changes mid-session.
@@ -715,7 +715,7 @@ fn load_client_identity() {
     #[cfg(windows)]
     match wry::webview_version() {
         Ok(v) => discord::fingerprint::set_chrome_version(&v),
-        Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in Chrome version"),
+        Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in version"),
     }
     voice::set_user_agent(discord::fingerprint::user_agent());
     crate::browser_locale::load();
