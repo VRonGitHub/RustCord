@@ -133,8 +133,17 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice calls, Go Live and everything else, except the camera for now. On
-  a Wayland desktop RustCord runs through XWayland.
+- **What works:** chat, voice and video calls, Go Live and everything else. On a Wayland desktop
+  RustCord runs through XWayland.
+- **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
+
+  ```sh
+  sudo apt install gstreamer1.0-plugins-good   # Ubuntu / Debian
+  sudo dnf install gstreamer1-plugins-good     # Fedora
+  sudo pacman -S gst-plugins-good              # Arch
+  ```
+
+  One app uses a webcam at a time: if it doesn't open, close the other one.
 - **Go Live** asks your desktop which screen or window to share (its screen-sharing portal, with
   PipeWire) and needs GStreamer's PipeWire plugin:
 
@@ -671,9 +680,9 @@ ever sees it.
 <summary><b>Does it run on macOS or Linux?</b></summary>
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
-Everything but the camera, and on macOS Go Live screen sharing; on macOS also no video
-attachments, desktop notifications or spell checking yet. On macOS the camera can be tried as an
-experiment (Settings → Experimental → Cameras on macOS).
+Everything but, on macOS, Go Live screen sharing, video attachments, desktop notifications and
+spell checking for now. On macOS the camera can be tried as an experiment (Settings → Experimental
+→ Cameras on macOS).
 
 </details>
 

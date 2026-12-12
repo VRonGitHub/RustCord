@@ -230,8 +230,19 @@ impl RustCord {
         self.camera.test_texture.clone()
     }
 
-    /// Each frame: a test nobody is looking at lets go of the camera.
+    /// Each frame: a test nobody is looking at lets go of the camera, and a camera that
+    /// stopped by itself (unplugged, or used by another app) says why.
     pub fn camera_tick(&mut self) {
+        if let Some(e) = self.camera.on.as_ref().and_then(|c| c.failure()) {
+            log::warn!("camera: {e}");
+            self.stop_camera();
+            self.toast(crate::i18n::tr(e).to_string(), true);
+        }
+        if let Some(e) = self.camera.test.as_ref().and_then(|c| c.failure()) {
+            log::warn!("camera test: {e}");
+            self.stop_camera_test();
+            self.camera.test_error = Some(crate::i18n::tr(e).to_string());
+        }
         let looking = self.camera.confirm || (self.settings_open && self.settings_tab == crate::app::SettingsTab::VoiceVideo);
         if self.camera.testing() && !looking {
             self.stop_camera_test();

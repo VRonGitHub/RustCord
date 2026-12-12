@@ -508,21 +508,24 @@ pub struct CameraDevice {
 }
 
 /// Connected cameras (blocking, tens of milliseconds; call it off the UI thread).
-/// Windows, and macOS once [`set_macos_cameras`] turns them on; elsewhere the list is
-/// empty.
+/// Windows and Linux, and macOS once [`set_macos_cameras`] turns them on; elsewhere the
+/// list is empty.
 pub fn cameras() -> Vec<CameraDevice> {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         if !settings::cameras_enabled() {
             return Vec::new();
         }
         screen::camera::devices()
-            .unwrap_or_default()
+            .unwrap_or_else(|error| {
+                log::warn!("voice camera: couldn't list the cameras: {error}");
+                Vec::new()
+            })
             .into_iter()
             .map(|device| CameraDevice { id: screen::SourceId::Camera(device.id).encode(), name: device.name })
             .collect()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
@@ -594,6 +597,8 @@ pub struct Camera {
     _worker: screen::Worker,
     preview: video_receive::VideoSink,
     preview_wanted: Arc<AtomicBool>,
+    /// Why capture ended by itself.
+    failure: Arc<OnceLock<&'static str>>,
     /// The call's side, until a call takes it.
     video: Mutex<Option<screen::Video>>,
 }
@@ -602,7 +607,7 @@ impl Camera {
     /// Blocking (opening a camera takes up to a second): call it off the UI thread.
     /// `wake` is called (from any thread) when a new preview picture is ready.
     pub fn open(device: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Camera, String> {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         {
             if !settings::cameras_enabled() {
                 return Err("Cameras on macOS are experimental and turned off".into());
@@ -616,12 +621,12 @@ impl Camera {
             let preview = video_receive::Output::new(wake);
             let preview_wanted = Arc::new(AtomicBool::new(true));
             let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone())?;
-            Ok(Camera { _worker: worker, preview, preview_wanted, video: Mutex::new(Some(video)) })
+            Ok(Camera { _worker: worker, preview, preview_wanted, failure: video.failure.clone(), video: Mutex::new(Some(video)) })
         }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             let _ = (device, wake);
-            Err("Cameras are available on Windows and macOS only".into())
+            Err("Cameras are available on Windows, Linux and macOS only".into())
         }
     }
     /// The latest picture (cheap: a shared picture), at most 15 new ones per second and
@@ -629,6 +634,11 @@ impl Camera {
     pub fn preview(&self) -> Option<VideoFrame> {
         self.preview_wanted.store(true, Ordering::Release);
         self.preview.latest()
+    }
+    /// Why the camera stopped by itself (unplugged, or it never started); `None` while it
+    /// runs. `wake` is called when this changes.
+    pub fn failure(&self) -> Option<&'static str> {
+        self.failure.get().copied()
     }
     /// What is being sent: size, pictures per second, bitrate, encoder.
     pub fn stats(&self) -> StreamStats {
