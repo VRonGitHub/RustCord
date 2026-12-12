@@ -6,14 +6,14 @@
 //
 // RustCord changes: screen capture on Windows and Linux (macOS capture removed; other
 // platforms report that sharing is unsupported; Linux capture is in `screen/*_linux.rs`,
-// adapted from a later Serein); cameras on Windows and, experimentally, macOS; RustCord's
+// adapted from a later Serein); cameras on Windows, Linux and, experimentally, macOS; RustCord's
 // quality presets and Discord-like bitrates; a
 // downscaled (1280 wide), demand-driven preview instead of a full-size one; raw frame
 // buffers recycled between capture and encoder; 5 s keyframe interval; statistics.
 // Pacing, keyframe handling, bitrate adaptation and the encoder fallback follow Serein.
 //! Explicitly selected, memory-only screen capture and H.264 encoding for Go Live.
 use crate::{stats::Counters, video_receive::VideoSink};
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use crate::{stats::Engine, video_receive::Publisher};
 use std::sync::{
     Arc,
@@ -29,13 +29,16 @@ pub(crate) mod camera;
 #[cfg(target_os = "macos")]
 #[path = "screen/camera_macos.rs"]
 pub(crate) mod camera;
+#[cfg(target_os = "linux")]
+#[path = "screen/camera_linux.rs"]
+pub(crate) mod camera;
 #[cfg(target_os = "windows")]
 #[path = "screen/camera_dshow_windows.rs"]
 mod camera_dshow;
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
-#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+#[cfg(any(test, target_os = "windows", target_os = "macos", target_os = "linux"))]
 #[path = "screen/convert.rs"]
 mod convert;
 #[cfg(target_os = "linux")]
@@ -73,7 +76,7 @@ pub(crate) const PREVIEW_WIDTH: usize = 1280;
 /// costs many predicted frames' worth of bits, so they are kept rare (Serein used 2 s).
 pub(crate) const KEYFRAME_SECONDS: u32 = 5;
 /// The preview refreshes at most this often, and only while the application reads it.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 const PREVIEW_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
 /// Longest system-audio chunk accepted from the OS: 100 ms of 48 kHz stereo.
 pub(crate) const MAX_AUDIO_SAMPLES: usize = 4800 * 2;
@@ -84,7 +87,8 @@ pub(crate) const MAX_SHARE_HEIGHT: u32 = 2160;
 pub(crate) enum SourceId {
     Display(u64),
     Window(u64),
-    /// RustCord: a webcam (see `screen/camera_windows.rs` and `screen/camera_macos.rs`).
+    /// RustCord: a webcam (see `screen/camera_windows.rs`, `screen/camera_macos.rs` and
+    /// `screen/camera_linux.rs`).
     Camera(u64),
     /// Linux: the desktop's screen-sharing portal asks which screen or window once the
     /// share starts, so the picture is sized after that pick ([`Settings::fitted_to`]).
@@ -121,7 +125,7 @@ impl SourceId {
 
 /// A camera's id from the system's stable name for it (FNV-1a; never zero, which is "no
 /// source").
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 pub(crate) fn camera_id(link: &str) -> u64 {
     link.bytes()
         .fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
@@ -417,10 +421,11 @@ impl Worker {
         preview: VideoSink,
         preview_wanted: Arc<AtomicBool>,
     ) -> Result<(Self, Video), &'static str> {
-        // macOS: cameras only (experimental), no screens. Linux: screens only.
+        // macOS: cameras only (experimental), no screens. Linux: screens (GStreamer
+        // pipeline) and cameras (the shared raw-frame path below).
         let camera = matches!(settings.source, SourceId::Camera(_));
         let supported = cfg!(target_os = "windows")
-            || (cfg!(target_os = "linux") && !camera)
+            || cfg!(target_os = "linux")
             || (cfg!(target_os = "macos") && camera);
         if !settings.valid() || !supported {
             return Err("Screen sharing is unavailable for these settings or this platform");
@@ -552,7 +557,8 @@ fn encode_loop(
     Err("Screen sharing is available on Windows and Linux only")
 }
 
-/// Linux captures, scales and (on the GPU where it can) encodes in one GStreamer pipeline.
+/// Linux screens capture, scale and (on the GPU where it can) encode in one GStreamer
+/// pipeline; a Linux camera feeds the shared raw-frame path (OpenH264), like macOS's.
 #[cfg(target_os = "linux")]
 fn encode_loop(
     shared: &Shared,
@@ -560,11 +566,25 @@ fn encode_loop(
     audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
     changes: &std::sync::mpsc::Receiver<Change>,
 ) -> Result<(), &'static str> {
-    linux::run(shared, send, audio, changes)
+    if matches!(shared.settings.source, SourceId::Camera(_)) {
+        encode_loop_raw(shared, send, audio, changes)
+    } else {
+        linux::run(shared, send, audio, changes)
+    }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn encode_loop(
+    shared: &Shared,
+    send: &tokio::sync::mpsc::Sender<EncodedFrame>,
+    audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
+    changes: &std::sync::mpsc::Receiver<Change>,
+) -> Result<(), &'static str> {
+    encode_loop_raw(shared, send, audio, changes)
 }
 
 /// One running capture and the queues between it and the encoder.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 struct Capturing {
     frames: std::sync::mpsc::Receiver<RawFrame>,
     recycle: std::sync::mpsc::SyncSender<Vec<u8>>,
@@ -576,7 +596,7 @@ struct Capturing {
     _source: Box<dyn std::any::Any>,
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 impl Capturing {
     fn start(
         settings: Settings,
@@ -632,15 +652,17 @@ impl Capturing {
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 impl Drop for Capturing {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
     }
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
-fn encode_loop(
+/// The raw-frame path: capture hands over BGRA pictures and OpenH264 (or, on Windows,
+/// Media Foundation hardware) encodes them. Windows screens, and cameras everywhere.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn encode_loop_raw(
     shared: &Shared,
     send: &tokio::sync::mpsc::Sender<EncodedFrame>,
     audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
@@ -962,8 +984,8 @@ impl ScreenEncoder {
     }
 }
 
-/// macOS (cameras only, experimental): OpenH264, without a hardware encoder yet.
-#[cfg(target_os = "macos")]
+/// macOS and Linux cameras (macOS experimental): OpenH264, without a hardware encoder yet.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct ScreenEncoder {
     software: openh264::encoder::Encoder,
     /// Reused I420 picture.
@@ -972,7 +994,7 @@ struct ScreenEncoder {
     bitrate: u32,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl ScreenEncoder {
     fn new(settings: Settings, bitrate: u32) -> Result<Self, &'static str> {
         Ok(Self {
@@ -1016,7 +1038,7 @@ impl ScreenEncoder {
 
 /// Scale `frame` into a reused I420 picture of `width` x `height` and encode it with
 /// OpenH264.
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn encode_bgra(
     encoder: &mut openh264::encoder::Encoder,
     i420: &mut Vec<u8>,
