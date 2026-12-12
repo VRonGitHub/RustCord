@@ -238,6 +238,12 @@ const COMPOSER_EMOJI: f32 = 22.0;
 
 /// `<:name:id>` / `<a:name:id>` at the start of `chars`: (length, image URL).
 fn custom_emoji_token(chars: &[char]) -> Option<(usize, String)> {
+    let (n, id, animated) = custom_emoji_parts(chars)?;
+    Some((n, super::emoji_img(id, animated, 48)))
+}
+
+/// `<:name:id>` / `<a:name:id>` at the start of `chars`: (length, ID, animated).
+pub(super) fn custom_emoji_parts(chars: &[char]) -> Option<(usize, Id, bool)> {
     let end = chars.iter().take(100).position(|c| *c == '>')?;
     let inner: String = chars.get(1..end)?.iter().collect();
     let (animated, rest) = match inner.strip_prefix("a:") {
@@ -249,7 +255,7 @@ fn custom_emoji_token(chars: &[char]) -> Option<(usize, String)> {
         return None;
     }
     let id: u64 = id.parse().ok()?;
-    Some((end + 1, super::emoji_img(Id(id), animated, 48)))
+    Some((end + 1, Id(id), animated))
 }
 
 /// Emoji in message-box text: (first char, char count, image URL).
@@ -977,7 +983,14 @@ impl RustCord {
                         if let Some(topic) = channel.topic.as_deref().filter(|s| !s.is_empty()) {
                             ui.add_space(6.0);
                             ui.label(RichText::new("|").color(t.channel_default));
-                            ui.add(Label::new(RichText::new(topic).size(13.0).color(t.text_muted)).truncate());
+                            // Its emoji as pictures, custom (Nitro) ones too, like Discord's header.
+                            let (y, x) = (ui.max_rect().center().y, ui.cursor().min.x);
+                            let painter = ui.painter().clone();
+                            let (r, cut) = super::paint_topic(ui, &painter, pos2(x, y), topic, FontId::proportional(13.0), t.text_muted, ui.available_width().max(0.0));
+                            let resp = ui.allocate_exact_size(vec2(r.width(), 24.0), Sense::hover()).1;
+                            if cut {
+                                resp.on_hover_text(topic);
+                            }
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
