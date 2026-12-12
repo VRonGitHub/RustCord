@@ -1951,7 +1951,7 @@ impl GstSource {
         queue.set_property("max-size-buffers", buffers);
         let convert = gst_element(convert)?;
         let capsfilter = gst_element("capsfilter")?;
-        let caps = gstreamer::Caps::from_str(caps).map_err(|_| "GStreamer couldn't build the playback pipeline".to_string())?;
+        let caps = <gstreamer::Caps as std::str::FromStr>::from_str(caps).map_err(|_| "GStreamer couldn't build the playback pipeline".to_string())?;
         capsfilter.set_property("caps", &caps);
         let app_sink = gst_element("appsink")?;
         app_sink.set_property("sync", false);
@@ -2099,7 +2099,7 @@ pub fn mp4_audio_stream(
     on_format: &mut dyn FnMut(u16, u32),
     on_chunk: &mut dyn FnMut(i64, Vec<f32>) -> bool,
 ) -> Result<bool, String> {
-    let mut play = GstSource::start(src, GstKind::Audio)?;
+    let play = GstSource::start(src, GstKind::Audio)?;
     let mut format = false;
     let mut ended = false;
     loop {
