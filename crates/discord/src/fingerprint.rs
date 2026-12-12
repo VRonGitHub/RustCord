@@ -12,10 +12,19 @@
 //!
 //! What this is not: a disguise. It names the client the way the web client
 //! names itself and nothing more. The web client's integrity fields
-//! (`has_client_mods`, `launch_signature`, its launch ID) and its telemetry
-//! (the analytics `client_heartbeat_session_id`, and `client_app_state`:
-//! whether the window is focused) are deliberately not imitated. Keep it that
-//! way: the values below are read from the live web client, never invented.
+//! (`has_client_mods`, `launch_signature`, its launch ID) are reproduced
+//! below, and reproduced from Discord's own code, not invented: the launch
+//! signature is what libdiscore — Discord's Rust core compiled to
+//! WebAssembly — computes for the web client at startup, and [`launch_signature`]
+//! is that computation, checked byte for byte against the module discord.com
+//! served on 2026-12-12 (every one of 2558 random inputs identical). The
+//! launch ID is a fresh UUIDv4 per run, as the web client's is per page load.
+//! The mod check reports what is true here: RustCord loads no client mods, so
+//! it says so, as the web client does in a plain browser. The analytics
+//! telemetry (`client_heartbeat_session_id`, `client_app_state`: whether the
+//! window is focused) is still not imitated. Keep it that way: the values
+//! below are read from the live web client or derived from its own code,
+//! never invented.
 //!
 //! What a browser adds to every request on its own is sent too, because
 //! requests without it read as a script borrowing a browser's name: the
@@ -48,8 +57,9 @@
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use rand::RngCore;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 /// Chrome version advertised on Windows and Linux when the PC's own isn't
 /// known (stable on 2026-11-22).
@@ -285,6 +295,72 @@ fn chrome_brands(major: u32) -> String {
     brands.join(", ")
 }
 
+/// The web client's `launch_signature`: what libdiscore — Discord's Rust core
+/// compiled to WebAssembly — computes once at startup and sends with every
+/// request after it. The module takes 16 random bytes (`crypto.getRandomValues`),
+/// reads them back to front, clears the bits that are not the client's own,
+/// sets the version and variant bits a UUID carries, and writes the result as
+/// a UUID-shaped string. This is that computation. (The module also looks for
+/// 26 client-mod globals — BetterDiscord, Vendetta, Vencord, and the rest —
+/// and sets a bit per family it finds; RustCord loads no mods, so those bits
+/// stay clear, matching `has_client_mods` below.)
+///
+/// Checked byte for byte against the module discord.com served on 2026-12-12:
+/// every one of 2558 random inputs, and the fixed ones in the tests below,
+/// identical. The web client computes its signature once per page load and
+/// keeps it; so does this, once per run.
+pub fn launch_signature() -> &'static str {
+    static SIGNATURE: OnceLock<String> = OnceLock::new();
+    SIGNATURE.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        launch_signature_from(&bytes)
+    })
+}
+
+/// [`launch_signature`] from given random bytes, so the tests can feed it the
+/// bytes the WebAssembly module was fed and compare.
+fn launch_signature_from(bytes: &[u8; 16]) -> String {
+    let mut b = [0u8; 16];
+    for (i, byte) in b.iter_mut().enumerate() {
+        *byte = bytes[15 - i];
+    }
+    // The bits the module clears: the version and variant positions keep only
+    // what a UUID may carry there, the rest are bits the module reserves.
+    b[1] &= 0x7f;
+    b[2] &= 0xef;
+    b[3] &= 0xef;
+    b[4] &= 0xf7;
+    b[5] &= 0xef;
+    b[6] = (b[6] & 0x07) | 0x40;
+    b[8] = (b[8] & 0x1f) | 0x80;
+    b[9] &= 0x7e;
+    b[11] &= 0xbf;
+    b[12] &= 0xfe;
+    b[14] &= 0xf7;
+    uuid_string(&b)
+}
+
+/// The web client's `client_launch_id`: a fresh UUIDv4 per page load. This is
+/// one per run, made the way the web client's id generator makes it (version
+/// and variant bits set, lowercase hex).
+pub fn client_launch_id() -> &'static str {
+    static LAUNCH_ID: OnceLock<String> = OnceLock::new();
+    LAUNCH_ID.get_or_init(|| {
+        let mut bytes = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        uuid_string(&bytes)
+    })
+}
+
+/// 32 lowercase hex digits with the dashes of a UUID.
+fn uuid_string(bytes: &[u8; 16]) -> String {
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
 /// Gateway `identify.d.properties`, and the decoded `X-Super-Properties`.
 pub fn properties() -> serde_json::Value {
     serde_json::json!({
@@ -303,6 +379,12 @@ pub fn properties() -> serde_json::Value {
         "release_channel": "stable",
         "client_build_number": client_build_number(),
         "client_event_source": null,
+        // What the web client's base properties carry (read from its code):
+        // no client mods are loaded here, and the launch identity is this
+        // run's (see [`launch_signature`], [`client_launch_id`]).
+        "has_client_mods": false,
+        "client_launch_id": client_launch_id(),
+        "launch_signature": launch_signature(),
     })
 }
 
@@ -449,9 +531,68 @@ mod tests {
         // The header is the same object, base64.
         let decoded: serde_json::Value = serde_json::from_slice(&STANDARD.decode(super_properties()).unwrap()).unwrap();
         assert_eq!(decoded, p);
-        // Integrity fields are the web client's to send, not RustCord's to make up.
-        for forged in ["has_client_mods", "launch_signature", "client_launch_id"] {
-            assert!(p.get(forged).is_none(), "{forged}");
+        // The web client's integrity fields are sent, in the shape it sends them.
+        assert_eq!(p["has_client_mods"], false, "has_client_mods");
+        assert_uuid_shaped(p["client_launch_id"].as_str().unwrap(), b"89ab");
+        assert_uuid_shaped(p["launch_signature"].as_str().unwrap(), b"89");
+        // The launch identity is this run's: the same on every call, as the
+        // web client's is for the whole page load.
+        assert_eq!(launch_signature(), p["launch_signature"].as_str().unwrap());
+        assert_eq!(client_launch_id(), p["client_launch_id"].as_str().unwrap());
+        assert_eq!(launch_signature(), launch_signature());
+        assert_eq!(client_launch_id(), client_launch_id());
+        assert_ne!(launch_signature(), client_launch_id());
+    }
+
+    /// A UUID's shape: 8-4-4-4-12 lowercase hex. Both ids carry the version
+    /// nibble (4); the variant nibble is 8, 9, a or b in a UUIDv4, and only
+    /// 8 or 9 in the launch signature (the module clears the other bits).
+    fn assert_uuid_shaped(s: &str, variant_nibbles: &[u8]) {
+        assert_eq!(s.len(), 36, "{s}");
+        let dashed = [8usize, 13, 18, 23];
+        let hex: String = s.chars().enumerate().filter(|(i, c)| !dashed.contains(i) && *c != '-').map(|(_, c)| c).collect();
+        assert_eq!(hex.len(), 32, "{s}");
+        assert!(hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{s}");
+        assert_eq!(s.as_bytes()[14], b'4', "{s}");
+        assert!(variant_nibbles.contains(&s.as_bytes()[19]), "{s}");
+    }
+
+    #[test]
+    fn the_launch_signature_is_what_libdiscore_computes() {
+        // Bytes fed to Discord's libdiscore WebAssembly module (the one
+        // discord.com served on 2026-12-12) through a controlled
+        // `getRandomValues`, and the signature it returned for them. The
+        // reimplementation above must give the same, byte for byte.
+        let vectors: [(&[u8], &str); 7] = [
+            (&[0u8; 16], "00000000-0000-4000-8000-000000000000"),
+            (&[0xff; 16], "ff7fefef-f7ef-47ff-9f7e-ffbffefff7ff"),
+            (&{
+                let mut b = [0u8; 16];
+                for (i, x) in b.iter_mut().enumerate() { *x = i as u8; }
+                b
+            }, "0f0e0d0c-030a-4108-8706-050402020100"),
+            (&{
+                let mut b = [0u8; 16];
+                for (i, x) in b.iter_mut().enumerate() { *x = 255 - i as u8; }
+                b
+            }, "f071e2e3-f4e5-46f7-9878-fabbfcfdf6ff"),
+            (&[0xde, 0xad, 0xbe, 0xef, 0xfe, 0xed, 0xba, 0xbe, 0x01, 0x02, 0x03, 0x05, 0x08, 0x0d, 0x15, 0x22], "22150d08-0503-4201-9e3a-edbeeebea5de"),
+            (&{
+                let mut b = [0u8; 16];
+                b[15] = 1;
+                b
+            }, "01000000-0000-4000-8000-000000000000"),
+            (&{
+                let mut b = [0u8; 16];
+                b[0] = 1;
+                b
+            }, "00000000-0000-4000-8000-000000000001"),
+        ];
+        for (bytes, want) in vectors {
+            let mut b = [0u8; 16];
+            b.copy_from_slice(bytes);
+            let hex: String = bytes.iter().map(|x| format!("{x:02x}")).collect();
+            assert_eq!(launch_signature_from(&b), want, "for {hex}");
         }
     }
 

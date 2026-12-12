@@ -725,6 +725,7 @@ fn load_client_identity() {
     let (build, checked) = saved.map_or((0, 0), |v| (v["build"].as_u64().unwrap_or(0), v["checked"].as_u64().unwrap_or(0)));
     discord::fingerprint::set_client_build_number(build);
     log::info!("identity: {} {}, web build {}", discord::fingerprint::browser(), discord::fingerprint::browser_version(), discord::fingerprint::client_build_number());
+    log::info!("identity: launch signature {}", discord::fingerprint::launch_signature());
     if now.saturating_sub(checked) < BUILD_CHECK_EVERY.as_secs() {
         return;
     }
