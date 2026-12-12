@@ -457,7 +457,7 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
 
 /// The sound thread: decodes blocks into a small queue the audio output
 /// drains; a full queue (paused, or simply ahead) makes it wait.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     let _ = std::thread::Builder::new().name("rustcord-video-audio".into()).spawn(move || {
         let (tx, rx) = sync_channel::<Block>(AUDIO_QUEUE);
@@ -509,11 +509,11 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn spawn_audio(_: String, _: Arc<Mutex<Shared>>, _: Arc<Ctl>) {}
 
 /// Decode from the start (or the pending seek) to the end, at real speed.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Context) -> Result<(), String> {
     use std::cell::Cell;
     // (wall clock, video time) that frames are paced against.
@@ -592,7 +592,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
     crate::video::mp4_frames_ctl(crate::video::MediaSrc::Url(source), &fit, &mut seek, &mut on_duration, &mut on_frame)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn play_once(_: &str, _: &Arc<Mutex<Shared>>, _: &Arc<Ctl>, _: &egui::Context) -> Result<(), String> {
     Err(crate::i18n::tr("Videos play on Windows only for now.").into())
 }
@@ -603,7 +603,7 @@ pub fn is_video(filename: &str, content_type: Option<&str>) -> bool {
         return true;
     }
     let f = filename.to_ascii_lowercase();
-    [".mp4", ".mov", ".webm", ".m4v"].iter().any(|e| f.ends_with(e))
+    [".mp4", ".mov", ".webm", ".m4v", ".mkv"].iter().any(|e| f.ends_with(e))
 }
 
 /// "1:05" / "1:02:03".

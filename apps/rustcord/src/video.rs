@@ -18,6 +18,12 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+#[path = "video_linux.rs"]
+mod video_linux;
+#[cfg(target_os = "linux")]
+pub use video_linux::{mp4_audio_stream, mp4_first_frame, mp4_frames_ctl};
+
 const FRAME_TAG: &str = "#vframe=";
 /// Frames are scaled down to what Discord shows at most (400×300).
 const MAX_W: usize = 400;
@@ -1041,7 +1047,7 @@ impl ImageLoader for VideoLoader {
 
 /// MP4 → frames scaled to fit `limits` (see [`decode_limits`]), with their
 /// timing (GIF clips).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn decode_mp4(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -> Result<Clip, String> {
     let limit = max_frames * 3;
     // When the file says how many frames it has, only those the clip keeps
@@ -1069,7 +1075,7 @@ fn decode_mp4(bytes: &[u8], (max_w, max_h, max_frames): (usize, usize, usize)) -
 /// profile, B-frames, GPU-assisted), handing each frame (timestamp in 100 ns,
 /// image made by `scale` from the decoder's) to `on_frame` until it returns
 /// false.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub fn mp4_frames(bytes: &[u8], scale: &dyn Fn(&FrameRows) -> ColorImage, on_frame: &mut dyn FnMut(i64, ColorImage) -> bool) -> Result<(), String> {
     mp4_frames_ctl(MediaSrc::Bytes(bytes), scale, &mut || None, &mut |_| {}, on_frame)
 }
@@ -1128,7 +1134,7 @@ unsafe fn audio_stream_to_play(reader: &windows::Win32::Media::MediaFoundation::
 
 /// [`enabled_audio_track`] of a video on the web, read with range requests
 /// (only its box headers and `moov`). A server that won't serve ranges gives up.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
@@ -1146,7 +1152,7 @@ fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
 /// marks enabled, else the first), as (its place among all the tracks, the
 /// number of tracks, its sample rate). Some only for a file with several
 /// audio tracks. `read(at, len)` gives up to `len` bytes of the file.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn enabled_audio_track(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> Option<(usize, usize, u32)> {
     // Find `moov` among the top-level boxes (it can come after `mdat`); real
     // files have a handful, so a file of thousands of tiny ones isn't walked.
@@ -1193,7 +1199,7 @@ fn enabled_audio_track(read: &mut dyn FnMut(u64, usize) -> Option<Vec<u8>>) -> O
 }
 
 /// The boxes directly inside `data`: (type, contents).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn mp4_boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
     let mut at = 0usize;
     std::iter::from_fn(move || {
@@ -1769,7 +1775,7 @@ pub fn mp4_audio_stream(
 /// A looping clip from decoded frames: `frames` are those stored, `times`
 /// their timestamps (100 ns units), `stamps` every decoded frame's. Each kept
 /// frame shows until the next kept one; at most `max_frames` are kept.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn clip_from_frames(frames: Frames, times: &[i64], stamps: &[i64], max_frames: usize) -> Result<Clip, String> {
     let (Some(&start), Some(&last)) = (times.first(), stamps.last()) else {
         return Err("no frames decoded".into());
@@ -1795,7 +1801,7 @@ fn clip_from_frames(frames: Frames, times: &[i64], stamps: &[i64], max_frames: u
 
 /// How many pictures an MP4's video track has (its sample table's count),
 /// read from the file's boxes; `None` when it can't be read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn mp4_frame_count(bytes: &[u8]) -> Option<usize> {
     /// The boxes in `data`: (type, contents).
     fn boxes(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
@@ -1836,9 +1842,9 @@ fn mp4_frame_count(bytes: &[u8]) -> Option<usize> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn decode_mp4(_bytes: &[u8], _limits: (usize, usize, usize)) -> Result<Clip, String> {
-    Err("video decoding is only available on Windows".into())
+    Err("video decoding is only available on Windows and Linux".into())
 }
 
 /// GIF file → frames scaled to fit `limits` (see [`decode_limits`]), with
@@ -2201,17 +2207,36 @@ mod tests {
     /// Files whose audio tracks each have their own sample rate, one track
     /// marked enabled: that one plays, like in Discord. The last file also has
     /// a video track first and rates out of order (16, 48, 8, 32 kHz).
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn the_enabled_audio_track_is_the_one_played() {
-        use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_VERSION};
+        #[cfg(windows)]
         let rate_played = |bytes: &[u8]| unsafe {
+            use windows::Win32::Media::MediaFoundation::{MFStartup, MFSTARTUP_NOSOCKET, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_VERSION};
             let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
             MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).unwrap();
             let src = MediaSrc::Bytes(bytes);
             let reader = open_reader(src, &Loan::of(src), None).unwrap();
             let ix = audio_stream_to_play(&reader, src);
             reader.GetNativeMediaType(ix, 0).unwrap().GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap()
+        };
+        #[cfg(target_os = "linux")]
+        let rate_played = |bytes: &[u8]| {
+            let mut got_rate = 0u32;
+            let mut got_samples = 0usize;
+            let ok = mp4_audio_stream(
+                MediaSrc::Bytes(bytes),
+                &mut || None,
+                &mut |_ch, rate| got_rate = rate,
+                &mut |_ts, pcm| {
+                    got_samples += pcm.len();
+                    false
+                },
+            )
+            .unwrap();
+            assert!(ok);
+            assert!(got_samples > 0);
+            got_rate
         };
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4")), 22050);
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-second-enabled.mp4")), 44100);
@@ -2291,7 +2316,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     fn mp4_clips_store_only_the_frames_they_keep() {
         let mp4_box = |kind: &[u8], parts: &[&[u8]]| {
             let body = parts.concat();

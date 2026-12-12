@@ -94,7 +94,7 @@ impl QuestVideo {
 }
 
 /// Decode at real speed, skipping what was already watched.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn play(bytes: &[u8], start_at: f64, shared: &Arc<Mutex<Shared>>, stop: &Arc<AtomicBool>, ctx: &egui::Context) -> Result<(), String> {
     let mut clock: Option<(std::time::Instant, f64)> = None;
     crate::video::mp4_frames(bytes, &fit, &mut |ts, img| {
@@ -128,7 +128,7 @@ fn play(bytes: &[u8], start_at: f64, shared: &Arc<Mutex<Shared>>, stop: &Arc<Ato
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn play(_: &[u8], _: f64, _: &Arc<Mutex<Shared>>, _: &Arc<AtomicBool>, _: &egui::Context) -> Result<(), String> {
     Err(crate::i18n::tr("Video quests play on Windows only for now.").into())
 }
