@@ -52,6 +52,8 @@ pub enum UiAction {
     /// Play / pause the inline video at this URL (starting it if needed).
     VideoToggle(String),
     VideoSeek(String, f32),
+    /// The video volume slider moved (0.0–1.0); save it when let go.
+    VideoVolume(f32, bool),
     VideoMute,
     VideoFullscreen,
     /// Open the provider's player (YouTube, Spotify…) over an embed.
@@ -1462,12 +1464,21 @@ impl RustCord {
                         v.stop();
                     }
                     self.video_channel = self.current_channel;
-                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, false));
+                    self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, self.prefs.video_gain()));
                 }
             },
             UiAction::VideoSeek(url, f) => {
                 if let Some(p) = self.video_player.as_mut().filter(|p| p.url == url) {
                     p.seek(f);
+                }
+            }
+            UiAction::VideoVolume(volume, save) => {
+                if let Some(p) = &mut self.video_player {
+                    p.set_volume(volume);
+                }
+                self.prefs.video_volume = (volume.clamp(0.0, 1.0) * 100.0).round();
+                if save {
+                    self.save_prefs();
                 }
             }
             UiAction::VideoMute => {

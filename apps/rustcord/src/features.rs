@@ -485,6 +485,8 @@ pub struct LocalPrefs {
     /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
     /// output volume; voices in a call are left alone.
     pub notification_volume: f32,
+    /// Inline videos' volume (0–100), last set on the player's slider.
+    pub video_volume: f32,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
     // ---- Appearance ----
@@ -629,6 +631,11 @@ impl LocalPrefs {
     pub fn notification_gain(&self) -> f32 {
         (self.notification_volume / 100.0).clamp(0.0, 1.0)
     }
+
+    /// Inline video volume as a gain (0.0–1.0).
+    pub fn video_gain(&self) -> f32 {
+        (self.video_volume / 100.0).clamp(0.0, 1.0)
+    }
 }
 
 impl Default for LocalPrefs {
@@ -652,6 +659,7 @@ impl Default for LocalPrefs {
             sound_ring: true,
             sounds_off: false,
             notification_volume: 100.0,
+            video_volume: 100.0,
             muted_cues: Vec::new(),
             theme_follow_device: false,
             theme_dark: String::new(),
@@ -1891,6 +1899,17 @@ mod tests {
         for (volume, gain) in [(0.0, 0.0), (50.0, 0.5), (100.0, 1.0), (-10.0, 0.0), (250.0, 1.0)] {
             prefs.notification_volume = volume;
             assert_eq!(prefs.notification_gain(), gain, "{volume}");
+        }
+    }
+
+    #[test]
+    fn video_volume_is_full_until_changed() {
+        let prefs: super::LocalPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.video_gain(), 1.0);
+        let mut prefs = super::LocalPrefs::default();
+        for (volume, gain) in [(0.0, 0.0), (25.0, 0.25), (100.0, 1.0), (-10.0, 0.0), (250.0, 1.0)] {
+            prefs.video_volume = volume;
+            assert_eq!(prefs.video_gain(), gain, "{volume}");
         }
     }
 }
