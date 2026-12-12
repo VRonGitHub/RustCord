@@ -1,0 +1,1161 @@
+//! External plugin discovery, declarative JSON runtime, and multi-source
+//! JS/TS metadata inspection for `~/.config/rustcord/plugins/`.
+
+use crate::{
+    ActionOutcome, CompatStatus, Cx, DeleteAction, MessageAction, Plugin, PluginMeta,
+    PluginSource, SettingDef,
+};
+use discord::model::{Id, Message, OutgoingMessage};
+use regex::{Regex, RegexBuilder};
+use serde::Deserialize;
+use std::borrow::Cow;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+pub type LoadedPlugins = Vec<(Box<dyn Plugin>, PathBuf)>;
+
+/// Load all valid plugins from `dir`, skipping any whose ID collides with
+/// `reserved_ids` (built-in IDs or earlier external plugins).
+pub fn load_dir(
+    dir: &Path,
+    reserved_ids: &HashSet<String>,
+) -> (LoadedPlugins, Vec<String>) {
+    let mut loaded = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen = reserved_ids.clone();
+
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            errors.push(format!("{}: {e}", dir.display()));
+            return (loaded, errors);
+        }
+    };
+
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        let target = if path.is_dir() {
+            match resolve_dir_entry(&path) {
+                Some(entry) => entry,
+                None => continue,
+            }
+        } else if is_plugin_file(&path) {
+            path.clone()
+        } else {
+            continue;
+        };
+
+        match load_plugin_file(&target) {
+            Ok(plugin) => {
+                let id = plugin.meta().id.into_owned();
+                if id.trim().is_empty() {
+                    errors.push(format!("{}: plugin has an empty id", target.display()));
+                    continue;
+                }
+                if !seen.insert(id.clone()) {
+                    errors.push(format!(
+                        "{}: duplicate plugin id '{id}' (already loaded)",
+                        target.display()
+                    ));
+                    continue;
+                }
+                loaded.push((plugin, path));
+            }
+            Err(e) => errors.push(format!("{}: {e}", target.display())),
+        }
+    }
+
+    (loaded, errors)
+}
+
+fn is_plugin_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
+        Some("json" | "js" | "ts" | "tsx")
+    )
+}
+
+fn resolve_dir_entry(dir: &Path) -> Option<PathBuf> {
+    for candidate in ["plugin.json", "index.ts", "index.tsx", "index.js"] {
+        let p = dir.join(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".plugin.js") || n.ends_with(".rencord.json"))
+        })
+        .collect();
+    files.sort();
+    files.into_iter().next()
+}
+
+fn load_plugin_file(path: &Path) -> Result<Box<dyn Plugin>, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "json" {
+        let plugin = parse_json_plugin(&raw)?;
+        Ok(Box::new(plugin))
+    } else {
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("plugin.js");
+        Ok(Box::new(inspect_script_plugin(&raw, filename, path)))
+    }
+}
+
+/// Install a plugin file (`.json`, `.js`, `.ts`, `.tsx`) or plugin folder into `plugins_dir`.
+pub fn install_file(src: &Path, plugins_dir: &Path) -> Result<String, String> {
+    let fname = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('\\') && *n != "." && *n != "..")
+        .ok_or_else(|| "Invalid plugin file name.".to_string())?;
+
+    if src.is_dir() {
+        let entry = resolve_dir_entry(src)
+            .ok_or_else(|| "Folder has no plugin.json, index.ts/js, or *.plugin.js.".to_string())?;
+        let _ = load_plugin_file(&entry)?;
+        let dest_dir = plugins_dir.join(fname);
+        std::fs::create_dir_all(&dest_dir)
+            .map_err(|e| format!("couldn't create {}: {e}", dest_dir.display()))?;
+        for item in std::fs::read_dir(src).map_err(|e| e.to_string())?.flatten() {
+            let p = item.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name() {
+                    std::fs::copy(&p, dest_dir.join(name))
+                        .map_err(|e| format!("couldn't copy {}: {e}", p.display()))?;
+                }
+            }
+        }
+        return Ok(fname.to_string());
+    }
+
+    if !src.is_file() {
+        return Err("Selected path is not a file or plugin folder.".into());
+    }
+    if !is_plugin_file(src) {
+        return Err("Supported plugin files are .json, .js, .ts, and .tsx.".into());
+    }
+    let _ = load_plugin_file(src)?;
+    let dest = plugins_dir.join(fname);
+    std::fs::copy(src, &dest).map_err(|e| format!("couldn't copy plugin: {e}"))?;
+    Ok(fname.to_string())
+}
+
+// ---- Declarative JSON plugins -----------------------------------------------
+
+#[derive(Deserialize)]
+struct JsonPluginFile {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    authors: Vec<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    source: Option<PluginSource>,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    default_enabled: bool,
+    #[serde(default)]
+    settings: Vec<JsonSetting>,
+    #[serde(default)]
+    hooks: JsonHooks,
+}
+
+#[derive(Deserialize)]
+struct JsonSetting {
+    key: String,
+    label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    default: serde_json::Value,
+    #[serde(default)]
+    multiline: bool,
+    #[serde(default)]
+    placeholder: String,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default)]
+    options: Vec<(String, String)>,
+}
+
+#[derive(Default, Deserialize)]
+struct JsonHooks {
+    #[serde(default)]
+    before_send_replace: Vec<ReplaceRule>,
+    #[serde(default)]
+    before_edit_replace: Vec<ReplaceRule>,
+    #[serde(default)]
+    before_send_prefix: Option<String>,
+    #[serde(default)]
+    before_send_suffix: Option<String>,
+    #[serde(default)]
+    before_send_block_patterns: Vec<BlockRule>,
+    #[serde(default)]
+    suppress_typing: bool,
+    #[serde(default)]
+    suppress_typing_setting: Option<String>,
+    #[serde(default)]
+    disable_reply_mention: bool,
+    #[serde(default)]
+    disable_reply_mention_setting: Option<String>,
+    #[serde(default)]
+    keep_deleted_messages: bool,
+    #[serde(default)]
+    keep_deleted_messages_setting: Option<String>,
+    #[serde(default)]
+    message_actions: Vec<ActionRule>,
+}
+
+#[derive(Deserialize)]
+struct ReplaceRule {
+    find: String,
+    replace: String,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    case_insensitive: bool,
+}
+
+#[derive(Deserialize)]
+struct BlockRule {
+    pattern: String,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    case_insensitive: bool,
+}
+
+#[derive(Clone, Deserialize)]
+struct ActionRule {
+    id: String,
+    label: String,
+    url_template: String,
+    #[serde(default)]
+    danger: bool,
+    #[serde(default)]
+    require_text: bool,
+}
+
+struct CompiledReplace {
+    find: String,
+    replace: String,
+    regex: Option<Regex>,
+    case_insensitive: bool,
+}
+
+struct CompiledBlock {
+    pattern: String,
+    regex: Option<Regex>,
+    case_insensitive: bool,
+}
+
+pub struct DeclarativePlugin {
+    meta: PluginMeta,
+    settings: Vec<SettingDef>,
+    send_replace: Vec<CompiledReplace>,
+    edit_replace: Vec<CompiledReplace>,
+    send_prefix: Option<String>,
+    send_suffix: Option<String>,
+    block_patterns: Vec<CompiledBlock>,
+    suppress_typing: bool,
+    suppress_typing_setting: Option<String>,
+    disable_reply_mention: bool,
+    disable_reply_mention_setting: Option<String>,
+    keep_deleted_messages: bool,
+    keep_deleted_messages_setting: Option<String>,
+    message_actions: Vec<ActionRule>,
+}
+
+fn compile_replace(rule: ReplaceRule) -> Result<CompiledReplace, String> {
+    let regex = if rule.regex {
+        Some(
+            RegexBuilder::new(&rule.find)
+                .case_insensitive(rule.case_insensitive)
+                .build()
+                .map_err(|e| format!("invalid replace regex {:?}: {e}", rule.find))?,
+        )
+    } else {
+        None
+    };
+    Ok(CompiledReplace {
+        find: rule.find,
+        replace: rule.replace,
+        regex,
+        case_insensitive: rule.case_insensitive,
+    })
+}
+
+fn compile_block(rule: BlockRule) -> Result<CompiledBlock, String> {
+    let regex = if rule.regex {
+        Some(
+            RegexBuilder::new(&rule.pattern)
+                .case_insensitive(rule.case_insensitive)
+                .build()
+                .map_err(|e| format!("invalid block regex {:?}: {e}", rule.pattern))?,
+        )
+    } else {
+        None
+    };
+    Ok(CompiledBlock {
+        pattern: rule.pattern,
+        regex,
+        case_insensitive: rule.case_insensitive,
+    })
+}
+
+fn convert_setting(s: JsonSetting) -> Result<SettingDef, String> {
+    match s.kind.to_ascii_lowercase().as_str() {
+        "bool" | "boolean" => Ok(SettingDef::bool_dyn(
+            s.key,
+            s.label,
+            s.description,
+            s.default.as_bool().unwrap_or(false),
+        )),
+        "text" | "string" => {
+            let def = s.default.as_str().unwrap_or("").to_string();
+            Ok(SettingDef::text_dyn(
+                s.key,
+                s.label,
+                s.description,
+                def,
+                s.placeholder,
+                s.multiline,
+            ))
+        }
+        "number" | "slider" => {
+            let min = s.min.unwrap_or(0.0);
+            let max = s.max.unwrap_or(100.0).max(min);
+            let def = s.default.as_f64().unwrap_or(min).clamp(min, max);
+            Ok(SettingDef::number_dyn(
+                s.key,
+                s.label,
+                s.description,
+                def,
+                min,
+                max,
+            ))
+        }
+        "select" => {
+            let def = s
+                .default
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| s.options.first().map(|(v, _)| v.clone()))
+                .unwrap_or_default();
+            Ok(SettingDef::select_dyn(
+                s.key,
+                s.label,
+                s.description,
+                def,
+                s.options,
+            ))
+        }
+        other => Err(format!("unknown setting type '{other}' for '{}'", s.key)),
+    }
+}
+
+pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
+    let parsed: JsonPluginFile =
+        serde_json::from_str(raw).map_err(|e| format!("invalid plugin JSON: {e}"))?;
+    let name = parsed.name.trim().to_string();
+    if name.is_empty() {
+        return Err("plugin JSON must have a non-empty 'name'".into());
+    }
+    let id = parsed
+        .id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| name.clone());
+
+    let settings = parsed
+        .settings
+        .into_iter()
+        .map(convert_setting)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let send_replace = parsed
+        .hooks
+        .before_send_replace
+        .into_iter()
+        .map(compile_replace)
+        .collect::<Result<Vec<_>, _>>()?;
+    let edit_replace = parsed
+        .hooks
+        .before_edit_replace
+        .into_iter()
+        .map(compile_replace)
+        .collect::<Result<Vec<_>, _>>()?;
+    let block_patterns = parsed
+        .hooks
+        .before_send_block_patterns
+        .into_iter()
+        .map(compile_block)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let authors = if parsed.authors.is_empty() {
+        vec![Cow::Borrowed("Unknown")]
+    } else {
+        parsed.authors.into_iter().map(Cow::Owned).collect()
+    };
+
+    let meta = PluginMeta {
+        id: Cow::Owned(id),
+        name: Cow::Owned(name),
+        description: Cow::Owned(parsed.description),
+        authors,
+        vencord_equivalent: None,
+        default_enabled: parsed.default_enabled,
+        source: parsed.source.unwrap_or(PluginSource::User),
+        version: parsed.version.map(Cow::Owned),
+        tags: parsed.tags.into_iter().map(Cow::Owned).collect(),
+        compat: CompatStatus::Full,
+    };
+
+    Ok(DeclarativePlugin {
+        meta,
+        settings,
+        send_replace,
+        edit_replace,
+        send_prefix: parsed.hooks.before_send_prefix,
+        send_suffix: parsed.hooks.before_send_suffix,
+        block_patterns,
+        suppress_typing: parsed.hooks.suppress_typing,
+        suppress_typing_setting: parsed.hooks.suppress_typing_setting,
+        disable_reply_mention: parsed.hooks.disable_reply_mention,
+        disable_reply_mention_setting: parsed.hooks.disable_reply_mention_setting,
+        keep_deleted_messages: parsed.hooks.keep_deleted_messages,
+        keep_deleted_messages_setting: parsed.hooks.keep_deleted_messages_setting,
+        message_actions: parsed.hooks.message_actions,
+    })
+}
+
+fn interpolate_settings(template: &str, cx: &Cx) -> String {
+    let mut out = template.to_string();
+    let mut start = 0usize;
+    while let Some(rel) = out[start..].find("{setting:") {
+        let idx = start + rel;
+        let rest = &out[idx + "{setting:".len()..];
+        let Some(end_rel) = rest.find('}') else { break };
+        let key = &rest[..end_rel];
+        let val = cx.settings.text(key);
+        let full_end = idx + "{setting:".len() + end_rel + 1;
+        out.replace_range(idx..full_end, &val);
+        start = idx + val.len();
+    }
+    out
+}
+
+fn apply_replaces(text: &mut String, rules: &[CompiledReplace], cx: &Cx) {
+    for r in rules {
+        let rep = interpolate_settings(&r.replace, cx);
+        if let Some(re) = &r.regex {
+            *text = re.replace_all(text, rep.as_str()).into_owned();
+        } else if r.case_insensitive && !r.find.is_empty() {
+            if let Ok(re) = RegexBuilder::new(&regex::escape(&r.find))
+                .case_insensitive(true)
+                .build()
+            {
+                *text = re.replace_all(text, rep.as_str()).into_owned();
+            }
+        } else if !r.find.is_empty() {
+            *text = text.replace(&r.find, &rep);
+        }
+    }
+}
+
+fn is_blocked(text: &str, rules: &[CompiledBlock]) -> bool {
+    for r in rules {
+        if let Some(re) = &r.regex {
+            if re.is_match(text) {
+                return true;
+            }
+        } else if !r.pattern.is_empty() {
+            if r.case_insensitive {
+                if text
+                    .to_ascii_lowercase()
+                    .contains(&r.pattern.to_ascii_lowercase())
+                {
+                    return true;
+                }
+            } else if text.contains(&r.pattern) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn flag_active(base: bool, setting: Option<&str>, cx: &Cx) -> bool {
+    match setting {
+        Some(key) => cx.settings.bool(key),
+        None => base,
+    }
+}
+
+impl Plugin for DeclarativePlugin {
+    fn meta(&self) -> PluginMeta {
+        self.meta.clone()
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        self.settings.clone()
+    }
+
+    fn before_send(&mut self, cx: &Cx, msg: &mut OutgoingMessage) -> bool {
+        if is_blocked(&msg.content, &self.block_patterns) {
+            return false;
+        }
+        apply_replaces(&mut msg.content, &self.send_replace, cx);
+        if let Some(prefix) = &self.send_prefix {
+            let p = interpolate_settings(prefix, cx);
+            if !p.is_empty() {
+                msg.content.insert_str(0, &p);
+            }
+        }
+        if let Some(suffix) = &self.send_suffix {
+            let s = interpolate_settings(suffix, cx);
+            if !s.is_empty() {
+                msg.content.push_str(&s);
+            }
+        }
+        !is_blocked(&msg.content, &self.block_patterns)
+    }
+
+    fn before_edit(&mut self, cx: &Cx, _channel: Id, content: &mut String) -> bool {
+        apply_replaces(content, &self.edit_replace, cx);
+        !is_blocked(content, &self.block_patterns)
+    }
+
+    fn message_delete(&mut self, cx: &Cx, msg: &mut Message) -> DeleteAction {
+        if !msg.meta.pending
+            && flag_active(
+                self.keep_deleted_messages,
+                self.keep_deleted_messages_setting.as_deref(),
+                cx,
+            )
+        {
+            msg.meta.deleted = true;
+            DeleteAction::Keep
+        } else {
+            DeleteAction::Remove
+        }
+    }
+
+    fn typing(&mut self, cx: &Cx, _channel: Id) -> bool {
+        !flag_active(
+            self.suppress_typing,
+            self.suppress_typing_setting.as_deref(),
+            cx,
+        )
+    }
+
+    fn reply_mention(&mut self, cx: &Cx, _channel: Id, _author: Id) -> bool {
+        !flag_active(
+            self.disable_reply_mention,
+            self.disable_reply_mention_setting.as_deref(),
+            cx,
+        )
+    }
+
+    fn message_actions(&self, _cx: &Cx, msg: &Message) -> Vec<MessageAction> {
+        self.message_actions
+            .iter()
+            .filter(|a| !a.require_text || !msg.content.trim().is_empty())
+            .map(|a| MessageAction::new(a.id.clone(), a.label.clone(), a.danger))
+            .collect()
+    }
+
+    fn run_message_action(&mut self, cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {
+        let Some(rule) = self.message_actions.iter().find(|a| a.id == action) else {
+            return ActionOutcome::Nothing;
+        };
+        if rule.require_text && msg.content.trim().is_empty() {
+            return ActionOutcome::Nothing;
+        }
+        let encoded_content: String =
+            url::form_urlencoded::byte_serialize(msg.content.as_bytes()).collect();
+        let guild = msg.guild_id.map(|g| g.0.to_string()).unwrap_or_default();
+        let mut url = interpolate_settings(&rule.url_template, cx);
+        url = url
+            .replace("{content_url}", &encoded_content)
+            .replace("{author_id}", &msg.author.id.0.to_string())
+            .replace("{channel_id}", &msg.channel_id.0.to_string())
+            .replace("{message_id}", &msg.id.0.to_string())
+            .replace("{guild_id}", &guild);
+        if url.starts_with("https://") {
+            ActionOutcome::OpenUrl(url)
+        } else {
+            ActionOutcome::Nothing
+        }
+    }
+}
+
+// ---- Multi-source JS/TS inspector (Phase 2 runtime preview) -----------------
+
+pub struct ScriptPreviewPlugin {
+    meta: PluginMeta,
+}
+
+impl Plugin for ScriptPreviewPlugin {
+    fn meta(&self) -> PluginMeta {
+        self.meta.clone()
+    }
+}
+
+fn detect_script_source(src: &str, filename: &str) -> PluginSource {
+    if (filename.ends_with(".plugin.js") || src.contains("BdApi") || src.contains("module.exports"))
+        && (src.contains("@name") || src.contains("BdApi"))
+    {
+        return PluginSource::BetterDiscord;
+    }
+    if src.contains("IllegalcordDevs")
+        || src.contains("illegalcordplugins")
+        || src.contains("@illegalcord")
+    {
+        return PluginSource::Illegalcord;
+    }
+    if src.contains("EquicordDevs")
+        || src.contains("equicordplugins")
+        || src.contains("@equicord")
+    {
+        return PluginSource::Equicord;
+    }
+    if src.contains("definePlugin(")
+        || src.contains("Devs.")
+        || src.contains("@utils/types")
+        || src.contains("@api/")
+    {
+        return PluginSource::Vencord;
+    }
+    PluginSource::User
+}
+
+fn jsdoc_tag(src: &str, tag: &str) -> Option<String> {
+    let needle = format!("@{tag}");
+    for line in src.lines().take(60) {
+        let trimmed = line.trim().trim_start_matches('*').trim();
+        if let Some(rest) = trimmed.strip_prefix(&needle) {
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+                let val = rest.trim();
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_js_string_prop(src: &str, prop: &str) -> Option<String> {
+    let pattern = format!(
+        r#"(?m)\b{prop}\s*:\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`)"#
+    );
+    let re = Regex::new(&pattern).ok()?;
+    let caps = re.captures(src)?;
+    let raw = caps
+        .get(1)
+        .or_else(|| caps.get(2))
+        .or_else(|| caps.get(3))?
+        .as_str()
+        .trim();
+    (!raw.is_empty()).then(|| raw.replace("\\\"", "\"").replace("\\'", "'"))
+}
+
+fn extract_authors(src: &str) -> Vec<Cow<'static, str>> {
+    if let Some(author) = jsdoc_tag(src, "author") {
+        let list: Vec<Cow<'static, str>> = author
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Cow::Owned(s.to_string()))
+            .collect();
+        if !list.is_empty() {
+            return list;
+        }
+    }
+    if let Ok(re) = Regex::new(r"(?s)\bauthors\s*:\s*\[(.*?)\]") {
+        if let Some(caps) = re.captures(src) {
+            let inner = caps.get(1).map_or("", |m| m.as_str());
+            let mut out = Vec::new();
+            for part in inner.split(',') {
+                let p = part.trim().trim_matches(|c| c == '"' || c == '\'');
+                let p = p
+                    .strip_prefix("Devs.")
+                    .or_else(|| p.strip_prefix("EquicordDevs."))
+                    .or_else(|| p.strip_prefix("IllegalcordDevs."))
+                    .unwrap_or(p)
+                    .trim();
+                if !p.is_empty() {
+                    out.push(Cow::Owned(p.to_string()));
+                }
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    vec![Cow::Borrowed("External JS/TS")]
+}
+
+pub fn inspect_script_plugin(src: &str, filename: &str, path: &Path) -> ScriptPreviewPlugin {
+    let source = detect_script_source(src, filename);
+    let fallback_name = if filename.starts_with("index.") {
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or(filename)
+    } else {
+        filename
+            .strip_suffix(".plugin.js")
+            .or_else(|| filename.strip_suffix(".tsx"))
+            .or_else(|| filename.strip_suffix(".ts"))
+            .or_else(|| filename.strip_suffix(".js"))
+            .unwrap_or(filename)
+    };
+
+    let name = jsdoc_tag(src, "name")
+        .or_else(|| extract_js_string_prop(src, "name"))
+        .unwrap_or_else(|| fallback_name.to_string());
+    let description = jsdoc_tag(src, "description")
+        .or_else(|| extract_js_string_prop(src, "description"))
+        .unwrap_or_else(|| format!("{} JS/TS plugin detected in plugins folder.", source.label()));
+    let version = jsdoc_tag(src, "version").or_else(|| extract_js_string_prop(src, "version"));
+    let authors = extract_authors(src);
+
+    let mut detected_hooks = Vec::new();
+    for (needle, label) in [
+        ("onBeforeMessageSend", "before_send"),
+        ("onBeforeMessageEdit", "before_edit"),
+        ("flux:", "flux"),
+        ("commands:", "commands"),
+        ("definePluginSettings", "settings"),
+        ("BdApi.Data", "DataStore"),
+        ("BdApi.UI", "UI"),
+        ("addMessagePopoverButton", "message_actions"),
+        ("addContextMenuPatch", "context_menu"),
+    ] {
+        if src.contains(needle) {
+            detected_hooks.push(label);
+        }
+    }
+
+    let mut dom_internals = Vec::new();
+    for (needle, label) in [
+        ("patches:", "webpack patches"),
+        ("findByProps", "webpack findByProps"),
+        ("findStore", "webpack findStore"),
+        ("document.", "DOM access"),
+        ("window.", "window global"),
+        ("React.createElement", "React UI"),
+        ("BdApi.DOM", "BetterDiscord DOM"),
+        ("BdApi.Patcher", "BetterDiscord Patcher"),
+    ] {
+        if src.contains(needle) {
+            dom_internals.push(label);
+        }
+    }
+
+    let mut summary = String::from("JS/TS runtime activates in Phase 2 (QuickJS).");
+    if !detected_hooks.is_empty() {
+        summary.push_str(&format!(" Detected hooks: {}.", detected_hooks.join(", ")));
+    }
+    if !dom_internals.is_empty() {
+        summary.push_str(&format!(
+            " Uses browser/DOM APIs ({}) that require shims or native ports.",
+            dom_internals.join(", ")
+        ));
+    }
+
+    let id = format!("ext:{}", name);
+    ScriptPreviewPlugin {
+        meta: PluginMeta {
+            id: Cow::Owned(id),
+            name: Cow::Owned(name),
+            description: Cow::Owned(description),
+            authors,
+            vencord_equivalent: None,
+            default_enabled: false,
+            source,
+            version: version.map(Cow::Owned),
+            tags: Vec::new(),
+            compat: CompatStatus::PendingRuntime(summary),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PluginConfig, Rencord, SettingValue};
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "rencord-test-{}-{}-{tag}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn msg_with(content: &str) -> Message {
+        let mut m = Message {
+            id: Id(99),
+            channel_id: Id(10),
+            guild_id: Some(Id(20)),
+            content: content.into(),
+            timestamp: "2026-01-01T00:00:00Z".into(),
+            ..Default::default()
+        };
+        m.author.id = Id(42);
+        m.author.username = "alice".into();
+        m
+    }
+
+    #[test]
+    fn declarative_json_plugin_executes_hooks_and_settings() {
+        let json = r#"{
+            "id": "UserShrugPlus",
+            "name": "ShrugPlus",
+            "description": "Replaces /shrug and adds a search action.",
+            "authors": ["cicalooo"],
+            "version": "1.0.0",
+            "source": "user",
+            "tags": ["chat", "utility"],
+            "default_enabled": true,
+            "settings": [
+                {
+                    "key": "face",
+                    "label": "Shrug face",
+                    "type": "text",
+                    "default": "¯\\_(ツ)_/¯"
+                },
+                {
+                    "key": "silentTyping",
+                    "label": "Hide typing",
+                    "type": "bool",
+                    "default": true
+                }
+            ],
+            "hooks": {
+                "before_send_replace": [
+                    { "find": ":shrug:", "replace": "{setting:face}" },
+                    { "find": "\\b(foo)+\\b", "replace": "bar", "regex": true, "case_insensitive": true }
+                ],
+                "before_edit_replace": [
+                    { "find": "teh", "replace": "the" }
+                ],
+                "before_send_suffix": "!",
+                "before_send_block_patterns": [
+                    { "pattern": "SECRET_TOKEN", "case_insensitive": false }
+                ],
+                "suppress_typing_setting": "silentTyping",
+                "disable_reply_mention": true,
+                "keep_deleted_messages": true,
+                "message_actions": [
+                    {
+                        "id": "duck",
+                        "label": "Search DuckDuckGo",
+                        "url_template": "https://duckduckgo.com/?q={content_url}",
+                        "require_text": true
+                    },
+                    {
+                        "id": "bad",
+                        "label": "Bad scheme",
+                        "url_template": "javascript:alert(1)",
+                        "require_text": true
+                    }
+                ]
+            }
+        }"#;
+
+        let dir = TempDir::new("json-hooks");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(plugins_dir.join("shrug.rencord.json"), json).unwrap();
+
+        let cfg = dir.0.join("rencord.json");
+        let mut r = Rencord::load_with_plugins_dir(Some(cfg.clone()), Some(plugins_dir.clone()));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+
+        let idx = r
+            .entries()
+            .iter()
+            .position(|e| e.meta.id == "UserShrugPlus")
+            .expect("external plugin loaded");
+        assert!(r.entries()[idx].enabled);
+        assert_eq!(r.entries()[idx].meta.source, PluginSource::User);
+        assert_eq!(r.entries()[idx].meta.compat, CompatStatus::Full);
+
+        let mut out = OutgoingMessage {
+            channel_id: Id(10),
+            content: "hello :shrug: FOOfoo".into(),
+            ..Default::default()
+        };
+        assert!(r.before_send(&mut out));
+        assert_eq!(out.content, "hello ¯\\_(ツ)_/¯ bar!");
+
+        let mut blocked = OutgoingMessage {
+            channel_id: Id(10),
+            content: "leak SECRET_TOKEN here".into(),
+            ..Default::default()
+        };
+        assert!(!r.before_send(&mut blocked));
+
+        let mut edit = "teh typo".to_string();
+        assert!(r.before_edit(Id(1), &mut edit));
+        assert_eq!(edit, "the typo");
+
+        assert!(!r.typing(Id(1)));
+        assert!(!r.reply_mention(Id(1), Id(2)));
+
+        let mut m = msg_with("rust & cargo");
+        assert_eq!(r.message_delete(&mut m), DeleteAction::Keep);
+        assert!(m.meta.deleted);
+
+        let actions = r.message_actions(&m);
+        assert!(actions.iter().any(|(i, a)| *i == idx && a.id == "duck"));
+        assert_eq!(
+            r.run_message_action(idx, "duck", &mut m),
+            ActionOutcome::OpenUrl("https://duckduckgo.com/?q=rust+%26+cargo".into())
+        );
+        assert_eq!(
+            r.run_message_action(idx, "bad", &mut m),
+            ActionOutcome::Nothing
+        );
+
+        // Favorite persistence and disable_all
+        r.set_favorite(idx, true);
+        r.set_setting(idx, "face", SettingValue::Text("xd".into()));
+        let r2 = Rencord::load_with_plugins_dir(Some(cfg.clone()), Some(plugins_dir));
+        let idx2 = r2
+            .entries()
+            .iter()
+            .position(|e| e.meta.id == "UserShrugPlus")
+            .unwrap();
+        assert!(r2.entries()[idx2].favorite);
+        assert_eq!(r2.entries()[idx2].settings.text("face"), "xd");
+    }
+
+    #[test]
+    fn install_reload_remove_and_collision_handling() {
+        let dir = TempDir::new("install-remove");
+        let plugins_dir = dir.0.join("plugins");
+        let staging = dir.0.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let cfg = dir.0.join("rencord.json");
+        let mut r = Rencord::load_with_plugins_dir(Some(cfg), Some(plugins_dir.clone()));
+
+        let plugin_file = staging.join("custom.rencord.json");
+        std::fs::write(
+            &plugin_file,
+            r#"{"name":"MyCustom","description":"test","hooks":{"suppress_typing":true}}"#,
+        )
+        .unwrap();
+
+        let installed = r.install_plugin_file(&plugin_file).unwrap();
+        assert_eq!(installed, "custom.rencord.json");
+        assert!(plugins_dir.join("custom.rencord.json").is_file());
+        assert!(r.entries().iter().any(|e| e.meta.id == "MyCustom"));
+
+        // Duplicate built-in ID is rejected cleanly into load_errors
+        std::fs::write(
+            plugins_dir.join("dup.rencord.json"),
+            r#"{"id":"ClearURLs","name":"DupClear"}"#,
+        )
+        .unwrap();
+        // Invalid JSON reports error without breaking existing plugins
+        std::fs::write(plugins_dir.join("broken.json"), "{ not valid").unwrap();
+
+        let report = r.reload_external();
+        assert_eq!(report.loaded, 1);
+        assert_eq!(report.errors.len(), 2);
+
+        let idx = r
+            .entries()
+            .iter()
+            .position(|e| e.meta.id == "MyCustom")
+            .unwrap();
+        r.set_enabled(idx, true);
+        assert!(r.entries()[idx].enabled);
+        r.disable_all();
+        assert!(r.entries().iter().all(|e| !e.enabled));
+
+        let removed_name = r.remove_external(idx).unwrap();
+        assert_eq!(removed_name, "MyCustom");
+        assert!(!plugins_dir.join("custom.rencord.json").exists());
+        assert!(!r.entries().iter().any(|e| e.meta.id == "MyCustom"));
+    }
+
+    #[test]
+    fn multi_source_js_ts_inspection() {
+        let dir = TempDir::new("scripts");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+
+        // Vencord plugin
+        std::fs::write(
+            plugins_dir.join("vc.ts"),
+            r#"
+            import definePlugin from "@utils/types";
+            export default definePlugin({
+                name: "VencordSample",
+                description: "Sends modified messages",
+                authors: [Devs.Ven],
+                patches: [{ find: "foo", replacement: {} }],
+                onBeforeMessageSend() {}
+            });
+            "#,
+        )
+        .unwrap();
+
+        // Equicord plugin
+        std::fs::write(
+            plugins_dir.join("eq.ts"),
+            r#"
+            import { EquicordDevs } from "@utils/constants";
+            export default definePlugin({
+                name: "EquicordSample",
+                description: "Equicord sample plugin",
+                authors: [EquicordDevs.thororen]
+            });
+            "#,
+        )
+        .unwrap();
+
+        // Illegalcord plugin
+        std::fs::write(
+            plugins_dir.join("il.ts"),
+            r#"
+            import { IllegalcordDevs } from "@utils/constants";
+            export default definePlugin({
+                name: "IllegalSample",
+                description: "Illegalcord sample plugin",
+                authors: [IllegalcordDevs.Hisako],
+                commands: []
+            });
+            "#,
+        )
+        .unwrap();
+
+        // BetterDiscord plugin
+        std::fs::write(
+            plugins_dir.join("bd.plugin.js"),
+            r#"/**
+             * @name BdSample
+             * @description BetterDiscord sample plugin
+             * @author Someone
+             * @version 2.1.0
+             */
+            module.exports = class BdSample {
+                start() { BdApi.Data.load("BdSample", "k"); }
+            };
+            "#,
+        )
+        .unwrap();
+
+        let mut r = Rencord::load_with_plugins_dir(None, Some(plugins_dir));
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+
+        let find = |name: &str| {
+            r.entries()
+                .iter()
+                .position(|e| e.meta.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+
+        let vc = &r.entries()[find("VencordSample")];
+        assert_eq!(vc.meta.source, PluginSource::Vencord);
+        assert!(!vc.runnable());
+        assert!(matches!(vc.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("webpack patches") && s.contains("before_send")));
+
+        let eq = &r.entries()[find("EquicordSample")];
+        assert_eq!(eq.meta.source, PluginSource::Equicord);
+
+        let il = &r.entries()[find("IllegalSample")];
+        assert_eq!(il.meta.source, PluginSource::Illegalcord);
+        assert!(matches!(il.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("commands")));
+
+        let bd_idx = find("BdSample");
+        let bd = &r.entries()[bd_idx];
+        assert_eq!(bd.meta.source, PluginSource::BetterDiscord);
+        assert_eq!(bd.meta.version.as_deref(), Some("2.1.0"));
+        assert!(matches!(bd.meta.compat, CompatStatus::PendingRuntime(ref s) if s.contains("DataStore")));
+
+        // Cannot enable PendingRuntime plugins in Phase 1
+        r.set_enabled(bd_idx, true);
+        assert!(!r.entries()[bd_idx].enabled);
+    }
+
+    #[test]
+    fn existing_config_loads_and_preserves_defaults() {
+        let dir = TempDir::new("compat-cfg");
+        let cfg = dir.0.join("rencord.json");
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            "AlwaysTrust".to_string(),
+            PluginConfig {
+                enabled: true,
+                favorite: false,
+                settings: Default::default(),
+            },
+        );
+        std::fs::write(
+            &cfg,
+            serde_json::to_string(&crate::ConfigFile {
+                plugins: map,
+                theme: Default::default(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+        let r = Rencord::load_with_plugins_dir(Some(cfg), None);
+        assert!(r.enabled("AlwaysTrust").is_some());
+    }
+}

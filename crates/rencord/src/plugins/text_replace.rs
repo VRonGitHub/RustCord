@@ -44,14 +44,14 @@ fn apply_rules(text: &str, rules: &[Rule]) -> Option<String> {
 
 impl Plugin for TextReplace {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "TextReplace",
-            name: "TextReplace",
-            description: "Automatically replaces text in your messages before they're sent using custom rules.",
-            authors: &["RustCord", "DevModee"],
-            vencord_equivalent: Some("TextReplace"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "TextReplace",
+            "TextReplace",
+            "Automatically replaces text in your messages before they're sent using custom rules.",
+            &["RustCord", "DevModee"],
+            Some("TextReplace"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -110,7 +110,7 @@ mod tests {
         let meta = TextReplace.meta();
         assert_eq!(meta.id, "TextReplace");
         assert_eq!(meta.name, "TextReplace");
-        assert_eq!(meta.vencord_equivalent, Some("TextReplace"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("TextReplace"));
         assert!(!meta.default_enabled);
     }
 

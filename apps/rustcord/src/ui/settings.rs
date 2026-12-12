@@ -19,7 +19,7 @@ use eframe::egui::{
 };
 use discord::model::Id;
 use discord::settings_proto::Leaf;
-use rencord::{SettingDef, SettingKind, SettingValue};
+use rencord::{CompatStatus, Entry, PluginSource, SettingDef, SettingKind, SettingValue};
 use serde_json::{json, Value};
 
 /// Discord's interface languages: locale, flag (a pair of regional
@@ -78,16 +78,16 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
                     out = Some(SettingValue::Bool(on));
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(def.label).color(t.header_primary));
+                ui.label(RichText::new(def.label.as_ref()).color(t.header_primary));
             });
         }
         SettingKind::Text { multiline, placeholder, .. } => {
-            ui.label(RichText::new(def.label).color(t.header_primary));
+            ui.label(RichText::new(def.label.as_ref()).color(t.header_primary));
             let mut s = value_text(&current);
             let r = if *multiline {
-                ui.add(TextEdit::multiline(&mut s).hint_text(*placeholder).desired_rows(3).desired_width(f32::INFINITY).code_editor())
+                ui.add(TextEdit::multiline(&mut s).hint_text(placeholder.as_ref()).desired_rows(3).desired_width(f32::INFINITY).code_editor())
             } else {
-                ui.add(TextEdit::singleline(&mut s).hint_text(*placeholder).desired_width(f32::INFINITY))
+                ui.add(TextEdit::singleline(&mut s).hint_text(placeholder.as_ref()).desired_width(f32::INFINITY))
             };
             if r.changed() {
                 out = Some(SettingValue::Text(s));
@@ -98,18 +98,18 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
                 SettingValue::Number(n) => n,
                 _ => *min,
             };
-            if ui.add(Slider::new(&mut n, *min..=*max).text(def.label)).changed() {
+            if ui.add(Slider::new(&mut n, *min..=*max).text(def.label.as_ref())).changed() {
                 out = Some(SettingValue::Number(n));
             }
         }
         SettingKind::Select { options, .. } => {
             let cur = value_text(&current);
-            let cur_label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
+            let cur_label = options.iter().find(|(v, _)| v.as_ref() == cur).map(|(_, l)| l.as_ref()).unwrap_or(cur.as_str());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(def.label).color(t.header_primary));
-                crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(220.0).selected_text(cur_label).show_ui(ui, |ui| {
+                ui.label(RichText::new(def.label.as_ref()).color(t.header_primary));
+                crate::ui::select::Select::from_id_salt(("setting", salt, def.key.as_ref())).width(220.0).selected_text(cur_label).show_ui(ui, |ui| {
                     for (value, label) in options.iter() {
-                        if crate::ui::select::option(ui, cur == *value, *label).clicked() {
+                        if crate::ui::select::option(ui, cur == value.as_ref(), label.as_ref()).clicked() {
                             out = Some(SettingValue::Text(value.to_string()));
                         }
                     }
@@ -118,7 +118,7 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
         }
     }
     if !def.description.is_empty() {
-        ui.label(RichText::new(def.description).size(12.0).color(t.text_muted));
+        ui.label(RichText::new(def.description.as_ref()).size(12.0).color(t.text_muted));
     }
     ui.add_space(8.0);
     out
@@ -3072,38 +3072,214 @@ impl RustCord {
     fn plugins_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Rencord Plugins");
         ui.label(
-            RichText::new(crate::i18n::tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name."))
+            RichText::new(crate::i18n::tr("RustCord's built-in and external mod system. Supports built-in ports, declarative JSON plugins, and Vencord / Equicord / Illegalcord / BetterDiscord scripts."))
                 .color(t.text_muted),
         );
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+
+        let total_count = self.rencord.entries().len();
+        let enabled_count = self.rencord.entries().iter().filter(|e| e.enabled).count();
+        let external_count = self.rencord.entries().iter().filter(|e| e.is_external()).count();
+        ui.label(
+            RichText::new(format!("{total_count} plugins  •  {enabled_count} enabled  •  {external_count} external"))
+                .size(12.0)
+                .color(t.text_muted),
+        );
+        ui.add_space(8.0);
+
+        // Action bar: Install, Open Folder, Reload, Disable All
+        let disable_confirm_id = egui::Id::new("rencord_disable_all_confirm");
+        let confirming_disable = ui.data(|d| d.get_temp::<bool>(disable_confirm_id).unwrap_or(false));
+        let mut do_disable_all = false;
+        ui.horizontal_wrapped(|ui| {
+            if primary_button(ui, t, "Install Plugin…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(crate::i18n::tr("Install Rencord Plugin"))
+                    .add_filter("Plugins", &["json", "js", "ts", "tsx"])
+                    .pick_file()
+                {
+                    match self.rencord.install_plugin_file(&path) {
+                        Ok(name) => self.plugin_status = format!("Installed {name}."),
+                        Err(e) => self.plugin_status = format!("Couldn't install plugin: {e}"),
+                    }
+                }
+            }
+            if secondary_button(ui, t, "Open Plugins Folder").clicked() {
+                if let Some(dir) = self.rencord.plugins_dir() {
+                    let _ = std::fs::create_dir_all(dir);
+                    open_directory(dir);
+                } else {
+                    self.plugin_status = "No plugins folder is configured.".into();
+                }
+            }
+            if secondary_button(ui, t, "Reload").clicked() {
+                let rep = self.rencord.reload_external();
+                self.plugin_status = if rep.errors.is_empty() {
+                    format!("Reloaded {} external plugin(s).", rep.loaded)
+                } else {
+                    format!("Reloaded {} external plugin(s) with {} issue(s).", rep.loaded, rep.errors.len())
+                };
+            }
+            if enabled_count > 0 {
+                let label = if confirming_disable { "Confirm Disable All" } else { "Disable All" };
+                if action_button(ui, t, label, ButtonKind::CriticalSecondary).clicked() {
+                    if confirming_disable {
+                        do_disable_all = true;
+                        ui.data_mut(|d| d.insert_temp(disable_confirm_id, false));
+                    } else {
+                        ui.data_mut(|d| d.insert_temp(disable_confirm_id, true));
+                    }
+                }
+            } else if confirming_disable {
+                ui.data_mut(|d| d.insert_temp(disable_confirm_id, false));
+            }
+        });
+        if do_disable_all {
+            self.rencord.disable_all();
+            self.plugin_status = "Disabled all plugins.".into();
+        }
+
+        if !self.plugin_status.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new(&self.plugin_status).size(12.5).color(t.text_normal));
+        }
+        if !self.rencord.load_errors().is_empty() {
+            ui.add_space(4.0);
+            for err in self.rencord.load_errors() {
+                ui.label(RichText::new(err).size(12.0).color(t.danger));
+            }
+        }
+        ui.add_space(10.0);
+
+        // Search & filter bar
+        ui.horizontal(|ui| {
+            let filter_w = 170.0;
+            let search_w = (ui.available_width() - filter_w - 8.0).max(120.0);
+            ui.add_sized(
+                vec2(search_w, 32.0),
+                TextEdit::singleline(&mut self.plugin_search).hint_text(crate::i18n::tr("Search plugins (name, acronym, author, tag)…")),
+            );
+            crate::ui::select::Select::from_id_salt("rencord_plugin_filter")
+                .width(filter_w)
+                .selected_text(self.plugin_filter.label())
+                .show_ui(ui, |ui| {
+                    for f in PluginFilter::ALL {
+                        if crate::ui::select::option(ui, self.plugin_filter == f, f.label()).clicked() {
+                            self.plugin_filter = f;
+                        }
+                    }
+                });
+        });
+        ui.add_space(10.0);
+
+        let query = self.plugin_search.trim().to_ascii_lowercase();
+        let filter = self.plugin_filter;
+        let mut indices: Vec<usize> = self
+            .rencord
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| plugin_matches(e, &query, filter))
+            .map(|(i, _)| i)
+            .collect();
+        // Pin favorites to the top while preserving relative order.
+        indices.sort_by_key(|&i| !self.rencord.entries()[i].favorite);
+
+        if indices.is_empty() {
+            ui.label(RichText::new(crate::i18n::tr("No plugins match the current search or filter.")).color(t.text_muted));
+            return;
+        }
 
         let mut toggles = Vec::new();
+        let mut fav_toggles = Vec::new();
         let mut changes = Vec::new();
-        for (i, e) in self.rencord.entries().iter().enumerate() {
+        let mut remove_idx = None;
+        for i in indices {
+            let e = &self.rencord.entries()[i];
             Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(bold(e.meta.name).size(16.0).color(t.header_primary));
-                    if e.meta.vencord_equivalent.is_some() {
-                        ui.label(RichText::new(crate::i18n::tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
+                    let star = if e.favorite { "\u{2605}" } else { "\u{2606}" };
+                    let star_color = if e.favorite { Color32::from_rgb(250, 166, 26) } else { t.text_muted };
+                    if ui
+                        .add(egui::Button::new(RichText::new(star).size(15.0).color(star_color)).frame(false))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if e.favorite { "Unfavorite" } else { "Favorite" })
+                        .clicked()
+                    {
+                        fav_toggles.push((i, !e.favorite));
+                    }
+                    ui.label(bold(e.meta.name.as_ref()).size(16.0).color(t.header_primary));
+                    if let Some(ver) = &e.meta.version {
+                        ui.label(RichText::new(format!("v{ver}")).size(11.5).color(t.text_muted));
+                    }
+                    if e.meta.source == PluginSource::BuiltIn {
+                        if e.meta.vencord_equivalent.is_some() {
+                            ui.label(RichText::new(crate::i18n::tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
+                        }
+                    } else {
+                        ui.label(RichText::new(format!(" {} ", e.meta.source.label())).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
+                    }
+                    if let Some(badge) = e.meta.compat.badge() {
+                        let bg = match e.meta.compat {
+                            CompatStatus::Full => Color32::from_rgb(35, 165, 90),
+                            CompatStatus::Partial(_) | CompatStatus::PendingRuntime(_) => Color32::from_rgb(202, 138, 4),
+                            CompatStatus::Unsupported(_) => t.danger,
+                            CompatStatus::Native => t.bg_tertiary,
+                        };
+                        ui.label(RichText::new(format!(" {badge} ")).size(10.5).strong().color(Color32::WHITE).background_color(bg));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut on = e.enabled;
-                        if toggle_switch(ui, &mut on, t).changed() {
-                            toggles.push((i, on));
-                        }
+                        ui.add_enabled_ui(e.runnable(), |ui| {
+                            if toggle_switch(ui, &mut on, t).changed() {
+                                toggles.push((i, on));
+                            }
+                        });
                     });
                 });
-                ui.label(RichText::new(e.meta.description).color(t.text_normal));
+                ui.label(RichText::new(e.meta.description.as_ref()).color(t.text_normal));
+                match &e.meta.compat {
+                    CompatStatus::PendingRuntime(note) | CompatStatus::Unsupported(note) => {
+                        ui.label(RichText::new(note).size(12.0).color(t.text_muted));
+                    }
+                    CompatStatus::Partial(notes) if !notes.is_empty() => {
+                        ui.label(RichText::new(format!("Partial compatibility: {}", notes.join(", "))).size(12.0).color(t.text_muted));
+                    }
+                    _ => {}
+                }
                 if let Some(c) = &e.crashed {
                     ui.colored_label(t.danger, c);
                 }
-                ui.label(RichText::new(crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))])).size(11.5).color(t.text_muted));
+                let authors = e.meta.authors.iter().map(|a| a.as_ref()).collect::<Vec<_>>().join(" & ");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(crate::i18n::trf("by {authors}", &[("authors", &authors)])).size(11.5).color(t.text_muted));
+                    if !e.meta.tags.is_empty() {
+                        let tags = e.meta.tags.iter().map(|tg| format!("#{tg}")).collect::<Vec<_>>().join(" ");
+                        ui.label(RichText::new(tags).size(11.0).color(t.text_muted));
+                    }
+                });
                 if !e.settings.defs().is_empty() {
                     CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary)).id_salt(("plugin_settings", i)).show(ui, |ui| {
                         for def in e.settings.defs() {
-                            if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key)) {
-                                changes.push((i, def.key, v));
+                            if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key.as_ref())) {
+                                changes.push((i, def.key.to_string(), v));
+                            }
+                        }
+                    });
+                }
+                if e.is_external() {
+                    let rem_id = egui::Id::new(("rencord_remove_confirm", i));
+                    let confirming_remove = ui.data(|d| d.get_temp::<bool>(rem_id).unwrap_or(false));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let label = if confirming_remove { "Click again to Remove" } else { "Remove" };
+                        if action_button(ui, t, label, ButtonKind::CriticalSecondary).clicked() {
+                            if confirming_remove {
+                                remove_idx = Some(i);
+                                ui.data_mut(|d| d.insert_temp(rem_id, false));
+                            } else {
+                                ui.data_mut(|d| d.insert_temp(rem_id, true));
                             }
                         }
                     });
@@ -3111,11 +3287,20 @@ impl RustCord {
             });
             ui.add_space(8.0);
         }
+        for (i, fav) in fav_toggles {
+            self.rencord.set_favorite(i, fav);
+        }
         for (i, on) in toggles {
             self.rencord.set_enabled(i, on);
         }
         for (i, key, value) in changes {
-            self.rencord.set_setting(i, key, value);
+            self.rencord.set_setting(i, &key, value);
+        }
+        if let Some(i) = remove_idx {
+            match self.rencord.remove_external(i) {
+                Ok(name) => self.plugin_status = format!("Removed {name}."),
+                Err(err) => self.plugin_status = format!("Couldn't remove plugin: {err}"),
+            }
         }
     }
 
@@ -3734,12 +3919,7 @@ impl RustCord {
         }
         if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", ButtonKind::Secondary) {
             if let Some(dir) = crate::diagnostics::log_path().and_then(|p| p.parent()) {
-                #[cfg(windows)]
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
-                #[cfg(target_os = "linux")]
-                crate::linux::open_folder(dir);
-                #[cfg(target_os = "macos")]
-                let _ = std::process::Command::new("open").arg(dir).spawn();
+                open_directory(dir);
             }
         }
         let confirm_id = egui::Id::new("settings_voice_reset");
@@ -3990,5 +4170,113 @@ fn plan_name(plan: &str) -> &'static str {
         "590665532894740483" => "Server Boost Monthly",
         "590665538238152709" => "Server Boost Yearly",
         _ => "Subscription",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PluginFilter {
+    #[default]
+    All,
+    Enabled,
+    Disabled,
+    Favorites,
+    BuiltIn,
+    Vencord,
+    Equicord,
+    Illegalcord,
+    BetterDiscord,
+    User,
+}
+
+impl PluginFilter {
+    const ALL: [Self; 10] = [
+        Self::All,
+        Self::Enabled,
+        Self::Disabled,
+        Self::Favorites,
+        Self::BuiltIn,
+        Self::Vencord,
+        Self::Equicord,
+        Self::Illegalcord,
+        Self::BetterDiscord,
+        Self::User,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Enabled => "Enabled",
+            Self::Disabled => "Disabled",
+            Self::Favorites => "Favorites",
+            Self::BuiltIn => "Built-in",
+            Self::Vencord => "Vencord",
+            Self::Equicord => "Equicord",
+            Self::Illegalcord => "Illegalcord",
+            Self::BetterDiscord => "BetterDiscord",
+            Self::User => "User Plugins",
+        }
+    }
+
+    fn matches(self, e: &Entry) -> bool {
+        match self {
+            Self::All => true,
+            Self::Enabled => e.enabled,
+            Self::Disabled => !e.enabled,
+            Self::Favorites => e.favorite,
+            Self::BuiltIn => e.meta.source == PluginSource::BuiltIn,
+            Self::Vencord => e.meta.source == PluginSource::Vencord || e.meta.vencord_equivalent.is_some(),
+            Self::Equicord => e.meta.source == PluginSource::Equicord,
+            Self::Illegalcord => e.meta.source == PluginSource::Illegalcord,
+            Self::BetterDiscord => e.meta.source == PluginSource::BetterDiscord,
+            Self::User => e.meta.source == PluginSource::User || e.is_external(),
+        }
+    }
+}
+
+fn plugin_matches(e: &Entry, query_lower: &str, filter: PluginFilter) -> bool {
+    if !filter.matches(e) {
+        return false;
+    }
+    if query_lower.is_empty() {
+        return true;
+    }
+    let compact_query = query_lower.replace(' ', "");
+    let name_lower = e.meta.name.to_ascii_lowercase();
+    let acronym: String = e
+        .meta
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_uppercase())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    name_lower.contains(&compact_query)
+        || (!acronym.is_empty() && acronym.contains(&compact_query))
+        || e.meta.description.to_ascii_lowercase().contains(query_lower)
+        || e.meta.source.label().to_ascii_lowercase().contains(query_lower)
+        || e.meta.authors.iter().any(|a| a.to_ascii_lowercase().contains(query_lower))
+        || e.meta.tags.iter().any(|t| t.to_ascii_lowercase().contains(query_lower))
+}
+
+fn open_directory(dir: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    #[cfg(target_os = "linux")]
+    crate::linux::open_folder(dir);
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(dir).spawn();
+}
+
+#[cfg(test)]
+mod plugin_ui_tests {
+    use super::*;
+
+    #[test]
+    fn search_matches_acronym_author_and_filters() {
+        let r = rencord::Rencord::load_with_plugins_dir(None, None);
+        let bf = r.entries().iter().find(|e| e.meta.name == "BetterFolders").unwrap();
+        assert!(plugin_matches(bf, "bf", PluginFilter::All));
+        assert!(plugin_matches(bf, "illnoobis", PluginFilter::BuiltIn));
+        assert!(plugin_matches(bf, "", PluginFilter::Vencord));
+        assert!(!plugin_matches(bf, "", PluginFilter::Equicord));
     }
 }

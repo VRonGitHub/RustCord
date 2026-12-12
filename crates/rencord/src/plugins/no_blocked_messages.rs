@@ -7,14 +7,14 @@ pub struct NoBlockedMessages;
 
 impl Plugin for NoBlockedMessages {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "NoBlockedMessages",
-            name: "NoBlockedMessages",
-            description: "Hides messages from blocked (and optionally ignored) users completely.",
-            authors: &["RustCord", "p4han"],
-            vencord_equivalent: Some("NoBlockedMessages"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "NoBlockedMessages",
+            "NoBlockedMessages",
+            "Hides messages from blocked (and optionally ignored) users completely.",
+            &["RustCord", "p4han"],
+            Some("NoBlockedMessages"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {

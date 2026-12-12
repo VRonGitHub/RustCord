@@ -2,6 +2,7 @@
 //! equivalent of Vencord's `definePluginSettings`).
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -18,9 +19,9 @@ pub enum SettingKind {
         default: bool,
     },
     Text {
-        default: &'static str,
+        default: Cow<'static, str>,
         multiline: bool,
-        placeholder: &'static str,
+        placeholder: Cow<'static, str>,
     },
     Number {
         default: f64,
@@ -29,8 +30,8 @@ pub enum SettingKind {
     },
     /// Stored as the option's value string.
     Select {
-        default: &'static str,
-        options: &'static [(&'static str, &'static str)],
+        default: Cow<'static, str>,
+        options: Vec<(Cow<'static, str>, Cow<'static, str>)>,
     },
 }
 
@@ -47,28 +48,23 @@ impl SettingKind {
 
 #[derive(Clone, Debug)]
 pub struct SettingDef {
-    pub key: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
+    pub key: Cow<'static, str>,
+    pub label: Cow<'static, str>,
+    pub description: Cow<'static, str>,
     pub kind: SettingKind,
 }
 
 impl SettingDef {
     pub fn bool(key: &'static str, label: &'static str, description: &'static str, default: bool) -> Self {
-        Self { key, label, description, kind: SettingKind::Bool { default } }
+        Self::bool_dyn(key, label, description, default)
     }
 
     pub fn text(key: &'static str, label: &'static str, description: &'static str, placeholder: &'static str, multiline: bool) -> Self {
-        Self {
-            key,
-            label,
-            description,
-            kind: SettingKind::Text { default: "", multiline, placeholder },
-        }
+        Self::text_dyn(key, label, description, "", placeholder, multiline)
     }
 
     pub fn number(key: &'static str, label: &'static str, description: &'static str, default: f64, min: f64, max: f64) -> Self {
-        Self { key, label, description, kind: SettingKind::Number { default, min, max } }
+        Self::number_dyn(key, label, description, default, min, max)
     }
 
     pub fn select(
@@ -78,7 +74,89 @@ impl SettingDef {
         default: &'static str,
         options: &'static [(&'static str, &'static str)],
     ) -> Self {
-        Self { key, label, description, kind: SettingKind::Select { default, options } }
+        Self {
+            key: Cow::Borrowed(key),
+            label: Cow::Borrowed(label),
+            description: Cow::Borrowed(description),
+            kind: SettingKind::Select {
+                default: Cow::Borrowed(default),
+                options: options
+                    .iter()
+                    .map(|&(v, l)| (Cow::Borrowed(v), Cow::Borrowed(l)))
+                    .collect(),
+            },
+        }
+    }
+
+    pub fn bool_dyn(
+        key: impl Into<Cow<'static, str>>,
+        label: impl Into<Cow<'static, str>>,
+        description: impl Into<Cow<'static, str>>,
+        default: bool,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            kind: SettingKind::Bool { default },
+        }
+    }
+
+    pub fn text_dyn(
+        key: impl Into<Cow<'static, str>>,
+        label: impl Into<Cow<'static, str>>,
+        description: impl Into<Cow<'static, str>>,
+        default: impl Into<Cow<'static, str>>,
+        placeholder: impl Into<Cow<'static, str>>,
+        multiline: bool,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            kind: SettingKind::Text {
+                default: default.into(),
+                multiline,
+                placeholder: placeholder.into(),
+            },
+        }
+    }
+
+    pub fn number_dyn(
+        key: impl Into<Cow<'static, str>>,
+        label: impl Into<Cow<'static, str>>,
+        description: impl Into<Cow<'static, str>>,
+        default: f64,
+        min: f64,
+        max: f64,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            kind: SettingKind::Number { default, min, max },
+        }
+    }
+
+    pub fn select_dyn(
+        key: impl Into<Cow<'static, str>>,
+        label: impl Into<Cow<'static, str>>,
+        description: impl Into<Cow<'static, str>>,
+        default: impl Into<Cow<'static, str>>,
+        options: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            description: description.into(),
+            kind: SettingKind::Select {
+                default: default.into(),
+                options: options
+                    .into_iter()
+                    .map(|(v, l)| (Cow::Owned(v), Cow::Owned(l)))
+                    .collect(),
+            },
+        }
     }
 }
 

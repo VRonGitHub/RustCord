@@ -153,6 +153,9 @@ pub struct RustCord {
 
     pub store: Store,
     pub rencord: Rencord,
+    pub plugin_search: String,
+    pub plugin_filter: crate::ui::PluginFilter,
+    pub plugin_status: String,
 
     pub theme: Theme,
     pub theme_css: String,
@@ -716,6 +719,9 @@ impl RustCord {
             theme_input: rencord.theme.source.clone().unwrap_or_default(),
             quick_css_input: rencord.theme.quick_css.clone(),
             rencord,
+            plugin_search: String::new(),
+            plugin_filter: crate::ui::PluginFilter::default(),
+            plugin_status: String::new(),
             current_guild: None,
             current_channel: None,
             last_channel: nav.as_ref().map(|n| n.last_channel.iter().copied().collect()).unwrap_or_default(),

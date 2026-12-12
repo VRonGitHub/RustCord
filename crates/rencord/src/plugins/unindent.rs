@@ -9,14 +9,14 @@ pub struct Unindent;
 
 impl Plugin for Unindent {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "Unindent",
-            name: "Unindent",
-            description: "Removes the indentation every line of a code block shares when you send or edit it.",
-            authors: &["RustCord", "MidnightKingg"],
-            vencord_equivalent: Some("Unindent"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "Unindent",
+            "Unindent",
+            "Removes the indentation every line of a code block shares when you send or edit it.",
+            &["RustCord", "MidnightKingg"],
+            Some("Unindent"),
+            false,
+        )
     }
 
     fn before_send(&mut self, _cx: &Cx, msg: &mut OutgoingMessage) -> bool {
