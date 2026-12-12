@@ -1282,7 +1282,7 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(get("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
             assert_eq!(get("sec-ch-ua-mobile").as_deref(), Some("?0"));
-            assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Google Chrome\";v=\"")));
+            assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Microsoft Edge\";v=\"")));
             assert_eq!(get("priority").as_deref(), Some("u=1, i"));
         }
         assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));

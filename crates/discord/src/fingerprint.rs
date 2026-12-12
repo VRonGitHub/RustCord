@@ -45,8 +45,12 @@
 //! or two, and a client still claiming last month's build is a custom one.
 //! So the build number is looked up from discord.com now and then
 //! ([`fetch_client_build_number`], kept between runs by the app), and on
-//! Windows the Chrome version follows the PC's own WebView2, which updates
-//! along with Chrome. The constants below are only the floor.
+//! Windows the version follows the PC's own WebView2, which updates along
+//! with Edge and Chrome. The constants below are only the floor.
+//!
+//! On Windows the browser named is that WebView2 (Microsoft Edge), the one
+//! the login page really runs in, because the page's client hints can't be
+//! made to say anything else (#153).
 //!
 //! Language and time zone are the PC's, as a browser on it reports them
 //! ([`set_languages`], [`set_timezone`]), because Discord's own login page
@@ -231,9 +235,13 @@ fn os_version() -> &'static str {
     }
 }
 
+/// `browser` as web reads it: "Edge" when the client hints name Microsoft
+/// Edge, else from the user agent.
 pub fn browser() -> &'static str {
     if cfg!(target_os = "macos") {
         "Safari"
+    } else if cfg!(windows) {
+        "Edge"
     } else {
         "Chrome"
     }
@@ -247,7 +255,8 @@ pub fn browser_version() -> String {
     }
 }
 
-/// `User-Agent` shared by REST and the login webview.
+/// `User-Agent` shared by REST and the login webview: WebView2's own on
+/// Windows (Edge's, which ends in `Edg/`).
 pub fn user_agent() -> String {
     if cfg!(target_os = "macos") {
         format!(
@@ -255,15 +264,13 @@ pub fn user_agent() -> String {
             platform_token()
         )
     } else {
-        format!(
-            "Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{} Safari/537.36",
-            platform_token(),
-            browser_version()
-        )
+        let v = browser_version();
+        let edge = if cfg!(windows) { format!(" Edg/{v}") } else { String::new() };
+        format!("Mozilla/5.0 ({}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v} Safari/537.36{edge}", platform_token())
     }
 }
 
-/// The client hints Chrome attaches to every request (`Sec-CH-UA`,
+/// The client hints Chromium attaches to every request (`Sec-CH-UA`,
 /// `-Mobile`, `-Platform`), for the version [`user_agent`] names. None on
 /// macOS, where RustCord says it is Safari, which sends none.
 pub fn client_hints() -> Option<[(&'static str, String); 3]> {
@@ -274,25 +281,50 @@ pub fn client_hints() -> Option<[(&'static str, String); 3]> {
         "windows" => "\"Windows\"",
         _ => "\"Linux\"",
     };
-    Some([("sec-ch-ua", chrome_brands(chrome_major())), ("sec-ch-ua-mobile", "?0".into()), ("sec-ch-ua-platform", platform.into())])
+    Some([("sec-ch-ua", browser_brands(chrome_major())), ("sec-ch-ua-mobile", "?0".into()), ("sec-ch-ua-platform", platform.into())])
 }
 
-/// `Sec-CH-UA` for Chrome `major`, as Chromium builds it
-/// (components/embedder_support/user_agent_utils.cc): Chromium, Google Chrome
-/// and a made-up "GREASE" brand, whose name, version and place in the list
-/// all follow from the major version.
-fn chrome_brands(major: u32) -> String {
+/// `Sec-CH-UA` of the browser [`user_agent`] names, version `major`.
+///
+/// On Windows that is the login page's own browser, WebView2, which names
+/// itself Microsoft Edge and adds a WebView2 brand. RustCord says the same,
+/// so a login keeps one browser from sign-in to its own requests (#153: the
+/// page sent Edge's client hints under a Chrome user agent, then RustCord's
+/// requests named Google Chrome).
+fn browser_brands(major: u32) -> String {
+    if cfg!(windows) {
+        chromium_brands(major, "Microsoft Edge", Some("Microsoft Edge WebView2"))
+    } else {
+        chromium_brands(major, "Google Chrome", None)
+    }
+}
+
+/// `Sec-CH-UA` as Chromium builds it
+/// (components/embedder_support/user_agent_utils.cc): a made-up "GREASE"
+/// brand, Chromium, the browser's brand and an embedder's extra one, whose
+/// GREASE name, version and order all follow from the major version (the
+/// order is the `seed % n!`th permutation, in lexicographic order).
+fn chromium_brands(major: u32, brand: &str, extra: Option<&str>) -> String {
     const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
     const VERSIONS: [&str; 3] = ["8", "99", "24"];
-    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
     let seed = major as usize;
-    let grease = format!("\"Not{}A{}Brand\";v=\"{}\"", CHARS[seed % 11], CHARS[(seed + 1) % 11], VERSIONS[seed % 3]);
-    let order = ORDERS[seed % 6];
-    let mut brands = [String::new(), String::new(), String::new()];
-    brands[order[0]] = grease;
-    brands[order[1]] = format!("\"Chromium\";v=\"{major}\"");
-    brands[order[2]] = format!("\"Google Chrome\";v=\"{major}\"");
-    brands.join(", ")
+    let mut list = vec![
+        format!("\"Not{}A{}Brand\";v=\"{}\"", CHARS[seed % 11], CHARS[(seed + 1) % 11], VERSIONS[seed % 3]),
+        format!("\"Chromium\";v=\"{major}\""),
+        format!("\"{brand}\";v=\"{major}\""),
+    ];
+    list.extend(extra.map(|e| format!("\"{e}\";v=\"{major}\"")));
+    // The permutation's digits in the factorial number system.
+    let n = list.len();
+    let mut rank = seed % (1..=n).product::<usize>();
+    let mut free: Vec<usize> = (0..n).collect();
+    let mut out = vec![String::new(); n];
+    for (i, item) in list.into_iter().enumerate() {
+        let block = (1..n - i).product::<usize>();
+        out[free.remove(rank / block)] = item;
+        rank %= block;
+    }
+    out.join(", ")
 }
 
 /// The web client's `launch_signature`: what libdiscore — Discord's Rust core
@@ -436,8 +468,8 @@ pub const WEBSOCKET_HEADER_ORDER: [&str; 11] = [
 ];
 
 /// The TLS handshake and HTTP/2 settings of the browser [`user_agent`]
-/// names, for connections to discord.com: Chrome's on Windows and Linux,
-/// Safari's on macOS. The profile's own headers are left out: RustCord sends
+/// names, for connections to discord.com: Edge's on Windows, Chrome's on
+/// Linux, Safari's on macOS (Edge's and Chrome's are the same handshake). The profile's own headers are left out: RustCord sends
 /// the web client's, with the version it names.
 ///
 /// Chrome 149 is wreq-util's newest profile; every one of its Chrome profiles
@@ -450,7 +482,7 @@ pub(crate) fn browser_emulation() -> wreq_util::Emulation {
     } else if cfg!(target_os = "linux") {
         (Profile::Chrome149, Platform::Linux)
     } else {
-        (Profile::Chrome149, Platform::Windows)
+        (Profile::Edge148, Platform::Windows)
     };
     Emulation::builder().profile(profile).platform(platform).headers(false).build()
 }
@@ -654,12 +686,45 @@ mod tests {
     }
 
     #[test]
-    fn client_hint_brands_are_chromes() {
+    fn client_hint_brands_are_chromiums() {
         // What Chrome 120, 124 and 131 sent, and the GREASE brand Chromium 156
         // names (read from the browser pane, 2026-12-07).
-        assert_eq!(chrome_brands(120), r#""Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120""#);
-        assert_eq!(chrome_brands(124), r#""Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99""#);
-        assert_eq!(chrome_brands(131), r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#);
-        assert_eq!(chrome_brands(156), r#""Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156""#);
+        let chrome = |major| chromium_brands(major, "Google Chrome", None);
+        assert_eq!(chrome(120), r#""Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120""#);
+        assert_eq!(chrome(124), r#""Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99""#);
+        assert_eq!(chrome(131), r#""Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24""#);
+        assert_eq!(chrome(156), r#""Not:A-Brand";v="8", "Chromium";v="156", "Google Chrome";v="156""#);
+        // Edge 147 and 148 (wreq-util's profiles), and what WebView2 158.0.4370.61
+        // sent from a local page (2026-12-12), its own brand last.
+        assert_eq!(chromium_brands(147, "Microsoft Edge", None), r#""Microsoft Edge";v="147", "Not.A/Brand";v="8", "Chromium";v="147""#);
+        assert_eq!(chromium_brands(148, "Microsoft Edge", None), r#""Chromium";v="148", "Microsoft Edge";v="148", "Not/A)Brand";v="99""#);
+        assert_eq!(
+            chromium_brands(158, "Microsoft Edge", Some("Microsoft Edge WebView2")),
+            r#""Microsoft Edge";v="158", "Chromium";v="158", "Not.A/Brand";v="24", "Microsoft Edge WebView2";v="158""#
+        );
+    }
+
+    #[test]
+    fn one_browser_from_login_to_requests() {
+        // The browser the user agent, the client hints and the super
+        // properties name is the one the login page runs in.
+        let p = properties();
+        let hints = client_hints().map(|h| h[0].1.clone());
+        let ua = user_agent();
+        if cfg!(windows) {
+            // WebView2's own user agent, as it sends it with no override.
+            let v = browser_version();
+            assert_eq!(ua, format!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{v} Safari/537.36 Edg/{v}"));
+            assert_eq!(p["browser"], "Edge");
+            let hints = hints.unwrap();
+            assert!(hints.contains("\"Microsoft Edge\";v=") && hints.contains("\"Microsoft Edge WebView2\";v="), "{hints}");
+            assert!(!hints.contains("Google Chrome"));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!((p["browser"].as_str(), hints), (Some("Safari"), None));
+        } else {
+            assert!(!ua.contains("Edg/"));
+            assert_eq!(p["browser"], "Chrome");
+            assert!(hints.unwrap().contains("\"Google Chrome\";v="));
+        }
     }
 }
