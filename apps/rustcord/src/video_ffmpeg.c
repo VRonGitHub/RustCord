@@ -14,6 +14,7 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -139,6 +140,14 @@ static int rc_open_format(
             av_dict_set(&opts, "reconnect_streamed", "1", 0);
             av_dict_set(&opts, "reconnect_delay_max", "5", 0);
             av_dict_set(&opts, "rw_timeout", "15000000", 0);
+            /* Large uploads (hundreds of MB): a 1 MiB AVIO buffer cuts the
+               number of HTTP round trips on the sequential read far below
+               the protocol default, and probing stops after ~1 MiB / 1 s of
+               media instead of reading seconds of a high-bitrate file just
+               to find its streams (the moov is found by seeking either way). */
+            av_dict_set(&opts, "buffer_size", "1048576", 0);
+            av_dict_set(&opts, "probesize", "1048576", 0);
+            av_dict_set(&opts, "analyzeduration", "1000000", 0);
         }
         ret = avformat_open_input(&fmt, url, NULL, &opts);
         av_dict_free(&opts);
@@ -327,8 +336,14 @@ typedef struct {
     int eof;
     int draining;
     int rotation_ccw;
+    /* Display cap for the RGBA output (0 = source size): a 4K upload is
+       converted at most this big, not at 3840x2160 RGBA (~33 MB a frame). */
+    int max_w;
+    int max_h;
     int sws_w;
     int sws_h;
+    int sws_out_w;
+    int sws_out_h;
     int sws_fmt;
     int sws_cs;
     int sws_range;
@@ -358,6 +373,8 @@ RcVideoDec *rc_video_open(
     const uint8_t *bytes,
     size_t bytes_len,
     int low_latency,
+    int max_w,
+    int max_h,
     char *err_buf,
     size_t err_len
 ) {
@@ -370,6 +387,8 @@ RcVideoDec *rc_video_open(
     d->sws_fmt = AV_PIX_FMT_NONE;
     d->sws_cs = -1;
     d->sws_range = -1;
+    d->max_w = max_w;
+    d->max_h = max_h;
 
     if (rc_open_format(url, bytes, bytes_len, &d->fmt, &d->avio, &d->mem, err_buf, err_len) < 0) {
         free(d);
@@ -416,7 +435,9 @@ RcVideoDec *rc_video_open(
     if (low_latency || px <= 1280 * 720) {
         d->dec->thread_count = 1;
     } else {
-        d->dec->thread_count = 4;
+        /* Bigger sources decode slower than realtime on few threads. */
+        long cores = sysconf(_SC_NPROCESSORS_ONLN);
+        d->dec->thread_count = (int)(cores < 2 ? 2 : cores > 8 ? 8 : cores);
     }
 
     ret = avcodec_open2(d->dec, codec, NULL);
@@ -488,12 +509,38 @@ static int rc_video_convert_frame(
     int cs = rc_sws_colorspace(d->frame->colorspace, w, h);
     int src_range = (d->frame->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
 
-    if (!d->sws || d->sws_w != w || d->sws_h != h || d->sws_fmt != (int)src_fmt ||
+    /* Scale in the converter, on the display (post-rotation) size: the
+       frame buffers the decoder hands over stay source-sized, but the RGBA
+       picture RustCord uploads to a texture does not. Never upscale. */
+    int swapped = (d->rotation_ccw == 90 || d->rotation_ccw == 270);
+    int disp_w = swapped ? h : w;
+    int disp_h = swapped ? w : h;
+    int cap_w = d->max_w > 0 ? d->max_w : disp_w;
+    int cap_h = d->max_h > 0 ? d->max_h : disp_h;
+    if (disp_w > cap_w || disp_h > cap_h) {
+        double scale = (double)cap_w / (double)disp_w;
+        double hs = (double)cap_h / (double)disp_h;
+        if (hs < scale) {
+            scale = hs;
+        }
+        disp_w = (int)(disp_w * scale);
+        disp_h = (int)(disp_h * scale);
+        if (disp_w < 2) {
+            disp_w = 2;
+        }
+        if (disp_h < 2) {
+            disp_h = 2;
+        }
+    }
+    int dst_w = swapped ? disp_h : disp_w;
+    int dst_h = swapped ? disp_w : disp_h;
+
+    if (!d->sws || d->sws_w != w || d->sws_h != h || d->sws_out_w != dst_w || d->sws_out_h != dst_h || d->sws_fmt != (int)src_fmt ||
         d->sws_cs != cs || d->sws_range != src_range) {
         d->sws = sws_getCachedContext(
             d->sws,
             w, h, src_fmt,
-            w, h, AV_PIX_FMT_RGBA,
+            dst_w, dst_h, AV_PIX_FMT_RGBA,
             SWS_BILINEAR, NULL, NULL, NULL
         );
         if (!d->sws) {
@@ -510,13 +557,15 @@ static int rc_video_convert_frame(
         );
         d->sws_w = w;
         d->sws_h = h;
+        d->sws_out_w = dst_w;
+        d->sws_out_h = dst_h;
         d->sws_fmt = (int)src_fmt;
         d->sws_cs = cs;
         d->sws_range = src_range;
     }
 
-    size_t stride = (size_t)w * 4;
-    size_t need = stride * (size_t)h;
+    size_t stride = (size_t)dst_w * 4;
+    size_t need = stride * (size_t)dst_h;
     if (need > d->rgba_cap) {
         uint8_t *buf = (uint8_t *)realloc(d->rgba_buf, need);
         if (!buf) {
@@ -542,11 +591,14 @@ static int rc_video_convert_frame(
 
     if (d->rotation_ccw == 0) {
         *out_rgba = d->rgba_buf;
-        *out_w = w;
-        *out_h = h;
+        *out_w = dst_w;
+        *out_h = dst_h;
         *out_stride = d->rgba_stride;
         return 0;
     }
+    /* The rotation below works in the packed (pre-rotation) dimensions. */
+    w = dst_w;
+    h = dst_h;
 
     if (need > d->rot_cap) {
         uint8_t *buf = (uint8_t *)realloc(d->rot_buf, need);

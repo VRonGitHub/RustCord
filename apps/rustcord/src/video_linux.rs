@@ -18,6 +18,8 @@ unsafe extern "C" {
         bytes: *const u8,
         bytes_len: usize,
         low_latency: c_int,
+        max_w: c_int,
+        max_h: c_int,
         err_buf: *mut c_char,
         err_len: usize,
     ) -> *mut RcVideoDec;
@@ -101,7 +103,7 @@ struct VideoDec {
 type DecodedFrame<'a> = (i64, &'a [u8], usize, usize, usize);
 
 impl VideoDec {
-    fn open(src: MediaSrc<'_>, low_latency: bool) -> Result<Self, String> {
+    fn open(src: MediaSrc<'_>, low_latency: bool, max_w: i32, max_h: i32) -> Result<Self, String> {
         let (url, bytes_ptr, bytes_len) = prepare_src(src)?;
         let url_ptr = url.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
         let mut err = [0 as c_char; 512];
@@ -113,6 +115,8 @@ impl VideoDec {
                 bytes_ptr,
                 bytes_len,
                 i32::from(low_latency),
+                max_w,
+                max_h,
                 err.as_mut_ptr(),
                 err.len(),
             )
@@ -323,6 +327,9 @@ pub fn mp4_first_frame(
     read_frames(
         MediaSrc::Bytes(bytes),
         true,
+        // A still is drawn at most a few hundred px wide; converting a 4K
+        // upload at full size for it wasted a 33 MB frame.
+        (960, 540),
         scale,
         &mut || None,
         &mut |_| {},
@@ -344,18 +351,22 @@ pub fn mp4_frames_ctl(
     on_duration: &mut dyn FnMut(i64),
     on_frame: &mut dyn FnMut(i64, ColorImage) -> bool,
 ) -> Result<(), String> {
-    read_frames(src, false, scale, seek, on_duration, on_frame)
+    // The player shows at most 1280x720 (video_player::MAX_W/MAX_H); the
+    // converter scales large uploads down there instead of handing Rust a
+    // full-size RGBA frame to shrink row by row.
+    read_frames(src, false, (1280, 720), scale, seek, on_duration, on_frame)
 }
 
 fn read_frames(
     src: MediaSrc,
     low_latency: bool,
+    max_size: (i32, i32),
     scale: &dyn Fn(&FrameRows) -> ColorImage,
     seek: &mut dyn FnMut() -> Option<i64>,
     on_duration: &mut dyn FnMut(i64),
     on_frame: &mut dyn FnMut(i64, ColorImage) -> bool,
 ) -> Result<(), String> {
-    let mut dec = VideoDec::open(src, low_latency)?;
+    let mut dec = VideoDec::open(src, low_latency, max_size.0, max_size.1)?;
     if let Some(dur) = dec.duration_100ns() {
         on_duration(dur);
     }
@@ -807,6 +818,39 @@ mod tests {
         let tl = px(4, 4);
         assert!(bl.b() > 200 && bl.r() < 40, "expected blue bottom-left, got {bl:?}");
         assert!(tl.r() > 200 && tl.b() < 40, "expected red top-left, got {tl:?}");
+    }
+
+    #[test]
+    fn large_source_is_converted_at_player_size_not_full_size() {
+        if !has_ffmpeg() {
+            return;
+        }
+        let tmp = TempFile::new("big.mp4");
+        let path_str = tmp.0.to_str().unwrap();
+        // 1600x900 source: over the player's 1280x720 cap.
+        run_ffmpeg(&[
+            "-y",
+            "-f", "lavfi", "-i", "testsrc=size=1600x900:rate=10:duration=0.3",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "10",
+            path_str,
+        ]);
+        let mut seen = None;
+        mp4_frames_ctl(
+            MediaSrc::Url(path_str),
+            &raw_image,
+            &mut || None,
+            &mut |_| {},
+            &mut |_ts, img| {
+                seen = Some(img.size);
+                false
+            },
+        )
+        .unwrap();
+        // Scaled to fit 1280x720 with its shape kept (~1280x720), never 1600x900.
+        let [w, h] = seen.expect("a frame");
+        assert!(w <= 1280 && h <= 720, "frame {w}x{h} over the player cap");
+        assert!(w > 1000 && h > 500, "frame {w}x{h} unexpectedly small");
+        assert!((w as f64 / h as f64 - 16.0 / 9.0).abs() < 0.02, "aspect changed: {w}x{h}");
     }
 
     #[test]

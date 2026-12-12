@@ -369,8 +369,8 @@ pub fn clear_temp() {
     }
 }
 
-/// A downloaded copy stops here (Discord's biggest uploads are 500 MB).
-const MAX_VIDEO_DOWNLOAD: u64 = 1024 * 1024 * 1024;
+/// A downloaded copy stops here (Discord's biggest uploads are 4 GB).
+const MAX_VIDEO_DOWNLOAD: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The temporary copy's extension: the link's, when it is a video format
 /// Windows plays (it picks the reader by it), else mp4. Never anything else.
@@ -380,30 +380,92 @@ fn video_extension(url: &str) -> &'static str {
 }
 
 /// Download `url` to a temporary file, in pieces (never whole in memory).
+/// Resumable: the file is named for the address, a partial download is kept
+/// as `<name>.part` and continued with a range request after a dropped
+/// connection (a several-hundred-MB download on a flaky link otherwise
+/// starts over), and a finished copy is reused instead of fetched again.
+/// The finished file appears by rename, never half-written.
 fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, String> {
+    use std::hash::{Hash, Hasher};
     use std::io::Write;
     let dir = temp_dir().ok_or("no cache folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join(format!("{:016x}.{}", rand::random::<u64>(), video_extension(url)));
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let stem = format!("{:016x}", hasher.finish());
+    let ext = video_extension(url);
+    let final_path = dir.join(format!("{stem}.{ext}"));
+    if std::fs::metadata(&final_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        return Ok(final_path.to_string_lossy().into_owned());
+    }
+    let part_path = dir.join(format!("{stem}.{ext}.part"));
+    let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).build().map_err(|e| e.to_string())?;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     // (Errors without the address: attachment links are signed.)
-    rt.block_on(async {
-        let mut r = reqwest::get(url).await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
-        let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
-        let mut written = 0u64;
-        while let Some(piece) = r.chunk().await.map_err(|e| e.without_url().to_string())? {
-            if stop.load(Ordering::Relaxed) {
-                return Err("stopped".to_string());
-            }
-            written += piece.len() as u64;
-            if written > MAX_VIDEO_DOWNLOAD {
-                return Err("the video is too big to download".to_string());
-            }
-            file.write_all(&piece).map_err(|e| e.to_string())?;
+    let clean = |e: reqwest::Error| e.without_url().to_string();
+    let mut last_err = "the download failed".to_string();
+    for attempt in 0..3u32 {
+        if stop.load(Ordering::Relaxed) {
+            return Err("stopped".to_string());
         }
-        Ok(())
-    })?;
-    Ok(path.to_string_lossy().into_owned())
+        let mut have = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let outcome: Result<(), String> = rt.block_on(async {
+            let mut req = client.get(url);
+            if have > 0 {
+                req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
+            }
+            let mut r = req.send().await.map_err(clean)?;
+            let append = match r.status() {
+                reqwest::StatusCode::PARTIAL_CONTENT => have > 0,
+                reqwest::StatusCode::RANGE_NOT_SATISFIABLE if have > 0 => return Ok(()),
+                s if s.is_success() => {
+                    have = 0;
+                    false
+                }
+                s => return Err(format!("the server answered {s}")),
+            };
+            if let Some(total) = r.content_length().map(|n| n + have) {
+                if total > MAX_VIDEO_DOWNLOAD {
+                    return Err("the video is too big to download".to_string());
+                }
+            }
+            let mut file = if append {
+                std::fs::OpenOptions::new().append(true).open(&part_path).map_err(|e| e.to_string())?
+            } else {
+                std::fs::File::create(&part_path).map_err(|e| e.to_string())?
+            };
+            let mut written = have;
+            while let Some(piece) = r.chunk().await.map_err(clean)? {
+                if stop.load(Ordering::Relaxed) {
+                    return Err("stopped".to_string());
+                }
+                written += piece.len() as u64;
+                if written > MAX_VIDEO_DOWNLOAD {
+                    drop(file);
+                    let _ = std::fs::remove_file(&part_path);
+                    return Err("the video is too big to download".to_string());
+                }
+                file.write_all(&piece).map_err(|e| e.to_string())?;
+            }
+            file.flush().map_err(|e| e.to_string())?;
+            Ok(())
+        });
+        match outcome {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&final_path);
+                std::fs::rename(&part_path, &final_path).map_err(|e| e.to_string())?;
+                return Ok(final_path.to_string_lossy().into_owned());
+            }
+            Err(e) => {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+                last_err = e;
+                std::thread::sleep(Duration::from_millis(400 * (attempt as u64 + 1)));
+            }
+        }
+    }
+    Err(last_err)
 }
 
 fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Context) -> Result<(), String> {
@@ -422,7 +484,7 @@ fn run(url: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Conte
                 let never_started = shared.lock().map(|s| !s.started).unwrap_or(false);
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
-                    clear_temp();
+                    // Not clear_temp(): a partial download resumes where it stopped.
                     source = download_to_file(url, &ctl.stop).map_err(|e| crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]))?;
                     audio_running = false;
                     continue;
@@ -568,6 +630,24 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
                 return true;
             }
             std::thread::sleep((due - t0.elapsed().min(due)).min(Duration::from_millis(15)));
+        }
+        // Decoding (a large upload on a slow CPU) fell behind the picture
+        // clock by over a third of a second: showing this frame and every
+        // one after it as they come would burst through them all late.
+        // Drop it and restart the clock here; the sound, following pts,
+        // stays in step.
+        if !ctl.paused.load(Ordering::Relaxed) && t0.elapsed().saturating_sub(due).as_secs_f64() > 0.35 {
+            let now = Instant::now();
+            clock.set(Some((now, secs)));
+            if let Ok(mut c) = ctl.clock.lock() {
+                *c = Some((now, secs));
+            }
+            if let Ok(mut s) = shared.lock() {
+                s.loading = false;
+                s.started = true;
+                s.position = secs;
+            }
+            return !stopped();
         }
         // The sound follows this clock (not while paused: it is paused too).
         if let Ok(mut c) = ctl.clock.lock() {

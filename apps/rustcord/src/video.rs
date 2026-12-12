@@ -1138,13 +1138,36 @@ unsafe fn audio_stream_to_play(reader: &windows::Win32::Media::MediaFoundation::
 fn enabled_audio_track_at(url: &str) -> Option<(usize, usize, u32)> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
     let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)).build().ok()?;
+    // Reads go out in 256 KiB blocks, cached: the box walk otherwise made a
+    // range request per 16-byte header (and a large upload's moov can sit
+    // behind several boxes).
+    const BLOCK: u64 = 256 << 10;
+    let mut cache: std::collections::HashMap<u64, Vec<u8>> = std::collections::HashMap::new();
     enabled_audio_track(&mut |at, len| {
-        rt.block_on(async {
-            let range = format!("bytes={at}-{}", at + len.max(1) as u64 - 1);
-            let r = client.get(url).header(reqwest::header::RANGE, range).send().await.ok()?;
-            (r.status() == reqwest::StatusCode::PARTIAL_CONTENT).then_some(())?;
-            r.bytes().await.ok().map(|b| b.to_vec())
-        })
+        let len = len as u64;
+        let mut out = Vec::with_capacity(len as usize);
+        let mut pos = at;
+        while pos < at + len {
+            let block = pos / BLOCK;
+            let bytes = cache.entry(block).or_insert_with(|| {
+                let start = block * BLOCK;
+                rt.block_on(async {
+                    let range = format!("bytes={start}-{}", start + BLOCK - 1);
+                    let r = client.get(url).header(reqwest::header::RANGE, range).send().await.ok()?;
+                    (r.status() == reqwest::StatusCode::PARTIAL_CONTENT).then_some(())?;
+                    r.bytes().await.ok().map(|b| b.to_vec())
+                })
+                .unwrap_or_default()
+            });
+            let off = (pos - block * BLOCK) as usize;
+            if off >= bytes.len() {
+                break;
+            }
+            let take = ((at + len - pos) as usize).min(bytes.len() - off);
+            out.extend_from_slice(&bytes[off..off + take]);
+            pos += take as u64;
+        }
+        (!out.is_empty()).then_some(out)
     })
 }
 
