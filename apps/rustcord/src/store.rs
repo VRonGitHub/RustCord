@@ -1012,6 +1012,19 @@ impl Store {
             })
     }
 
+    /// A channel you may not see, so the client shows it locked: Discord sent
+    /// it obfuscated (name blanked, flag 1 << 17), or its permission
+    /// overwrites deny you VIEW_CHANNEL. Ported from Vencord's
+    /// ShowHiddenChannels: the row stays in the list with a lock, the chat
+    /// area shows a lock screen and nothing is fetched or joined.
+    pub fn is_hidden(&self, c: &Channel) -> bool {
+        if c.guild_id.is_none() {
+            return false;
+        }
+        c.flags & Channel::FLAG_OBFUSCATED != 0
+            || self.channel_perms(c).is_some_and(|p| p & permissions::VIEW_CHANNEL == 0)
+    }
+
     pub fn upsert_role(&mut self, v: &Value) {
         let (Some(gid), Ok(role)) = (Id::from_value(&v["guild_id"]), Role::deserialize(&v["role"])) else { return };
         if let Some(g) = self.guilds.get_mut(&gid) {
@@ -1296,7 +1309,7 @@ impl Store {
             .iter()
             .filter_map(|id| self.channels.get(id))
             // (Discord's list: no server hub, nothing it sent RustCord blanked.)
-            .filter(|c| channel_kind::is_listed(c.kind) && c.flags & Channel::FLAG_OBFUSCATED == 0)
+            .filter(|c| channel_kind::is_listed(c.kind))
             .collect();
         // A channel's row, then the threads of it you're in.
         // (Grouped once: this runs every frame, for every channel.)
@@ -1309,8 +1322,20 @@ impl Store {
         for list in threads.values_mut() {
             list.sort_by_key(|c| std::cmp::Reverse(c.last_message_id.unwrap_or(c.id)));
         }
+        // A hidden channel: Vencord's ShowHiddenChannels, ported. Discord
+        // sent it with the name blanked (flag 1 << 17), so the row reads
+        // "Hidden channel" instead of the label's "Unnamed" fallback.
+        let row_name = |c: &Channel| {
+            let obfuscated = c.flags & Channel::FLAG_OBFUSCATED != 0;
+            if obfuscated && c.name.as_deref().map_or(true, str::is_empty) {
+                if c.kind == channel_kind::GUILD_CATEGORY { "Hidden category".to_string() } else { "Hidden channel".to_string() }
+            } else {
+                Self::channel_label(c)
+            }
+        };
         let row = |c: &Channel| {
-            let mut out = vec![ChannelRow::Channel { id: c.id, name: Self::channel_label(c), kind: c.kind, parent: c.parent_id }];
+            let name = row_name(c);
+            let mut out = vec![ChannelRow::Channel { id: c.id, name, kind: c.kind, parent: c.parent_id }];
             if let Some(list) = threads.get(&c.id) {
                 out.extend(list.iter().enumerate().map(|(i, t)| ChannelRow::Thread {
                     id: t.id,
@@ -1334,15 +1359,12 @@ impl Store {
             chans
         };
         let order = |c: &&Channel| (channel_kind::is_voice(c.kind) as u8, c.position, c.id);
-        // (`can_view`, with the server-wide part worked out once for all of them.)
-        let base = self.base_perms(gid);
-        let can_view = |c: &Channel| base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
 
         let mut rows = Vec::new();
         let mut top: Vec<&Channel> = chans
             .iter()
             .copied()
-            .filter(|c| c.kind != channel_kind::GUILD_CATEGORY && c.parent_id.is_none() && can_view(c))
+            .filter(|c| c.kind != channel_kind::GUILD_CATEGORY && c.parent_id.is_none())
             .collect();
         top.sort_by_key(order);
         rows.extend(top.into_iter().flat_map(&row));
@@ -1353,13 +1375,13 @@ impl Store {
             let mut children: Vec<&Channel> = chans
                 .iter()
                 .copied()
-                .filter(|c| c.parent_id == Some(cat.id) && can_view(c))
+                .filter(|c| c.parent_id == Some(cat.id))
                 .collect();
             if children.is_empty() {
                 continue;
             }
             children.sort_by_key(order);
-            rows.push(ChannelRow::Category { id: cat.id, name: Self::channel_label(cat) });
+            rows.push(ChannelRow::Category { id: cat.id, name: row_name(cat) });
             rows.extend(children.into_iter().flat_map(&row));
         }
         rows
@@ -2510,6 +2532,35 @@ mod tests {
         assert!(store.can_open_unasked(Id(10)), "a moderator may be put back in it");
     }
 
+    /// ShowHiddenChannels: a channel whose overwrites deny you View Channel
+    /// stays in the list in its place (with its name, unless Discord sent it
+    /// blanked), and opening the server still lands in a channel you can see.
+    #[test]
+    fn hidden_channels_stay_listed_locked() {
+        let mut store = Store::default();
+        store.me = Some(discord::model::User { id: Id(1), ..Default::default() });
+        let view = permissions::VIEW_CHANNEL.to_string();
+        let gid = store
+            .upsert_guild(&json!({
+                "id": "500", "name": "Server",
+                "roles": [{ "id": "500", "name": "@everyone", "permissions": view, "position": 0 }],
+                "channels": [
+                    { "id": "10", "type": 4, "name": "Staff", "position": 0 },
+                    { "id": "11", "type": 0, "name": "mod-chat", "parent_id": "10", "position": 0,
+                      "permission_overwrites": [{ "id": "500", "type": 0, "allow": "0", "deny": view }] },
+                    { "id": "12", "type": 0, "name": "", "parent_id": "10", "position": 1, "flags": 131072 },
+                    { "id": "13", "type": 0, "name": "general", "position": 1 },
+                ],
+            }))
+            .unwrap();
+        store.my_roles.insert(gid, vec![]);
+        assert!(store.is_hidden(&store.channels[&Id(11)]), "denied View Channel");
+        assert!(store.is_hidden(&store.channels[&Id(12)]), "sent blanked");
+        assert!(!store.is_hidden(&store.channels[&Id(13)]));
+        assert_eq!(rows(&store, gid), ["general", "[Staff]", "mod-chat", "Hidden channel"]);
+        assert_eq!(store.first_text_channel(Some(gid)), Some(Id(13)));
+    }
+
     /// A friend nickname names them in DMs and group DMs (channel names,
     /// authors, typing) and never in a server, where the server nickname rules.
     #[test]
@@ -2596,9 +2647,10 @@ mod tests {
         assert!(store.guilds[&gid].guild.tag().is_none());
     }
 
-    /// Discord's channel list leaves out the server hub (type 20), channels
-    /// sent blanked, and kinds it doesn't know; joined threads sit under
-    /// their channel, archived ones don't.
+    /// Discord's channel list leaves out the server hub (type 20) and kinds
+    /// it doesn't know; joined threads sit under their channel, archived
+    /// ones don't. Channels sent blanked stay in the list, locked
+    /// (ShowHiddenChannels), but never open by themselves.
     #[test]
     fn channel_list_matches_discord() {
         let mut store = Store::default();
@@ -2620,18 +2672,20 @@ mod tests {
                 ],
             }))
             .unwrap();
-        assert_eq!(rows(&store, gid), ["general", "  newer", "  older (last)", "help", "  a post (last)"]);
+        assert_eq!(rows(&store, gid), ["general", "  newer", "  older (last)", "help", "  a post (last)", "___hidden___"]);
         assert_eq!(store.first_text_channel(Some(gid)), Some(Id(11)));
         assert!(!store.can_open(Id(10)), "the server hub can't be opened");
+        assert!(!store.can_open(Id(13)), "a channel sent blanked can't open by itself");
+        assert!(store.is_hidden(&store.channels[&Id(13)]));
         assert!(store.can_open(Id(12)) && store.can_open(Id(20)));
 
         // Leaving a thread, or its deletion, takes it off the list.
         store.me = Some(User { id: Id(7), ..Default::default() });
         store.thread_members_update(&json!({ "id": "21", "guild_id": "500", "removed_member_ids": ["7"] }));
         store.remove_channel_by_id(Id(23));
-        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help"]);
+        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "___hidden___"]);
         store.thread_list_sync(&json!({ "guild_id": "500", "threads": [{ "id": "24", "type": 11, "name": "synced", "parent_id": "12" }], "members": [{ "id": "24", "user_id": "7" }] }));
-        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "  synced (last)"]);
+        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "  synced (last)", "___hidden___"]);
     }
 
     /// READY's threads say which ones you're in (`member`), as Discord's
