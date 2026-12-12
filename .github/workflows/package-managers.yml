@@ -149,12 +149,13 @@ jobs:
           Join-Path $env:USERPROFILE 'scoop\shims' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install RustCord with it
-        # As the README says, with this checkout as the bucket (a branch, so
-        # that Scoop's clone of it has one).
+        # As the README says, with this checkout as the bucket (on a branch, so
+        # that Scoop's clone of it has one; as a file:// URL, which Scoop takes
+        # for a Git URL where it refuses a plain folder).
         shell: pwsh
         run: |
           git checkout -q -B bucket-under-test
-          scoop bucket add rustcord $PWD.Path
+          scoop bucket add rustcord "file:///$($PWD.Path -replace '\\', '/')"
           if ($LASTEXITCODE) { throw "scoop bucket add failed" }
           scoop install rustcord/rustcord
           if ($LASTEXITCODE) { throw "scoop install failed" }
