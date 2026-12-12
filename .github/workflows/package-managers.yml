@@ -149,9 +149,14 @@ jobs:
           Join-Path $env:USERPROFILE 'scoop\shims' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install RustCord with it
+        # As the README says, with this checkout as the bucket (a branch, so
+        # that Scoop's clone of it has one).
         shell: pwsh
         run: |
-          scoop install ./bucket/rustcord.json
+          git checkout -q -B bucket-under-test
+          scoop bucket add rustcord $PWD.Path
+          if ($LASTEXITCODE) { throw "scoop bucket add failed" }
+          scoop install rustcord/rustcord
           if ($LASTEXITCODE) { throw "scoop install failed" }
           $dir = scoop prefix rustcord
           if (-not (Test-Path "$dir\rustcord.exe")) { throw "rustcord.exe isn't in $dir" }
