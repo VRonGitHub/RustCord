@@ -124,13 +124,63 @@ fn tip_row(ui: &mut Ui, t: &Theme, bg: Color32, row: &TipRow) {
     }
 }
 
-/// Rencord's MemberCount in a server's tooltip: (online, everyone). The
-/// online count comes with the server's member list, so until that has been
-/// opened it is 0 and only the total shows.
-fn guild_counts_for_tip(store: &Store, gid: Id) -> Option<(u64, u64)> {
-    match store.member_lists.iter().find(|((g, _), l)| *g == gid && l.member_count > 0) {
-        Some((_, l)) => Some((l.online_count as u64, l.member_count as u64)),
-        None => store.guilds.get(&gid)?.guild.member_count.filter(|n| *n > 0).map(|n| (0, n)),
+/// Rencord's MemberCount in a server's tooltip: (online, everyone). Prefers
+/// the live member list when that server has been opened, and falls back to
+/// the cached `GET /guilds/{id}?with_counts=true` response fetched on hover.
+fn guild_counts_for_tip(app: &RustCord, gid: Id) -> Option<(u64, u64)> {
+    if let Some((_, l)) = app.store.member_lists.iter().find(|((g, _), l)| *g == gid && l.member_count > 0) {
+        return Some((l.online_count as u64, l.member_count as u64));
+    }
+    if let Some(Ok(v)) = app.api_result(&format!("mc:{gid}")) {
+        let online = v["approximate_presence_count"].as_u64().unwrap_or(0);
+        let total = v["approximate_member_count"]
+            .as_u64()
+            .or_else(|| app.store.guilds.get(&gid).and_then(|g| g.guild.member_count))
+            .unwrap_or(0);
+        if total > 0 {
+            return Some((online, total));
+        }
+    }
+    app.store.guilds.get(&gid)?.guild.member_count.filter(|n| *n > 0).map(|n| (0, n))
+}
+
+/// Whether hovering `gid` should fetch `GET /guilds/{gid}?with_counts=true`
+/// for its online count (not yet in `member_lists` or cached by `mc:{gid}`).
+fn needs_guild_counts_fetch(app: &RustCord, gid: Id) -> bool {
+    if app.demo {
+        return false;
+    }
+    if app.store.member_lists.iter().any(|((g, _), l)| *g == gid && l.member_count > 0) {
+        return false;
+    }
+    let tag = format!("mc:{gid}");
+    app.api_result(&tag).is_none() && !app.api_busy(&tag)
+}
+
+/// Track how long `gid` has been hovered on the server rail so sweeping past
+/// icons doesn't fire a burst of `/guilds/{id}?with_counts=true` requests.
+fn hovered_guild_for_counts(ui: &Ui, app: &RustCord, gid: Id) -> Option<Id> {
+    if !needs_guild_counts_fetch(app, gid) {
+        return None;
+    }
+    const DELAY_SECS: f64 = 0.08;
+    let now = ui.input(|i| i.time);
+    let id = egui::Id::new("rail_count_hover");
+    let since = ui.data_mut(|d| {
+        let prev = d.get_temp::<(Id, f64)>(id);
+        match prev {
+            Some((prev_g, t)) if prev_g == gid => t,
+            _ => {
+                d.insert_temp(id, (gid, now));
+                now
+            }
+        }
+    });
+    if now - since >= DELAY_SECS {
+        Some(gid)
+    } else {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(DELAY_SECS - (now - since)));
+        None
     }
 }
 
@@ -731,6 +781,7 @@ impl RustCord {
         let mut spans: Vec<(Rect, Rect, u64)> = Vec::new();
         let mut drag_start: Option<RailDrag> = None;
         // No tooltips while a server or folder is being dragged.
+        let mut fetch_counts: Option<Id> = None;
         let dragging = self.rail_drag.is_some();
         // BetterFolders: with the column on, an open folder's servers move out
         // of the rail into it (`folder_bar`), unless told to keep them here.
@@ -913,7 +964,16 @@ impl RustCord {
                                 r
                             };
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
-                            let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
+                            let counts = if r.hovered() && tip_counts {
+                                if !dragging {
+                                    if let Some(id) = hovered_guild_for_counts(ui, self, *g) {
+                                        fetch_counts = Some(id);
+                                    }
+                                }
+                                guild_counts_for_tip(self, *g)
+                            } else {
+                                None
+                            };
                             let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
@@ -979,7 +1039,16 @@ impl RustCord {
                                 drag_start = Some(RailDrag::Server(*g));
                             }
                             let rows = if r.hovered() { voice_tip_rows(&self.store, *g) } else { Vec::new() };
-                            let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
+                            let counts = if r.hovered() && tip_counts {
+                                if !dragging {
+                                    if let Some(id) = hovered_guild_for_counts(ui, self, *g) {
+                                        fetch_counts = Some(id);
+                                    }
+                                }
+                                guild_counts_for_tip(self, *g)
+                            } else {
+                                None
+                            };
                             let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts) };
                             if r.clicked() {
                                 clicked = Some(Some(*g));
@@ -1071,6 +1140,9 @@ impl RustCord {
             let mut state = scroll.state;
             state.offset.y = (state.offset.y + dy).clamp(0.0, (scroll.content_size.y - view.height()).max(0.0));
             state.store(ui.ctx(), scroll.id);
+        }
+        if let Some(g) = fetch_counts {
+            self.api_get_once(&format!("mc:{g}"), format!("/guilds/{g}?with_counts=true"));
         }
         if let Some(f) = toggle_folder {
             self.toggle_folder_state(f);
@@ -2363,6 +2435,14 @@ impl RustCord {
             };
             if let Some(u) = recipient {
                 let mut right_edge = name_rect.right();
+                // (Discord's DM rows carry no APP tag for bots; only Discord's own
+                // system account keeps its OFFICIAL tag.)
+                if let Some(right) = Some(u).filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, right_edge + 6.0, name_y, u, t)) {
+                    right_edge = right;
+                }
+                if let Some((tag, badge)) = &tag {
+                    right_edge += 6.0 + super::paint_tag_chip(ui, &painter, right_edge + 6.0, name_y, tag, badge.as_deref(), t);
+                }
                 if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
                     if let Some(p) = self.store.presences.get(&u.id) {
                         let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
@@ -2401,15 +2481,6 @@ impl RustCord {
             } else if is_pinned && mentions == 0 {
                 let c = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(pos2(inner.right() - 16.0, inner.center().y), Align2::CENTER_CENTER, icon::PIN, icon_font(14.0), c);
-            }
-            let mut x = name_rect.right() + 6.0;
-            // (Discord's DM rows carry no APP tag for bots; only Discord's own
-            // system account keeps its OFFICIAL tag.)
-            if let Some(right) = recipient.filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
-                x = right + 4.0;
-            }
-            if let Some((tag, badge)) = &tag {
-                super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
             }
             if let Some(sub) = &sub {
                 sub.paint(ui, &painter, pos2(inner.left() + 52.0, inner.center().y + 9.0), t.text_muted);

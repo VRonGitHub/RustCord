@@ -1051,13 +1051,17 @@ impl RustCord {
         self.api("expr:frecency", Method::GET, FRECENCY_PATH, None);
     }
 
-    fn frecency_tick(&mut self) {
+    /// Poll `/users/@me/settings-proto/2` responses (frecency and favourite GIFs).
+    pub(super) fn frecency_tick(&mut self) {
         self.emoji_sync_tick();
         if let Some(r) = self.api_take("expr:frecency") {
             match r.map(|v| v["settings"].as_str().map(decode_frecency)) {
                 Ok(Some(Ok(f))) => {
                     self.compose.frecency = Some(f);
                     self.replay_pending_emoji();
+                    if let Some((gif, _, false)) = self.compose.frecency_patch.take() {
+                        self.toggle_favorite_gif(gif);
+                    }
                 }
                 Ok(_) => log::warn!("frecency settings: couldn't decode"),
                 Err(e) => log::warn!("frecency settings: {e}"),
@@ -1095,11 +1099,15 @@ impl RustCord {
     }
 
     /// The star on a GIF: favourite it, or unfavourite it.
-    fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
+    pub(super) fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
         if self.api_busy("expr:fav") {
             return;
         }
-        let Some(f) = self.compose.frecency.as_ref() else { return };
+        let Some(f) = self.compose.frecency.as_ref() else {
+            self.compose.frecency_patch = Some((gif, true, false));
+            self.want_frecency();
+            return;
+        };
         let add = !f.is_favorite_gif(&gif.url);
         self.send_favorite(gif, add, false);
     }

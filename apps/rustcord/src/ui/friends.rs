@@ -477,6 +477,14 @@ impl RustCord {
         if let Some((tag, badge)) = row.user.server_tag() {
             right += 4.0 + paint_tag_chip(ui, &painter, right + 4.0, name_y, &tag, badge.as_deref(), t);
         }
+        if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
+            if let Some(p) = self.store.presences.get(&row.id) {
+                let w = super::paint_platform_indicators(ui, &painter, right + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
+                if w > 0.0 {
+                    right += 5.0 + w;
+                }
+            }
+        }
         let sub_pos = pos2(x, rect.center().y + 10.0);
         match row.kind {
             1 => {

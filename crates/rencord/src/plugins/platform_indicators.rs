@@ -32,6 +32,12 @@ impl Plugin for PlatformIndicators {
                 true,
             ),
             SettingDef::bool(
+                "profile",
+                "Show in user profiles",
+                "Show platform icons in user profile popouts and full profiles.",
+                true,
+            ),
+            SettingDef::bool(
                 "colorMobileIndicator",
                 "Color icons by status",
                 "Tint device icons by their status (online, idle, dnd).",
@@ -54,6 +60,7 @@ mod tests {
         let settings = PluginSettings::new(PlatformIndicators.settings(), Default::default());
         assert!(settings.bool("list"));
         assert!(settings.bool("messages"));
+        assert!(settings.bool("profile"));
         assert!(settings.bool("colorMobileIndicator"));
     }
 }

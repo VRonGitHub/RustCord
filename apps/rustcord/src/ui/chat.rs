@@ -40,6 +40,8 @@ pub enum UiAction {
     MemberMenu { guild: Id, user: Box<User>, pos: Pos2 },
     /// Open an image / GIF in the in-app viewer.
     View(crate::features::MediaView),
+    /// Star / unstar a GIF into Discord's favourite GIFs.
+    FavoriteGif(discord::settings_proto::FavoriteGif),
     /// A server tag was clicked: show that server's card.
     OpenTag { guild: Id, pos: Pos2 },
     /// A sticker in a message was clicked: its popout (pack or server).
@@ -848,6 +850,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
 
 impl RustCord {
     pub fn chat_ui(&mut self, ui: &mut Ui) {
+        self.frecency_tick();
         // A thread RustCord had to fetch before opening it.
         match self.api_take("open-thread") {
             Some(Ok(v)) => {
@@ -1447,6 +1450,7 @@ impl RustCord {
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
+            UiAction::FavoriteGif(gif) => self.toggle_favorite_gif(gif),
             UiAction::AudioToggle(url) => self.audio_toggle(&url),
             UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
             UiAction::AudioFrom(url, f) => {
@@ -2754,6 +2758,23 @@ impl RustCord {
                 let (url, size) = attachment_picture(a, max_w);
                 let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
                 super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
+                let mut on_star = false;
+                if is_gif && !base.starts_with("bytes://") {
+                    let is_fav = self.compose.frecency.as_ref().is_some_and(|f| f.is_favorite_gif(&a.url));
+                    let hovered = r.hovered() || ui.rect_contains_pointer(r.rect);
+                    let (fav_clicked, over_star) = super::gif_fav_button(ui, egui::Id::new(("gif_fav_att", a.id.0)), r.rect, hovered, is_fav);
+                    on_star = over_star;
+                    if fav_clicked {
+                        actions.push(UiAction::FavoriteGif(discord::settings_proto::FavoriteGif {
+                            url: a.url.clone(),
+                            format: 1,
+                            src: a.url.clone(),
+                            width: a.width.unwrap_or(0) as u32,
+                            height: a.height.unwrap_or(0) as u32,
+                            order: 0,
+                        }));
+                    }
+                }
                 // Discord's "ALT" tag: the picture's description on hover.
                 if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
                     let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
@@ -2761,7 +2782,7 @@ impl RustCord {
                     ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", FontId::new(12.0, egui::FontFamily::Name(crate::style::BOLD.into())), Color32::WHITE);
                     ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
                 }
-                if r.clicked() {
+                if r.clicked() && !on_star {
                     // Open in the viewer, at a size that fits a big window.
                     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
                     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
