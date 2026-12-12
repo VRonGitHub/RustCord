@@ -9,7 +9,7 @@ use crate::features::PickerTarget;
 use crate::markdown::{self, Block, Inline, LineKind};
 use crate::store::Store;
 use crate::style::{bold, icon, icon_font};
-use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, Message, Reaction, ReactionEmoji, User};
+use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, IncomingReference, Message, Reaction, ReactionEmoji, User};
 use std::collections::HashMap;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Button, CentralPanel, Color32, CursorIcon, FontId, Frame, Key, Label, Layout,
@@ -79,6 +79,8 @@ pub enum UiAction {
     AutoMod { guild: Id, clear_raid: bool },
     /// Scroll the chat to a message (a closed poll's "View Poll").
     JumpTo { channel: Id, msg: Id },
+    /// A forward's footer: open the original message's channel at it.
+    OpenMessage { channel: Id, msg: Id },
     /// "pinned messages" in a pin notice: open that channel's pins popout.
     OpenPins(Id),
     /// The new-messages bar: jump up to the first message you missed.
@@ -1395,6 +1397,8 @@ impl RustCord {
             UiAction::SaveEdit => self.save_edit(),
             UiAction::CancelEdit => self.editing = None,
             UiAction::JumpTo { channel, msg } => self.jump_to_message(channel, msg, 0),
+            UiAction::OpenMessage { channel, msg } if self.current_channel == Some(channel) => self.jump_to_message(channel, msg, 0),
+            UiAction::OpenMessage { channel, msg } => self.jump_to(channel, msg),
             UiAction::OpenPins(ch) => self.open_pins(ch),
             UiAction::Wave(ch) => {
                 let tag = format!("greet:{ch}");
@@ -3662,7 +3666,29 @@ impl RustCord {
                                 .unwrap_or_default();
                             // Discord's: the time today, "Yesterday at …", a weekday within the week.
                             let when = crate::dates::cached_iso(&s.timestamp, Shown::Relative(Relative::Recent));
-                            ui.label(RichText::new(format!("{origin}{when}")).size(12.0).color(t.text_muted));
+                            let mut footer = RichText::new(format!("{origin}{when}")).size(12.0).color(t.text_muted);
+                            // Like Discord, only a channel RustCord can open jumps to the original.
+                            match forward_source(m.message_reference.as_ref(), |c| self.store.channels.contains_key(&c)) {
+                                Some((channel, msg)) => {
+                                    // Last frame's hover: the text is laid out before its response exists.
+                                    let hover_id = egui::Id::new(("forward_footer", m.id.0));
+                                    let was = ui.ctx().data(|d| d.get_temp::<bool>(hover_id)).unwrap_or(false);
+                                    if was {
+                                        footer = footer.underline();
+                                    }
+                                    let r = ui.add(Label::new(footer).selectable(false).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand);
+                                    if r.hovered() != was {
+                                        ui.ctx().data_mut(|d| d.insert_temp(hover_id, r.hovered()));
+                                        ui.ctx().request_repaint();
+                                    }
+                                    if r.clicked() {
+                                        actions.push(UiAction::OpenMessage { channel, msg });
+                                    }
+                                }
+                                None => {
+                                    ui.label(footer);
+                                }
+                            }
                         });
                     });
                     let r = inner.response.rect;
@@ -5501,9 +5527,28 @@ impl RustCord {
     }
 }
 
+/// The channel and message a forward's footer opens: the original, when its
+/// channel is `known` (an inaccessible source leaves the footer inert).
+fn forward_source(r: Option<&IncomingReference>, known: impl Fn(Id) -> bool) -> Option<(Id, Id)> {
+    let r = r.filter(|r| r.kind == 1)?;
+    let channel = r.channel_id.filter(|&c| known(c))?;
+    Some((channel, r.message_id?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forward_footer_opens_the_original_in_a_known_channel() {
+        let fwd = IncomingReference { kind: 1, message_id: Some(Id(7)), channel_id: Some(Id(3)), guild_id: Some(Id(1)) };
+        assert_eq!(forward_source(Some(&fwd), |c| c == Id(3)), Some((Id(3), Id(7))));
+        // A channel RustCord can't see, a reply, or no message: nothing to open.
+        assert_eq!(forward_source(Some(&fwd), |_| false), None);
+        assert_eq!(forward_source(Some(&IncomingReference { kind: 0, ..fwd.clone() }), |_| true), None);
+        assert_eq!(forward_source(Some(&IncomingReference { message_id: None, ..fwd }), |_| true), None);
+        assert_eq!(forward_source(None, |_| true), None);
+    }
 
     #[test]
     fn messages_over_discords_limit_are_held_back() {
