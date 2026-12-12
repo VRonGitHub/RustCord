@@ -87,6 +87,10 @@ pub struct EditState {
 /// Stand-in "server" ID for the Favourites server (no real guild has it).
 pub const FAVORITES: Id = Id(1);
 
+/// Passed to the RustCord a restart starts: it replaces the one running
+/// (which is quitting) rather than asking it to show its window.
+pub const REPLACE_RUNNING: &str = "--replace";
+
 /// Where the system keeps saved logins (the `keyring` crate's store), as the
 /// log names it.
 const CREDENTIAL_STORE: &str = if cfg!(windows) {
@@ -1163,6 +1167,7 @@ impl RustCord {
     /// Close the window for good.
     pub fn quit(&mut self, ctx: &egui::Context) {
         self.quitting = true;
+        crate::tray::set_quitting();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
@@ -1333,6 +1338,7 @@ impl RustCord {
     }
 
     /// Start a fresh RustCord and close this one (the new one takes over).
+    /// The new one is passed [`REPLACE_RUNNING`].
     /// An installed copy starts the installed program: after an update, the
     /// new version. A test window's stays a test window (`RUSTCORD_KEEP_OTHERS`
     /// is passed on): it leaves the other RustCords and their settings alone.
@@ -1340,7 +1346,12 @@ impl RustCord {
         if let Some(exe) = self.updater.as_ref().and_then(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
             // (A restart isn't a sign-in: the new window doesn't start in
             // the tray.)
-            let args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED).collect();
+            let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING).collect();
+            // On Windows the new RustCord would otherwise ask this one to show
+            // its window and end (see `main`).
+            if cfg!(windows) {
+                args.push(REPLACE_RUNNING.into());
+            }
             #[cfg(target_os = "linux")]
             let mut cmd = crate::linux::desktop_command(exe);
             #[cfg(not(target_os = "linux"))]
