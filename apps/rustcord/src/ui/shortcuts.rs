@@ -150,9 +150,10 @@ pub fn key_text(k: KeyToken, mac: bool) -> &'static str {
         (K::Down, false) => "↓",
         (K::Down, true) => "▼",
         (K::Left, false) => "←",
-        (K::Left, true) => "◀",
+        // (Not ◀ ▶, which are emoji.)
+        (K::Left, true) => "◄",
         (K::Right, false) => "→",
-        (K::Right, true) => "▶",
+        (K::Right, true) => "►",
         (K::Text(s), _) => s,
     }
 }

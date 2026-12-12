@@ -337,9 +337,28 @@ mod tests {
         assert_eq!(first("🇨🇿").as_deref(), Some("🇨🇿"));
         assert_eq!(first("❤️").as_deref(), Some("❤️"));
         assert_eq!(first("1️⃣").as_deref(), Some("1️⃣"));
-        assert_eq!(first("❤ plain"), None);
         assert_eq!(first("1 apple"), None);
         assert_eq!(first("a"), None);
+    }
+
+    #[test]
+    fn text_default_emoji() {
+        // Discord draws these as emoji with or without U+FE0F.
+        for bare in ["\u{26A0}", "\u{2764}", "\u{2600}", "\u{2714}", "\u{00A9}", "\u{2122}", "\u{25B6}", "\u{1F170}"] {
+            assert_eq!(first(&format!("{bare} x")).as_deref(), Some(bare));
+            let vs = format!("{bare}\u{FE0F}");
+            assert_eq!(first(&format!("{vs} x")).as_deref(), Some(vs.as_str()));
+        }
+        assert_eq!(first("\u{26A0}\u{FE0E}"), None);
+        assert_eq!(first("1\u{20E3}").as_deref(), Some("1\u{20E3}"));
+        // A lone regional indicator is a letter emoji, a pair a flag.
+        assert_eq!(first("\u{1F1E6} x").as_deref(), Some("\u{1F1E6}"));
+        assert_eq!(first("\u{1F1E8}\u{1F1FF}\u{1F1E6}").as_deref(), Some("\u{1F1E8}\u{1F1FF}"));
+        // Symbols Discord leaves as text.
+        for text in ["#", "*", "7", "\u{2713}", "\u{2715}", "\u{25B2}", "\u{2190}", "\u{2605}", "\u{00B0}"] {
+            assert_eq!(first(text), None, "{text:?}");
+        }
+        assert!(twemoji_png("\u{26A0}").ends_with("/26a0.png"));
     }
 
     #[test]

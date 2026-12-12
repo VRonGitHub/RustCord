@@ -60,10 +60,11 @@ pub fn advance(font_size: f32) -> f32 {
     font_size * 1.15 + 2.0
 }
 
-/// Could `text` hold an emoji? (All of them need a code point from U+203C
-/// up: three or more UTF-8 bytes, the first at least 0xE2.)
+/// Could `text` hold an emoji? (All of them but © and ® need a code point
+/// from U+203C up: three or more UTF-8 bytes, the first at least 0xE2.)
 pub(crate) fn may_contain(text: &str) -> bool {
-    text.bytes().any(|b| b >= 0xE2)
+    let b = text.as_bytes();
+    b.iter().enumerate().any(|(i, &c)| c >= 0xE2 || (c == 0xC2 && matches!(b.get(i + 1), Some(0xA9 | 0xAE))))
 }
 
 /// BMP code points that are emoji by default (Emoji_Presentation=Yes).
@@ -88,12 +89,25 @@ fn is_pictograph(c: u32) -> bool {
         || BMP_PRESENTATION.contains(&c)
 }
 
-/// Symbols that become emoji when followed by U+FE0F (e.g. ❤️, ☀️, ©️).
+/// Emoji whose Unicode default is text (⚠ ❤ ☀ ✔ © ™, Emoji_Presentation=No)
+/// outside the pictograph blocks. Discord's clients draw these as emoji with
+/// or without a U+FE0F after them: its emoji table maps the bare character
+/// too (`surrogateToEmoji` has "⚠" and "⚠️"). Sorted, for `binary_search`.
+const TEXT_DEFAULT: &[u32] = &[
+    0x00A9, 0x00AE, 0x203C, 0x2049, 0x2122, 0x2139, 0x2194, 0x2195, 0x2196, 0x2197, 0x2198, 0x2199,
+    0x21A9, 0x21AA, 0x2328, 0x23CF, 0x23ED, 0x23EE, 0x23EF, 0x23F1, 0x23F2, 0x23F8, 0x23F9, 0x23FA,
+    0x24C2, 0x25AA, 0x25AB, 0x25B6, 0x25C0, 0x25FB, 0x25FC, 0x2600, 0x2601, 0x2602, 0x2603, 0x2604,
+    0x260E, 0x2611, 0x2618, 0x261D, 0x2620, 0x2622, 0x2623, 0x2626, 0x262A, 0x262E, 0x262F, 0x2638,
+    0x2639, 0x263A, 0x2640, 0x2642, 0x265F, 0x2660, 0x2663, 0x2665, 0x2666, 0x2668, 0x267B, 0x267E,
+    0x2692, 0x2694, 0x2695, 0x2696, 0x2697, 0x2699, 0x269B, 0x269C, 0x26A0, 0x26A7, 0x26B0, 0x26B1,
+    0x26C8, 0x26CF, 0x26D1, 0x26D3, 0x26E9, 0x26F0, 0x26F1, 0x26F4, 0x26F7, 0x26F8, 0x26F9, 0x2702,
+    0x2708, 0x2709, 0x270C, 0x270D, 0x270F, 0x2712, 0x2714, 0x2716, 0x271D, 0x2721, 0x2733, 0x2734,
+    0x2744, 0x2747, 0x2763, 0x2764, 0x27A1, 0x2934, 0x2935, 0x2B05, 0x2B06, 0x2B07, 0x3030, 0x303D,
+    0x3297, 0x3299, 0x1F170, 0x1F171, 0x1F17E, 0x1F17F, 0x1F202,
+];
+
 fn is_text_default(c: u32) -> bool {
-    matches!(c,
-        0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139 | 0x2194..=0x2199 | 0x21A9 | 0x21AA
-        | 0x231A..=0x23FF | 0x24C2 | 0x25AA..=0x25FE | 0x2600..=0x27BF | 0x2934 | 0x2935
-        | 0x2B05..=0x2B55 | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x1F170..=0x1F17F | 0x1F321..=0x1F3FF)
+    TEXT_DEFAULT.binary_search(&c).is_ok()
 }
 
 /// Length (in chars) of the emoji sequence starting at `i`, if there is one.
@@ -109,11 +123,12 @@ pub fn emoji_len(chars: &[char], i: usize) -> Option<usize> {
         }
         return (chars.get(j) == Some(&'\u{20E3}')).then_some(j + 1 - i);
     }
-    // Flags: a pair of regional indicators.
+    // Flags: a pair of regional indicators (one alone is a letter emoji).
     if is_regional(c) {
-        return next.filter(|n| is_regional(*n)).map(|_| 2);
+        return Some(if next.is_some_and(is_regional) { 2 } else { 1 });
     }
-    if !(is_pictograph(c) || (is_text_default(c) && next == Some(0xFE0F))) {
+    // U+FE0E asks for text, and Discord has no emoji spelled with it.
+    if next == Some(0xFE0E) || !(is_pictograph(c) || is_text_default(c)) {
         return None;
     }
 
