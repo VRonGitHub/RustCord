@@ -155,7 +155,7 @@ jobs:
           if ($LASTEXITCODE) { throw "scoop install failed" }
           $dir = scoop prefix rustcord
           if (-not (Test-Path "$dir\rustcord.exe")) { throw "rustcord.exe isn't in $dir" }
-          if (Test-Path "$dir\rustcord-uninstall.exe") { throw "the uninstaller is in $dir: RustCord would update itself there" }
+          if (Test-Path "$dir\rustcord-uninstall.exe") { throw "the uninstaller is in $dir, so RustCord would update itself there" }
           $link = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\Scoop Apps\RustCord.lnk'
           if (-not (Test-Path $link)) { throw "no Start menu shortcut at $link" }
 
