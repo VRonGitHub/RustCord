@@ -3268,6 +3268,11 @@ impl RustCord {
     /// Ask Discord for this channel's member list (and typing events).
     pub fn subscribe_members(&mut self, channel: Id) {
         let channel = self.store.member_list_channel(channel);
+        // No member windows for a hidden channel (ShowHiddenChannels port):
+        // Discord answers op 37 for it with an error.
+        if self.store.channels.get(&channel).is_some_and(|c| self.store.is_hidden(c)) {
+            return;
+        }
         let Some(guild) = self.store.channels.get(&channel).and_then(|c| c.guild_id) else { return };
         let windows = *self.member_windows.entry(channel).or_insert(1);
         self.backend.send(Command::SubscribeMembers { guild, channel, windows });
@@ -3346,6 +3351,11 @@ impl RustCord {
 
     /// Request history for a channel if it's not loaded (or stale).
     pub fn ensure_loaded(&mut self, channel: Id) {
+        // Hidden channel (ShowHiddenChannels port): nothing to fetch, and
+        // Discord would answer with 403.
+        if self.store.channels.get(&channel).is_some_and(|c| self.store.is_hidden(c)) {
+            return;
+        }
         self.store.touch_messages(channel);
         let cm = self.store.messages.entry(channel).or_default();
         if cm.loading || cm.error.is_some() {
