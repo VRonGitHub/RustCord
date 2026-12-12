@@ -1432,9 +1432,51 @@ impl ReactionEmoji {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Reaction {
+    /// Everyone's, super reactions included.
     pub count: u32,
     pub me: bool,
     pub emoji: ReactionEmoji,
+    /// Super (burst) reactions: whether one is yours, how many, and the
+    /// emoji's colours Discord picked for them (`#rrggbb`).
+    pub me_burst: bool,
+    pub burst_count: u32,
+    pub burst_colors: Vec<String>,
+    pub count_details: ReactionCounts,
+}
+
+/// How a reaction's count splits between super and normal reactions.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ReactionCounts {
+    pub burst: u32,
+    pub normal: u32,
+}
+
+impl Reaction {
+    /// Its super reactions.
+    pub fn bursts(&self) -> u32 {
+        self.count_details.burst.max(self.burst_count)
+    }
+
+    /// Its normal reactions (all of `count` when Discord didn't split it).
+    pub fn normals(&self) -> u32 {
+        let d = self.count_details;
+        if d.burst == 0 && d.normal == 0 { self.count.saturating_sub(self.burst_count) } else { d.normal }
+    }
+
+    /// Sets how many of each there are, `count` with them.
+    pub fn set_counts(&mut self, normal: u32, burst: u32) {
+        self.count_details = ReactionCounts { burst, normal };
+        self.burst_count = burst;
+        self.count = normal + burst;
+    }
+
+    /// The colour of its super reactions, from `burst_colors`.
+    pub fn burst_rgb(&self) -> Option<[u8; 3]> {
+        let hex = self.burst_colors.first()?.trim_start_matches('#');
+        let n = u32::from_str_radix(hex.get(..6)?, 16).ok()?;
+        Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

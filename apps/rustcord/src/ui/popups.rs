@@ -166,9 +166,12 @@ impl RustCord {
         if let Some(g) = guild {
             self.want_top_emoji(g);
         }
+        let can_burst = self.can_super_react();
         let Some(picker) = self.emoji_picker.as_mut() else { return };
         let mut search = std::mem::take(&mut picker.search);
         let mut shown = picker.hovered.take();
+        // Discord's Super Reaction toggle, for Nitro.
+        let mut burst = reacting.then_some(picker.burst).filter(|_| can_burst);
         let first_frame = ctx.cumulative_pass_nr() <= opened + 1;
         let (w, h) = (expression::REACT_W, expression::REACT_H);
         let mut picked = None;
@@ -186,7 +189,23 @@ impl RustCord {
                         ui.set_width(w);
                         ui.set_height(h);
                         let full = Rect::from_min_size(ui.max_rect().min, vec2(w, h));
-                        let rects = expression::panel_rects(full, false, true);
+                        let mut rects = expression::panel_rects(full, false, true);
+                        if let Some(on) = burst.as_mut() {
+                            let r = rects.after_search(40.0);
+                            let resp = ui.interact(r, egui::Id::new("super_reaction_toggle"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Super Reaction"));
+                            let fill = match (*on, resp.hovered()) {
+                                (true, _) => t.accent_alpha(61),
+                                (false, true) => crate::style::rgba(151, 151, 159, 41),
+                                (false, false) => crate::style::rgba(151, 151, 159, 20),
+                            };
+                            ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, if *on { t.accent } else { Color32::TRANSPARENT }));
+                            super::super_reactions::sparkle(ui.painter(), r.center(), 20.0, if *on { t.header_primary } else { t.interactive_normal });
+                            let state = *on;
+                            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, state, crate::i18n::tr("Super Reaction")));
+                            if resp.clicked() {
+                                *on = !*on;
+                            }
+                        }
                         ui.painter().hline(full.x_range(), rects.body().top(), Stroke::new(1.0_f32, t.border_subtle));
                         let hint = if reacting { crate::i18n::tr("Find the perfect reaction") } else { crate::i18n::tr("Find the perfect emoji") };
                         picked = self.emoji_panel(ui, &t, &rects, "react", channel, &mut search, &mut shown, hint, first_frame);
@@ -196,6 +215,7 @@ impl RustCord {
         if let Some(p) = self.emoji_picker.as_mut() {
             p.search = search;
             p.hovered = shown;
+            p.burst = burst.unwrap_or(false);
         }
         if let Some((value, keep)) = picked {
             self.pick_emoji(value, keep);

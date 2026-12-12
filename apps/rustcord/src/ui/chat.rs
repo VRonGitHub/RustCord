@@ -30,7 +30,8 @@ pub enum UiAction {
     SaveEdit,
     CancelEdit,
     SelectChannel(Id),
-    React { channel: Id, msg: Id, emoji: ReactionEmoji },
+    /// (`burst`: your super reaction.)
+    React { channel: Id, msg: Id, emoji: ReactionEmoji, burst: bool },
     Reply { channel: Id, msg: Id },
     StartEdit { channel: Id, msg: Id },
     Forward { channel: Id, msg: Id },
@@ -61,7 +62,7 @@ pub enum UiAction {
     /// A reaction's tooltip was clicked: open the Reactions dialog on it.
     OpenReactions { channel: Id, msg: Id, emoji: ReactionEmoji },
     /// A reaction is hovered: find out who reacted.
-    FetchReactors { channel: Id, msg: Id, emoji: ReactionEmoji, count: u32 },
+    FetchReactors { channel: Id, msg: Id, emoji: ReactionEmoji, count: u32, burst: bool },
     /// A `</command:id>` mention was clicked: put it in the message box.
     UseCommand(String),
     /// A link in an embed or a bot's link button was clicked (see `leaving::open_link`).
@@ -620,8 +621,8 @@ fn new_pill(painter: &egui::Painter, right: f32, y: f32) {
 
 /// Where the "who reacted" lookup for a reaction is kept (a changed count
 /// asks again).
-fn reactors_tag(msg: Id, emoji: &ReactionEmoji, count: u32) -> String {
-    format!("rx:{msg}:{}:{}:{count}", emoji.id.map_or(0, |i| i.0), emoji.name.as_deref().unwrap_or(""))
+fn reactors_tag(msg: Id, emoji: &ReactionEmoji, count: u32, burst: bool) -> String {
+    format!("rx:{msg}:{}:{}:{count}:{}", emoji.id.map_or(0, |i| i.0), emoji.name.as_deref().unwrap_or(""), u8::from(burst))
 }
 
 fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
@@ -1436,9 +1437,9 @@ impl RustCord {
                     self.select_channel(Some(ch));
                 }
             }
-            UiAction::React { channel, msg, emoji } => {
+            UiAction::React { channel, msg, emoji, burst } => {
                 let name = emoji.name.clone().filter(|_| emoji.id.is_none());
-                if self.toggle_reaction(channel, msg, emoji) {
+                if self.toggle_reaction(channel, msg, emoji, burst) {
                     if let Some(name) = name {
                         self.use_emoji(&name);
                     }
@@ -1501,19 +1502,19 @@ impl RustCord {
                 }
             }
             UiAction::OpenReactions { channel, msg, emoji } => self.open_reactions(channel, msg, Some(&emoji)),
-            UiAction::FetchReactors { channel, msg, emoji, count } => {
+            UiAction::FetchReactors { channel, msg, emoji, count, burst } => {
                 // (Discord web doesn't ask who reacted in a server you only preview.)
                 if self.store.lurking_in(channel) {
                     return;
                 }
-                let tag = reactors_tag(msg, &emoji, count);
+                let tag = reactors_tag(msg, &emoji, count, burst);
                 let name = emoji.name.clone().unwrap_or_default();
                 let spec = match emoji.id {
                     Some(id) => format!("{name}:{id}"),
                     None => name,
                 };
                 let spec: String = url::form_urlencoded::byte_serialize(spec.as_bytes()).collect();
-                self.api_get_once(&tag, format!("/channels/{channel}/messages/{msg}/reactions/{spec}?limit=3&type=0"));
+                self.api_get_once(&tag, format!("/channels/{channel}/messages/{msg}/reactions/{spec}?limit=3&type={}", u8::from(burst)));
             }
             UiAction::UseCommand(name) => {
                 if let Some(ch) = self.current_channel {
@@ -2484,7 +2485,7 @@ impl RustCord {
                     let size = if r.hovered() { 22.0 } else { 20.0 };
                     egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(cell.center(), vec2(size, size)));
                     let emoji = ReactionEmoji::unicode(e);
-                    ("React", UiAction::React { channel: m.channel_id, msg: m.id, emoji })
+                    ("React", UiAction::React { channel: m.channel_id, msg: m.id, emoji, burst: false })
                 }
                 Tool::AddReaction => {
                     glyph(icon::EMOJI);
@@ -2803,9 +2804,38 @@ impl RustCord {
     /// 20 px emoji and the count (14 px semibold) 6 px after it.
     /// A reaction's pill; `pop`: a new one on its way in (Phoenix: the pill
     /// shows, then its emoji, then its count as it widens for it).
-    fn reaction_chip(&self, ui: &mut Ui, r: &Reaction, pop: Option<super::message_motion::Pop>) -> Response {
+    /// A super reaction's burst over its pill: when one is added while it's on
+    /// screen, and again when the pointer comes onto it.
+    #[allow(clippy::too_many_arguments)]
+    fn super_reaction_burst(&self, ui: &Ui, chip: &Response, msg: Id, r: &Reaction, key: u64, pass: u64, now: f64) {
+        let limit = self.burst_limit();
+        let mut bursts = self.bursts.borrow_mut();
+        bursts.note(msg, key, r.bursts(), pass, now, limit);
+        bursts.hover(msg, key, chip.hovered(), now, limit);
+        bursts.forget_old(pass);
+        let Some(t) = bursts.progress(msg, key, now) else { return };
+        let emoji = match (r.emoji.id, r.emoji.name.as_deref()) {
+            (Some(id), _) => Some(super::emoji_img(id, r.emoji.animated, 48)),
+            (None, Some(name)) => Some(twemoji_url(name)),
+            _ => None,
+        };
+        // Over the chat (not cut to the row), but not over the rest of RustCord.
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("super_reaction_bursts"));
+        let painter = ui.ctx().layer_painter(layer).with_clip_rect(ui.clip_rect());
+        super::super_reactions::paint(&painter, pos2(chip.rect.left() + 17.0, chip.rect.center().y), t, r, emoji.as_deref());
+        ui.ctx().request_repaint();
+    }
+
+    /// How many super reaction bursts play at once.
+    fn burst_limit(&self) -> Option<usize> {
+        Some(super::super_reactions::PLAYING_LIMIT)
+    }
+
+    /// `burst`: the pill of its super reactions, in the emoji's colours.
+    fn reaction_chip(&self, ui: &mut Ui, r: &Reaction, burst: bool, pop: Option<super::message_motion::Pop>) -> Response {
         let font = FontId::new(14.0, egui::FontFamily::Name(crate::style::BOLD.into()));
-        let galley = ui.painter().layout_no_wrap(r.count.to_string(), font, Color32::PLACEHOLDER);
+        let count = if burst { r.bursts() } else { r.normals() };
+        let galley = ui.painter().layout_no_wrap(count.to_string(), font, Color32::PLACEHOLDER);
         let p = pop.unwrap_or(super::message_motion::Pop::SHOWN);
         if pop.is_some() {
             ui.ctx().request_repaint();
@@ -2814,7 +2844,10 @@ impl RustCord {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let grey = |a: u8| crate::style::rgba(151, 151, 159, a);
-        let (fill, border, text_color) = if r.me {
+        let (fill, border, text_color) = if burst {
+            let look = super::super_reactions::look(r, resp.hovered());
+            (look.fill, look.edge, look.text)
+        } else if r.me {
             let t = &self.theme;
             (t.accent_alpha(61), t.accent, t.brand_shade(Color32::from_rgb(185, 200, 255)))
         } else if resp.hovered() {
@@ -2838,7 +2871,7 @@ impl RustCord {
 
     /// Discord's reaction tooltip: the emoji, big, and who reacted with it
     /// ("Ana, Ben and 3 others reacted with :tada:").
-    fn reactors_tooltip(&self, chip: Response, m: &Message, r: &Reaction, actions: &mut Vec<UiAction>) {
+    fn reactors_tooltip(&self, chip: Response, m: &Message, r: &Reaction, count: u32, burst: bool, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         let name = r.emoji.name.clone().unwrap_or_default();
         let label = match r.emoji.id {
@@ -2847,7 +2880,7 @@ impl RustCord {
         };
         // It stays while the pointer is on the reaction or on the card itself
         // (and the gap between), so the card can be clicked.
-        let tip_id = egui::Id::new(("reactors_tip", m.id.0, &label));
+        let tip_id = egui::Id::new(("reactors_tip", m.id.0, &label, burst));
         let was: Option<Rect> = chip.ctx.data(|d| d.get_temp(tip_id));
         let pointer = chip.ctx.input(|i| i.pointer.hover_pos());
         let on_tip = was.zip(pointer).is_some_and(|(r, p)| r.expand2(vec2(0.0, 10.0)).contains(p));
@@ -2857,7 +2890,7 @@ impl RustCord {
         }
         // (Who reacted is only worked out for the reaction under the pointer.)
         let guild = self.guild_of(m);
-        let names: Option<Vec<String>> = match self.api_result(&reactors_tag(m.id, &r.emoji, r.count)) {
+        let names: Option<Vec<String>> = match self.api_result(&reactors_tag(m.id, &r.emoji, count, burst)) {
             Some(Ok(v)) => v.as_array().map(|users| {
                 users
                     .iter()
@@ -2873,7 +2906,7 @@ impl RustCord {
         let text = match names.as_deref() {
             Some([]) | None => label.clone(),
             Some(n) => {
-                let others = (r.count as usize).saturating_sub(n.len());
+                let others = (count as usize).saturating_sub(n.len());
                 let who = match (n, others) {
                     ([a], 0) => a.clone(),
                     ([a, b], 0) => crate::i18n::trf("{a} and {b}", &[("a", a), ("b", b)]),
@@ -3754,24 +3787,38 @@ impl RustCord {
         // Reactions (a new one pops in: see message_motion).
         let reactions_shown = self.discord_setting("render_reactions", true);
         let (now, popping) = (ui.input(|i| i.time), reactions_shown && super::message_motion::live());
+        // A reaction's super ones have their own pill, before its normal one.
+        let pills = || m.reactions.iter().flat_map(|r| [(r, true), (r, false)]).filter(|(r, burst)| if *burst { r.bursts() > 0 } else { r.normals() > 0 });
+        let pill_key = |r: &Reaction, burst: bool| {
+            let key = super::message_motion::emoji_key(&r.emoji);
+            if burst { !key } else { key }
+        };
         if popping {
-            let keys = m.reactions.iter().map(|r| super::message_motion::emoji_key(&r.emoji));
-            self.message_motion.borrow_mut().note_reactions(m.id, keys, ui.ctx().cumulative_pass_nr(), now);
+            let keys: Vec<u64> = pills().map(|(r, burst)| pill_key(r, burst)).collect();
+            self.message_motion.borrow_mut().note_reactions(m.id, keys.into_iter(), ui.ctx().cumulative_pass_nr(), now);
         }
         if !m.reactions.is_empty() && reactions_shown {
             ui.add_space(2.0);
+            let pass = ui.ctx().cumulative_pass_nr();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                for r in &m.reactions {
-                    let pop = popping.then(|| self.message_motion.borrow().pop(m.id, super::message_motion::emoji_key(&r.emoji), now)).flatten();
-                    let chip = self.reaction_chip(ui, r, pop);
-                    if chip.clicked() {
-                        actions.push(UiAction::React { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone() });
+                for (r, burst) in pills() {
+                    let key = pill_key(r, burst);
+                    let pop = popping.then(|| self.message_motion.borrow().pop(m.id, key, now)).flatten();
+                    let chip = self.reaction_chip(ui, r, burst, pop);
+                    if burst {
+                        self.super_reaction_burst(ui, &chip, m.id, r, key, pass, now);
                     }
+                    // (A super reaction is added only with Nitro; yours can always be taken back.)
+                    let may = !burst || r.me_burst || self.can_super_react();
+                    if chip.clicked() && may {
+                        actions.push(UiAction::React { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), burst });
+                    }
+                    let count = if burst { r.bursts() } else { r.normals() };
                     if chip.hovered() {
-                        actions.push(UiAction::FetchReactors { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), count: r.count });
+                        actions.push(UiAction::FetchReactors { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), count, burst });
                     }
-                    self.reactors_tooltip(chip, m, r, actions);
+                    self.reactors_tooltip(chip, m, r, count, burst, actions);
                 }
                 // Discord's "Add Reaction" smiley after the last one, while
                 // the pointer is over the row.
@@ -5201,7 +5248,7 @@ impl RustCord {
             match choice {
                 Choice::React(e) => {
                     self.use_emoji(&e);
-                    self.add_reaction(c, id, ReactionEmoji::unicode(&e));
+                    self.add_reaction(c, id, ReactionEmoji::unicode(&e), false);
                 }
                 Choice::AddReaction(at) => self.open_emoji_picker(PickerTarget::React { channel: c, msg: id }, at + vec2(8.0, 0.0)),
                 Choice::Edit => self.start_edit(c, id),

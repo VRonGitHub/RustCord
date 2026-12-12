@@ -25,6 +25,7 @@ pub mod search;
 pub mod select;
 pub mod motion;
 pub mod message_motion;
+pub mod super_reactions;
 pub mod press;
 mod popups;
 pub mod process_viewer;

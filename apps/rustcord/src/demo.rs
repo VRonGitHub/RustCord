@@ -327,6 +327,7 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
             v["reactions"] = json!([
                 { "count": 2, "me": true, "emoji": { "id": null, "name": "👍" } },
                 { "count": 7, "me": false, "emoji": { "id": null, "name": "🎉" } },
+                { "count": 5, "me": false, "me_burst": false, "burst_count": 2, "count_details": { "burst": 2, "normal": 3 }, "burst_colors": ["#ff7a00", "#ffd300"], "emoji": { "id": null, "name": "🔥" } },
             ]);
         }
         return v;
@@ -1032,10 +1033,15 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 dispatch(&em, "MESSAGE_DELETE", json!({ "id": id.to_string(), "channel_id": channel.to_string() }));
                 em.emit(Event::MessageChanged { channel, msg: id, deleted: true, error: None });
             }
-            Command::React { channel, msg, emoji, add } => {
+            Command::React { channel, msg, emoji, add, burst } => {
                 let event = if add { "MESSAGE_REACTION_ADD" } else { "MESSAGE_REACTION_REMOVE" };
                 let (name, mut data) = reaction_event(event, channel, msg, ME, "");
                 data["emoji"] = serde_json::to_value(&emoji).unwrap_or_default();
+                if burst {
+                    data["burst"] = json!(true);
+                    data["type"] = json!(1);
+                    data["burst_colors"] = json!(["#ffd300", "#ff7a00"]);
+                }
                 dispatch(&em, &name, data);
             }
             Command::Pin { channel, msg, pinned } => {

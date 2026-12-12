@@ -1246,9 +1246,8 @@ impl Http {
     }
 
     /// Add (`add = true`) or remove your reaction.
-    pub async fn react(&self, channel: Id, message: Id, emoji: &ReactionEmoji, add: bool) -> Result<()> {
-        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", emoji.api_path());
-        let method = if add { Method::PUT } else { Method::DELETE };
+    pub async fn react(&self, channel: Id, message: Id, emoji: &ReactionEmoji, add: bool, burst: bool) -> Result<()> {
+        let (method, path) = reaction_request(channel, message, emoji, add, burst);
         self.request(method, &path, None).await?;
         Ok(())
     }
@@ -1265,9 +1264,31 @@ impl Http {
     }
 }
 
+/// Adding or taking away your reaction. A super reaction is added with
+/// `type=1`, and taken away by its type in the path with `burst=true`, as
+/// Discord web does.
+fn reaction_request(channel: Id, message: Id, emoji: &ReactionEmoji, add: bool, burst: bool) -> (Method, String) {
+    let base = format!("/channels/{channel}/messages/{message}/reactions/{}", emoji.api_path());
+    match (add, burst) {
+        (true, false) => (Method::PUT, format!("{base}/@me")),
+        (true, true) => (Method::PUT, format!("{base}/@me?type=1")),
+        (false, false) => (Method::DELETE, format!("{base}/@me")),
+        (false, true) => (Method::DELETE, format!("{base}/1/@me?burst=true")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn super_reactions_are_sent_by_their_type() {
+        let crab = ReactionEmoji::unicode("🦀");
+        let path = |add, burst| reaction_request(Id(9), Id(50), &crab, add, burst);
+        assert_eq!(path(true, false), (Method::PUT, "/channels/9/messages/50/reactions/%F0%9F%A6%80/@me".into()));
+        assert_eq!(path(true, true), (Method::PUT, "/channels/9/messages/50/reactions/%F0%9F%A6%80/@me?type=1".into()));
+        assert_eq!(path(false, true), (Method::DELETE, "/channels/9/messages/50/reactions/%F0%9F%A6%80/1/@me?burst=true".into()));
+    }
 
     /// Requests carry what a browser adds to a page's own API calls, and the
     /// origin only on writes.

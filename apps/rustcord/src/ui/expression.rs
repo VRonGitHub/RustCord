@@ -91,6 +91,12 @@ impl PanelRects {
     pub(super) fn body(&self) -> Rect {
         self.body
     }
+
+    /// Room for a `w` px button after the search box, taken from its end.
+    pub(super) fn after_search(&mut self, w: f32) -> Rect {
+        self.search.max.x -= w + 8.0;
+        Rect::from_min_max(pos2(self.search.right() + 8.0, self.search.top()), pos2(self.search.right() + 8.0 + w, self.search.bottom()))
+    }
 }
 
 pub(super) fn panel_rects(full: Rect, tabs: bool, footer: bool) -> PanelRects {
@@ -1730,7 +1736,7 @@ impl RustCord {
         }
         if let Some((value, keep)) = picked {
             // The composer path of `pick_emoji` (draft text, Frequently Used).
-            self.emoji_picker = Some(EmojiPicker { target: PickerTarget::Insert { channel }, pos: Pos2::ZERO, search: String::new(), opened_frame: 0, hovered: None });
+            self.emoji_picker = Some(EmojiPicker { target: PickerTarget::Insert { channel }, pos: Pos2::ZERO, search: String::new(), opened_frame: 0, hovered: None, burst: false });
             self.pick_emoji(value, false);
             self.emoji_picker = None;
             if !keep {

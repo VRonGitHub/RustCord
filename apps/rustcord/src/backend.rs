@@ -36,7 +36,7 @@ pub enum Command {
     Edit { channel: Id, id: Id, content: String },
     Delete { channel: Id, id: Id },
     Typing(Id),
-    React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool },
+    React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool },
     Pin { channel: Id, msg: Id, pinned: bool },
     FetchProfile { user: Id, guild: Option<Id> },
     OpenDm(Id),
@@ -260,7 +260,7 @@ pub enum Event {
     PinFailed { channel: Id, msg: Id, pinned: bool, error: String },
     /// Discord refused a reaction RustCord already shows (`add`: what was
     /// asked for): it goes back to what it was.
-    ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, error: String },
+    ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, error: String },
     /// Discord's answer to an edit or delete RustCord already shows: on an
     /// error the message goes back to what it was.
     MessageChanged { channel: Id, msg: Id, deleted: bool, error: Option<String> },
@@ -1749,11 +1749,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = http.trigger_typing(channel).await;
                 });
             }
-            Command::React { channel, msg, emoji, add } => {
+            Command::React { channel, msg, emoji, add, burst } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.react(channel, msg, &emoji, add).await {
-                        em.emit(Event::ReactFailed { channel, msg, emoji, add, error: format!("{e:#}") });
+                    if let Err(e) = http.react(channel, msg, &emoji, add, burst).await {
+                        em.emit(Event::ReactFailed { channel, msg, emoji, add, burst, error: format!("{e:#}") });
                     }
                 });
             }

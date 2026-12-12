@@ -184,6 +184,8 @@ pub struct RustCord {
     pub scroll_marks: std::cell::RefCell<HashMap<Id, (Id, f32)>>,
     /// Messages and reactions moving in and out of the open chat.
     pub message_motion: std::cell::RefCell<crate::ui::message_motion::MessageMotion>,
+    /// Super reactions bursting over their pills.
+    pub bursts: std::cell::RefCell<crate::ui::super_reactions::Bursts>,
     /// Your edits and deletes shown before Discord answered, oldest first:
     /// (message, deleted, the message as it was), put back if it refuses.
     unconfirmed: Vec<(Id, bool, Message)>,
@@ -727,6 +729,7 @@ impl RustCord {
             fold_save_at: None,
             scroll_marks: Default::default(),
             message_motion: Default::default(),
+            bursts: Default::default(),
             unconfirmed: Vec::new(),
             relationship_undo: HashMap::new(),
             status_undo: None,
@@ -1749,9 +1752,9 @@ impl RustCord {
                 }
                 self.toast(crate::i18n::trf(if pinned { "Couldn't pin the message: {error}" } else { "Couldn't unpin the message: {error}" }, &[("error", &error)]), true);
             }
-            Event::ReactFailed { channel, msg, emoji, add, error } => {
+            Event::ReactFailed { channel, msg, emoji, add, burst, error } => {
                 // Undo the reaction RustCord showed straight away.
-                self.store.my_reaction(channel, msg, emoji, !add);
+                self.store.my_reaction(channel, msg, emoji, !add, burst);
                 self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &error)]), true);
             }
             Event::MessageChanged { channel, msg, deleted, error } => self.message_changed(channel, msg, deleted, error),
@@ -3534,20 +3537,29 @@ impl RustCord {
     /// Add your reaction if you haven't reacted with this emoji, else remove
     /// it. In a server you only preview, Discord's "join first" popout opens
     /// instead. True when it was sent.
-    pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) -> bool {
+    /// `burst`: your super reaction, which only Nitro can add.
+    pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, burst: bool) -> bool {
         if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
             return false;
         }
         let emoji = as_discord_spells(emoji);
         let Some(m) = self.store.message(channel, msg) else { return false };
-        let mine = m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji));
+        let mine = m.reactions.iter().any(|r| r.emoji.same(&emoji) && if burst { r.me_burst } else { r.me });
+        if burst && !mine && !self.can_super_react() {
+            return false;
+        }
         if !mine {
             self.track_reaction(&emoji);
         }
         // Shown at once; taken back if Discord refuses (ReactFailed).
-        self.store.my_reaction(channel, msg, emoji.clone(), !mine);
-        self.backend.send(Command::React { channel, msg, emoji, add: !mine });
+        self.store.my_reaction(channel, msg, emoji.clone(), !mine, burst);
+        self.backend.send(Command::React { channel, msg, emoji, add: !mine, burst });
         true
+    }
+
+    /// Super reactions come with Nitro (Basic included).
+    pub fn can_super_react(&self) -> bool {
+        self.store.me.as_ref().and_then(|u| u.premium_type).is_some_and(|p| p > 0)
     }
 
     pub fn start_edit(&mut self, channel: Id, msg: Id) {

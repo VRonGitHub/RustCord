@@ -2374,10 +2374,13 @@ impl Store {
         let (Some(ch), Some(mid)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["message_id"])) else { return };
         let mine = self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id();
         let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
+        // A super reaction: `burst` (and `type` 1), with the emoji's colours.
+        let burst = v["burst"].as_bool().unwrap_or(false) || v["type"].as_u64() == Some(1);
+        let colours = || Vec::<String>::deserialize(&v["burst_colors"]).unwrap_or_default();
         let Some(m) = self.message_mut(ch, mid) else { return };
         match event {
-            "MESSAGE_REACTION_ADD" => count_reaction(m, emoji, true, mine),
-            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine),
+            "MESSAGE_REACTION_ADD" => count_reaction(m, emoji, true, mine, burst, colours()),
+            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst, Vec::new()),
             "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
             "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
             _ => {}
@@ -2386,9 +2389,10 @@ impl Store {
 
     /// Your reaction added or taken away at once, before Discord answers
     /// (its echo then changes nothing, since yours count once).
-    pub fn my_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, add: bool) {
+    /// (`burst`: a super reaction, whose colours come with Discord's echo.)
+    pub fn my_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool) {
         if let Some(m) = self.message_mut(channel, msg) {
-            count_reaction(m, emoji, add, true);
+            count_reaction(m, emoji, add, true, burst, Vec::new());
         }
     }
 
@@ -2433,30 +2437,39 @@ impl Store {
 }
 
 /// One reaction added to or taken from `m` (`mine`: yours, which counts
-/// once however often it's reported).
-fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool) {
-    let pos = m.reactions.iter().position(|r| r.emoji.same(&emoji));
-    match (add, pos) {
-        (true, Some(i)) => {
-            let r = &mut m.reactions[i];
-            if !(mine && r.me) {
-                r.count += 1;
-                r.me |= mine;
-            }
+/// once however often it's reported). A super reaction (`burst`) counts
+/// apart from the normal ones, with its `colours`.
+fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, burst: bool, colours: Vec<String>) {
+    let i = match m.reactions.iter().position(|r| r.emoji.same(&emoji)) {
+        Some(i) => i,
+        None if add => {
+            m.reactions.push(Reaction { emoji, ..Default::default() });
+            m.reactions.len() - 1
         }
-        (true, None) => m.reactions.push(Reaction { count: 1, me: mine, emoji }),
-        (false, Some(i)) => {
-            let r = &mut m.reactions[i];
-            if mine && !r.me {
-                return;
-            }
-            r.me &= !mine;
-            r.count = r.count.saturating_sub(1);
-            if r.count == 0 {
-                m.reactions.remove(i);
-            }
+        None => return,
+    };
+    let r = &mut m.reactions[i];
+    let (mut normal, mut bursts) = (r.normals(), r.bursts());
+    let (n, me) = if burst { (&mut bursts, &mut r.me_burst) } else { (&mut normal, &mut r.me) };
+    if add {
+        if mine && *me {
+            return;
         }
-        (false, None) => {}
+        *n += 1;
+        *me |= mine;
+        if burst && r.burst_colors.is_empty() {
+            r.burst_colors = colours;
+        }
+    } else {
+        if mine && !*me {
+            return;
+        }
+        *me &= !mine;
+        *n = n.saturating_sub(1);
+    }
+    r.set_counts(normal, bursts);
+    if r.count == 0 {
+        m.reactions.remove(i);
     }
 }
 
@@ -3091,6 +3104,36 @@ mod tests {
     }
 
     #[test]
+    fn super_reactions_count_apart_from_normal_ones() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        // Discord's own split: 3 people, 1 of them with a super reaction.
+        let msg: Message = serde_json::from_value(json!({
+            "id": "50", "channel_id": "9",
+            "reactions": [{ "emoji": { "name": "🦀" }, "count": 3, "me": false, "me_burst": false, "burst_count": 1, "count_details": { "burst": 1, "normal": 2 }, "burst_colors": ["#ff7a00", "#ffd300"] }],
+        }))
+        .unwrap();
+        store.add_history(Id(9), None, vec![msg]);
+        let crab = ReactionEmoji { name: Some("🦀".into()), ..Default::default() };
+        let shown = |store: &Store| store.message(Id(9), Id(50)).map(|m| m.reactions.iter().map(|r| (r.normals(), r.bursts(), r.me, r.me_burst, r.count)).collect::<Vec<_>>());
+        assert_eq!(shown(&store), Some(vec![(2, 1, false, false, 3)]));
+
+        store.my_reaction(Id(9), Id(50), crab.clone(), true, true);
+        assert_eq!(shown(&store), Some(vec![(2, 2, false, true, 4)]), "yours is a super one");
+        let echo = json!({ "channel_id": "9", "message_id": "50", "user_id": "1", "emoji": { "name": "🦀" }, "burst": true, "type": 1, "burst_colors": ["#ff7a00"] });
+        store.reaction_event("MESSAGE_REACTION_ADD", &echo);
+        assert_eq!(shown(&store), Some(vec![(2, 2, false, true, 4)]), "the echo changes nothing");
+        store.reaction_event("MESSAGE_REACTION_REMOVE", &json!({ "channel_id": "9", "message_id": "50", "user_id": "2", "emoji": { "name": "🦀" }, "type": 0 }));
+        assert_eq!(shown(&store), Some(vec![(1, 2, false, true, 3)]), "a normal one taken away");
+
+        // A first super reaction brings its colours.
+        let new = json!({ "channel_id": "9", "message_id": "50", "user_id": "3", "emoji": { "name": "🔥" }, "burst": true, "burst_colors": ["#e84a1c", "#ffb300"] });
+        store.reaction_event("MESSAGE_REACTION_ADD", &new);
+        let fire = store.message(Id(9), Id(50)).and_then(|m| m.reactions.get(1).cloned()).unwrap();
+        assert_eq!((fire.normals(), fire.bursts(), fire.burst_rgb()), (0, 1, Some([0xe8, 0x4a, 0x1c])));
+    }
+
+    #[test]
     fn your_reaction_shows_before_discord_answers() {
         let mut store = Store::default();
         store.me = Some(User { id: Id(1), ..Default::default() });
@@ -3100,13 +3143,13 @@ mod tests {
         let from = |user: &str| json!({ "channel_id": "9", "message_id": "50", "user_id": user, "emoji": { "name": "🦀" } });
         let shown = |store: &Store| store.message(Id(9), Id(50)).map(|m| m.reactions.iter().map(|r| (r.count, r.me)).collect::<Vec<_>>());
 
-        store.my_reaction(Id(9), Id(50), crab.clone(), true);
+        store.my_reaction(Id(9), Id(50), crab.clone(), true, false);
         assert_eq!(shown(&store), Some(vec![(1, true)]), "shown at once");
         store.reaction_event("MESSAGE_REACTION_ADD", &from("1"));
         assert_eq!(shown(&store), Some(vec![(1, true)]), "the echo changes nothing");
         // Someone else reacts too, then Discord refuses yours: theirs stays.
         store.reaction_event("MESSAGE_REACTION_ADD", &from("2"));
-        store.my_reaction(Id(9), Id(50), crab.clone(), false);
+        store.my_reaction(Id(9), Id(50), crab.clone(), false, false);
         assert_eq!(shown(&store), Some(vec![(1, false)]));
         store.reaction_event("MESSAGE_REACTION_REMOVE", &from("1"));
         assert_eq!(shown(&store), Some(vec![(1, false)]), "a second removal of yours changes nothing");

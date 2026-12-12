@@ -247,6 +247,8 @@ pub struct EmojiPicker {
     pub opened_frame: u64,
     /// (preview image, :name:, server) of the hovered emoji, for the footer.
     pub hovered: Option<(String, String, Option<Id>)>,
+    /// Reacting with a super reaction (Discord's toggle in the reaction picker).
+    pub burst: bool,
 }
 
 pub struct ForwardState {
@@ -944,6 +946,7 @@ impl RustCord {
             search: String::new(),
             opened_frame: self.frame(),
             hovered: None,
+            burst: false,
         });
     }
 
@@ -957,14 +960,15 @@ impl RustCord {
                 return;
             }
         }
+        let burst = picker.burst;
         match (&picker.target, &picked) {
             (PickerTarget::React { channel, msg }, PickedEmoji::Unicode(e)) => {
                 let (c, m) = (*channel, *msg);
-                self.add_reaction(c, m, ReactionEmoji::unicode(e));
+                self.add_reaction(c, m, ReactionEmoji::unicode(e), burst);
             }
             (PickerTarget::React { channel, msg }, PickedEmoji::Custom { id, name, animated }) => {
                 let (c, m) = (*channel, *msg);
-                self.add_reaction(c, m, ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated });
+                self.add_reaction(c, m, ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated }, burst);
             }
             (PickerTarget::StatusReact { user, status }, _) => {
                 let (user, status) = (*user, status.clone());
@@ -1045,7 +1049,8 @@ impl RustCord {
 
     /// Add your reaction (never removes; the picker and menu always add).
     /// Not in a server you only preview (they're hidden there, as in Discord).
-    pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+    /// (`burst`: a super reaction, with Nitro.)
+    pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, burst: bool) {
         if self.join_first(channel, crate::ui::discover::JoinAsk::React) {
             return;
         }
@@ -1053,12 +1058,12 @@ impl RustCord {
         let already = self
             .store
             .message(channel, msg)
-            .is_some_and(|m| m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji)));
-        if !already {
+            .is_some_and(|m| m.reactions.iter().any(|r| r.emoji.same(&emoji) && if burst { r.me_burst } else { r.me }));
+        if !already && (!burst || self.can_super_react()) {
             self.track_reaction(&emoji);
             // Shown at once; taken back if Discord refuses (ReactFailed).
-            self.store.my_reaction(channel, msg, emoji.clone(), true);
-            self.backend.send(Command::React { channel, msg, emoji, add: true });
+            self.store.my_reaction(channel, msg, emoji.clone(), true, burst);
+            self.backend.send(Command::React { channel, msg, emoji, add: true, burst });
         }
     }
 
