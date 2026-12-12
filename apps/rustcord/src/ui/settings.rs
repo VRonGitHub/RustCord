@@ -3095,7 +3095,7 @@ impl RustCord {
             if primary_button(ui, t, "Install Plugin…").clicked() {
                 if let Some(path) = rfd::FileDialog::new()
                     .set_title(crate::i18n::tr("Install Rencord Plugin"))
-                    .add_filter("Plugins", &["json", "js", "ts", "tsx"])
+                    .add_filter("Plugins", &["json", "js", "mjs", "cjs", "ts", "tsx", "jsx"])
                     .pick_file()
                 {
                     match self.rencord.install_plugin_file(&path) {
@@ -3220,6 +3220,12 @@ impl RustCord {
                     } else {
                         ui.label(RichText::new(format!(" {} ", e.meta.source.label())).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
                     }
+                    if e.meta.required {
+                        ui.label(RichText::new(" required ").size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
+                    }
+                    if !e.meta.commands.is_empty() {
+                        ui.label(RichText::new(format!(" commands: {} ", e.meta.commands.join(", "))).size(10.5).strong().color(Color32::WHITE).background_color(t.bg_tertiary));
+                    }
                     if let Some(badge) = e.meta.compat.badge() {
                         let bg = match e.meta.compat {
                             CompatStatus::Full => Color32::from_rgb(35, 165, 90),
@@ -3231,7 +3237,7 @@ impl RustCord {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut on = e.enabled;
-                        ui.add_enabled_ui(e.runnable(), |ui| {
+                        ui.add_enabled_ui(e.runnable() && !e.meta.required, |ui| {
                             if toggle_switch(ui, &mut on, t).changed() {
                                 toggles.push((i, on));
                             }

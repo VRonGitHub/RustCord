@@ -400,6 +400,12 @@ native hooks at the same points instead, and popular plugins are ported to them 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.
 
+External plugins can also be dropped into RustCord's plugins folder: declarative JSON,
+Vencord/Equicord/Illegalcord `definePlugin` JS/TS and BetterDiscord `.plugin.js` files run
+in a sandboxed subset runtime (message hooks, flux events and settings work; webpack patches,
+React and DOM don't, and the gaps are listed on each plugin). See
+[docs/rencord-plugins.md](docs/rencord-plugins.md).
+
 **Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
 QuickCSS. Rencord resolves the theme's CSS variables and maps its colours onto RustCord. The font
 a theme names (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is
@@ -568,8 +574,12 @@ title bar by itself; you can also switch it in Settings → System → Use Windo
 <details>
 <summary><b>Can I use my Vencord plugins?</b></summary>
 
-Not directly. Vencord plugins patch Discord's web code, which RustCord doesn't have. Popular
-ones are ported to [Rencord](#rencord) by hand, and Vencord/BetterDiscord themes work for colours.
+Mostly. Vencord plugins patch Discord's web code, which RustCord doesn't have, and those patches
+can't apply — but `definePlugin` plugins from Vencord, Equicord and Illegalcord, BetterDiscord
+`.plugin.js` files and declarative JSON plugins all load from the plugins folder and run their
+message/settings hooks in a sandboxed subset runtime, with anything unsupported listed on the
+plugin. Popular ones are also ported natively in [Rencord](#rencord), and
+Vencord/BetterDiscord themes work for colours. See [docs/rencord-plugins.md](docs/rencord-plugins.md).
 
 </details>
 

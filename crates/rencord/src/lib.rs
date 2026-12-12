@@ -10,6 +10,7 @@
 
 pub mod external;
 pub mod plugins;
+pub mod script;
 pub mod settings;
 pub mod theme;
 
@@ -67,7 +68,7 @@ impl CompatStatus {
             CompatStatus::Native => None,
             CompatStatus::Full => Some("Full"),
             CompatStatus::Partial(_) => Some("Partial"),
-            CompatStatus::PendingRuntime(_) => Some("JS (Phase 2)"),
+            CompatStatus::PendingRuntime(_) => Some("JS subset failed"),
             CompatStatus::Unsupported(_) => Some("Unsupported"),
         }
     }
@@ -86,6 +87,15 @@ pub struct PluginMeta {
     pub version: Option<Cow<'static, str>>,
     pub tags: Vec<Cow<'static, str>>,
     pub compat: CompatStatus,
+    /// Slash-command names a JS/BetterDiscord plugin registers. RustCord has
+    /// no plugin command dispatch yet, so these are recorded metadata (shown
+    /// in the Plugins tab), not runnable commands.
+    pub commands: Vec<Cow<'static, str>>,
+    /// Illegalcord/Vencord `required`: always on, the user cannot disable it.
+    pub required: bool,
+    /// Plugin names/ids this plugin depends on (Illegalcord `dependencies`):
+    /// enabling this plugin enables them first.
+    pub dependencies: Vec<Cow<'static, str>>,
 }
 
 impl PluginMeta {
@@ -108,6 +118,9 @@ impl PluginMeta {
             version: None,
             tags: Vec::new(),
             compat: CompatStatus::Native,
+            commands: Vec::new(),
+            required: false,
+            dependencies: Vec::new(),
         }
     }
 }
@@ -299,7 +312,7 @@ fn entry_from_plugin(
 ) -> Entry {
     let meta = plugin.meta();
     let runnable = meta.compat.runnable();
-    let enabled = runnable && saved.map(|s| s.enabled).unwrap_or(meta.default_enabled);
+    let enabled = runnable && (meta.required || saved.map(|s| s.enabled).unwrap_or(meta.default_enabled));
     Entry {
         enabled,
         favorite: saved.map(|s| s.favorite).unwrap_or(false),
@@ -433,6 +446,10 @@ impl Rencord {
         if enabled && !e.runnable() {
             return;
         }
+        // Illegalcord `required` plugins cannot be turned off.
+        if !enabled && e.meta.required {
+            return;
+        }
         if e.enabled == enabled {
             return;
         }
@@ -446,6 +463,27 @@ impl Rencord {
             e.guarded(me, (), |p, cx| p.stop(cx));
         }
         self.save();
+        if enabled {
+            // Illegalcord `dependencies`: enabling a plugin enables (and
+            // starts) the plugins it names, recursively.
+            let deps: Vec<String> = self.entries[index]
+                .meta
+                .dependencies
+                .iter()
+                .map(|d| d.to_string())
+                .collect();
+            for dep in deps {
+                if let Some(di) = self
+                    .entries
+                    .iter()
+                    .position(|e| e.meta.name == dep || e.meta.id == dep)
+                {
+                    if di != index {
+                        self.set_enabled(di, true);
+                    }
+                }
+            }
+        }
     }
 
     pub fn set_favorite(&mut self, index: usize, favorite: bool) {
@@ -461,7 +499,7 @@ impl Rencord {
         let me = self.me;
         let mut changed = false;
         for e in self.entries.iter_mut() {
-            if e.enabled {
+            if e.enabled && !e.meta.required {
                 e.enabled = false;
                 e.guarded(me, (), |p, cx| p.stop(cx));
                 changed = true;
