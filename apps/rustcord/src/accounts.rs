@@ -58,7 +58,7 @@ pub fn log_out_all() {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let mut saved = Saved::load();
     for (id, token) in saved.all_logins() {
-        let http = discord::Http::new(Some(token));
+        let http = discord::Http::with_cookies(Some(token), &id.and_then(cookies).unwrap_or_default());
         let _ = rt.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(10), http.logout()).await });
         match id {
             Some(id) => saved.forget(id),
@@ -77,6 +77,27 @@ fn entry(name: &str) -> Option<keyring::Entry> {
 
 fn entry_name(id: Id) -> String {
     format!("{LEGACY_ENTRY}:{id}")
+}
+
+fn cookie_entry_name(id: Id) -> String {
+    format!("{}:cookies", entry_name(id))
+}
+
+/// discord.com's cookies kept for this account (its device, to Discord), as
+/// a `Cookie` header.
+pub fn cookies(id: Id) -> Option<String> {
+    entry(&cookie_entry_name(id))?.get_password().ok()
+}
+
+/// Keep this account's discord.com cookies for the next start, while its
+/// login is kept (a logged-out account's go with it, in [`Saved::forget`]).
+pub fn store_cookies(id: Id, cookies: &str) {
+    if cookies.is_empty() || token(id).is_none() {
+        return;
+    }
+    if let Some(Err(e)) = entry(&cookie_entry_name(id)).map(|e| e.set_password(cookies)) {
+        log::warn!("accounts: couldn't keep the login's cookies in the OS credential store: {e}");
+    }
 }
 
 /// The saved token of this account.
@@ -209,8 +230,10 @@ impl Saved {
 
     /// Forget an account: its login, and everything kept for it here.
     pub fn forget(&mut self, id: Id) {
-        if let Some(e) = entry(&entry_name(id)) {
-            let _ = e.delete_credential();
+        for name in [entry_name(id), cookie_entry_name(id)] {
+            if let Some(e) = entry(&name) {
+                let _ = e.delete_credential();
+            }
         }
         // A single-login version's credential for the same account goes too.
         if let Some(e) = entry(LEGACY_ENTRY) {

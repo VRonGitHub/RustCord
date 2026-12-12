@@ -21,7 +21,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 # browser RustCord names (BoringSSL, as in Chrome), with wreq-util's profile of
 # them. Building it needs CMake, libclang (LLVM) and, on Windows, NASM; see
 # the README.
-wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws"] }
+wreq = { version = "0.16.5", default-features = false, features = ["webpki-roots", "tokio-rt", "json", "multipart", "gzip", "deflate", "brotli", "zstd", "ws", "cookies"] }
 wreq-util = { version = "0.2.1", default-features = false, features = ["emulation"] }
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"

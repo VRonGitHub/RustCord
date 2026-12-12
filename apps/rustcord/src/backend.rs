@@ -21,7 +21,8 @@ pub enum Command {
     /// Start a session (at launch, on a switch of account, on Ctrl+R),
     /// replacing the one before. Its events carry `session`, so the app can
     /// ignore what a replaced session still sends.
-    Login { session: u64, account: Option<Id>, token: String },
+    /// `cookies`: discord.com's for this login (see `Http::with_cookies`).
+    Login { session: u64, account: Option<Id>, token: String, cookies: String },
     /// Discord replaced the session's login token: requests use this one now.
     Token(String),
     /// Log out: the session is ended at Discord too (as its own client does), so
@@ -839,7 +840,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         // (This thread's share of the allocator, now and then.)
         crate::diagnostics::release_this_threads_memory();
         match cmd {
-            Command::Login { session, account, token } => {
+            Command::Login { session, account, token, cookies } => {
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -847,7 +848,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     h.abort();
                 }
                 em = base.for_session(session);
-                http = Http::new(Some(token.clone()));
+                http = Http::with_cookies(Some(token.clone()), &cookies);
+                // The device's cookies once the session's first answers are in
+                // (Discord sets them on a request that has none): kept with the
+                // login for the next start, as a browser keeps them.
+                if let Some(id) = account {
+                    let kept = http.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                        let cookies = kept.cookies();
+                        let _ = tokio::task::spawn_blocking(move || crate::accounts::store_cookies(id, &cookies)).await;
+                    });
+                }
                 // Discord refusing the login on a request ends the session
                 // here as its gateway refusing it does (#153).
                 let refused = em.clone();
