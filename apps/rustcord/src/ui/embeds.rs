@@ -559,7 +559,12 @@ impl RustCord {
         // (From this box's own id: the same video can be on screen twice.)
         let id = resp.id.with("video_ctl");
         let seek_id = id.with("seek");
-        let seeking = ui.ctx().is_being_dragged(seek_id);
+        let volume_id = id.with("volume");
+        let seeking = ui.ctx().is_being_dragged(seek_id) || ui.ctx().is_being_dragged(volume_id);
+        // The volume slider beside the mute button, left out where the box
+        // is too narrow for it (the button still mutes there).
+        let slider_w = if rect.width() >= 360.0 { 64.0 } else { 0.0 };
+        let right_side = 64.0 + slider_w + if slider_w > 0.0 { 8.0 } else { 0.0 };
         if ui.rect_contains_pointer(rect) || !st.playing || seeking {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
@@ -583,10 +588,44 @@ impl RustCord {
             if clicked {
                 actions.push(UiAction::VideoFullscreen);
             }
-            let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
-            painter.text(c, Align2::CENTER_CENTER, if p.muted { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
+            let silent = p.effective_volume() <= 0.0;
+            let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if silent { "Unmute" } else { "Mute" });
+            painter.text(c, Align2::CENTER_CENTER, if silent { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
             if clicked {
                 actions.push(UiAction::VideoMute);
+            }
+            // The volume slider between the mute button and the seek bar:
+            // applied while dragged, saved when let go.
+            if slider_w > 0.0 {
+                let track = Rect::from_min_max(
+                    pos2(bar.right() - right_side, bar.center().y - 2.0),
+                    pos2(bar.right() - 64.0 - 8.0, bar.center().y + 2.0),
+                );
+                let vr = ui.interact(track.expand2(vec2(0.0, 9.0)), volume_id, Sense::click_and_drag());
+                let at = |x: f32| ((x - track.left()) / track.width()).clamp(0.0, 1.0);
+                let shown = match vr.interact_pointer_pos().filter(|_| vr.dragged()) {
+                    Some(pos) => at(pos.x),
+                    None => p.effective_volume(),
+                };
+                painter.rect_filled(track, 2.0, crate::style::rgba(201, 202, 206, 77));
+                let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * shown, track.max.y));
+                painter.rect_filled(filled, 2.0, self.theme.accent);
+                if vr.hovered() || vr.dragged() {
+                    painter.circle_filled(pos2(filled.right(), track.center().y), 5.0, Color32::WHITE);
+                }
+                if vr.dragged() {
+                    if let Some(pos) = vr.interact_pointer_pos() {
+                        actions.push(UiAction::VideoVolume(at(pos.x), false));
+                    }
+                } else if vr.clicked() || vr.drag_stopped() {
+                    if let Some(pos) = vr.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())) {
+                        actions.push(UiAction::VideoVolume(at(pos.x), true));
+                    }
+                }
+                if !vr.dragged() {
+                    vr.on_hover_text(format!("{:.0}%", shown * 100.0));
+                }
+                vr.on_hover_cursor(CursorIcon::PointingHand);
             }
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
@@ -594,7 +633,7 @@ impl RustCord {
             let mut x = bar.left() + 32.0 + 8.0 + 4.0;
             let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| painter.layout_no_wrap(s, crate::style::medium(12.0), Color32::WHITE));
             let time_w = parts.iter().map(|g| g.size().x).sum::<f32>() + 4.0;
-            if x + time_w + 4.0 <= bar.right() - 64.0 {
+            if x + time_w + 4.0 <= bar.right() - right_side {
                 for (i, g) in parts.into_iter().enumerate() {
                     let w = g.size().x;
                     painter.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, Color32::WHITE);
@@ -605,7 +644,7 @@ impl RustCord {
             }
             // Seek bar in what is left (7 px either side): a 6 px rail with
             // round ends, blurple up to the position, a knob on hover.
-            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(bar.right() - 64.0 - 7.0, bar.center().y + 3.0));
+            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(bar.right() - right_side - 7.0, bar.center().y + 3.0));
             if rail.width() > 24.0 {
                 let sr = ui.interact(rail.expand2(vec2(0.0, 9.0)), seek_id, Sense::click_and_drag());
                 let frac = match st.duration {
