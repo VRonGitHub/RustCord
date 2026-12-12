@@ -406,15 +406,15 @@ impl RustCord {
             }
         });
         // As Discord does on opening: a Stream Mode it doesn't have becomes
-        // Gaming, and a Custom quality you can't use here (Nitro ended, another
-        // server) becomes 720p at 30 FPS.
-        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        // Gaming. A saved Custom quality stands as picked, even past what
+        // Nitro or the server's boost would allow (#248): only a value the
+        // picker never offered falls back to 720p at 30 FPS.
         let prefs = &mut self.voice_ui.prefs;
         if !matches!(prefs.stream_preset, PRESET_GAMING | PRESET_SCREENSHARE | PRESET_CUSTOM) {
             prefs.stream_preset = PRESET_GAMING;
         }
         let custom_ok = matches!(prefs.stream_resolution, 0 | 720 | 1080 | 1440) && matches!(prefs.stream_fps, 15 | 30 | 60);
-        if !custom_ok || !stream_quality_allowed(premium, tier, prefs.stream_resolution, prefs.stream_fps) {
+        if !custom_ok {
             (prefs.stream_resolution, prefs.stream_fps) = (720, 30);
         }
         self.share_picker = Some(SharePicker {
@@ -1387,8 +1387,8 @@ impl RustCord {
     /// • 720p • 30fps") beside ⚙ Options: Stream Mode, Custom's Screen
     /// Resolution and Frame Rate, and Mute stream audio. Without Nitro,
     /// Discord's "Stream in HD resolution with Nitro" strip runs underneath.
-    /// Qualities the account and server can't use are greyed out, and hovering
-    /// one says what unlocks it.
+    /// Every quality can be picked (#248); one past what Nitro or the server's
+    /// boost entitles shows a warning that Discord may deliver less to viewers.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
         let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
@@ -1437,7 +1437,7 @@ impl RustCord {
         let ribbon = premium != 2;
         let footer_height = if ribbon { 112.0 } else { 56.0 };
         let content_height = (height - 70.0 - footer_height).max(120.0);
-        let quality = preset_quality(preset, premium, tier, custom);
+        let quality = preset_quality(preset, custom);
         egui::Area::new(egui::Id::new("share_picker")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
             Frame::none()
@@ -1602,7 +1602,6 @@ impl RustCord {
         // The Options menu, above the gear; Custom's Screen Resolution and Frame
         // Rate open beside it on hover, as in Discord.
         if let Some((opened, mut sub)) = pk.options {
-            let needs = |height: u32, fps: u32| (!stream_quality_allowed(premium, tier, height, fps)).then(|| stream_quality_needs(height));
             let menu = egui::Area::new(egui::Id::new("share_options_menu"))
                 .order(Order::Foreground)
                 .pivot(Align2::RIGHT_BOTTOM)
@@ -1612,7 +1611,7 @@ impl RustCord {
                     ui.ctx().move_to_top(ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         let modes = [PRESET_GAMING, PRESET_SCREENSHARE, PRESET_CUSTOM].map(|value| {
-                            let q = preset_quality(value, premium, tier, custom);
+                            let q = preset_quality(value, custom);
                             let resolution = resolution_label(q.max_height);
                             let args: [(&str, &dyn std::fmt::Display); 2] = [("resolution", &resolution), ("fps", &q.fps)];
                             let detail = match value {
@@ -1636,13 +1635,23 @@ impl RustCord {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         menu_heading(ui, &t, crate::i18n::tr("Stream Mode"));
                         for (value, detail) in modes {
-                            let resp = menu_radio(ui, &t, crate::i18n::tr(preset_name(value)), detail.as_deref(), preset == value, false, None);
+                            let resp = menu_radio(ui, &t, crate::i18n::tr(preset_name(value)), detail.as_deref(), preset == value, false);
                             if resp.hovered() {
                                 sub = None;
                             }
                             if resp.clicked() {
                                 preset = value;
                             }
+                        }
+                        // Past what Nitro or the server's boost entitles the
+                        // choice stands (#248), but Discord may deliver less
+                        // to viewers: say so beside the quality being picked.
+                        let effective = preset_quality(preset, custom);
+                        if !stream_quality_entitled(premium, tier, effective.max_height, effective.fps) {
+                            menu_separator(ui, &t);
+                            ui.add_space(2.0);
+                            ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Discord may deliver a lower resolution or frame rate to viewers without Nitro or a boosted server.")).size(12.0).color(t.text_muted)).wrap());
+                            ui.add_space(4.0);
                         }
                         if preset == PRESET_CUSTOM {
                             menu_separator(ui, &t);
@@ -1698,16 +1707,14 @@ impl RustCord {
                         match which {
                             OptionsSub::Resolution => {
                                 for height in [720u32, 1080, 1440, 0] {
-                                    let lock = needs(height, custom.fps);
-                                    if menu_radio(ui, &t, &resolution_label(height), None, custom.max_height == height, height != 720, lock).clicked() && lock.is_none() {
+                                    if menu_radio(ui, &t, &resolution_label(height), None, custom.max_height == height, height != 720).clicked() {
                                         custom.max_height = height;
                                     }
                                 }
                             }
                             OptionsSub::FrameRate => {
                                 for fps in [15u32, 30, 60] {
-                                    let lock = needs(custom.max_height, fps);
-                                    if menu_radio(ui, &t, &format!("{fps}fps"), None, custom.fps == fps, fps == 60, lock).clicked() && lock.is_none() {
+                                    if menu_radio(ui, &t, &format!("{fps}fps"), None, custom.fps == fps, fps == 60).clicked() {
                                         custom.fps = fps;
                                     }
                                 }
@@ -1740,7 +1747,7 @@ impl RustCord {
             self.open_store_page(crate::features::StorePage::Nitro);
         } else if let Some(source) = go {
             self.share_picker = None;
-            let quality = preset_quality(preset, premium, tier, custom);
+            let quality = preset_quality(preset, custom);
             self.share_source(source, quality, !mute);
         } else if close {
             self.share_picker = None;
@@ -1865,40 +1872,35 @@ fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
 }
 
 /// A menu row with Discord's radio on the right: a second line under the
-/// label when `detail` is given, the Nitro wheel after the label when `nitro`,
-/// and greyed out with the reason on hover when `needs` says what unlocks it.
-fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool, needs: Option<&str>) -> egui::Response {
-    let sense = if needs.is_some() { Sense::hover() } else { Sense::click() };
-    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if detail.is_some() { 52.0 } else { 36.0 }), sense);
+/// label when `detail` is given, and the Nitro wheel after the label when
+/// `nitro` (a hint only: every row stays pickable, #248).
+fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool) -> egui::Response {
+    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if detail.is_some() { 52.0 } else { 36.0 }), Sense::click());
     let p = ui.painter();
-    let lit = needs.is_none() && resp.hovered();
+    let lit = resp.hovered();
     if lit {
         p.rect_filled(row, 4.0, overlay(0.16));
     }
-    let fade = if needs.is_some() { 0.4 } else { 1.0 };
-    let fg = (if lit || on { t.header_primary } else { t.text_normal }).gamma_multiply(fade);
+    let fg = if lit || on { t.header_primary } else { t.text_normal };
     let y = if detail.is_some() { row.top() + 17.0 } else { row.center().y };
     let text = p.with_clip_rect(row.with_max_x(row.right() - 34.0).intersect(p.clip_rect()));
     let g = text.layout_no_wrap(label.to_owned(), crate::style::medium(14.0), fg);
     let after = row.left() + 8.0 + g.size().x;
     text.galley(pos2(row.left() + 8.0, y - g.size().y / 2.0), g, fg);
     if nitro {
-        text.text(pos2(after + 11.0, y), Align2::CENTER_CENTER, crate::style::icon::NITRO, icon_font(14.0), NITRO_PINK.gamma_multiply(fade));
+        text.text(pos2(after + 11.0, y), Align2::CENTER_CENTER, crate::style::icon::NITRO, icon_font(14.0), NITRO_PINK);
     }
     if let Some(detail) = detail {
-        text.text(pos2(row.left() + 8.0, row.top() + 35.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.0), t.text_muted.gamma_multiply(fade));
+        text.text(pos2(row.left() + 8.0, row.top() + 35.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.0), t.text_muted);
     }
     let c = pos2(row.right() - 18.0, row.center().y);
     if on {
-        p.circle_filled(c, 9.0, t.accent.gamma_multiply(fade));
-        p.circle_filled(c, 3.5, Color32::WHITE.gamma_multiply(fade));
+        p.circle_filled(c, 9.0, t.accent);
+        p.circle_filled(c, 3.5, Color32::WHITE);
     } else {
-        p.circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal.gamma_multiply(fade)));
+        p.circle_stroke(c, 8.25, Stroke::new(1.5_f32, t.interactive_normal));
     }
-    match needs {
-        Some(needs) => resp.on_hover_cursor(CursorIcon::NotAllowed).on_hover_text(crate::i18n::tr(needs)),
-        None => resp.on_hover_cursor(CursorIcon::PointingHand),
-    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A menu row with Discord's checkbox on the right.
@@ -2012,24 +2014,22 @@ fn resolution_label(height: u32) -> String {
     }
 }
 
-/// What a Stream Mode streams at for this account and server, from Discord's
-/// preset table: Gaming the best of 1440p60, 1080p60, 720p60 and 720p30 that
-/// you may use; Screenshare the screen's own size at 15 FPS with Nitro and at
-/// 5 FPS without; Custom what you picked.
-pub(crate) fn preset_quality(preset: u8, premium_type: u8, guild_tier: Option<u8>, custom: voice::StreamQuality) -> voice::StreamQuality {
-    let first = |choices: &[(u32, u32)]| {
-        let (max_height, fps) = choices.iter().copied().find(|&(height, fps)| stream_quality_allowed(premium_type, guild_tier, height, fps)).unwrap_or(choices[choices.len() - 1]);
-        voice::StreamQuality { max_height, fps }
-    };
+/// What a Stream Mode streams at, as picked: Gaming 1440p60, Screenshare the
+/// screen's own size (Source) at 15 FPS, Custom what you picked. The choice
+/// is never quietly degraded for the account or server (#248); past what
+/// `stream_quality_entitled` allows, the picker warns that viewers may get
+/// less than was streamed.
+pub(crate) fn preset_quality(preset: u8, custom: voice::StreamQuality) -> voice::StreamQuality {
     match preset {
-        PRESET_GAMING => first(&[(1440, 60), (1080, 60), (720, 60), (720, 30)]),
-        PRESET_SCREENSHARE => first(&[(0, 15), (0, 5)]),
+        PRESET_GAMING => voice::StreamQuality { max_height: 1440, fps: 60 },
+        PRESET_SCREENSHARE => voice::StreamQuality { max_height: 0, fps: 15 },
         _ => custom,
     }
 }
 
-/// Whether Discord lets you stream at `height` (0 = Source) and `fps` in a call,
-/// as Discord web's `canStreamWithSettings` decides for a custom quality:
+/// Whether Discord entitles you to stream at `height` (0 = Source) and `fps`
+/// in a call, as Discord web's `canStreamWithSettings` decides for a custom
+/// quality:
 ///
 /// - 720p at up to 30 FPS: everyone.
 /// - 720p at 60 FPS: Nitro Classic or Nitro, or a server boosted to Level 1.
@@ -2038,24 +2038,17 @@ pub(crate) fn preset_quality(preset: u8, premium_type: u8, guild_tier: Option<u8
 ///
 /// `premium_type` is 0 none, 1 Classic, 2 Nitro, 3 Basic (which adds none of
 /// these); `guild_tier` is the server's boost level (None in a DM call).
-/// Discord holds other streams to a low bitrate, so a 1080p 60 FPS stream from
-/// an account without Nitro reached viewers at a fraction of its frame rate.
-pub(crate) fn stream_quality_allowed(premium_type: u8, guild_tier: Option<u8>, height: u32, fps: u32) -> bool {
+/// This no longer gates the picker (#248): it only decides where the warning
+/// about viewers possibly getting less than was streamed appears. Discord
+/// holds other streams to a low bitrate, so a 1080p 60 FPS stream from an
+/// account without Nitro reached viewers at a fraction of its frame rate.
+pub(crate) fn stream_quality_entitled(premium_type: u8, guild_tier: Option<u8>, height: u32, fps: u32) -> bool {
     let mid = matches!(premium_type, 1 | 2);
     let level = |needed: u8| guild_tier.is_some_and(|tier| tier >= needed);
     match height {
         0 => premium_type == 2 || fps <= 5,
         1080 | 1440 => mid || level(2),
         _ => fps <= 30 || mid || level(1),
-    }
-}
-
-/// What unlocks a quality `stream_quality_allowed` refused.
-fn stream_quality_needs(height: u32) -> &'static str {
-    match height {
-        0 => "Streaming at Source resolution needs Nitro.",
-        1080 | 1440 => "Streaming above 720p needs Nitro, or a server boosted to Level 2.",
-        _ => "Streaming at 60 FPS needs Nitro, or a server boosted to Level 1.",
     }
 }
 
@@ -2083,8 +2076,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stream_qualities_follow_discords_nitro_and_boost_rules() {
-        use super::stream_quality_allowed as allowed;
+    fn stream_quality_entitlement_follows_discords_nitro_and_boost_rules() {
+        use super::stream_quality_entitled as allowed;
         // (premium type, server boost level) and what each may pick, from
         // Discord web's quality table (Source needs Nitro, 1080p/1440p need
         // Nitro Classic/Nitro or Level 2, 720p60 Nitro Classic/Nitro or Level 1).
@@ -2104,20 +2097,17 @@ mod tests {
     }
 
     #[test]
-    fn stream_modes_follow_discords_preset_table() {
+    fn stream_modes_stream_as_picked_without_degrading() {
         let q = |max_height, fps| voice::StreamQuality { max_height, fps };
         let custom = q(1080, 15);
-        // Gaming: the best of 1440p60, 1080p60, 720p60 and 720p30 allowed.
-        assert_eq!(preset_quality(PRESET_GAMING, 0, None, custom), q(720, 30));
-        assert_eq!(preset_quality(PRESET_GAMING, 3, Some(0), custom), q(720, 30));
-        assert_eq!(preset_quality(PRESET_GAMING, 0, Some(1), custom), q(720, 60));
-        assert_eq!(preset_quality(PRESET_GAMING, 0, Some(2), custom), q(1440, 60));
-        assert_eq!(preset_quality(PRESET_GAMING, 1, None, custom), q(1440, 60));
-        // Screenshare: Source at 15 FPS with Nitro, at 5 without.
-        assert_eq!(preset_quality(PRESET_SCREENSHARE, 0, Some(3), custom), q(0, 5));
-        assert_eq!(preset_quality(PRESET_SCREENSHARE, 1, None, custom), q(0, 5));
-        assert_eq!(preset_quality(PRESET_SCREENSHARE, 2, None, custom), q(0, 15));
-        assert_eq!(preset_quality(PRESET_CUSTOM, 0, None, custom), custom);
+        // Gaming and Screenshare stream at their preset for every account
+        // (#248): no Nitro or boost quietly lowers them.
+        assert_eq!(preset_quality(PRESET_GAMING, custom), q(1440, 60));
+        assert_eq!(preset_quality(PRESET_SCREENSHARE, custom), q(0, 15));
+        // Custom passes through as picked, past the free tier included.
+        assert_eq!(preset_quality(PRESET_CUSTOM, custom), custom);
+        assert_eq!(preset_quality(PRESET_CUSTOM, q(1440, 60)), q(1440, 60));
+        assert_eq!(preset_quality(PRESET_CUSTOM, q(0, 60)), q(0, 60));
     }
 
     #[test]
