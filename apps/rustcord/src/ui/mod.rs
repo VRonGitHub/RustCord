@@ -11,6 +11,7 @@ pub mod reactions;
 mod expression;
 pub mod forum;
 mod friends;
+mod image_crop;
 pub mod friend_nickname;
 pub mod follow;
 pub mod voice_status;

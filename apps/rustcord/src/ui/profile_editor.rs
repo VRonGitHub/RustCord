@@ -13,6 +13,7 @@
 use crate::app::{CaptchaPrompt, RustCord};
 use crate::backend::Command;
 use crate::captcha_view::Challenge;
+use super::image_crop::{ImageCrop, Outcome, Shape};
 use crate::style::{icon, icon_font, overlay, Theme};
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Id, Nameplate, PrimaryGuild, ProfileCollectible, ProfileEffectRef, ProfileMeta, User, UserProfile};
 use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
@@ -60,7 +61,6 @@ pub struct Picture {
     data: Arc<str>,
     /// Its name in egui's image cache, which the preview draws it by.
     uri: String,
-    animated: bool,
 }
 
 /// (Every pick has a name of its own: comparing names spares comparing the
@@ -181,6 +181,8 @@ pub struct ProfileEditor {
     owned: Option<Result<Vec<Owned>, String>>,
     /// The pictures put in egui's image cache for the preview.
     pictures: Vec<String>,
+    /// A new picture in Discord's "Edit Image" dialog.
+    crop: Option<ImageCrop>,
     /// A save under way: what's left to send, the request waiting for its
     /// answer (and whether a captcha was solved for it), and whether one failed.
     steps: VecDeque<Step>,
@@ -191,13 +193,14 @@ pub struct ProfileEditor {
 
 impl ProfileEditor {
     pub fn popup_open(&self) -> bool {
-        self.picker.is_some()
+        self.picker.is_some() || self.crop.is_some()
     }
 
     /// Settings closed: the popup goes, and the collectibles are read again
     /// next time.
     pub fn closed(&mut self) {
         self.picker = None;
+        self.crop = None;
         self.owned = None;
     }
 
@@ -452,8 +455,8 @@ fn product_thumbnail(product: &Value) -> Option<String> {
     product["items"].as_array()?.iter().find_map(|i| i["thumbnailPreviewSrc"].as_str()).map(str::to_string)
 }
 
-/// Ask for an image file and keep it for the preview and the save.
-fn pick_picture(ctx: &egui::Context) -> Option<Picture> {
+/// Ask for an image file: its bytes and MIME type.
+fn pick_image_file() -> Option<(Vec<u8>, &'static str)> {
     let path = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg", "gif", "webp"]).pick_file()?;
     let bytes = std::fs::read(&path).ok()?;
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
@@ -463,13 +466,18 @@ fn pick_picture(ctx: &egui::Context) -> Option<Picture> {
         "webp" => "image/webp",
         _ => "image/png",
     };
+    Some((bytes, mime))
+}
+
+/// Keep a picture for the preview and the save.
+fn picture(ctx: &egui::Context, bytes: Vec<u8>, mime: &str) -> Picture {
     use base64::Engine;
     let data = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
     // (A name of its own each time, as the image cache goes by name; none
     // that ends in ".gif", which the animation player would take.)
     let uri = format!("bytes://profile-draft/{}", ctx.cumulative_pass_nr());
     ctx.include_bytes(uri.clone(), bytes);
-    Some(Picture { data: data.into(), uri, animated: ext == "gif" })
+    Picture { data: data.into(), uri }
 }
 
 /// A tile's heading, with Discord's Nitro mark on the ones that need it.
@@ -686,6 +694,7 @@ impl RustCord {
             }
         }
         self.profile_picker_ui(ui.ctx(), t);
+        self.image_crop_ui(ui.ctx(), t);
     }
 
     /// The draft of how `key`'s profile is now.
@@ -981,24 +990,53 @@ impl RustCord {
         if !change && !remove {
             return false;
         }
-        let new = if change {
-            let Some(p) = pick_picture(ui.ctx()) else { return true };
-            self.profile_editor.pictures.push(p.uri.clone());
-            Some(p)
-        } else {
-            None
-        };
-        // Moving pictures are a Nitro perk.
-        if new.as_ref().is_some_and(|p| p.animated) && !self.full_nitro() {
-            self.toast(crate::i18n::tr("You need Nitro to change this."), true);
-        } else {
-            // (Taking away a picture just chosen, with none saved, changes nothing.)
-            let value = if new.is_none() && !saved { None } else { Some(new) };
-            let d = &mut self.profile_editor.draft;
-            *if avatar { &mut d.avatar } else { &mut d.banner } = value;
+        if remove {
+            self.set_picture(avatar, None);
+            return true;
         }
-        self.forget_unused_pictures();
+        let Some((bytes, mime)) = pick_image_file() else { return true };
+        // Moving pictures are a Nitro perk.
+        if mime == "image/gif" && !self.full_nitro() {
+            self.toast(crate::i18n::tr("You need Nitro to change this."), true);
+            return true;
+        }
+        // Discord's "Edit Image" comes first; what it can't read goes as it is.
+        let shape = if avatar { Shape::Avatar } else { Shape::Banner };
+        match ImageCrop::new(ui.ctx(), bytes, mime, shape, super::image_crop::MAX_ZOOM) {
+            Ok(crop) => self.profile_editor.crop = Some(crop),
+            Err(bytes) => {
+                let p = picture(ui.ctx(), bytes, mime);
+                self.set_picture(avatar, Some(p));
+            }
+        }
         true
+    }
+
+    /// The draft's new avatar (or banner); `None` takes it away.
+    fn set_picture(&mut self, avatar: bool, new: Option<Picture>) {
+        if let Some(p) = &new {
+            self.profile_editor.pictures.push(p.uri.clone());
+        }
+        // (Taking away a picture just chosen, with none saved, changes nothing.)
+        let value = if new.is_none() && !self.saved_picture(avatar) { None } else { Some(new) };
+        let d = &mut self.profile_editor.draft;
+        *if avatar { &mut d.avatar } else { &mut d.banner } = value;
+        self.forget_unused_pictures();
+    }
+
+    /// The "Edit Image" dialog over the page, while a new picture is cropped.
+    fn image_crop_ui(&mut self, ctx: &egui::Context, t: &Theme) {
+        let Some(crop) = &mut self.profile_editor.crop else { return };
+        let Some(outcome) = crop.show(ctx, t) else { return };
+        let Some(crop) = self.profile_editor.crop.take() else { return };
+        let avatar = crop.shape == Shape::Avatar;
+        let (bytes, mime) = match outcome {
+            Outcome::Cancel => return,
+            Outcome::Apply(bytes, mime) => (bytes, mime),
+            Outcome::Skip => crop.into_file(),
+        };
+        let p = picture(ctx, bytes, mime);
+        self.set_picture(avatar, Some(p));
     }
 
     /// Whether the profile has its own avatar (or banner) saved.
@@ -1144,7 +1182,7 @@ mod tests {
     }
 
     fn picture(uri: &str) -> Picture {
-        Picture { data: "data:image/png;base64,AA==".into(), uri: uri.into(), animated: false }
+        Picture { data: "data:image/png;base64,AA==".into(), uri: uri.into() }
     }
 
     fn body(step: &Step) -> &Value {
