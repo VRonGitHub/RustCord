@@ -4171,7 +4171,8 @@ impl RustCord {
             items.push((g.guild.name.clone(), "Server".into(), g.guild.icon_url(64), SwitchTo::Guild(*gid)));
             for row in self.store.channel_rows(*gid) {
                 if let ChannelRow::Channel { id, name, kind, .. } = row {
-                    if channel_kind::is_text(kind) {
+                    // (Not a channel ShowHiddenChannels lists locked.)
+                    if channel_kind::is_text(kind) && self.store.channels.get(&id).is_some_and(|c| !self.store.is_hidden(c)) {
                         items.push((format!("#{name}"), g.guild.name.clone(), None, SwitchTo::Channel(id)));
                     }
                 }

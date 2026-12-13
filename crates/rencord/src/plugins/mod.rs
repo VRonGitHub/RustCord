@@ -17,6 +17,7 @@ mod no_reply_mention;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
+mod show_hidden_channels;
 mod silent_message_toggle;
 mod silent_typing;
 mod text_replace;
@@ -40,6 +41,7 @@ pub use no_reply_mention::NoReplyMention;
 pub use platform_indicators::PlatformIndicators;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
+pub use show_hidden_channels::ShowHiddenChannels;
 pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
@@ -77,5 +79,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterFolders),
         Box::new(NoPendingCount),
         Box::new(BetterGifPicker),
+        Box::new(ShowHiddenChannels),
     ]
 }

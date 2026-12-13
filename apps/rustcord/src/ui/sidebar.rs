@@ -1529,7 +1529,7 @@ impl RustCord {
             let target = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|ch| ch.guild_id == real_guild)).or_else(|| {
                 real_guild.and_then(|g| {
                     self.store.channel_rows(g).iter().find_map(|r| match r {
-                        ChannelRow::Channel { id, .. } => Some(*id),
+                        ChannelRow::Channel { id, .. } if self.store.channels.get(id).is_some_and(|c| !self.store.is_hidden(c)) => Some(*id),
                         _ => None,
                     })
                 })

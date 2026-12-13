@@ -238,7 +238,8 @@ impl RustCord {
             let Some(g) = self.store.guilds.get(gid) else { continue };
             for row in self.store.channel_rows(*gid) {
                 if let crate::store::ChannelRow::Channel { id, name, kind, .. } = row {
-                    if channel_kind::is_text(kind) {
+                    // (Not a channel ShowHiddenChannels lists locked.)
+                    if channel_kind::is_text(kind) && self.store.channels.get(&id).is_some_and(|c| !self.store.is_hidden(c)) {
                         dests.push((id, format!("#{name}"), g.guild.name.clone(), None, false));
                     }
                 }

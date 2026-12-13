@@ -316,6 +316,9 @@ pub struct Store {
     pub frame: u64,
     dm_memo: std::cell::RefCell<Option<(u64, Vec<Id>)>>,
     pub me: Option<User>,
+    /// Rencord's ShowHiddenChannels is on: channels you can't see stay in
+    /// the channel list, locked.
+    pub show_hidden: bool,
     /// Gateway session (button / select interactions need it).
     pub session_id: Option<String>,
     pub guild_order: Vec<Id>,
@@ -1365,7 +1368,7 @@ impl Store {
             .iter()
             .filter_map(|id| self.channels.get(id))
             // (Discord's list: no server hub, nothing it sent RustCord blanked.)
-            .filter(|c| channel_kind::is_listed(c.kind))
+            .filter(|c| channel_kind::is_listed(c.kind) && (self.show_hidden || c.flags & Channel::FLAG_OBFUSCATED == 0))
             .collect();
         // A channel's row, then the threads of it you're in.
         // (Grouped once: this runs every frame, for every channel.)
@@ -1383,7 +1386,7 @@ impl Store {
         // "Hidden channel" instead of the label's "Unnamed" fallback.
         let row_name = |c: &Channel| {
             let obfuscated = c.flags & Channel::FLAG_OBFUSCATED != 0;
-            if obfuscated && c.name.as_deref().map_or(true, str::is_empty) {
+            if obfuscated && c.name.as_deref().is_none_or(str::is_empty) {
                 if c.kind == channel_kind::GUILD_CATEGORY { "Hidden category".to_string() } else { "Hidden channel".to_string() }
             } else {
                 Self::channel_label(c)
@@ -1415,12 +1418,16 @@ impl Store {
             chans
         };
         let order = |c: &&Channel| (channel_kind::is_voice(c.kind) as u8, c.position, c.id);
+        // (`can_view`, with the server-wide part worked out once for all of
+        // them; with ShowHiddenChannels on, every channel is listed.)
+        let base = self.base_perms(gid);
+        let can_view = |c: &Channel| self.show_hidden || base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
 
         let mut rows = Vec::new();
         let mut top: Vec<&Channel> = chans
             .iter()
             .copied()
-            .filter(|c| c.kind != channel_kind::GUILD_CATEGORY && c.parent_id.is_none())
+            .filter(|c| c.kind != channel_kind::GUILD_CATEGORY && c.parent_id.is_none() && can_view(c))
             .collect();
         top.sort_by_key(order);
         rows.extend(top.into_iter().flat_map(&row));
@@ -1431,7 +1438,7 @@ impl Store {
         // channel per category, each frame).
         let mut by_parent: HashMap<Id, Vec<&Channel>> = HashMap::new();
         for c in chans.iter().copied().filter(|c| c.kind != channel_kind::GUILD_CATEGORY) {
-            if let Some(p) = c.parent_id {
+            if let Some(p) = c.parent_id.filter(|_| can_view(c)) {
                 by_parent.entry(p).or_default().push(c);
             }
         }
@@ -2656,6 +2663,9 @@ mod tests {
         assert!(store.is_hidden(&store.channels[&Id(11)]), "denied View Channel");
         assert!(store.is_hidden(&store.channels[&Id(12)]), "sent blanked");
         assert!(!store.is_hidden(&store.channels[&Id(13)]));
+        // Off (Discord's list): neither is there, nor their category.
+        assert_eq!(rows(&store, gid), ["general"]);
+        store.show_hidden = true;
         assert_eq!(rows(&store, gid), ["general", "[Staff]", "mod-chat", "Hidden channel"]);
         assert_eq!(store.first_text_channel(Some(gid)), Some(Id(13)));
     }
@@ -2746,10 +2756,9 @@ mod tests {
         assert!(store.guilds[&gid].guild.tag().is_none());
     }
 
-    /// Discord's channel list leaves out the server hub (type 20) and kinds
-    /// it doesn't know; joined threads sit under their channel, archived
-    /// ones don't. Channels sent blanked stay in the list, locked
-    /// (ShowHiddenChannels), but never open by themselves.
+    /// Discord's channel list leaves out the server hub (type 20), channels
+    /// sent blanked (unless ShowHiddenChannels is on), and kinds it doesn't
+    /// know; joined threads sit under their channel, archived ones don't.
     #[test]
     fn channel_list_matches_discord() {
         let mut store = Store::default();
@@ -2771,20 +2780,24 @@ mod tests {
                 ],
             }))
             .unwrap();
-        assert_eq!(rows(&store, gid), ["general", "  newer", "  older (last)", "help", "  a post (last)", "___hidden___"]);
+        assert_eq!(rows(&store, gid), ["general", "  newer", "  older (last)", "help", "  a post (last)"]);
         assert_eq!(store.first_text_channel(Some(gid)), Some(Id(11)));
         assert!(!store.can_open(Id(10)), "the server hub can't be opened");
         assert!(!store.can_open(Id(13)), "a channel sent blanked can't open by itself");
         assert!(store.is_hidden(&store.channels[&Id(13)]));
         assert!(store.can_open(Id(12)) && store.can_open(Id(20)));
+        store.show_hidden = true;
+        assert_eq!(rows(&store, gid), ["general", "  newer", "  older (last)", "help", "  a post (last)", "___hidden___"]);
+        assert_eq!(store.first_text_channel(Some(gid)), Some(Id(11)), "and still not opened by itself");
+        store.show_hidden = false;
 
         // Leaving a thread, or its deletion, takes it off the list.
         store.me = Some(User { id: Id(7), ..Default::default() });
         store.thread_members_update(&json!({ "id": "21", "guild_id": "500", "removed_member_ids": ["7"] }));
         store.remove_channel_by_id(Id(23));
-        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "___hidden___"]);
+        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help"]);
         store.thread_list_sync(&json!({ "guild_id": "500", "threads": [{ "id": "24", "type": 11, "name": "synced", "parent_id": "12" }], "members": [{ "id": "24", "user_id": "7" }] }));
-        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "  synced (last)", "___hidden___"]);
+        assert_eq!(rows(&store, gid), ["general", "  older (last)", "help", "  synced (last)"]);
     }
 
     /// READY's threads say which ones you're in (`member`), as Discord's

@@ -2549,8 +2549,9 @@ impl RustCord {
                 self.unread_marker.remove(&old);
             }
             // Discord web asks how many are interested in a server's events
-            // on opening one of its channels (each at most every half hour).
-            if let Some(guild) = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id) {
+            // on opening one of its channels (each at most every half hour);
+            // a hidden channel (ShowHiddenChannels) is one it can't open.
+            if let Some(guild) = channel.and_then(|c| self.store.channels.get(&c)).filter(|c| !self.store.is_hidden(c)).and_then(|c| c.guild_id) {
                 self.fetch_event_counts(guild, None);
             }
         }
@@ -2559,7 +2560,7 @@ impl RustCord {
             // Remembered as this server's (or Home's / Favourites') last channel
             // only if it's one of its own.
             let here = self.current_guild;
-            if here == Some(FAVORITES) || self.store.channels.get(&c).is_some_and(|ch| ch.guild_id == here) {
+            if here == Some(FAVORITES) || self.store.channels.get(&c).is_some_and(|ch| ch.guild_id == here && !self.store.is_hidden(ch)) {
                 self.last_channel.insert(here, c);
             }
             self.friends_open = false;
@@ -3523,6 +3524,10 @@ impl RustCord {
         if self.new_since.is_some_and(|n| n.channel == ch) {
             self.new_since = None;
         }
+        // (Never for a hidden channel ShowHiddenChannels lists: not yours to read.)
+        if self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
+            return;
+        }
         if let Some(msg) = self.store.mark_read(ch) {
             self.last_ack = Some(Instant::now());
             self.backend.send(Command::Ack { channel: ch, msg });
@@ -3545,7 +3550,7 @@ impl RustCord {
         if self.unread_marker.contains_key(&ch) {
             return;
         }
-        if !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded) {
+        if !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
             return;
         }
         // Scrolled up reading history: Discord marks it read only once you're
@@ -4923,6 +4928,7 @@ impl eframe::App for RustCord {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
+        self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};

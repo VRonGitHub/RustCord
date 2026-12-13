@@ -1675,56 +1675,37 @@ impl RustCord {
 
     // ---- message list ---------------------------------------------------
 
-    /// The lock screen a hidden channel opens to (ShowHiddenChannels port of
+    /// The lock screen a hidden channel opens to (ShowHiddenChannels, as
     /// Vencord's HiddenChannelLockScreen): what kind of channel it is, plus
-    /// the metadata Discord still sends with it — slowmode, voice bitrate.
+    /// what Discord still sends with it (slowmode, voice bitrate).
     fn hidden_lock_screen(&self, ui: &mut Ui, channel: &Channel) {
-        let t = self.theme.clone();
-        let kind = if channel_kind::is_voice(channel.kind) {
-            "voice"
+        let t = &self.theme;
+        let title = if channel_kind::is_voice(channel.kind) {
+            "This is a hidden voice channel"
         } else if channel_kind::is_forum(channel.kind) {
-            "forum"
+            "This is a hidden forum channel"
         } else if channel.kind == channel_kind::GUILD_ANNOUNCEMENT {
-            "announcement"
+            "This is a hidden announcement channel"
         } else {
-            "text"
+            "This is a hidden text channel"
         };
-        let mut meta: Vec<String> = Vec::new();
+        let mut lines = vec![crate::i18n::tr("You can't see the messages of this channel.").to_string()];
         if channel.rate_limit_per_user > 0 {
-            meta.push(format!("Slowmode: {} s", channel.rate_limit_per_user));
+            lines.push(crate::i18n::trf("Slowmode: {n} s", &[("n", &channel.rate_limit_per_user)]));
         }
-        if channel_kind::is_voice(channel.kind) {
-            if let Some(bitrate) = channel.bitrate {
-                meta.push(format!("Bitrate: {bitrate} bit/s"));
+        if let Some(bitrate) = channel.bitrate.filter(|_| channel_kind::is_voice(channel.kind)) {
+            lines.push(crate::i18n::trf("Bitrate: {n} kbps", &[("n", &(bitrate / 1000))]));
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 120.0).max(24.0));
+            let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+            super::paint_icon(ui.painter(), r, super::locked_icon(super::channel_icon(channel.kind)), t.text_muted);
+            ui.add_space(16.0);
+            ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(20.0)).color(t.header_primary));
+            ui.add_space(8.0);
+            for line in &lines {
+                ui.label(RichText::new(line).size(14.0).color(t.text_muted));
             }
-        }
-        ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(48.0);
-                ui.painter().text(
-                    ui.cursor().center(),
-                    egui::Align2::CENTER_CENTER,
-                    super::locked_icon(super::channel_icon(channel.kind)),
-                    egui::FontId::proportional(64.0),
-                    t.text_muted,
-                );
-                ui.add_space(64.0);
-                ui.label(
-                    RichText::new(format!("This is a hidden {kind} channel"))
-                        .size(18.0)
-                        .color(t.text_normal),
-                );
-                if meta.is_empty() {
-                    ui.label(
-                        RichText::new("You can not see the name or messages of this channel.")
-                            .size(14.0)
-                            .color(t.text_muted),
-                    );
-                }
-                for line in &meta {
-                    ui.label(RichText::new(line.clone()).size(14.0).color(t.text_muted));
-                }
-            });
         });
     }
 
