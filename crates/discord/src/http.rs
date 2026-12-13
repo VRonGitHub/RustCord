@@ -160,11 +160,13 @@ fn path_shape(path: &str) -> String {
 }
 
 /// Log the first few 401s of a run: which request Discord refused the login
-/// on, and when (a login Discord ends shows here first). IDs are left out.
-fn note_unauthorized(method: &Method, path: &str, message: &str) {
+/// on, and when (a login Discord ends shows here first). The line is written
+/// when the answer comes, so it says how long before that the request went
+/// out: whether it left before or after the gateway was closed. IDs are left out.
+fn note_unauthorized(method: &Method, path: &str, message: &str, sent: Instant) {
     static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 {
-        log::warn!("http: Discord refused the login on {method} {}: {message}", path_shape(path));
+        log::warn!("http: Discord refused the login on {method} {}: {message} (sent {} ms earlier)", path_shape(path), sent.elapsed().as_millis());
     }
 }
 
@@ -812,6 +814,7 @@ impl Http {
                 // Discord wants an explicit Content-Length: 0 on bodyless writes.
                 req = req.body(Vec::<u8>::new());
             }
+            let sent = Instant::now();
             let resp = match req.send().await {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
@@ -864,7 +867,7 @@ impl Http {
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
                 if status == StatusCode::UNAUTHORIZED {
-                    note_unauthorized(&method, path, &message);
+                    note_unauthorized(&method, path, &message, sent);
                 }
                 if is_dead_login(status, code) {
                     self.refused_with(token.as_deref(), live);
