@@ -328,4 +328,49 @@ mod tests {
         }
         assert!(discord_origin("https://discord.com/api/v9/auth/login") && !discord_origin("https://canary.discord.com.example.com/"));
     }
+
+    fn answer(status: u16, body: &str) -> discord::http::PageAnswer {
+        discord::http::PageAnswer { status, status_text: String::new(), headers: vec![("content-type".into(), "application/json".into())], body: body.into(), base64: false }
+    }
+
+    /// A sign-in answer: the login goes to RustCord, the page only hears it was
+    /// held, and the page's answers that come after it are dropped (#153).
+    #[test]
+    fn a_sign_in_answer_is_kept_from_the_page() {
+        let (send, replies) = channel();
+        let (tokens_in, tokens) = sync_channel(1);
+        let live = Arc::new(AtomicBool::new(true));
+        let answers = Answers { send, tokens: tokens_in, live: live.clone(), in_flight: Arc::new(AtomicUsize::new(4)), ctx: egui::Context::default() };
+        let api = "https://discord.com/api/v9";
+
+        answers.answered("p-1".into(), &format!("{api}/experiments"), Ok(answer(200, r#"{"fingerprint":"x","assignments":[]}"#)));
+        assert!(matches!(replies.try_recv(), Ok((id, Reply::Answer(a))) if id == "p-1" && a.status == 200));
+        assert!(tokens.try_recv().is_err() && live.load(Ordering::Relaxed));
+
+        // Discord asks for a captcha: that answer is the page's to show.
+        answers.answered("p-2".into(), &format!("{api}/auth/login"), Ok(answer(400, r#"{"captcha_key":["captcha-required"],"captcha_sitekey":"s"}"#)));
+        assert!(matches!(replies.try_recv(), Ok((id, Reply::Answer(a))) if id == "p-2" && a.status == 400));
+        assert!(tokens.try_recv().is_err() && live.load(Ordering::Relaxed));
+
+        let token = "a-login-made-up-for-this-test";
+        answers.answered("p-3".into(), &format!("{api}/auth/login"), Ok(answer(200, &format!(r#"{{"user_id":"1","token":"{token}"}}"#))));
+        assert!(matches!(replies.try_recv(), Ok((id, Reply::Held)) if id == "p-3"));
+        assert_eq!(tokens.try_recv().as_deref(), Ok(token));
+        assert!(!live.load(Ordering::Relaxed), "the page may ask nothing more once the login is RustCord's");
+
+        // What was still under way when it signed in never reaches the page.
+        answers.answered("p-4".into(), &format!("{api}/users/@me"), Ok(answer(200, "{}")));
+        assert!(replies.try_recv().is_err());
+        assert_eq!(answers.in_flight.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_request_that_failed_fails_on_the_page_too() {
+        let (send, replies) = channel();
+        let (tokens_in, tokens) = sync_channel(1);
+        let answers = Answers { send, tokens: tokens_in, live: Arc::new(AtomicBool::new(true)), in_flight: Arc::new(AtomicUsize::new(1)), ctx: egui::Context::default() };
+        answers.answered("p-1".into(), "https://discord.com/api/v9/auth/login", Err("timed out".into()));
+        assert!(matches!(replies.try_recv(), Ok((id, Reply::Failed)) if id == "p-1"));
+        assert!(tokens.try_recv().is_err());
+    }
 }
