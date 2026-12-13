@@ -1178,7 +1178,9 @@ mod win {
                 1
             }
             m if m != 0 && m as isize == SHOW.load(Ordering::Relaxed) => {
-                if QUITTING.load(Ordering::Acquire) {
+                // (A demo, test window or developer build isn't the user's
+                // RustCord: the launch starts and replaces it, as before.)
+                if QUITTING.load(Ordering::Acquire) || !crate::app::single_instance() {
                     0
                 } else {
                     send(TrayAction::Open);

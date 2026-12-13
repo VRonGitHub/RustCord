@@ -91,6 +91,17 @@ pub const FAVORITES: Id = Id(1);
 /// (which is quitting) rather than asking it to show its window.
 pub const REPLACE_RUNNING: &str = "--replace";
 
+/// Whether this RustCord takes part in the single-instance hand-over (a
+/// second launch shows the running one's window and ends, see `main`). A
+/// demo (`--demo`), a test window (`RUSTCORD_KEEP_OTHERS`) or a developer
+/// build (`cargo run`) neither hands a launch over to a running RustCord nor
+/// takes one over from a launch: they start, and are replaced, as before.
+pub fn single_instance() -> bool {
+    !cfg!(debug_assertions)
+        && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none()
+        && !std::env::args().any(|a| a == "--demo")
+}
+
 /// Where the system keeps saved logins (the `keyring` crate's store), as the
 /// log names it.
 const CREDENTIAL_STORE: &str = if cfg!(windows) {
