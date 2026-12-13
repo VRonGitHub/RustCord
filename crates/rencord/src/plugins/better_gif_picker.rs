@@ -5,7 +5,7 @@
 //! starts as `"Favorites"` rather than the trending view. RustCord's picker
 //! already has that page (`features::GifPage::Favourites`, with its search,
 //! its grid and the star on each tile), so the client only has to start
-//! there: see `ui::expression::toggle_expression`.
+//! there each time the GIF tab is entered: see `ui::expression::enter_tab`.
 
 use crate::{Plugin, PluginMeta};
 
