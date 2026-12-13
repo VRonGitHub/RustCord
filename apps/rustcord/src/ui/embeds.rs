@@ -556,7 +556,9 @@ impl RustCord {
         let id = resp.id.with("video_ctl");
         let seek_id = id.with("seek");
         let seeking = ui.ctx().is_being_dragged(seek_id);
-        if ui.rect_contains_pointer(rect) || !st.playing || seeking {
+        // A slider being dragged keeps the controls up, even with the pointer off the video.
+        let sliding = seeking || ui.ctx().is_being_dragged(id.with("volume"));
+        if ui.rect_contains_pointer(rect) || !st.playing || sliding {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
             // volume and full screen at the far right.
@@ -585,7 +587,7 @@ impl RustCord {
             if clicked {
                 actions.push(UiAction::VideoMute);
             }
-            Self::video_volume_slider(ui, &painter, id, Rect::from_center_size(c, vec2(32.0, 32.0)), bar.top(), if p.muted { 0.0 } else { p.volume }, actions);
+            Self::video_volume_slider(ui, &painter, id, Rect::from_center_size(c, vec2(32.0, 32.0)), if p.muted { 0.0 } else { p.volume }, self.theme.accent, actions);
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
             let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
@@ -637,11 +639,13 @@ impl RustCord {
 
     /// Discord's volume slider over the speaker button: while the pointer is on
     /// the button or the slider (and 150 ms after it leaves), a dark pill stands
-    /// on the control bar with a rail that fills in blurple from the bottom.
+    /// on the control bar with a rail that fills in the theme's accent from the bottom.
     /// (Discord: 72 px rail, 4 / 8 px padding, black at 68 %, 8 px corners,
     /// a 10 px grabber.)
-    fn video_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui::Id, button: Rect, bar_top: f32, volume: f32, actions: &mut Vec<UiAction>) {
+    fn video_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui::Id, button: Rect, volume: f32, accent: Color32, actions: &mut Vec<UiAction>) {
         const HIDE_AFTER: f64 = 0.15;
+        // The pill stands on the bar, whose top is the button's.
+        let bar_top = button.top();
         let pill = Rect::from_min_max(pos2(button.center().x - 7.0, bar_top - 88.0), pos2(button.center().x + 7.0, bar_top));
         let rail = pill.shrink2(vec2(4.0, 8.0));
         let slider_id = id.with("volume");
@@ -667,10 +671,10 @@ impl RustCord {
         painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
         let filled = Rect::from_min_max(pos2(rail.left(), rail.bottom() - rail.height() * shown), rail.max);
         if shown > 0.0 {
-            painter.rect_filled(filled, 3.0, BRAND);
+            painter.rect_filled(filled, 3.0, accent);
         }
         if r.hovered() || dragging {
-            painter.circle_filled(pos2(rail.center().x, filled.top()), 5.0, BRAND);
+            painter.circle_filled(pos2(rail.center().x, filled.top()), 5.0, accent);
         }
         if let Some(pos) = r.interact_pointer_pos() {
             if r.dragged() || r.clicked() || r.drag_stopped() {
