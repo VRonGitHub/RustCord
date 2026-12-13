@@ -156,6 +156,7 @@ impl RustCord {
     pub fn open_guild_menu(&mut self, guild: Id, at: Pos2) {
         self.server_menu = None;
         self.channel_menu = None;
+        self.channel_list_menu = None;
         self.dm_menu = None;
         self.folder_menu = None;
         self.guild_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
@@ -167,6 +168,7 @@ impl RustCord {
         self.server_menu = None;
         self.guild_menu = None;
         self.channel_menu = None;
+        self.channel_list_menu = None;
         self.dm_menu = None;
         self.folder_menu = Some((folder, at, self.ctx.cumulative_pass_nr()));
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
@@ -258,6 +260,57 @@ impl RustCord {
             && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
         if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.guild_menu = None;
+        }
+        if let Some(act) = picked {
+            self.guild_act(g, act);
+        }
+    }
+
+    /// Right-click on the channel list's empty space (below or between the
+    /// channels).
+    pub fn open_channel_list_menu(&mut self, guild: Id, at: Pos2) {
+        self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.dm_menu = None;
+        self.folder_menu = None;
+        self.channel_list_menu = Some((guild, at, self.ctx.cumulative_pass_nr()));
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
+    }
+
+    /// Discord's menu for the channel list's empty space: Hide Muted Channels,
+    /// then Create Channel and Create Category with Manage Channels, and
+    /// Invite People with the right to invite.
+    pub fn channel_list_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some((g, at, opened)) = self.channel_list_menu else { return };
+        if !self.store.guilds.contains_key(&g) || self.current_guild != Some(g) {
+            self.channel_list_menu = None;
+            return;
+        }
+        let perms = self.store.guild_perms(g);
+        let has = |p: u64| perms & p != 0;
+        let mut rows = vec![Row::Check { glyph: None, label: "Hide Muted Channels".into(), on: self.store.hide_muted.contains(&g), act: GuildAct::HideMuted }];
+        let mut more = Vec::new();
+        if has(permissions::MANAGE_CHANNELS) {
+            more.push(item(None, "Create Channel", GuildAct::CreateChannel));
+            more.push(item(None, "Create Category", GuildAct::CreateCategory));
+        }
+        if has(permissions::CREATE_INSTANT_INVITE) {
+            more.push(item(None, "Invite People", GuildAct::Invite));
+        }
+        if !more.is_empty() {
+            rows.push(Row::Sep);
+            rows.append(&mut more);
+        }
+        let t = self.theme.clone();
+        let mut picked = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("channel_list_menu"), at, &rows, 0, &mut picked, &mut rects);
+        let now = ctx.cumulative_pass_nr();
+        let outside = now > opened + 1
+            && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        if picked.is_some() || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.channel_list_menu = None;
         }
         if let Some(act) = picked {
             self.guild_act(g, act);
@@ -586,6 +639,7 @@ impl RustCord {
         self.guild_menu_ui(ctx);
         self.folder_menu_ui(ctx);
         self.channel_menu_ui(ctx);
+        self.channel_list_menu_ui(ctx);
         self.folder_dialog_ui(ctx);
         for tag in ["gm:move", "gm:ack", "gm:privacy", "gm:raid", "gm:incident"] {
             match self.api_take(tag) {

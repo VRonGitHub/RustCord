@@ -1560,6 +1560,14 @@ impl RustCord {
                             self.favorites_list(ui, &t)
                         }
                         Some(g) => {
+                            // Right-click on the list's empty space (registered
+                            // first, so every row and button above it wins).
+                            let empty = ui.interact(ui.clip_rect(), egui::Id::new(("channel_list_empty", g)), Sense::click());
+                            if empty.secondary_clicked() && !self.store.lurking.contains(&g) {
+                                if let Some(p) = empty.interact_pointer_pos() {
+                                    self.open_channel_list_menu(g, p);
+                                }
+                            }
                             // Discord: 12 px, then rows exactly 34 px apart.
                             ui.add_space(12.0);
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -2484,6 +2492,7 @@ impl RustCord {
         self.server_menu = None;
         self.guild_menu = None;
         self.channel_menu = None;
+        self.channel_list_menu = None;
         self.ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
         self.folder_menu = None;
         self.dm_menu = Some((channel, at, self.ctx.cumulative_pass_nr()));

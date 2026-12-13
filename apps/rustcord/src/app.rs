@@ -444,6 +444,9 @@ pub struct RustCord {
     pub folder_menu: Option<(u64, egui::Pos2, u64)>,
     /// A server channel's right-click menu: (channel, where, frame opened).
     pub channel_menu: Option<(Id, egui::Pos2, u64)>,
+    /// The right-click menu of the channel list's empty space: (server,
+    /// where, frame opened).
+    pub channel_list_menu: Option<(Id, egui::Pos2, u64)>,
     /// A dialog opened from a server menu (Notification Settings, Privacy…).
     pub guild_dialog: Option<crate::ui::guild_menu::GuildDialog>,
     /// Folder Settings (a server folder's name and colour), while open.
@@ -892,6 +895,7 @@ impl RustCord {
             guild_menu: None,
             folder_menu: None,
             channel_menu: None,
+            channel_list_menu: None,
             guild_dialog: None,
             folder_dialog: None,
             server_dialog: None,
