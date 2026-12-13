@@ -551,7 +551,7 @@ impl PageAnswer {
         if !sign_in_route(url) || !(200..300).contains(&self.status) || self.base64 {
             return None;
         }
-        let v: Value = serde_json::from_str(&self.body).ok()?;
+        let v = browser_json(&self.body)?;
         let token = v["token"].as_str().filter(|t| (16..=2048).contains(&t.len()) && !t.contains(char::is_whitespace))?;
         let names = v["required_actions"].as_array().into_iter().flatten().filter_map(Value::as_str);
         Some(PageLogin {
@@ -563,18 +563,33 @@ impl PageAnswer {
 
     /// The answer as the page may have it, when [`PageAnswer::login`] found
     /// no login in it: a login one carries anyway (a refusal, or one RustCord
-    /// wouldn't take) is taken out, so the page never holds one.
+    /// wouldn't take) is taken out, so the page never holds one. A body on a
+    /// sign-in route that RustCord can't read reaches the page empty (its
+    /// status stays): what it can't read, it can't check.
     pub fn for_page(mut self, url: &str) -> Self {
-        if !sign_in_route(url) || self.base64 {
+        if !sign_in_route(url) || self.body.trim().is_empty() {
             return self;
         }
-        if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&self.body) {
-            if fields.remove("token").is_some() {
-                self.body = Value::Object(fields).to_string();
+        match (self.base64, browser_json(&self.body)) {
+            (false, Some(Value::Object(mut fields))) => {
+                if fields.remove("token").is_some() {
+                    self.body = Value::Object(fields).to_string();
+                }
+            }
+            (false, Some(_)) => {}
+            _ => {
+                self.body.clear();
+                self.base64 = false;
             }
         }
         self
     }
+}
+
+/// A body as JSON, read as a browser reads it: a leading byte order mark
+/// is skipped.
+fn browser_json(body: &str) -> Option<Value> {
+    serde_json::from_str(body.strip_prefix('\u{feff}').unwrap_or(body)).ok()
 }
 
 /// Discord's sign-in routes, whose answers can carry a login: password, 2FA,
@@ -1674,6 +1689,18 @@ mod tests {
         assert_eq!(answer(400, captcha).for_page(login).body, captcha);
         let elsewhere = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
         assert_eq!(answer(200, elsewhere).for_page("https://discord.com/api/v9/experiments").body, elsewhere);
+        // Read as a browser reads it: past a byte order mark.
+        let marked = answer(200, "\u{feff}{\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}");
+        assert_eq!(marked.login(login).map(|l| l.token).as_deref(), Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(answer(401, "\u{feff}{\"token\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"code\":0}").for_page(login).body, r#"{"code":0}"#);
+        // What can't be read can't be checked: it reaches the page empty.
+        let unreadable = answer(503, "<html>token aaaaaaaaaaaaaaaaaaaaaaaaaaaa</html>").for_page(login);
+        assert_eq!((unreadable.status, unreadable.body.as_str()), (503, ""));
+        let mut binary = answer(200, "AAEC");
+        binary.base64 = true;
+        let binary = binary.for_page(login);
+        assert!(binary.body.is_empty() && !binary.base64);
+        assert_eq!(answer(204, "").for_page(login).body, "");
     }
 
     /// The page has no login of its own to send, and RustCord's is never added.
