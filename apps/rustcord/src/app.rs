@@ -1519,6 +1519,10 @@ impl RustCord {
                 crate::cache::clear_shared();
                 self.token = None;
                 self.screen = Screen::Login;
+                // What the ended session still sends is from a session gone
+                // too (a request's late 401 would otherwise land in the next
+                // login's data).
+                self.session += 1;
             }
         }
     }
@@ -1572,10 +1576,14 @@ impl RustCord {
     // ---- events -----------------------------------------------------------
 
     pub fn pump_events(&mut self) {
-        // (What a replaced session still sends is dropped.)
-        let events: Vec<Event> = self.backend.rx.try_iter().filter(|(s, _)| s.is_none_or(|s| s == self.session)).map(|(_, e)| e).collect();
-        for e in events {
-            self.handle_event(e);
+        // (What a replaced session still sends is dropped. Each event is
+        // checked as its turn comes: one can end the session the rest of the
+        // batch came from.)
+        let events: Vec<_> = self.backend.rx.try_iter().collect();
+        for (session, e) in events {
+            if session.is_none_or(|s| s == self.session) {
+                self.handle_event(e);
+            }
         }
     }
 
@@ -3960,7 +3968,11 @@ impl RustCord {
         let Some(rect) = self.login.webview_rect else { return };
         let ppp = self.ctx.pixels_per_point();
         let Some(v) = &self.login_view else {
-            match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary) {
+            let commands = self.backend.commands();
+            let proxy = move |request, wanted, reply| {
+                let _ = commands.send(Command::PageRequest { request, wanted, reply });
+            };
+            match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary, proxy) {
                 Ok(v) => {
                     log::info!("login: login page opened");
                     self.login_view = Some(v);
@@ -3994,6 +4006,8 @@ impl RustCord {
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
+        } else {
+            v.deliver_answers();
         }
     }
 

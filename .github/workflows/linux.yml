@@ -79,6 +79,9 @@ jobs:
       - name: Test
         run: cargo test --locked -p discord -p rencord -p voice -p rustcord
 
+      - name: Test the login page's script
+        run: node apps/rustcord/src/login-handoff.test.mjs
+
   release:
     # The only job that may write to the repository: it attaches what `build`
     # made, and runs nothing from the repository itself.

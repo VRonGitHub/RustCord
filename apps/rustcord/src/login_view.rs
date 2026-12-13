@@ -6,12 +6,97 @@
 //! discord.com and hCaptcha, links that lead elsewhere open in the browser,
 //! downloads are refused, and the token only comes back over IPC messages
 //! carrying a random per-session prefix.
+//!
+//! The page's requests to Discord's API are RustCord's: the page passes each
+//! one on over IPC, RustCord makes it on its own connection to discord.com
+//! (`discord::http::page_request`) and the answer goes back to the page with
+//! [`LoginView::deliver_answers`]. So Discord hands the login to the client
+//! that then uses it, not to the page's browser engine (#153). An answer that
+//! carries the login is read here and never reaches the page.
 
 use eframe::egui;
-use std::sync::mpsc::{sync_channel, Receiver};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
+use std::sync::Arc;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{WebView, WebViewBuilder};
+
+/// The biggest request the page may pass on (a captcha's answer and a login
+/// form are a few KB; `login-handoff.js` keeps to the same limit).
+const MAX_PAGE_REQUEST: usize = 256 * 1024;
+/// The page's requests under way at once (it makes a handful).
+const MAX_IN_FLIGHT: usize = 24;
+/// Answers handed to the page per frame (the rest in the next one).
+const ANSWERS_PER_FRAME: usize = 16;
+
+/// A request the page passes on, and the name its answer goes back under
+/// (the page load's random tag and a number).
+#[derive(serde::Deserialize)]
+struct PageCall {
+    id: String,
+    #[serde(flatten)]
+    request: discord::http::PageRequest,
+}
+
+/// What goes back to the page for one of its requests.
+enum Reply {
+    Answer(discord::http::PageAnswer),
+    /// It failed, as a browser's request does when it can't reach the site.
+    Failed,
+    /// It signed in: the login is RustCord's, and the page gets no answer.
+    Held,
+}
+
+/// Where a request's answer goes, and what it may do there.
+#[derive(Clone)]
+struct Answers {
+    send: std::sync::mpsc::Sender<(String, Reply)>,
+    tokens: SyncSender<String>,
+    /// The page may still ask Discord for things: not once the login is
+    /// RustCord's, nor once the page is retired.
+    live: Arc<AtomicBool>,
+    in_flight: Arc<AtomicUsize>,
+    ctx: egui::Context,
+}
+
+impl Answers {
+    fn reply(&self, id: String, reply: Reply) {
+        let _ = self.send.send((id, reply));
+        self.ctx.request_repaint();
+    }
+
+    /// Discord answered the page's request to `url`.
+    fn answered(&self, id: String, url: &str, answer: Result<discord::http::PageAnswer, String>) {
+        self.in_flight.fetch_sub(1, Ordering::Relaxed);
+        if !self.live.load(Ordering::Relaxed) {
+            return;
+        }
+        let reply = match answer {
+            Ok(a) => match a.login(url) {
+                Some(login) => {
+                    self.live.store(false, Ordering::Relaxed);
+                    if let Some(locale) = &login.locale {
+                        // (Before the login itself goes: its requests carry it.)
+                        discord::http::set_account_locale(locale);
+                    }
+                    if !login.required_actions.is_empty() {
+                        log::info!("login page: Discord's login answer lists required actions: {}", login.required_actions.join(", "));
+                    }
+                    log::info!("login page: signed in (login answer)");
+                    let _ = self.tokens.try_send(login.token);
+                    Reply::Held
+                }
+                None => Reply::Answer(a),
+            },
+            Err(e) => {
+                log::info!("login page: a request failed: {e}");
+                Reply::Failed
+            }
+        };
+        self.reply(id, reply);
+    }
+}
 
 pub struct LoginView {
     view: WebView,
@@ -20,6 +105,13 @@ pub struct LoginView {
     notes: Receiver<String>,
     /// Links on the page that lead away from Discord: for the browser.
     links: Receiver<String>,
+    /// Answers to the page's requests, on their way back to it.
+    answers: Receiver<(String, Reply)>,
+    /// The page's function that takes them (a random name, per page).
+    answer_fn: String,
+    /// See [`Answers::live`].
+    live: Arc<AtomicBool>,
+    ctx: egui::Context,
 }
 
 fn https_host(value: &str) -> Option<String> {
@@ -58,16 +150,33 @@ fn bounds(rect: egui::Rect, pixels_per_point: f32) -> wry::Rect {
 
 impl LoginView {
     /// `background` shows until the page draws (no white flash). Anything the
-    /// page sends wakes `ctx`, so a login is picked up at once.
-    pub fn open(parent: &impl HasWindowHandle, ctx: &egui::Context, rect: egui::Rect, pixels_per_point: f32, background: egui::Color32) -> Result<Self, String> {
+    /// page sends wakes `ctx`, so a login is picked up at once. `proxy` makes
+    /// the page's requests to Discord's API (see the module's doc), as long
+    /// as the flag it gets stays set.
+    pub fn open(
+        parent: &impl HasWindowHandle,
+        ctx: &egui::Context,
+        rect: egui::Rect,
+        pixels_per_point: f32,
+        background: egui::Color32,
+        proxy: impl Fn(discord::http::PageRequest, Arc<AtomicBool>, crate::backend::PageReply) + 'static,
+    ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         crate::linux::web_pages_available()?;
         let (send, tokens) = sync_channel(1);
         let (send_note, notes) = sync_channel(16);
         let (send_link, links) = sync_channel(8);
-        let capability: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>() + ":";
-        let (diag_prefix, note_prefix, env_prefix) = (format!("diag:{capability}"), format!("note:{capability}"), format!("env:{capability}"));
-        let script = include_str!("login-handoff.js").replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability);
+        let (send_answer, answers) = channel();
+        let random_hex = |bytes: usize| (0..bytes).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>();
+        let capability = random_hex(32) + ":";
+        let answer_fn = format!("__rustcord_{}", random_hex(12));
+        let (diag_prefix, note_prefix, env_prefix, api_prefix) = (format!("diag:{capability}"), format!("note:{capability}"), format!("env:{capability}"), format!("api:{capability}"));
+        let script = include_str!("login-handoff.js")
+            .replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability)
+            .replace("__RUSTCORD_ANSWER__", &answer_fn)
+            .replace("__RUSTCORD_MAX_REQUEST__", &MAX_PAGE_REQUEST.to_string());
+        let live = Arc::new(AtomicBool::new(true));
+        let replies = Answers { send: send_answer, tokens: send.clone(), live: live.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
         let view = WebViewBuilder::new()
@@ -103,10 +212,35 @@ impl LoginView {
             })
             .with_download_started_handler(|_, _| false)
             .with_ipc_handler(move |request| {
-                if !discord_origin(&request.uri().to_string()) || request.body().len() > 2200 {
+                if !discord_origin(&request.uri().to_string()) {
                     return;
                 }
                 let body = request.body();
+                if let Some(call) = body.strip_prefix(&api_prefix) {
+                    // (A request RustCord can't read gets no answer: the page
+                    // gives up on it after a while, as on a silent server.)
+                    let Some(PageCall { id, request }) = (call.len() <= MAX_PAGE_REQUEST).then(|| serde_json::from_str::<PageCall>(call).ok()).flatten() else {
+                        log::warn!("login page: a request RustCord couldn't read");
+                        return;
+                    };
+                    if id.is_empty() || id.len() > 40 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                        return;
+                    }
+                    if !replies.live.load(Ordering::Relaxed) {
+                        return replies.reply(id, Reply::Held);
+                    }
+                    if replies.in_flight.fetch_add(1, Ordering::Relaxed) >= MAX_IN_FLIGHT {
+                        replies.in_flight.fetch_sub(1, Ordering::Relaxed);
+                        log::warn!("login page: too many requests at once");
+                        return replies.reply(id, Reply::Failed);
+                    }
+                    let (answers, url) = (replies.clone(), request.url.clone());
+                    proxy(request, replies.live.clone(), Box::new(move |answer| answers.answered(id, &url, answer)));
+                    return;
+                }
+                if body.len() > 2200 {
+                    return;
+                }
                 if let Some(message) = body.strip_prefix(&diag_prefix) {
                     log::info!("login page: {message}");
                 } else if let Some(env) = body.strip_prefix(&env_prefix) {
@@ -117,6 +251,7 @@ impl LoginView {
                     let _ = send_note.try_send(message.to_string());
                     ipc_ctx.request_repaint();
                 } else if let Some(token) = body.strip_prefix(&capability) {
+                    replies.live.store(false, Ordering::Relaxed);
                     let _ = send.try_send(token.to_string());
                     ipc_ctx.request_repaint();
                 }
@@ -124,12 +259,33 @@ impl LoginView {
             .with_bounds(bounds(rect, pixels_per_point))
             .build_as_child(parent)
             .map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
-        Ok(Self { view, tokens, notes, links })
+        Ok(Self { view, tokens, notes, links, answers, answer_fn, live, ctx: ctx.clone() })
+    }
+
+    /// Give the page the answers Discord has sent it since the last frame.
+    pub fn deliver_answers(&self) {
+        let mut given = 0;
+        for (id, reply) in self.answers.try_iter() {
+            let answer = match reply {
+                Reply::Answer(a) => serde_json::to_string(&a).unwrap_or_else(|_| r#"{"error":true}"#.into()),
+                Reply::Failed => r#"{"error":true}"#.into(),
+                Reply::Held => r#"{"held":true}"#.into(),
+            };
+            let id = serde_json::to_string(&id).unwrap_or_default();
+            let _ = self.view.evaluate_script(&format!("window.{0}&&window.{0}({id},{answer})", self.answer_fn));
+            given += 1;
+            if given == ANSWERS_PER_FRAME {
+                self.ctx.request_repaint();
+                break;
+            }
+        }
     }
 
     /// Hide the page and empty it, so Discord's app doesn't go on loading
-    /// behind RustCord. Dropping the view afterwards ends its WebView2 processes.
+    /// behind RustCord. Dropping the view afterwards ends its WebView2
+    /// processes. What it still asks of Discord is dropped.
     pub fn retire(&self) {
+        self.live.store(false, Ordering::Relaxed);
         let _ = self.view.set_visible(false);
         let _ = self.view.load_url("about:blank");
     }

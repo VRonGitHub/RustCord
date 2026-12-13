@@ -1274,6 +1274,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
                 em.emit(Event::RelationshipDone { user: who, ok: true });
             }
+            Command::PageRequest { request, wanted, reply } => crate::backend::page_request(request, wanted, reply),
             Command::Typing(_)
             | Command::Token(_)
             | Command::SubscribeGuild(_)

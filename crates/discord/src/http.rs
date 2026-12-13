@@ -140,13 +140,31 @@ fn log_path(path: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
+/// A path as the log names it: no query string, IDs as ":id", and anything
+/// that isn't a route's own word (lower case, as Discord names its routes,
+/// or a small number such as a settings type) as "…": invite and gift
+/// codes, tickets, keys.
+fn path_shape(path: &str) -> String {
+    fn part(p: &str) -> &str {
+        let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        let word = p.len() <= 32 && p.bytes().enumerate().all(|(i, b)| b.is_ascii_lowercase() || (i > 0 && (b.is_ascii_digit() || b == b'-' || b == b'_')) || (i == 0 && b == b'@'));
+        if digits && p.len() > 6 {
+            ":id"
+        } else if digits || word {
+            p
+        } else {
+            "…"
+        }
+    }
+    log_path(path).split('/').map(part).collect::<Vec<_>>().join("/")
+}
+
 /// Log the first few 401s of a run: which request Discord refused the login
 /// on, and when (a login Discord ends shows here first). IDs are left out.
 fn note_unauthorized(method: &Method, path: &str, message: &str) {
     static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 {
-        let shape: Vec<&str> = log_path(path).split('/').map(|p| if p.len() > 6 && p.bytes().all(|b| b.is_ascii_digit()) { ":id" } else { p }).collect();
-        log::warn!("http: Discord refused the login on {method} {}: {message}", shape.join("/"));
+        log::warn!("http: Discord refused the login on {method} {}: {message}", path_shape(path));
     }
 }
 
@@ -400,7 +418,9 @@ fn discord_headers() -> reqwest::header::HeaderMap {
         }
     };
     put("x-super-properties", crate::fingerprint::super_properties());
-    put("x-discord-locale", crate::fingerprint::discord_locale().into());
+    // The account's language once it is known; until then the one web picks
+    // for the browser's.
+    put("x-discord-locale", account_locale().unwrap_or_else(|| crate::fingerprint::discord_locale().into()));
     if let Some(zone) = crate::fingerprint::timezone() {
         put("x-discord-timezone", zone);
     }
@@ -439,16 +459,242 @@ fn sends_origin(method: &Method) -> bool {
     *method != Method::GET && *method != Method::HEAD
 }
 
+/// A request on `client` with `headers` (the identity's, and whatever the
+/// caller adds), the user agent and, for a write, the origin.
+fn identified(client: &wreq::Client, method: Method, url: &str, headers: reqwest::header::HeaderMap) -> wreq::RequestBuilder {
+    let origin = sends_origin(&method);
+    let req = client.request(method, url).headers(headers).header("user-agent", crate::fingerprint::user_agent());
+    if origin {
+        req.header("origin", "https://discord.com")
+    } else {
+        req
+    }
+}
+
+/// The connection to discord.com: one for the whole run, as a browser tab
+/// has one. Every session's requests and the login page's (see
+/// [`page_request`]) go out on it, and with its cookies, which it keeps the
+/// way a browser does for the site (in memory: none outlive the run). So the
+/// login Discord hands out and the client that uses it are one and the same
+/// (#153). The headers are added to each request, because the identity is
+/// only complete once the login page has said what it reports.
+pub(crate) fn discord_client() -> wreq::Client {
+    static CLIENT: std::sync::OnceLock<wreq::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            wreq::Client::builder()
+                .emulation(crate::fingerprint::browser_emulation())
+                .cookie_store(true)
+                // (As before: a request that is redirected isn't followed.)
+                .redirect(wreq::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .build()
+                .expect("failed to build HTTP client")
+        })
+        .clone()
+}
+
+/// A request Discord's login page makes to Discord's API (RustCord's login
+/// page passes them on: see `login-handoff.js` in the app).
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct PageRequest {
+    pub method: String,
+    pub url: String,
+    /// The headers the page set, in its order.
+    #[serde(default)]
+    pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// The page's address (the `Referer` a browser sends with it).
+    #[serde(default)]
+    pub referrer: Option<String>,
+}
+
+/// Discord's answer to a [`PageRequest`], as the page reads it.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PageAnswer {
+    pub status: u16,
+    #[serde(rename = "statusText")]
+    pub status_text: String,
+    pub headers: Vec<(String, String)>,
+    /// The body as text, or base64 when it isn't UTF-8.
+    pub body: String,
+    pub base64: bool,
+}
+
+/// The login a sign-in answer hands out, and what comes with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLogin {
+    pub token: String,
+    /// The account's language, which its requests carry from then on.
+    pub locale: Option<String>,
+    /// What Discord wants done before the account is used normally (such as
+    /// `UPDATE_PASSWORD`): names only.
+    pub required_actions: Vec<String>,
+}
+
+impl PageAnswer {
+    /// The login in Discord's answer to the page's request to `url`, if it is
+    /// a sign-in (password, 2FA, passkey, registration) and carries one. (A
+    /// suspended account's answer, and a QR code's encrypted one, don't.)
+    pub fn login(&self, url: &str) -> Option<PageLogin> {
+        let u = api_url(url)?;
+        let route = u.path().strip_prefix("/api/v")?;
+        let route = &route[route.find('/')?..];
+        let sign_in = route.starts_with("/auth/") || route.starts_with("/users/@me/remote-auth/login");
+        if !sign_in || !(200..300).contains(&self.status) || self.base64 {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&self.body).ok()?;
+        let token = v["token"].as_str().filter(|t| (16..=2048).contains(&t.len()) && !t.contains(char::is_whitespace))?;
+        let names = v["required_actions"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        Some(PageLogin {
+            token: token.to_string(),
+            locale: v["user_settings"]["locale"].as_str().map(String::from),
+            required_actions: names.filter(|a| a.len() <= 48 && a.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')).map(String::from).collect(),
+        })
+    }
+}
+
+/// The biggest answer a page's request may get (Discord's experiments, the
+/// biggest the login page asks for, are a few hundred KB).
+const MAX_PAGE_ANSWER: usize = 8 << 20;
+
+/// An address of Discord's API (`https://discord.com/api/v9/…`), and no other.
+fn api_url(url: &str) -> Option<reqwest::Url> {
+    let u = reqwest::Url::parse(url).ok()?;
+    let version = u.path().strip_prefix("/api/v")?;
+    let digits = version.find('/')?;
+    let plain = u.scheme() == "https" && u.host_str() == Some("discord.com") && u.port().is_none() && u.username().is_empty() && u.password().is_none();
+    (plain && digits > 0 && version[..digits].bytes().all(|b| b.is_ascii_digit())).then_some(u)
+}
+
+/// Whether a page's header goes along: not those a browser sets itself (the
+/// forbidden header names: the user agent, cookies, the connection's own,
+/// `Sec-*`), nor the client's identity, which is RustCord's own here as on
+/// every other request.
+fn page_may_set(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let browsers = matches!(
+        n.as_str(),
+        "host" | "connection" | "content-length" | "cookie" | "cookie2" | "user-agent" | "origin" | "referer" | "accept-encoding" | "accept-language" | "accept-charset" | "te" | "trailer"
+            | "transfer-encoding" | "upgrade" | "via" | "keep-alive" | "expect" | "date" | "dnt" | "priority" | "access-control-request-headers" | "access-control-request-method"
+    );
+    let overrides = matches!(n.as_str(), "x-http-method-override" | "x-http-method" | "x-method-override");
+    !(browsers || overrides || n.starts_with("sec-") || n.starts_with("proxy-") || n == "x-super-properties")
+}
+
+/// The headers a page's request goes out with: the identity's, the page's
+/// own on top (its language and time zone are the ones RustCord reports
+/// anyway; the rest is what the request is about: the login form's
+/// fingerprint, a captcha's answer, the content type), the page as referer,
+/// and the content type a browser gives a text body.
+fn page_headers(req: &PageRequest, mut headers: reqwest::header::HeaderMap) -> reqwest::header::HeaderMap {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE, REFERER};
+    if let Some(page) = req.referrer.as_deref().filter(|r| r.starts_with("https://discord.com/")) {
+        if let Ok(v) = HeaderValue::from_str(page) {
+            headers.insert(REFERER, v);
+        }
+    }
+    let mut own = HeaderMap::new();
+    for (name, value) in req.headers.iter().filter(|(n, _)| page_may_set(n)) {
+        if let (Ok(n), Ok(v)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
+            own.append(n, v);
+        }
+    }
+    for name in own.keys() {
+        headers.remove(name);
+    }
+    if req.body.is_some() && !own.contains_key(CONTENT_TYPE) {
+        own.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain;charset=UTF-8"));
+    }
+    for (name, value) in own.iter() {
+        headers.append(name.clone(), value.clone());
+    }
+    headers
+}
+
+/// Make a request of RustCord's login page (Discord's own page) from
+/// RustCord's own connection, as RustCord, and give the page Discord's
+/// answer as it came.
+///
+/// Discord watches which client uses a login once it exists. A login the
+/// page's browser engine made and RustCord's client used a second later is
+/// a login changing hands: another TLS handshake, other cookies, and another
+/// browser in its properties (the page's code names its engine by its client
+/// hints and vendor: "Edge" in WebView2, "Safari" in WebKitGTK, where RustCord
+/// says Chrome). Discord ended such logins moments after they started
+/// (#153). Made here, a login is RustCord's from its first request: one
+/// connection, one set of cookies and one identity sign in and then use it,
+/// as in a browser tab. Nothing is retried or paced: the page does that, as
+/// it would in a browser. The page never has a login to send (the one it
+/// signs in with goes to RustCord), so a request carrying one is refused.
+pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
+    let url = api_url(&req.url).ok_or_else(|| anyhow!("not an address of Discord's API"))?;
+    let method = Method::from_bytes(req.method.to_ascii_uppercase().as_bytes())?;
+    if !matches!(method, Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE | Method::OPTIONS) {
+        return Err(anyhow!("a page can't send {method}"));
+    }
+    if req.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
+        return Err(anyhow!("the page sent a login of its own"));
+    }
+    let path = url.path().to_string();
+    let mut trace = Sent::start(&method, &path_shape(&path), Duration::ZERO);
+    let started = Instant::now();
+    let mut builder = identified(&discord_client(), method.clone(), url.as_str(), page_headers(req, discord_headers()));
+    if let Some(body) = &req.body {
+        builder = builder.body(body.clone());
+    }
+    let resp = match builder.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let e = api_error(e);
+            Sent::done(&mut trace, None, 0, Some(e.clone()));
+            log::info!("login page: {method} {} couldn't reach Discord ({e})", path_shape(&path));
+            return Err(anyhow!("couldn't reach Discord ({e})"));
+        }
+    };
+    let status = resp.status();
+    // Over HTTP/2 there is no reason phrase, and a browser's statusText is "".
+    let status_text = if resp.version() == reqwest::Version::HTTP_2 { "" } else { status.canonical_reason().unwrap_or("") };
+    let headers = resp
+        .headers()
+        .iter()
+        // (A page never sees the cookies an answer sets, and it gets the body
+        // unpacked already.)
+        .filter(|(name, _)| !matches!(name.as_str(), "set-cookie" | "set-cookie2" | "content-encoding" | "content-length" | "transfer-encoding"))
+        .filter_map(|(name, value)| value.to_str().ok().map(|v| (name.as_str().to_string(), v.to_string())))
+        .collect();
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = futures_util::StreamExt::next(&mut stream).await {
+        let problem = match chunk {
+            Ok(c) if bytes.len() + c.len() <= MAX_PAGE_ANSWER => {
+                bytes.extend_from_slice(&c);
+                continue;
+            }
+            Ok(_) => format!("over {} MB", MAX_PAGE_ANSWER >> 20),
+            Err(e) => api_error(e),
+        };
+        Sent::done(&mut trace, Some(status.as_u16()), bytes.len(), Some(problem.clone()));
+        log::info!("login page: {method} {}: couldn't read Discord's answer ({problem})", path_shape(&path));
+        return Err(anyhow!("couldn't read Discord's answer ({problem})"));
+    }
+    Sent::done(&mut trace, Some(status.as_u16()), bytes.len(), None);
+    log::info!("login page: {method} {} answered {} ({} ms)", path_shape(&path), status.as_u16(), started.elapsed().as_millis());
+    let (body, base64) = match String::from_utf8(bytes) {
+        Ok(text) => (text, false),
+        Err(e) => {
+            use base64::Engine;
+            (base64::engine::general_purpose::STANDARD.encode(e.as_bytes()), true)
+        }
+    };
+    Ok(PageAnswer { status: status.as_u16(), status_text: status_text.to_string(), headers, body, base64 })
+}
+
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        // (The emulation first: it sets the default headers, which RustCord's own replace.)
-        let client = wreq::Client::builder()
-            .emulation(crate::fingerprint::browser_emulation())
-            .default_headers(discord_headers())
-            .user_agent(crate::fingerprint::user_agent())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("failed to build HTTP client");
+        let client = discord_client();
         let plain = reqwest::Client::builder()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
@@ -520,15 +766,10 @@ impl Http {
         &self.plain
     }
 
-    /// A request to Discord's API, with the headers a browser adds for it.
+    /// A request to Discord's API, with the web client's headers and those a
+    /// browser adds for it.
     fn discord_request(&self, method: Method, url: &str) -> wreq::RequestBuilder {
-        let origin = sends_origin(&method);
-        let req = self.client.request(method, url);
-        if origin {
-            req.header("origin", "https://discord.com")
-        } else {
-            req
-        }
+        identified(&self.client, method, url, discord_headers())
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -561,9 +802,6 @@ impl Http {
             let mut req = self.discord_request(method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
-            }
-            if let Some(locale) = account_locale() {
-                req = req.header("x-discord-locale", locale);
             }
             for (name, value) in extra {
                 req = req.header(*name, value);
@@ -693,9 +931,6 @@ impl Http {
         let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
         if let Some(token) = &token {
             req = req.header("Authorization", token);
-        }
-        if let Some(locale) = account_locale() {
-            req = req.header("x-discord-locale", locale);
         }
         for (name, value) in extra {
             req = req.header(*name, value);
@@ -1287,6 +1522,123 @@ mod tests {
         }
         assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));
         assert!(!sends_origin(&Method::GET) && !sends_origin(&Method::HEAD));
+    }
+
+    /// The login page may only reach Discord's API, over https and by name.
+    #[test]
+    fn the_login_page_reaches_only_discords_api() {
+        assert!(api_url("https://discord.com/api/v9/auth/login").is_some());
+        assert!(api_url("https://discord.com/api/v10/experiments?with_guild_experiments=true").is_some());
+        for wrong in [
+            "http://discord.com/api/v9/auth/login",
+            "https://discord.com.evil.example/api/v9/auth/login",
+            "https://evil.example/api/v9/auth/login",
+            "https://discord.com:8443/api/v9/auth/login",
+            "https://user@discord.com/api/v9/auth/login",
+            "https://discord.com/api/auth/login",
+            "https://discord.com/api/v/auth/login",
+            "https://discord.com/apiv9/auth/login",
+            "https://discord.com/login",
+            "https://cdn.discordapp.com/api/v9/x",
+            "not a url",
+        ] {
+            assert!(api_url(wrong).is_none(), "{wrong} was let through");
+        }
+    }
+
+    /// The page says what its request is about; who sends it, from where and
+    /// over what is RustCord's to say, as a browser's is the browser's.
+    #[test]
+    fn the_login_pages_headers_are_its_own_but_not_the_identity() {
+        let _turn = crate::fingerprint::identity_turn();
+        let page = PageRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v9/auth/login".into(),
+            headers: vec![
+                ("Content-Type".into(), "application/json".into()),
+                ("X-Fingerprint".into(), "123.abc".into()),
+                ("X-Captcha-Key".into(), "answer".into()),
+                ("X-Super-Properties".into(), "the page's".into()),
+                ("X-Discord-Locale".into(), "de".into()),
+                ("User-Agent".into(), "the page's".into()),
+                ("Cookie".into(), "a=b".into()),
+                ("Sec-Ch-Ua".into(), "the page's".into()),
+                ("Accept-Language".into(), "xx".into()),
+                ("Host".into(), "evil.example".into()),
+                ("X-HTTP-Method-Override".into(), "DELETE".into()),
+            ],
+            body: Some("{}".into()),
+            referrer: Some("https://discord.com/login".into()),
+        };
+        let h = page_headers(&page, discord_headers());
+        let all = |name: &str| h.get_all(name).iter().map(|v| v.to_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        assert_eq!(all("content-type"), ["application/json"]);
+        assert_eq!(all("x-fingerprint"), ["123.abc"]);
+        assert_eq!(all("x-captcha-key"), ["answer"]);
+        // The page's language is the one RustCord reports from then on anyway,
+        // and it is sent once.
+        assert_eq!(all("x-discord-locale"), ["de"]);
+        assert_eq!(all("x-super-properties"), [crate::fingerprint::super_properties()]);
+        assert_eq!(all("accept-language"), [crate::fingerprint::accept_language()]);
+        assert_eq!(all("referer"), ["https://discord.com/login"]);
+        for theirs in ["user-agent", "cookie", "host", "x-http-method-override"] {
+            assert!(h.get(theirs).is_none(), "the page set {theirs}");
+        }
+        assert!(all("sec-ch-ua").iter().all(|v| v != "the page's"));
+
+        // A text body without a type goes out as a browser types it; an
+        // address elsewhere is no referer.
+        let bare = PageRequest { headers: vec![], referrer: Some("https://evil.example/".into()), ..page };
+        let h = page_headers(&bare, discord_headers());
+        assert_eq!(h.get("content-type").and_then(|v| v.to_str().ok()), Some("text/plain;charset=UTF-8"));
+        assert_eq!(h.get("referer").and_then(|v| v.to_str().ok()), Some("https://discord.com/channels/@me"));
+        assert!(page_headers(&PageRequest { body: None, ..bare }, discord_headers()).get("content-type").is_none());
+    }
+
+    /// Paths in the log leave out what could tell an account or a code.
+    #[test]
+    fn logged_paths_name_no_ids_or_codes() {
+        assert_eq!(path_shape("/api/v9/users/123456789012345678/profile?with_mutual_guilds=true"), "/api/v9/users/:id/profile");
+        assert_eq!(path_shape("/api/v9/users/@me/remote-auth/login"), "/api/v9/users/@me/remote-auth/login");
+        assert_eq!(path_shape("/api/v9/users/@me/settings-proto/1"), "/api/v9/users/@me/settings-proto/1");
+        assert_eq!(path_shape("/api/v9/auth/verify/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "/api/v9/auth/verify/…");
+        assert_eq!(path_shape("/api/v9/invites/TgKP2PYwc8"), "/api/v9/invites/…");
+        assert_eq!(path_shape("/api/v9/entitlements/gift-codes/Ab3dEf"), "/api/v9/entitlements/gift-codes/…");
+    }
+
+    /// A sign-in's login is taken from Discord's answer, and nothing else is.
+    #[test]
+    fn the_login_is_read_from_sign_in_answers_only() {
+        let answer = |status: u16, body: &str| PageAnswer { status, status_text: String::new(), headers: vec![], body: body.into(), base64: false };
+        let signed_in = answer(200, r#"{"user_id":"1","token":"mfa.aaaaaaaaaaaaaaaaaaaa","user_settings":{"locale":"pt-BR","theme":"dark"},"required_actions":["UPDATE_PASSWORD","<b>"]}"#);
+        let login = signed_in.login("https://discord.com/api/v9/auth/login").unwrap();
+        assert_eq!(login.token, "mfa.aaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(login.locale.as_deref(), Some("pt-BR"));
+        assert_eq!(login.required_actions, ["UPDATE_PASSWORD"]);
+        assert!(signed_in.login("https://discord.com/api/v9/auth/mfa/totp").is_some());
+        // Not a sign-in, not a success, or no login in it.
+        assert!(signed_in.login("https://discord.com/api/v9/users/@me").is_none());
+        assert!(signed_in.login("https://evil.example/api/v9/auth/login").is_none());
+        assert!(answer(400, r#"{"token":"mfa.aaaaaaaaaaaaaaaaaaaa"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+        assert!(answer(200, r#"{"suspended_user_token":"aaaaaaaaaaaaaaaaaaaaaa"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+        assert!(answer(200, r#"{"encrypted_token":"aaaaaaaaaaaaaaaaaaaaaa"}"#).login("https://discord.com/api/v9/users/@me/remote-auth/login").is_none());
+        assert!(answer(200, r#"{"mfa":true,"ticket":"t"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+        assert!(answer(200, r#"{"token":"short"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+    }
+
+    /// The page has no login of its own to send, and RustCord's is never added.
+    #[tokio::test]
+    async fn a_page_request_with_a_login_is_refused() {
+        let req = PageRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v9/users/@me".into(),
+            headers: vec![("authorization".into(), "someone's".into())],
+            body: None,
+            referrer: None,
+        };
+        assert!(page_request(&req).await.unwrap_err().to_string().contains("login of its own"));
+        let elsewhere = PageRequest { url: "https://example.com/api/v9/users/@me".into(), headers: vec![], ..req };
+        assert!(page_request(&elsewhere).await.is_err());
     }
 
     /// A token Discord replaced reaches the copies tasks already hold.

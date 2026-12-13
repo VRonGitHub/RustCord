@@ -563,9 +563,10 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 
 - **Logging in** happens on Discord's own login page (password, 2FA, captcha, QR code, passkey),
   shown in an embedded browser (WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS) and
-  closed as soon as you're in. RustCord only receives the session token, keeps it in Windows
-  Credential Manager, your Linux desktop's keyring or the macOS Keychain, and only ever sends it
-  to discord.com.
+  closed as soon as you're in. What the page asks of Discord's API, RustCord sends for it on
+  its own connection, so the session token goes straight to RustCord and never to the page.
+  RustCord keeps it in Windows Credential Manager, your Linux desktop's keyring or the macOS
+  Keychain, and only ever sends it to discord.com.
 - **No telemetry:** RustCord sends none and doesn't call Discord's tracking endpoints.
 - **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
   requests like it, because clients that stand out risk being flagged by Discord's anti-spam.

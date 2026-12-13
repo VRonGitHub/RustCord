@@ -210,6 +210,25 @@ pub enum Command {
     GoLiveConnect { gen: u64, cfg: voice::StreamConfig, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool },
     /// Open a watched stream's media connection.
     WatchConnect { gen: u64, cfg: voice::StreamConfig },
+    /// A request of the login page to Discord's API, made on RustCord's own
+    /// connection (see `discord::http::page_request`) unless `wanted` is
+    /// cleared first (the login is RustCord's, or the page is gone); `reply`
+    /// gets the answer.
+    PageRequest { request: discord::http::PageRequest, wanted: std::sync::Arc<std::sync::atomic::AtomicBool>, reply: PageReply },
+}
+
+/// Where a login page's answer goes (on the network thread).
+pub type PageReply = Box<dyn FnOnce(Result<discord::http::PageAnswer, String>) + Send>;
+
+/// Make a login page's request and hand its answer on (the same in the demo:
+/// the login page is Discord's real one).
+pub fn page_request(request: discord::http::PageRequest, wanted: std::sync::Arc<std::sync::atomic::AtomicBool>, reply: PageReply) {
+    tokio::spawn(async move {
+        if !wanted.load(std::sync::atomic::Ordering::Relaxed) {
+            return reply(Err("no longer wanted".into()));
+        }
+        reply(discord::http::page_request(&request).await.map_err(|e| e.to_string()))
+    });
 }
 
 pub enum Event {
@@ -448,6 +467,11 @@ impl Backend {
 
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
+    }
+
+    /// A sender of commands for another part of the app (the login page).
+    pub fn commands(&self) -> UnboundedSender<Command> {
+        self.tx.clone()
     }
 }
 
@@ -1700,6 +1724,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::AddFriendSolved { user, captcha, stranger } => {
                 let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
+            Command::PageRequest { request, wanted, reply } => page_request(request, wanted, reply),
             Command::Logout { done } => {
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
