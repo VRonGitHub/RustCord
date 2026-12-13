@@ -73,7 +73,7 @@ fn main() {
         std::process::exit(1);
     }
     close_running(&dir);
-    let files: Vec<_> = [EXE, UNINSTALLER].iter().flat_map(|name| ["exe", "old", "new"].map(|ext| dir.join(name).with_extension(ext))).collect();
+    let files: Vec<_> = [EXE, UNINSTALLER].iter().flat_map(|name| ["exe", "old", "old2", "new"].map(|ext| dir.join(name).with_extension(ext))).collect();
     let mut removed = false;
     for attempt in 0..40 {
         // (The first stage needs a moment to exit and let go of its file.)

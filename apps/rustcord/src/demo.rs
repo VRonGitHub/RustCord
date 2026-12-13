@@ -1279,6 +1279,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             | Command::Token(_)
             | Command::SubscribeGuild(_)
             | Command::Logout { .. }
+            | Command::SessionOver
             | Command::EndSession { .. }
             | Command::Ack { .. }
             | Command::AckManual { .. } => {}

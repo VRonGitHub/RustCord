@@ -97,12 +97,18 @@ fn day_start(day: chrono::NaiveDate) -> Option<Id> {
     Some(Id(ms << 22))
 }
 
+/// Where the last word of `text` starts: just after its last white space,
+/// which may be more than a byte (a no-break space pasted from a web page).
+fn after_last_space(text: &str) -> usize {
+    text.char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8())
+}
+
 /// The part of the text being typed (a word, or a filter and its value so
 /// far) and what's before it: `(before, filter, value)`.
 fn current(text: &str) -> (&str, Option<Filter>, &str) {
     let trimmed = text.trim_end();
     let typing = trimmed.len() == text.len();
-    let last_start = trimmed.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let last_start = after_last_space(trimmed);
     let last = &trimmed[last_start..];
     if !typing {
         // "from: " — the key alone, its value still to come.
@@ -116,7 +122,7 @@ fn current(text: &str) -> (&str, Option<Filter>, &str) {
     }
     // "from: vr": the value of the key before it.
     let before_last = trimmed[..last_start].trim_end();
-    let prev_start = before_last.rfind(char::is_whitespace).map_or(0, |i| i + 1);
+    let prev_start = after_last_space(before_last);
     match Filter::split(&before_last[prev_start..]) {
         Some((f, "")) if !before_last.is_empty() => (&text[..prev_start], Some(f), last),
         _ => (&text[..last_start], None, last),
@@ -536,6 +542,9 @@ mod tests {
         assert_eq!(current("hello from:v"), ("hello ", Some(Filter::From), "v"));
         assert_eq!(current("hello from: vr"), ("hello ", Some(Filter::From), "vr"));
         assert_eq!(current("from:vr "), ("from:vr ", None, ""));
+        // A no-break space (two bytes) between words, as pasted from a web page.
+        assert_eq!(current("hello\u{a0}world"), ("hello\u{a0}", None, "world"));
+        assert_eq!(current("hello\u{a0}from:\u{a0}vr"), ("hello\u{a0}", Some(Filter::From), "vr"));
     }
 
     #[test]

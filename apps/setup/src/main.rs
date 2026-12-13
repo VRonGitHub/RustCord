@@ -71,7 +71,8 @@ mod setup {
     /// The file is written next to `path` first and swapped in when complete,
     /// so a failure leaves the installed one as it was. A file that is in use
     /// (RustCord is running) can't be replaced but can be renamed: it is moved
-    /// aside as `.old` and cleaned up by a later install.
+    /// aside as `.old` (`.old2` if that one is in use too) and cleaned up by a
+    /// later install; one that can't be moved in puts the old one back.
     fn unpack(archive: &Path, entry: &archive::Entry, path: &Path, job: &Job, (from, to): (u32, u32), cancellable: bool) -> Result<(), Failure> {
         let failed = |e: std::io::Error| Failure::Error(format!("Couldn't write {}: {e}", path.display()));
         let damaged = |e: std::io::Error| Failure::Error(format!("This installer is damaged ({e}). Download it again."));
@@ -97,13 +98,45 @@ mod setup {
             }
             file.flush().map_err(failed)
         };
+        // The installed file is moved aside rather than deleted, so it can go
+        // back if the new one can't be moved in (an antivirus holding it):
+        // never no program at all.
         let swap = || -> std::io::Result<()> {
-            let old = path.with_extension("old");
-            let _ = std::fs::remove_file(&old);
-            if path.exists() && std::fs::remove_file(path).is_err() {
-                std::fs::rename(path, &old)?;
+            // `.old2` for when `.old` is still in use itself (by a RustCord
+            // updated earlier and not restarted since).
+            let asides = [path.with_extension("old"), path.with_extension("old2")];
+            for old in &asides {
+                let _ = std::fs::remove_file(old);
             }
-            std::fs::rename(&new, path)
+            let mut aside = None;
+            if path.exists() {
+                for old in &asides {
+                    if std::fs::rename(path, old).is_ok() {
+                        aside = Some(old);
+                        break;
+                    }
+                }
+                if aside.is_none() {
+                    return Err(std::io::Error::other("the installed program couldn't be moved aside"));
+                }
+            }
+            match std::fs::rename(&new, path) {
+                Ok(()) => {
+                    // (Still running, it stays until a later install or start.)
+                    if let Some(old) = aside {
+                        let _ = std::fs::remove_file(old);
+                    }
+                    Ok(())
+                }
+                Err(e) => {
+                    if let Some(old) = aside {
+                        if let Err(back) = std::fs::rename(old, path) {
+                            return Err(std::io::Error::other(format!("{e}; the installed program stays as {} ({back})", old.display())));
+                        }
+                    }
+                    Err(e)
+                }
+            }
         };
         let result = write().and_then(|()| swap().map_err(failed));
         if result.is_err() {

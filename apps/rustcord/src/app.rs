@@ -488,6 +488,9 @@ pub struct RustCord {
     /// change held back by that limit is due.
     pub rpc_sends: std::collections::VecDeque<Instant>,
     pub rpc_due: Option<Instant>,
+    /// Your Discord settings didn't load: when to ask again, and how many
+    /// tries failed (activity isn't shared until they're known).
+    pub settings_retry: Option<(Instant, u32)>,
     /// Detect Running Games (Settings → Experimental) and Registered Games.
     pub games: crate::games::Games,
     /// When Spotify was last looked at (for "Listening to Spotify").
@@ -882,6 +885,7 @@ impl RustCord {
             rpc_sent: None,
             rpc_sends: Default::default(),
             rpc_due: None,
+            settings_retry: None,
             games: Default::default(),
             spotify_at: None,
             spotify_fresh: false,
@@ -1044,12 +1048,22 @@ impl RustCord {
         if self.account == Some(id) && self.screen == Screen::Main {
             return;
         }
-        let Some(token) = crate::accounts::token(id) else {
-            // Its login is gone from the credential store: log in again.
-            self.accounts.forget(id);
-            self.toast(crate::i18n::tr("That account needs to log in again."), true);
-            self.open_add_account();
-            return;
+        let token = match crate::accounts::read_token(id) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                // Its login is gone from the credential store: log in again.
+                self.accounts.forget(id);
+                self.toast(crate::i18n::tr("That account needs to log in again."), true);
+                self.open_add_account();
+                return;
+            }
+            Err(e) => {
+                // The store didn't answer: the account and its login stay,
+                // for another try.
+                log::warn!("accounts: couldn't read the login from the OS credential store: {e}");
+                self.toast(crate::i18n::tr("Something went wrong. Try again."), true);
+                return;
+            }
         };
         log::info!("accounts: switching account");
         self.leave_account(Some(id));
@@ -1066,6 +1080,12 @@ impl RustCord {
         self.reset_session();
         self.close_session_ui();
         self.forget_loaded();
+        // Unlike Ctrl+R (`refresh`), nothing staged stays: files attached in a
+        // channel both accounts are in would go out with the next account's
+        // message, and a poll, thread draft, favourite GIFs or emoji uses
+        // waiting for Discord would be sent as the next account.
+        self.uploads.clear();
+        self.compose = Default::default();
         self.ctx.forget_all_images();
         crate::diagnostics::release_unused_memory();
         let nav = crate::features::load_nav(crate::features::nav_file(next).as_deref());
@@ -1327,11 +1347,19 @@ impl RustCord {
             let mut cmd = std::process::Command::new(exe);
             cmd.args(args);
             match cmd.spawn() {
-                Ok(_) => log::info!("tray: restarting"),
+                Ok(_) => {
+                    log::info!("tray: restarting");
+                    self.quit(ctx);
+                    return;
+                }
                 Err(e) => log::warn!("tray: couldn't restart: {e}"),
             }
+        } else {
+            log::warn!("tray: couldn't restart: no program to start");
         }
-        self.quit(ctx);
+        // Nothing took over: this one stays open rather than leave none.
+        self.show_window(ctx);
+        self.toast(crate::i18n::tr("Something went wrong. Try again."), true);
     }
 
     /// Ctrl + R, like Discord: reload the client where it stands. The session
@@ -1383,6 +1411,9 @@ impl RustCord {
         self.pin_confirm = None;
         // (Their answers would go out with the next account's token.)
         self.stranger_confirm = None;
+        self.captcha = None;
+        // (The last account's playlists and devices.)
+        self.spotify_panel = Default::default();
         self.friend_nickname = None;
         self.threads_popout = None;
         self.thread_panel = None;
@@ -1571,6 +1602,12 @@ impl RustCord {
         self.reply = None;
         self.editing = None;
         self.context_menu = None;
+        // Friend changes and poll votes waiting for the ended session's
+        // answer, which it won't hear (its events are dropped).
+        self.relationship_busy.clear();
+        self.relationship_undo.clear();
+        self.poll_undo.clear();
+        self.settings_retry = None;
     }
 
     // ---- events -----------------------------------------------------------
@@ -1620,7 +1657,12 @@ impl RustCord {
                     log::error!("gateway: fatal: {e}");
                     self.conn = ConnState::Failed(e)
                 }
-                GatewayEvent::AuthFailed => self.login_ended("gateway: Discord rejected the session"),
+                GatewayEvent::AuthFailed => {
+                    // (Another saved account taking over would stop these too,
+                    // but the last one leaves nothing running for the next.)
+                    self.backend.send(Command::SessionOver);
+                    self.login_ended("gateway: Discord rejected the session");
+                }
                 GatewayEvent::Dispatch { name, data } => self.handle_dispatch(&name, data),
             },
             Event::LoginRefused => {
@@ -1875,6 +1917,11 @@ impl RustCord {
             Event::Api { tag, result } => {
                 self.api_pending.remove(&tag);
                 let settings = tag == "us:settings";
+                if settings {
+                    // Asked again later, waiting longer each time (30 s up to 10 min).
+                    let tries = if result.is_err() { self.settings_retry.map_or(0, |(_, n)| n) + 1 } else { 0 };
+                    self.settings_retry = (tries > 0).then(|| (Instant::now() + Duration::from_secs(30 << tries.min(5).saturating_sub(1)).min(Duration::from_secs(600)), tries));
+                }
                 self.api_results.insert(tag, result);
                 if settings {
                     self.apply_discord_settings();

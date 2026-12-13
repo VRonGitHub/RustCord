@@ -28,6 +28,10 @@ pub enum Command {
     /// the token is worth nothing afterwards. `done` hears when Discord has
     /// answered (or couldn't be reached), for a caller about to close the app.
     Logout { done: Option<std::sync::mpsc::Sender<()>> },
+    /// Discord's gateway ended the login (4004): what ran for it stops
+    /// (presence, the registry's hellos) without a logout call, which would
+    /// only be refused.
+    SessionOver,
     /// End another saved account's session at Discord (it logged out from
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
@@ -359,7 +363,7 @@ pub fn guild_subscription(guild: Id) -> serde_json::Value {
 }
 
 /// Sends events to the app. Events of a session carry its number
-/// (see `Command::Login`); the rest (Rich Presence, the friend queue) none.
+/// (see `Command::Login`); the rest (Rich Presence) none.
 #[derive(Clone)]
 pub struct Emitter {
     tx: std::sync::mpsc::Sender<(Option<u64>, Event)>,
@@ -478,6 +482,10 @@ impl Backend {
 /// One friend-list change waiting its turn in [`relationship_queue`].
 struct RelJob {
     http: Http,
+    /// The emitter of the session that asked: what Discord answers (a
+    /// stranger's request to confirm, a captcha) is that account's, and the
+    /// app drops it once another account has taken over.
+    em: Emitter,
     user: Id,
     op: RelOp,
     /// Where it was clicked (None: a follow-up of an earlier change for the
@@ -508,7 +516,7 @@ const REL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
 /// in a burst (each its own parallel request, none saying where it was
 /// clicked) got an account locked by Discord until its password was reset.
 /// A captcha or an account error drops the rest of the queue.
-async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
+async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
     use std::time::Instant;
     let mut recent: VecDeque<Instant> = VecDeque::new();
     let mut last: Option<Instant> = None;
@@ -532,7 +540,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
             tokio::time::sleep_until(tokio::time::Instant::from_std(ready)).await;
         }
 
-        let RelJob { http, user, op, location } = job;
+        let RelJob { http, em, user, op, location } = job;
         let location = match location {
             Some(l) => {
                 locations.insert(user, l);
@@ -595,7 +603,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>, em: Emitter) {
             let mut dropped = 0;
             while let Ok(j) = rx.try_recv() {
                 dropped += 1;
-                em.emit(Event::RelationshipDone { user: j.user, ok: false });
+                j.em.emit(Event::RelationshipDone { user: j.user, ok: false });
             }
             if dropped > 0 {
                 log::warn!("friends: {why}; dropped {dropped} queued friend-list changes");
@@ -831,6 +839,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let spotify_now: std::sync::Arc<std::sync::Mutex<Option<serde_json::Value>>> = Default::default();
     let spotify_token: std::sync::Arc<std::sync::Mutex<Option<(Option<String>, std::time::Instant)>>> = Default::default();
     let spotify_busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Bumped by every login: a look started under the last account doesn't
+    // put its token or its track into the next one's.
+    let spotify_login = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let rpc_gen = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     /// How many games' names are looked up (see `Command::RpcActivities`).
     const MAX_RPC_APPS: usize = 32;
@@ -849,7 +860,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Friend-list changes, one at a time and paced (see `relationship_queue`).
     let rel_queue = {
         let (tx, rx) = unbounded_channel::<RelJob>();
-        tokio::spawn(relationship_queue(rx, em.clone()));
+        tokio::spawn(relationship_queue(rx));
         tx
     };
     // Messages, one at a time and in order (see `send_queue`).
@@ -872,6 +883,16 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
+                // The last account's Spotify token and track aren't this one's,
+                // nor are the games' activities still being looked up for it.
+                spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Ok(mut c) = spotify_token.lock() {
+                    *c = None;
+                }
+                if let Ok(mut s) = spotify_now.lock() {
+                    *s = None;
+                }
                 // Discord refusing the login on a request ends the session
                 // here as its gateway refusing it does (#153).
                 let refused = em.clone();
@@ -1176,7 +1197,17 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // A call still running here was moved to another voice server: the
                 // streams being watched keep playing through the new one.
                 let handle = match call.take() {
-                    Some(old) => old.reconnect(cfg, rt, on_event),
+                    Some(old) => {
+                        // The camera's pictures went to the old call: it stops,
+                        // rather than show as on while nothing is sent.
+                        if std::mem::take(&mut video_on) {
+                            em.emit(Event::Camera(Ok(None)));
+                            if let (Some(g), Some((guild, channel, mute, deaf))) = (&gateway, &voice_where) {
+                                let _ = g.send(GatewayCommand::Send(voice_state(*guild, Some(*channel), *mute, *deaf, false)));
+                            }
+                        }
+                        old.reconnect(cfg, rt, on_event)
+                    }
                     None => voice::VoiceHandle::connect(cfg, rt, on_event),
                 };
                 if let Some((_, _, mute, deaf)) = voice_where {
@@ -1275,11 +1306,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         }
                         out.push(crate::rpc::to_gateway(client_id, &name, activity, &map));
                     }
-                    if gen_now.load(std::sync::atomic::Ordering::SeqCst) != gen {
-                        return;
-                    }
-                    log::info!("rpc: {} game activit{} in presence", out.len(), if out.len() == 1 { "y" } else { "ies" });
+                    // (Checked under the lock a login's fresh presence takes: a
+                    // newer list, or another account, has taken over.)
                     if let Ok(mut p) = presence.lock() {
+                        if gen_now.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                            return;
+                        }
+                        log::info!("rpc: {} game activit{} in presence", out.len(), if out.len() == 1 { "y" } else { "ies" });
                         p.set_games(out);
                     }
                 });
@@ -1327,6 +1360,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 let (http, presence, busy) = (http.clone(), presence.clone(), spotify_busy.clone());
                 let (slot, cache) = (spotify_now.clone(), spotify_token.clone());
+                let (login, started) = (spotify_login.clone(), spotify_login.load(SeqCst));
+                let same_login = move || login.load(SeqCst) == started;
                 tokio::spawn(async move {
                     let now = async {
                         if !share {
@@ -1352,7 +1387,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                     }
                                 };
                                 if let Ok(mut c) = cache.lock() {
-                                    *c = Some((token.clone(), std::time::Instant::now()));
+                                    if same_login() {
+                                        *c = Some((token.clone(), std::time::Instant::now()));
+                                    }
                                 }
                                 token
                             }
@@ -1378,6 +1415,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                     .await;
                     let changed = match slot.lock() {
+                        // Another account logged in meanwhile: not its track.
+                        Ok(_) if !same_login() => false,
                         Ok(mut s) => {
                             let changed = !crate::rpc::spotify_same(s.as_ref(), now.as_ref());
                             if changed {
@@ -1392,8 +1431,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             Some(a) => log::info!("spotify: listening to a track ({} ms long) in presence", a["timestamps"]["end"].as_u64().unwrap_or(0).saturating_sub(a["timestamps"]["start"].as_u64().unwrap_or(0))),
                             None => log::info!("spotify: nothing playing; removed from presence"),
                         }
+                        // (Checked again under the lock a login's fresh presence takes.)
                         if let Ok(mut p) = presence.lock() {
-                            p.set_spotify(now);
+                            if same_login() {
+                                p.set_spotify(now);
+                            }
                         }
                     }
                     busy.store(false, SeqCst);
@@ -1716,13 +1758,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::Relationship { user, add, location } => {
                 let op = if add { RelOp::Add } else { RelOp::Remove };
-                let _ = rel_queue.send(RelJob { http: http.clone(), user, op, location: Some(location) });
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op, location: Some(location) });
             }
             Command::AcceptStranger { user } => {
-                let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::AcceptStranger, location: None });
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::AcceptStranger, location: None });
             }
             Command::AddFriendSolved { user, captcha, stranger } => {
-                let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
             Command::PageRequest { request, wanted, reply } => page_request(request, wanted, reply),
             Command::Logout { done } => {
@@ -1733,6 +1775,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.stop();
                 }
                 tokio::spawn(end_session(std::mem::replace(&mut http, Http::new(None)), done));
+                if let Some(h) = registry.take() {
+                    h.abort();
+                }
+            }
+            Command::SessionOver => {
+                if let Some(g) = gateway.take() {
+                    let _ = g.send(GatewayCommand::Shutdown);
+                }
+                if let Ok(mut p) = presence.lock() {
+                    p.stop();
+                }
+                http = Http::new(None);
                 if let Some(h) = registry.take() {
                     h.abort();
                 }

@@ -1162,6 +1162,7 @@ impl RustCord {
                     let r = ui.add(
                         TextEdit::multiline(&mut d.message)
                             .id(id)
+                            .interactive(!busy)
                             .frame(false)
                             .desired_rows(1)
                             .desired_width(ui.available_width() - 30.0)
@@ -1198,6 +1199,7 @@ impl RustCord {
                 Some((msg, _)) => format!("/channels/{}/messages/{msg}/threads", d.channel),
                 None => format!("/channels/{}/threads", d.channel),
             };
+            self.compose.thread_sent = Some((d.channel, d.message.trim().to_string()));
             self.api("thread:create", Method::POST, path, Some(body));
         }
         if !close && !ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1752,13 +1754,19 @@ impl RustCord {
             match r {
                 Ok(v) => {
                     self.store.upsert_channel(&v);
-                    if let (Some(id), Some(d)) = (Id::from_value(&v["id"]), self.compose.new_thread.take()) {
-                        let text = d.message.trim().to_string();
+                    if let (Some(id), Some((channel, text))) = (Id::from_value(&v["id"]), self.compose.thread_sent.take()) {
+                        // (A draft opened meanwhile for another channel stays.)
+                        if self.compose.new_thread.as_ref().is_some_and(|d| d.channel == channel) {
+                            self.compose.new_thread = None;
+                        }
                         self.select_channel(Some(id));
                         self.send_message(id, text);
                     }
                 }
-                Err(e) => self.toast(crate::i18n::trf("Couldn't create the thread: {error}", &[("error", &e)]), true),
+                Err(e) => {
+                    self.compose.thread_sent = None;
+                    self.toast(crate::i18n::trf("Couldn't create the thread: {error}", &[("error", &e)]), true);
+                }
             }
         }
     }

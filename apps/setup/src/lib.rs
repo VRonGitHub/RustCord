@@ -319,7 +319,7 @@ pub fn older(a: &str, b: &str) -> bool {
 pub fn running_from(dir: &Path) -> Vec<u32> {
     // (One that was open during a silent update runs from the file that was
     // moved aside for it.)
-    let files: Vec<HSTRING> = [dir.join(EXE), dir.join(EXE).with_extension("old")].iter().filter(|f| f.exists()).map(|f| HSTRING::from(f.as_os_str())).collect();
+    let files: Vec<HSTRING> = [dir.join(EXE), dir.join(EXE).with_extension("old"), dir.join(EXE).with_extension("old2")].iter().filter(|f| f.exists()).map(|f| HSTRING::from(f.as_os_str())).collect();
     if files.is_empty() {
         return Vec::new();
     }

@@ -2573,7 +2573,7 @@ pub fn format_unix(unix: i64, style: char) -> std::rc::Rc<str> {
         's' => Format::DateTime,
         'S' => Format::DateTimeSeconds,
         // "in 3 days": changes as time passes, so it isn't kept.
-        'R' => return relative_time(unix - chrono::Utc::now().timestamp()).into(),
+        'R' => return relative_time(unix.saturating_sub(chrono::Utc::now().timestamp())).into(),
         _ => Format::LongDateTime,
     };
     match crate::dates::local(unix) {

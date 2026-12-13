@@ -796,6 +796,9 @@ impl RustCord {
                 self.save_prefs();
             }
         }
+        // "Share my activity" may have changed (or just become known): games
+        // and the detected one come or go with it (only sent when changed).
+        self.sync_rpc_presence();
     }
 
     /// "Play sticker animations" (0 always, 1 on interaction, 2 never), as

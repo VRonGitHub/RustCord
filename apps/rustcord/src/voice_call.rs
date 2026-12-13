@@ -954,9 +954,16 @@ impl RustCord {
         }
         let Some(user) = self.store.me_id() else { return };
         self.spotify_at = Some(Instant::now());
-        let share = self.discord_setting("show_current_game", true);
+        let share = self.sharing_activity();
         let fresh = std::mem::take(&mut self.spotify_fresh);
         self.backend.send(Command::SpotifyPoll { share, user, fresh });
+    }
+
+    /// Discord's "Share my activity" is on, as far as is known: not until the
+    /// account's settings have arrived (READY doesn't carry them), so a game
+    /// already running at start-up isn't shown while the answer is on its way.
+    pub fn sharing_activity(&self) -> bool {
+        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected
@@ -973,7 +980,7 @@ impl RustCord {
         const RPC_WINDOW: Duration = Duration::from_secs(20);
         const MAX_GAMES: usize = 4;
         self.sync_detected_game();
-        let share = self.discord_setting("show_current_game", true);
+        let share = self.sharing_activity();
         let mut now: Vec<(String, serde_json::Value)> = if share { self.rpc_activities.values().rev().take(MAX_GAMES).cloned().collect() } else { Vec::new() };
         now.reverse();
         if self.rpc_sent.as_ref() == Some(&now) {
@@ -1005,6 +1012,11 @@ impl RustCord {
     pub fn rpc_tick(&mut self) {
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
+        }
+        // Your settings didn't load (see `sharing_activity`): ask again. (The
+        // answer sets the next try, or clears it.)
+        if self.conn == crate::app::ConnState::Online && self.settings_retry.is_some_and(|(at, _)| at <= Instant::now()) && !self.api_busy("us:settings") {
+            self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
         }
     }
 
