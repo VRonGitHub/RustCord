@@ -2025,6 +2025,49 @@ impl GstSource {
         let seconds = gst_to_100ns(self.pipeline.query_duration::<gstreamer::ClockTime>()?.nseconds());
         (seconds > 0).then_some(seconds)
     }
+
+    /// The next sample, waiting [`GST_POLL`] at most. An error anywhere in
+    /// the pipeline (no decoder for the file, a broken file, the network)
+    /// never reaches the sink, which would wait for good: it is read off
+    /// the bus here, which is drained so its messages don't pile up.
+    fn pull(&self) -> Result<GstPulled, String> {
+        if let Some(sample) = self.sink.try_pull_sample(gstreamer::ClockTime::from_nseconds(GST_POLL.as_nanos() as u64)) {
+            return Ok(GstPulled::Sample(sample));
+        }
+        if self.sink.is_eos() {
+            return Ok(GstPulled::End);
+        }
+        if let Some(bus) = self.pipeline.bus() {
+            while let Some(msg) = bus.pop() {
+                match msg.view() {
+                    gstreamer::MessageView::Error(_) => return Err("couldn't decode the video".into()),
+                    gstreamer::MessageView::Eos(_) => return Ok(GstPulled::End),
+                    _ => {}
+                }
+            }
+        }
+        Ok(GstPulled::Waiting)
+    }
+}
+
+/// How long [`GstSource::pull`] waits for a sample before the caller gets
+/// to check for a seek or a stop.
+#[cfg(target_os = "linux")]
+const GST_POLL: Duration = Duration::from_millis(100);
+
+/// No sample for this long, with no error or end either: the pipeline is
+/// stuck (or the network gone), and the decode gives up.
+#[cfg(target_os = "linux")]
+const GST_STALL: Duration = Duration::from_secs(15);
+
+/// What [`GstSource::pull`] got.
+#[cfg(target_os = "linux")]
+enum GstPulled {
+    Sample(gstreamer::Sample),
+    /// The end of the stream.
+    End,
+    /// Nothing yet.
+    Waiting,
 }
 
 #[cfg(target_os = "linux")]
@@ -2049,9 +2092,12 @@ fn gst_read_frames(
     let mut told_duration = false;
     let mut seen = 0usize;
     let mut delivered = false;
+    let mut failed = None;
+    let mut last_sample = Instant::now();
     loop {
         if let Some(at) = seek() {
             play.seek(at);
+            last_sample = Instant::now();
         }
         if !told_duration {
             if let Some(d) = play.duration() {
@@ -2059,7 +2105,20 @@ fn gst_read_frames(
                 told_duration = true;
             }
         }
-        let Ok(sample) = play.sink.pull_sample() else { break };
+        let sample = match play.pull() {
+            Ok(GstPulled::Sample(sample)) => sample,
+            Ok(GstPulled::End) => break,
+            Ok(GstPulled::Waiting) if last_sample.elapsed() < GST_STALL => continue,
+            Ok(GstPulled::Waiting) => {
+                failed = Some("the video stopped arriving".to_string());
+                break;
+            }
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
+        };
+        last_sample = Instant::now();
         let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { continue };
         let ts = buffer.pts().map_or((seen as i64).saturating_mul(333_000), |p| gst_to_100ns(p.nseconds()));
         seen += 1;
@@ -2086,7 +2145,8 @@ fn gst_read_frames(
         }
     }
     play.stop();
-    if delivered { Ok(()) } else { Err("couldn't decode the video".into()) }
+    // (A broken end still leaves the frames before it.)
+    if delivered { Ok(()) } else { Err(failed.unwrap_or_else(|| "couldn't decode the video".into())) }
 }
 
 /// [`mp4_audio_stream`] on Linux (see it for the contract): the first sound
@@ -2102,10 +2162,12 @@ pub fn mp4_audio_stream(
     let play = GstSource::start(src, GstKind::Audio)?;
     let mut format = false;
     let mut ended = false;
+    let mut last_sample = Instant::now();
     loop {
         if let Some(at) = seek() {
             play.seek(at);
             ended = false;
+            last_sample = Instant::now();
         }
         if ended {
             // Wait for a replay (or to be told to stop), as on Windows.
@@ -2115,10 +2177,18 @@ pub fn mp4_audio_stream(
             std::thread::sleep(Duration::from_millis(30));
             continue;
         }
-        let sample = match play.sink.pull_sample() {
-            Ok(s) => s,
-            // The end (or a broken file): with no sound yet, there is none.
-            Err(_) => {
+        let sample = match play.pull() {
+            Ok(GstPulled::Sample(s)) => s,
+            // Nothing yet: still wanted?
+            Ok(GstPulled::Waiting) if last_sample.elapsed() < GST_STALL => {
+                if !on_chunk(0, Vec::new()) {
+                    return Ok(format);
+                }
+                continue;
+            }
+            // The end, a broken file or a stuck pipeline: with no sound
+            // yet, there is none.
+            _ => {
                 if !format {
                     return Ok(false);
                 }
@@ -2126,6 +2196,7 @@ pub fn mp4_audio_stream(
                 continue;
             }
         };
+        last_sample = Instant::now();
         if !format {
             let Some(structure) = sample.caps().and_then(|c| c.structure(0)) else { continue };
             let (Ok(channels), Ok(rate)) = (structure.get::<i32>("channels"), structure.get::<i32>("rate")) else { continue };
@@ -2571,9 +2642,14 @@ mod tests {
         let bytes = include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4");
         let mut heard = None;
         let mut chunks = 0usize;
+        let deadline = Instant::now() + Duration::from_secs(30);
         let heard_all = mp4_audio_stream(MediaSrc::Bytes(bytes), &mut || None, &mut |ch, rate| heard = Some((ch, rate)), &mut |ts, pcm| {
+            // An empty chunk asks whether to keep waiting (for the first
+            // sound, or for a replay after the end).
+            if pcm.is_empty() {
+                return chunks == 0 && Instant::now() < deadline;
+            }
             assert!(ts >= 0);
-            assert!(!pcm.is_empty());
             chunks += 1;
             chunks < 3
         });

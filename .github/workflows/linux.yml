@@ -76,7 +76,14 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
 
+      - name: Video decoders for the tests
+        # MP4 demuxing (plugins-good) and H.264/AAC decoding (libav), so the
+        # Linux video tests decode the fixtures instead of skipping.
+        run: sudo apt-get install -y --no-install-recommends gstreamer1.0-plugins-good gstreamer1.0-libav
+
       - name: Test
+        # A test that hangs fails the run instead of holding the runner for hours.
+        timeout-minutes: 30
         run: cargo test --locked -p discord -p rencord -p voice -p rustcord
 
       - name: Test the login page's script
