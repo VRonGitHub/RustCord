@@ -508,10 +508,10 @@ pub struct CameraDevice {
 }
 
 /// Connected cameras (blocking, tens of milliseconds; call it off the UI thread).
-/// Windows, and macOS once [`set_macos_cameras`] turns them on; elsewhere the list is
-/// empty.
+/// Windows and Linux, and macOS once [`set_macos_cameras`] turns them on; elsewhere the
+/// list is empty.
 pub fn cameras() -> Vec<CameraDevice> {
-    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     {
         if !settings::cameras_enabled() {
             return Vec::new();
@@ -522,7 +522,7 @@ pub fn cameras() -> Vec<CameraDevice> {
             .map(|device| CameraDevice { id: screen::SourceId::Camera(device.id).encode(), name: device.name })
             .collect()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     Vec::new()
 }
 
@@ -587,7 +587,7 @@ impl Camera {
     /// Blocking (opening a camera takes up to a second): call it off the UI thread.
     /// `wake` is called (from any thread) when a new preview picture is ready.
     pub fn open(device: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Camera, String> {
-        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         {
             if !settings::cameras_enabled() {
                 return Err("Cameras on macOS are experimental and turned off".into());
@@ -603,10 +603,10 @@ impl Camera {
             let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, video: Mutex::new(Some(video)) })
         }
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             let _ = (device, wake);
-            Err("Cameras are available on Windows and macOS only".into())
+            Err("Cameras are available on Windows, macOS and Linux only".into())
         }
     }
     /// The latest picture (cheap: a shared picture), at most 15 new ones per second and
