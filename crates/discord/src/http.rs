@@ -143,8 +143,10 @@ fn log_path(path: &str) -> &str {
 /// A path as the log names it: no query string, IDs as ":id", and anything
 /// that isn't a route's own word (lower case, as Discord names its routes,
 /// or a small number such as a settings type) as "…": invite and gift
-/// codes, tickets, keys.
+/// codes, tickets, keys. What follows a word that a code follows is "…"
+/// even when it looks like a word (a vanity invite).
 fn path_shape(path: &str) -> String {
+    const BEFORE_A_CODE: [&str; 5] = ["invites", "invite", "gift-codes", "gifts", "templates"];
     fn part(p: &str) -> &str {
         let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
         let word = p.len() <= 32 && p.bytes().enumerate().all(|(i, b)| b.is_ascii_lowercase() || (i > 0 && (b.is_ascii_digit() || b == b'-' || b == b'_')) || (i == 0 && b == b'@'));
@@ -156,7 +158,13 @@ fn path_shape(path: &str) -> String {
             "…"
         }
     }
-    log_path(path).split('/').map(part).collect::<Vec<_>>().join("/")
+    let mut code_next = false;
+    let mut out = Vec::new();
+    for p in log_path(path).split('/') {
+        out.push(if code_next && !p.is_empty() { "…" } else { part(p) });
+        code_next = BEFORE_A_CODE.contains(&p);
+    }
+    out.join("/")
 }
 
 /// Log the first few 401s of a run: which request Discord refused the login
@@ -1607,6 +1615,10 @@ mod tests {
         assert_eq!(path_shape("/api/v9/auth/verify/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "/api/v9/auth/verify/…");
         assert_eq!(path_shape("/api/v9/invites/TgKP2PYwc8"), "/api/v9/invites/…");
         assert_eq!(path_shape("/api/v9/entitlements/gift-codes/Ab3dEf"), "/api/v9/entitlements/gift-codes/…");
+        // Codes that look like route words.
+        assert_eq!(path_shape("/api/v9/invites/friends123?with_counts=true"), "/api/v9/invites/…");
+        assert_eq!(path_shape("/api/v9/guilds/templates/hangout"), "/api/v9/guilds/templates/…");
+        assert_eq!(path_shape("/api/v9/channels/123456789012345678/invites"), "/api/v9/channels/:id/invites");
     }
 
     /// A sign-in's login is taken from Discord's answer, and nothing else is.

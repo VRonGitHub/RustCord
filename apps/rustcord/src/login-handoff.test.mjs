@@ -157,7 +157,7 @@ await test("aborting while the answer is read stops its events", async () => {
   assert.equal(x.status, 0);
 });
 
-await test("an object opened again drops the old request's answer", async () => {
+await test("an object opened again drops the old request, and RustCord its answer", async () => {
   const p = makePage();
   const x = new p.w.XMLHttpRequest();
   x.open("GET", "/api/v9/one");
@@ -165,11 +165,84 @@ await test("an object opened again drops the old request's answer", async () => 
   x.open("GET", "/api/v9/two");
   x.send();
   await tick();
-  const [one, two] = p.api();
-  await p.answer(one.id, ok(200, "one"));
-  assert.equal(x.readyState, 1);
-  await p.answer(two.id, ok(200, "two"));
+  // (Opened again before it went out: it never did.)
+  assert.deepEqual(p.api().map(r => r.url), ["https://discord.com/api/v9/two"]);
+  const z = new p.w.XMLHttpRequest();
+  z.open("GET", "/api/v9/three");
+  z.send();
+  await tick();
+  const three = p.api()[1];
+  z.open("GET", "/api/v9/four");
+  assert.ok(p.posted.includes("cancel:CAP:" + three.id));
+  await p.answer(three.id, ok(200, "three"));
+  assert.equal(z.readyState, 1);
+  await p.answer(p.api()[0].id, ok(200, "two"));
   assert.equal(x.responseText, "two");
+});
+
+await test("the page names its load before it asks for anything", async () => {
+  const p = makePage();
+  const x = new p.w.XMLHttpRequest();
+  x.open("GET", "/api/v9/experiments");
+  x.send();
+  await tick();
+  const page = p.posted.findIndex(m => m.startsWith("page:CAP:"));
+  const first = p.posted.findIndex(m => m.startsWith("api:CAP:"));
+  assert.ok(page >= 0 && page < first);
+  const tag = p.posted[page].slice("page:CAP:".length);
+  assert.match(tag, /^[0-9a-f]{16}$/);
+  assert.ok(p.api()[0].id.startsWith(tag + "-"));
+});
+
+await test("a request sent from the real open's own event goes to RustCord too", async () => {
+  const p = makePage();
+  const x = new p.w.XMLHttpRequest();
+  let sent = false;
+  x.onreadystatechange = () => { if (x.readyState === 1 && !sent) { sent = true; x.send(); } };
+  x.open("GET", "/api/v9/experiments");
+  await tick();
+  assert.equal(p.browserSends.length, 0);
+  assert.equal(p.api().length, 1);
+});
+
+await test("a request the page gives up on is cancelled at RustCord", async () => {
+  const p = makePage();
+  const x = new p.w.XMLHttpRequest();
+  x.open("POST", "/api/v9/auth/login");
+  x.send("{}");
+  await tick();
+  const [req] = p.api();
+  x.abort();
+  assert.ok(p.posted.includes("cancel:CAP:" + req.id));
+  // Aborted before it went out: never passed on.
+  const y = new p.w.XMLHttpRequest();
+  y.open("POST", "/api/v9/auth/login");
+  y.send("{}");
+  y.abort();
+  await tick();
+  assert.equal(p.api().length, 1);
+  // Timed out.
+  const t = new p.w.XMLHttpRequest();
+  let timedOut = false;
+  t.addEventListener("timeout", () => (timedOut = true));
+  t.timeout = 10;
+  t.open("GET", "/api/v9/experiments");
+  t.send();
+  await new Promise(r => setTimeout(r, 30));
+  assert.ok(timedOut);
+  assert.ok(p.posted.includes("cancel:CAP:" + p.api()[1].id));
+});
+
+await test("only RustCord takes a login from an answer: one in a refusal is handed nowhere", async () => {
+  const p = makePage();
+  const x = new p.w.XMLHttpRequest();
+  x.open("POST", "/api/v9/auth/login");
+  x.send("{}");
+  await tick();
+  const token = "c".repeat(40) + ".dd.ee";
+  await p.answer(p.api()[0].id, ok(400, JSON.stringify({ token, message: "x" })));
+  assert.equal(x.status, 400);
+  assert.ok(!p.posted.some(m => m.includes(token)));
 });
 
 await test("a failed request fails like a browser's", async () => {
@@ -264,6 +337,7 @@ await test("an aborted fetch rejects with its reason", async () => {
   await tick();
   c.abort();
   await assert.rejects(f, e => e.name === "AbortError");
+  assert.ok(p.posted.includes("cancel:CAP:" + p.api()[0].id));
   await p.answer(p.api()[0].id, ok(200, "{}"));
 });
 
@@ -310,6 +384,11 @@ await test("log paths name no codes", async () => {
   y.open("GET", "/api/v9/invites/TgKP2PYwc8");
   y.send();
   assert.ok(p.posted.some(m => m.includes("GET /api/v9/invites/… ")), p.posted.join("\n"));
+  // (A code that looks like a word, as a vanity invite's does.)
+  const z = new p.w.XMLHttpRequest();
+  z.open("GET", "/api/v9/invites/friends123?with_counts=true");
+  z.send();
+  assert.ok(!p.posted.some(m => m.includes("friends123")), p.posted.join("\n"));
 });
 
 console.log(passed + " passed");

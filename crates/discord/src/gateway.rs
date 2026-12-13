@@ -220,6 +220,9 @@ struct SessionState {
     /// Sessions Discord closed as not authenticated (4003): each waits longer
     /// before the next IDENTIFY.
     unauthenticated: u32,
+    /// When the current session came up (READY or RESUMED). One that stays
+    /// up a while ends a run of 4003s, however it ends.
+    up_since: Option<Instant>,
     /// Payloads to send as soon as a session is up (see [`MAX_PENDING`]).
     pending: Vec<Value>,
     /// What the app sent last (op, size, start of it), to name the culprit
@@ -678,6 +681,23 @@ async fn session<F>(
 where
     F: Fn(GatewayEvent) + Send + Sync,
 {
+    let end = run_session(url, st, cmds, emit).await;
+    // (A 4003 has counted itself already, and taken `up_since`.)
+    if st.up_since.take().is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
+        st.unauthenticated = 0;
+    }
+    end
+}
+
+async fn run_session<F>(
+    url: &str,
+    st: &mut SessionState,
+    cmds: &mut UnboundedReceiver<GatewayCommand>,
+    emit: &F,
+) -> SessionEnd
+where
+    F: Fn(GatewayEvent) + Send + Sync,
+{
     // Opened like the web client's socket: over the browser's TLS handshake,
     // with the same user agent and origin as every REST request, and with
     // the headers in the browser's order, not a bare handshake that no
@@ -746,8 +766,7 @@ where
     // Nothing but heartbeats goes out before READY / RESUMED: the app's
     // requests wait in `st.pending` until the session is up.
     let mut connected = false;
-    // When it came up (a session that stays up a while ends a run of 4003s).
-    let mut up_since: Option<Instant> = None;
+    st.up_since = None;
 
     loop {
         let held = st.presence.held.as_ref().map(|(at, _)| *at);
@@ -827,7 +846,7 @@ where
                             if name == "READY" || name == "RESUMED" {
                                 st.backoff = 1;
                                 connected = true;
-                                up_since = Some(Instant::now());
+                                st.up_since = Some(Instant::now());
                                 emit(GatewayEvent::Connected);
                                 // (After READY the app says what your presence is now.)
                                 if name == "RESUMED" {
@@ -896,7 +915,7 @@ where
                             st.session_id = None;
                             st.seq = None;
                             st.resume_url = None;
-                            if up_since.is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
+                            if st.up_since.take().is_some_and(|t| t.elapsed() >= HEALTHY_SESSION) {
                                 st.unauthenticated = 0;
                             }
                             st.backoff = (5u64 << st.unauthenticated.min(4)).min(60);

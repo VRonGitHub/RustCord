@@ -77,11 +77,17 @@
   };
   let traced = 0;
   // A path for the log, as RustCord's own log writes one: IDs as ":id", and
-  // what isn't a route's own word (codes, tickets, keys) as "…".
+  // what isn't a route's own word (codes, tickets, keys) as "…", as is what
+  // follows a word a code follows, even one that looks like a word.
   const shape = url => {
     try {
       const part = p => /^\d{7,}$/.test(p) ? ":id" : /^\d*$/.test(p) || (p.length <= 32 && /^[@a-z][a-z0-9_-]*$/.test(p)) ? p : "…";
-      return new URL(url, location.href).pathname.split("/").map(part).join("/");
+      let codeNext = false;
+      return new URL(url, location.href).pathname.split("/").map(p => {
+        const shaped = codeNext && p ? "…" : part(p);
+        codeNext = ["invites", "invite", "gift-codes", "gifts", "templates"].includes(p);
+        return shaped;
+      }).join("/");
     } catch { return "?"; }
   };
   // What the page still asks for once the login is RustCord's: held back
@@ -116,21 +122,13 @@
     sawLogin(value, how);
     window.ipc.postMessage(capability + value);
   };
-  // Look at a login response: token → done; otherwise say what Discord wants.
+  // What a sign-in answer that reaches the page says: what Discord wants
+  // first, or that the account is suspended. (Which answer signs in, RustCord
+  // decides as it reads it; one that does never comes here.)
   const inspectAuth = (status, text) => {
     let data = null;
     try { data = JSON.parse(text); } catch { return; }
     if (!data || typeof data !== "object") return;
-    if (typeof data.token === "string") {
-      // What Discord wants done before the account is used normally (such as
-      // UPDATE_PASSWORD, which web asks for once connected): names only.
-      const actions = Array.isArray(data.required_actions) ? data.required_actions.filter(a => /^[A-Z_]{1,48}$/.test(a)) : [];
-      if (actions.length) diag("Discord's login answer lists required actions: " + actions.join(", "));
-      // The account's language, which web's requests carry from here on.
-      const locale = data.user_settings && data.user_settings.locale;
-      if (!delivered && typeof locale === "string") env({ locale });
-      return deliver(data.token, "login answer");
-    }
     if (typeof data.suspended_user_token === "string") {
       suspended = true;
       return note("Discord has suspended this account. Log in on discord.com to see why and to appeal.");
@@ -157,6 +155,8 @@
   // (A tag per page load: an answer meant for an earlier load of the page
   // never settles a request of this one.)
   const pageLoad = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+  // (Said first: RustCord then drops what an earlier load asked for.)
+  try { window.ipc.postMessage("page:" + capability + pageLoad); } catch {}
   const waiting = new Map();
   let lastId = 0;
   try {
@@ -170,8 +170,9 @@
   // Resolves to Discord's answer ({status, statusText, headers, body,
   // base64}), {held} (it signed in: the login is RustCord's) or {error}, and
   // never rejects. One RustCord doesn't answer in time fails, as a request
-  // to a silent server does.
-  const relay = (method, url, headers, body) => new Promise(resolve => {
+  // to a silent server does. `call.cancel()` gives up on it: RustCord drops
+  // its answer then, a sign-in's too (the page has moved on from it).
+  const relay = (method, url, headers, body, call) => new Promise(resolve => {
     const id = pageLoad + "-" + (++lastId);
     let timer = 0;
     const answer = a => {
@@ -180,7 +181,12 @@
       resolve(a);
     };
     waiting.set(id, answer);
-    timer = setTimeout(() => answer({ error: true }), 90000);
+    call.cancel = () => {
+      if (!waiting.has(id)) return;
+      try { window.ipc.postMessage("cancel:" + capability + id); } catch {}
+      answer({ error: true });
+    };
+    timer = setTimeout(call.cancel, 90000);
     const message = JSON.stringify({ id, method, url, headers, body, referrer: location.href.split("#")[0] });
     if (new TextEncoder().encode(message).length > maxRequest) return answer({ error: true });
     try { window.ipc.postMessage("api:" + capability + message); } catch { answer({ error: true }); }
@@ -243,6 +249,7 @@
     if (call.done) return;
     call.done = true;
     clearTimeout(call.timer);
+    if (call.cancel) call.cancel();
     put(xhr, { readyState: 4, status: 0, statusText: "", responseURL: "", responseXML: null, getResponseHeader: () => null, getAllResponseHeaders: () => "" },
       { response: () => (isText(xhr) ? "" : null), responseText: textOnly(xhr, () => "") });
     const current = () => relayed.get(xhr) === call;
@@ -303,15 +310,25 @@
   XHR.open = function(method, url, ...rest) {
     for (const name of OWN) delete this[name];
     const before = relayed.get(this);
-    if (before) { before.done = true; clearTimeout(before.timer); }
+    if (before) {
+      before.done = true;
+      clearTimeout(before.timer);
+      if (before.cancel) before.cancel();
+    }
     relayed.delete(this);
     urls.set(this, String(url));
-    const result = open.call(this, method, url, ...rest);
-    if (allowed(String(url))) {
-      const sync = rest.length > 0 && !rest[0];
-      relayed.set(this, { method: String(method).toUpperCase(), url: new URL(String(url), location.href).href, headers: [], sync });
+    // (Before the real open: its readystatechange may send at once, or
+    // open the object again.)
+    const call = allowed(String(url))
+      ? { method: String(method).toUpperCase(), url: new URL(String(url), location.href).href, headers: [], sync: rest.length > 0 && !rest[0] }
+      : null;
+    if (call) relayed.set(this, call);
+    try {
+      return open.call(this, method, url, ...rest);
+    } catch (e) {
+      if (call && relayed.get(this) === call) relayed.delete(this);
+      throw e;
     }
-    return result;
   };
   XHR.setRequestHeader = function(name, value) {
     if (allowed(urls.get(this)) && String(name).toLowerCase() === "authorization") {
@@ -336,12 +353,15 @@
     // (Discord's page makes no synchronous requests: one to its API fails.)
     if (call.sync) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': RustCord passes on asynchronous requests only.", "NetworkError");
     if (delivered) return heldAfterSignIn(call.method, call.url);
+    // (Aborted, timed out or opened again: nothing more of it, nor is it
+    // passed on if that came before.)
+    const gone = () => call.done || relayed.get(this) !== call;
     fire(this, "loadstart");
-    if (call.done || relayed.get(this) !== call) return;
+    if (gone()) return;
     if (this.timeout > 0) call.timer = setTimeout(() => end(this, call, "timeout"), this.timeout);
     const text = bodiless(call.method) ? Promise.resolve(null) : Promise.resolve().then(() => asText(body, call.headers));
-    text.then(text => (delivered ? { held: true } : relay(call.method, call.url, call.headers, text)), () => ({ error: true })).then(answer => {
-      if (call.done || relayed.get(this) !== call) return;
+    text.then(text => (gone() ? { error: true } : delivered ? { held: true } : relay(call.method, call.url, call.headers, text, call)), () => ({ error: true })).then(answer => {
+      if (gone()) return;
       if (withheld(call.url, answer)) return clearTimeout(call.timer);
       if (answer.error) return end(this, call, "error");
       settle(this, call, answer);
@@ -372,10 +392,16 @@
     if (signal.aborted) return Promise.reject(reason());
     return new Promise((resolve, reject) => {
       let over = false;
-      const stop = () => { if (!over) { over = true; reject(reason()); } };
+      const call = {};
+      const stop = () => {
+        if (over) return;
+        over = true;
+        if (call.cancel) call.cancel();
+        reject(reason());
+      };
       signal.addEventListener("abort", stop, { once: true });
       const body = bodiless(method) || request.body === null ? Promise.resolve(null) : request.text();
-      body.then(text => (delivered ? { held: true } : relay(method, target, [...request.headers], text)), () => ({ error: true })).then(a => {
+      body.then(text => (over ? { error: true } : delivered ? { held: true } : relay(method, target, [...request.headers], text, call)), () => ({ error: true })).then(a => {
         signal.removeEventListener("abort", stop);
         if (over || withheld(target, a)) return;
         over = true;
