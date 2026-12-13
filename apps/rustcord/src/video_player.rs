@@ -5,7 +5,7 @@
 //! download and the file is never held in RustCord's memory. The picture is
 //! decoded at real speed on one thread, the sound on another as the audio
 //! output asks for it, and kept in step with the picture by its timestamps;
-//! play / pause, seeking, mute and a window-filling mode are driven from the
+//! play / pause, seeking, volume and a window-filling mode are driven from the
 //! chat.
 //!
 //! One video plays at a time, like Discord.
@@ -89,6 +89,9 @@ pub struct VideoPlayer {
     pub texture: Option<egui::TextureHandle>,
     sink: Option<rodio::Player>,
     audio_started: bool,
+    /// Sound volume (0.0–1.0), as last set on the player's slider.
+    pub volume: f32,
+    /// Muted with the button: `volume` is kept for the unmute.
     pub muted: bool,
     /// Fill the window (Discord's full-screen button).
     pub fullscreen: bool,
@@ -226,8 +229,8 @@ impl rodio::Source for StreamSource {
 }
 
 impl VideoPlayer {
-    /// Start playing `url`.
-    pub fn start(ctx: &egui::Context, url: String, muted: bool) -> Self {
+    /// Start playing `url` at `volume` (0.0–1.0).
+    pub fn start(ctx: &egui::Context, url: String, volume: f32) -> Self {
         let shared = Arc::new(Mutex::new(Shared { loading: true, ..Default::default() }));
         let ctl = Arc::new(Ctl::default());
         let (sh, c, ctx2, u) = (shared.clone(), ctl.clone(), ctx.clone(), url.clone());
@@ -240,7 +243,8 @@ impl VideoPlayer {
                 ctx2.request_repaint();
             }
         });
-        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, fullscreen: false }
+        let volume = volume.clamp(0.0, 1.0);
+        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, volume, muted: volume <= 0.0, fullscreen: false }
     }
 
     pub fn state(&self) -> VideoState {
@@ -271,7 +275,7 @@ impl VideoPlayer {
                 let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
                 match audio.open_source_sink(source) {
                     Ok(sink) => {
-                        sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+                        sink.set_volume(self.effective_volume());
                         self.sink = Some(sink);
                         self.audio_started = false;
                     }
@@ -349,11 +353,30 @@ impl VideoPlayer {
         }
     }
 
+    /// What the sound plays at: nothing while muted.
+    pub fn effective_volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume.clamp(0.0, 1.0) }
+    }
+
+    fn apply_volume(&self) {
+        if let Some(s) = &self.sink {
+            s.set_volume(self.effective_volume());
+        }
+    }
+
+    /// The slider moved (`volume` 0.0–1.0): it unmutes above silence and mutes at it.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        self.muted = self.volume <= 0.0;
+        self.apply_volume();
+    }
+
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
-        if let Some(s) = &self.sink {
-            s.set_volume(if self.muted { 0.0 } else { 1.0 });
+        if !self.muted && self.volume <= 0.0 {
+            self.volume = 1.0;
         }
+        self.apply_volume();
     }
 }
 
