@@ -15,9 +15,9 @@
 //! carries the login is read here and never reaches the page.
 
 use eframe::egui;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
@@ -30,8 +30,9 @@ const MAX_PAGE_REQUEST: usize = 256 * 1024;
 const MAX_IN_FLIGHT: usize = 24;
 /// Answers handed to the page per frame (the rest in the next one).
 const ANSWERS_PER_FRAME: usize = 16;
-/// Requests the page gave up on, remembered until their answers come.
-const MAX_CANCELLED: usize = 64;
+/// Replies waiting for a frame, at most: past that (the page asking far too
+/// much at once) a reply is dropped, and the page's request times out.
+const MAX_QUEUED: usize = 2 * MAX_IN_FLIGHT;
 
 /// A request the page passes on, and the name its answer goes back under
 /// (the page load's random tag and a number).
@@ -76,47 +77,69 @@ impl Drop for Slot {
     }
 }
 
-/// Which of the page's requests still want their answers. A request is
+/// The page's requests, and whether it may still make any. A request is
 /// named by the tag of the page load that made it and a number.
-#[derive(Default)]
 struct Calls {
-    /// The page load whose requests count. Each load names itself first,
-    /// so what an earlier one asked for is never made or answered: neither
-    /// is a login that load started.
+    /// Until the login is RustCord's or the page is retired. Whoever closes
+    /// it has the login: there is one, the first.
+    open: bool,
+    /// The page load whose requests count. Each load names itself first, so
+    /// nothing an earlier one asked for is made or answered, nor a login it
+    /// started taken.
     page: String,
-    /// Requests of this load it gave up on (aborted, timed out, opened
-    /// again): their answers go nowhere, a sign-in's included.
-    cancelled: VecDeque<String>,
+    /// This load's requests under way, each with the flag it goes out on.
+    /// One the page gives up on (aborted, timed out, opened again) leaves:
+    /// it doesn't go out if it hasn't yet, and its answer goes nowhere, a
+    /// sign-in's included. (Each holds a [`Slot`], so there are few.)
+    active: HashMap<String, Arc<AtomicBool>>,
+}
+
+impl Default for Calls {
+    fn default() -> Self {
+        Self { open: true, page: String::new(), active: HashMap::new() }
+    }
 }
 
 impl Calls {
     fn page_loaded(&mut self, tag: &str) {
         self.page = tag.to_string();
-        self.cancelled.clear();
+        self.stop_all();
     }
 
-    fn of_this_page(&self, id: &str) -> bool {
-        !self.page.is_empty() && id.split_once('-').is_some_and(|(tag, _)| tag == self.page)
+    /// The page may ask for nothing more. Whether it could until now (so
+    /// whether the login that closes it is the first).
+    fn close(&mut self) -> bool {
+        self.stop_all();
+        std::mem::replace(&mut self.open, false)
+    }
+
+    fn stop_all(&mut self) {
+        for (_, go) in self.active.drain() {
+            go.store(false, Ordering::Release);
+        }
+    }
+
+    /// A request of this page load going out: the flag it goes out on. None
+    /// for an earlier load's, or a name already in use.
+    fn start(&mut self, id: &str) -> Option<Arc<AtomicBool>> {
+        let ours = !self.page.is_empty() && id.split_once('-').is_some_and(|(tag, _)| tag == self.page);
+        if !self.open || !ours || self.active.contains_key(id) {
+            return None;
+        }
+        let go = Arc::new(AtomicBool::new(true));
+        self.active.insert(id.to_string(), go.clone());
+        Some(go)
     }
 
     fn cancel(&mut self, id: &str) {
-        if self.of_this_page(id) {
-            if self.cancelled.len() == MAX_CANCELLED {
-                self.cancelled.pop_front();
-            }
-            self.cancelled.push_back(id.to_string());
+        if let Some(go) = self.active.remove(id) {
+            go.store(false, Ordering::Release);
         }
     }
 
-    /// Whether `id`'s answer is still the page's to have.
-    fn wanted(&mut self, id: &str) -> bool {
-        match self.cancelled.iter().position(|c| c == id) {
-            Some(at) => {
-                self.cancelled.remove(at);
-                false
-            }
-            None => self.of_this_page(id),
-        }
+    /// Whether `id`'s answer is still the page's (and it leaves the list).
+    fn finish(&mut self, id: &str) -> bool {
+        self.active.remove(id).is_some()
     }
 }
 
@@ -128,33 +151,37 @@ fn call_id(id: &str) -> bool {
 /// Where a request's answer goes, and what it may do there.
 #[derive(Clone)]
 struct Answers {
-    send: std::sync::mpsc::Sender<Queued>,
+    send: SyncSender<Queued>,
     tokens: SyncSender<String>,
-    /// The page may still ask Discord for things: not once the login is
-    /// RustCord's, nor once the page is retired. Whoever turns it off has
-    /// the login (there is one, the first).
-    live: Arc<AtomicBool>,
     calls: Arc<Mutex<Calls>>,
     in_flight: Arc<AtomicUsize>,
     ctx: egui::Context,
 }
 
 impl Answers {
+    /// (It never blocks: see [`MAX_QUEUED`].)
     fn reply(&self, id: String, reply: Reply, slot: Option<Slot>) {
-        let _ = self.send.send((id, reply, slot));
-        self.ctx.request_repaint();
+        if self.send.try_send((id, reply, slot)).is_ok() {
+            self.ctx.request_repaint();
+        }
     }
 
     /// Discord answered the page's request to `url`.
     fn answered(&self, id: String, url: &str, slot: Slot, answer: Result<discord::http::PageAnswer, String>) {
-        let wanted = self.calls.lock().is_ok_and(|mut calls| calls.wanted(&id));
-        if !wanted || !self.live.load(Ordering::Acquire) {
-            return;
-        }
-        let reply = match answer {
-            Ok(a) => match a.login(url) {
-                Some(_) if !self.live.swap(false, Ordering::AcqRel) => return,
-                Some(login) => {
+        // (Read before the lock: an answer can be a few MB.)
+        let login = answer.as_ref().ok().and_then(|a| a.login(url));
+        let answer = answer.map(|a| if login.is_some() { a } else { a.for_page(url) });
+        let reply = {
+            let Ok(mut calls) = self.calls.lock() else { return };
+            // Whether the page still wants the answer, and the login if it
+            // is one, are settled under one lock: a request the page gave
+            // up on can't sign in, nor one an earlier load of it made.
+            if !calls.finish(&id) {
+                return;
+            }
+            match (answer, login) {
+                (Ok(_), Some(login)) => {
+                    calls.close();
                     if let Some(locale) = &login.locale {
                         // (Before the login itself goes: its requests carry it.)
                         discord::http::set_account_locale(locale);
@@ -166,11 +193,11 @@ impl Answers {
                     let _ = self.tokens.try_send(login.token);
                     Reply::Held
                 }
-                None => Reply::Answer(a),
-            },
-            Err(e) => {
-                log::info!("login page: a request failed: {e}");
-                Reply::Failed
+                (Ok(a), None) => Reply::Answer(a),
+                (Err(e), _) => {
+                    log::info!("login page: a request failed: {e}");
+                    Reply::Failed
+                }
             }
         };
         self.reply(id, reply, Some(slot));
@@ -188,8 +215,8 @@ pub struct LoginView {
     answers: Receiver<Queued>,
     /// The page's function that takes them (a random name, per page).
     answer_fn: String,
-    /// See [`Answers::live`].
-    live: Arc<AtomicBool>,
+    /// See [`Calls`].
+    calls: Arc<Mutex<Calls>>,
     ctx: egui::Context,
 }
 
@@ -245,7 +272,7 @@ impl LoginView {
         let (send, tokens) = sync_channel(1);
         let (send_note, notes) = sync_channel(16);
         let (send_link, links) = sync_channel(8);
-        let (send_answer, answers) = channel();
+        let (send_answer, answers) = sync_channel(MAX_QUEUED);
         let random_hex = |bytes: usize| (0..bytes).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>();
         let capability = random_hex(32) + ":";
         let answer_fn = format!("__rustcord_{}", random_hex(12));
@@ -255,8 +282,8 @@ impl LoginView {
             .replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability)
             .replace("__RUSTCORD_ANSWER__", &answer_fn)
             .replace("__RUSTCORD_MAX_REQUEST__", &MAX_PAGE_REQUEST.to_string());
-        let live = Arc::new(AtomicBool::new(true));
-        let replies = Answers { send: send_answer, tokens: send.clone(), live: live.clone(), calls: Default::default(), in_flight: Default::default(), ctx: ctx.clone() };
+        let calls = Arc::new(Mutex::new(Calls::default()));
+        let replies = Answers { send: send_answer, tokens: send.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
         let view = WebViewBuilder::new()
@@ -303,19 +330,24 @@ impl LoginView {
                         log::warn!("login page: a request RustCord couldn't read");
                         return;
                     };
-                    // (An earlier load of the page is gone: nothing it asked for goes out.)
-                    if !call_id(&id) || !replies.calls.lock().is_ok_and(|calls| calls.of_this_page(&id)) {
+                    if !call_id(&id) {
                         return;
                     }
-                    if !replies.live.load(Ordering::Acquire) {
+                    let Ok(mut calls) = replies.calls.lock() else { return };
+                    if !calls.open {
+                        drop(calls);
                         return replies.reply(id, Reply::Held, None);
                     }
                     let Some(slot) = Slot::take(&replies.in_flight) else {
+                        drop(calls);
                         log::warn!("login page: too many requests at once");
                         return replies.reply(id, Reply::Failed, None);
                     };
+                    // (An earlier load of the page is gone: nothing it asked for goes out.)
+                    let Some(go) = calls.start(&id) else { return };
+                    drop(calls);
                     let (answers, url) = (replies.clone(), request.url.clone());
-                    proxy(request, replies.live.clone(), Box::new(move |answer| answers.answered(id, &url, slot, answer)));
+                    proxy(request, go, Box::new(move |answer| answers.answered(id, &url, slot, answer)));
                     return;
                 }
                 if body.len() > 2200 {
@@ -344,7 +376,7 @@ impl LoginView {
                     ipc_ctx.request_repaint();
                 } else if let Some(token) = body.strip_prefix(&capability) {
                     // (The page's own login, as with a QR code: if none is RustCord's yet.)
-                    if replies.live.swap(false, Ordering::AcqRel) {
+                    if replies.calls.lock().is_ok_and(|mut calls| calls.close()) {
                         let _ = send.try_send(token.to_string());
                         ipc_ctx.request_repaint();
                     }
@@ -353,7 +385,7 @@ impl LoginView {
             .with_bounds(bounds(rect, pixels_per_point))
             .build_as_child(parent)
             .map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
-        Ok(Self { view, tokens, notes, links, answers, answer_fn, live, ctx: ctx.clone() })
+        Ok(Self { view, tokens, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
     }
 
     /// Give the page the answers Discord has sent it since the last frame.
@@ -380,7 +412,9 @@ impl LoginView {
     /// behind RustCord. Dropping the view afterwards ends its WebView2
     /// processes. What it still asks of Discord is dropped.
     pub fn retire(&self) {
-        self.live.store(false, Ordering::Release);
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.close();
+        }
         let _ = self.view.set_visible(false);
         let _ = self.view.load_url("about:blank");
     }
@@ -433,9 +467,9 @@ mod tests {
 
     /// An open page's answers, and what reaches the page and RustCord.
     fn page() -> (Answers, Receiver<Queued>, Receiver<String>) {
-        let (send, replies) = channel();
+        let (send, replies) = sync_channel(MAX_QUEUED);
         let (tokens_in, tokens) = sync_channel(1);
-        let answers = Answers { send, tokens: tokens_in, live: Arc::new(AtomicBool::new(true)), calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
+        let answers = Answers { send, tokens: tokens_in, calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
         answers.calls.lock().unwrap().page_loaded(PAGE);
         (answers, replies, tokens)
     }
@@ -444,36 +478,50 @@ mod tests {
         answer(200, &format!(r#"{{"user_id":"1","token":"{token}"}}"#))
     }
 
-    /// The page makes a request (it takes a slot) and Discord answers it.
+    /// A request the page makes: its slot and the flag it goes out on.
+    fn start(answers: &Answers, id: &str) -> Option<(Slot, Arc<AtomicBool>)> {
+        let slot = Slot::take(&answers.in_flight)?;
+        let go = answers.calls.lock().unwrap().start(id)?;
+        Some((slot, go))
+    }
+
+    /// Discord answers request `n` of this page load, to `path`.
     fn request(answers: &Answers, n: u32, path: &str, a: discord::http::PageAnswer) {
-        let slot = Slot::take(&answers.in_flight).unwrap();
-        answers.answered(format!("{PAGE}-{n}"), &format!("{API}{path}"), slot, Ok(a));
+        let id = format!("{PAGE}-{n}");
+        let (slot, _) = start(answers, &id).unwrap();
+        answers.answered(id, &format!("{API}{path}"), slot, Ok(a));
+    }
+
+    fn open(answers: &Answers) -> bool {
+        answers.calls.lock().unwrap().open
     }
 
     /// A sign-in answer: the login goes to RustCord, the page only hears it was
-    /// held, and the page's answers that come after it are dropped (#153).
+    /// held, and nothing the page asked for after it goes out (#153).
     #[test]
     fn a_sign_in_answer_is_kept_from_the_page() {
         let (answers, replies, tokens) = page();
         request(&answers, 1, "/experiments", answer(200, r#"{"fingerprint":"x","assignments":[]}"#));
         assert!(matches!(replies.try_recv(), Ok((id, Reply::Answer(a), Some(_))) if id == format!("{PAGE}-1") && a.status == 200));
-        assert!(tokens.try_recv().is_err() && answers.live.load(Ordering::Relaxed));
+        assert!(tokens.try_recv().is_err() && open(&answers));
 
         // Discord asks for a captcha: that answer is the page's to show.
         request(&answers, 2, "/auth/login", answer(400, r#"{"captcha_key":["captcha-required"],"captcha_sitekey":"s"}"#));
         assert!(matches!(replies.try_recv(), Ok((_, Reply::Answer(a), _)) if a.status == 400));
-        assert!(tokens.try_recv().is_err() && answers.live.load(Ordering::Relaxed));
+        assert!(tokens.try_recv().is_err() && open(&answers));
 
+        let (waiting, go) = start(&answers, &format!("{PAGE}-4")).unwrap();
         let token = "a-login-made-up-for-this-test";
         request(&answers, 3, "/auth/login", sign_in(token));
         assert!(matches!(replies.try_recv(), Ok((id, Reply::Held, _)) if id == format!("{PAGE}-3")));
         assert_eq!(tokens.try_recv().as_deref(), Ok(token));
-        assert!(!answers.live.load(Ordering::Relaxed), "the page may ask nothing more once the login is RustCord's");
+        assert!(!open(&answers), "the page may ask nothing more once the login is RustCord's");
 
-        // What was still under way when it signed in never reaches the page,
-        // and a second login isn't taken.
-        request(&answers, 4, "/users/@me", answer(200, "{}"));
-        request(&answers, 5, "/auth/mfa/totp", sign_in("another-made-up-login-here"));
+        // What was still waiting to go out doesn't, its answer goes nowhere,
+        // and the page can't start another.
+        assert!(!go.load(Ordering::Relaxed));
+        answers.answered(format!("{PAGE}-4"), &format!("{API}/auth/mfa/totp"), waiting, Ok(sign_in("another-made-up-login-here")));
+        assert!(start(&answers, &format!("{PAGE}-5")).is_none());
         assert!(replies.try_recv().is_err() && tokens.try_recv().is_err());
     }
 
@@ -482,22 +530,38 @@ mod tests {
     #[test]
     fn a_login_the_page_gave_up_on_is_not_taken() {
         let (answers, replies, tokens) = page();
-        answers.calls.lock().unwrap().cancel(&format!("{PAGE}-1"));
-        request(&answers, 1, "/auth/login", sign_in("a-login-from-an-aborted-sign-in"));
-        assert!(replies.try_recv().is_err() && tokens.try_recv().is_err());
-        assert!(answers.live.load(Ordering::Relaxed));
+        let one = format!("{PAGE}-1");
+        let (slot, go) = start(&answers, &one).unwrap();
+        answers.calls.lock().unwrap().cancel(&one);
+        assert!(!go.load(Ordering::Relaxed), "it would still go out");
+        answers.answered(one, &format!("{API}/auth/login"), slot, Ok(sign_in("a-login-from-an-aborted-sign-in")));
+        assert!(replies.try_recv().is_err() && tokens.try_recv().is_err() && open(&answers));
 
         // The page loads again: what the last load asked for is dropped.
+        let two = format!("{PAGE}-2");
+        let (slot, go) = start(&answers, &two).unwrap();
         answers.calls.lock().unwrap().page_loaded("fedcba9876543210");
-        request(&answers, 2, "/auth/login", sign_in("a-login-the-last-page-asked-for"));
-        assert!(replies.try_recv().is_err() && tokens.try_recv().is_err());
-        assert!(!answers.calls.lock().unwrap().of_this_page(&format!("{PAGE}-3")));
-        assert!(answers.calls.lock().unwrap().of_this_page("fedcba9876543210-1"));
+        assert!(!go.load(Ordering::Relaxed));
+        answers.answered(two, &format!("{API}/auth/login"), slot, Ok(sign_in("a-login-the-last-page-asked-for")));
+        assert!(replies.try_recv().is_err() && tokens.try_recv().is_err() && open(&answers));
+        assert!(start(&answers, &format!("{PAGE}-3")).is_none(), "an earlier load's request went out");
+        assert!(start(&answers, "fedcba9876543210-1").is_some());
     }
 
-    /// A request holds its slot until its answer has reached the page.
     #[test]
-    fn answers_waiting_for_the_page_count_as_under_way() {
+    fn a_login_in_a_refusal_never_reaches_the_page() {
+        let (answers, replies, tokens) = page();
+        request(&answers, 1, "/auth/login", answer(400, r#"{"message":"x","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#));
+        let Ok((_, Reply::Answer(a), _)) = replies.try_recv() else { panic!("no answer") };
+        assert_eq!(a.status, 400);
+        assert!(!a.body.contains("aaaaaaaa"), "{}", a.body);
+        assert!(tokens.try_recv().is_err() && open(&answers));
+    }
+
+    /// A request holds its slot until its answer has reached the page, and
+    /// replies never pile up past MAX_QUEUED or make the page wait.
+    #[test]
+    fn answers_waiting_for_the_page_are_bounded() {
         let (answers, replies, _tokens) = page();
         for n in 1..=3 {
             request(&answers, n, "/experiments", answer(200, "{}"));
@@ -506,19 +570,26 @@ mod tests {
         drop(replies.try_recv());
         assert_eq!(answers.in_flight.load(Ordering::Relaxed), 2);
         // One that is dropped gives its slot back at once.
-        answers.calls.lock().unwrap().cancel(&format!("{PAGE}-9"));
-        request(&answers, 9, "/experiments", answer(200, "{}"));
+        let nine = format!("{PAGE}-9");
+        let (slot, _) = start(&answers, &nine).unwrap();
+        answers.calls.lock().unwrap().cancel(&nine);
+        answers.answered(nine, &format!("{API}/experiments"), slot, Ok(answer(200, "{}")));
         assert_eq!(answers.in_flight.load(Ordering::Relaxed), 2);
         let held: Vec<_> = (0..MAX_IN_FLIGHT).map_while(|_| Slot::take(&answers.in_flight)).collect();
         assert_eq!(held.len(), MAX_IN_FLIGHT - 2);
         assert!(Slot::take(&answers.in_flight).is_none());
+        for n in 0..MAX_QUEUED * 2 {
+            answers.reply(format!("{PAGE}-x{n}"), Reply::Failed, None);
+        }
+        assert_eq!(replies.try_iter().count(), MAX_QUEUED);
     }
 
     #[test]
     fn a_request_that_failed_fails_on_the_page_too() {
         let (answers, replies, tokens) = page();
-        let slot = Slot::take(&answers.in_flight).unwrap();
-        answers.answered(format!("{PAGE}-1"), &format!("{API}/auth/login"), slot, Err("timed out".into()));
+        let one = format!("{PAGE}-1");
+        let (slot, _) = start(&answers, &one).unwrap();
+        answers.answered(one, &format!("{API}/auth/login"), slot, Err("timed out".into()));
         assert!(matches!(replies.try_recv(), Ok((_, Reply::Failed, _))));
         assert!(tokens.try_recv().is_err());
     }

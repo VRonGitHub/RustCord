@@ -548,11 +548,7 @@ impl PageAnswer {
     /// a sign-in (password, 2FA, passkey, registration) and carries one. (A
     /// suspended account's answer, and a QR code's encrypted one, don't.)
     pub fn login(&self, url: &str) -> Option<PageLogin> {
-        let u = api_url(url)?;
-        let route = u.path().strip_prefix("/api/v")?;
-        let route = &route[route.find('/')?..];
-        let sign_in = route.starts_with("/auth/") || route.starts_with("/users/@me/remote-auth/login");
-        if !sign_in || !(200..300).contains(&self.status) || self.base64 {
+        if !sign_in_route(url) || !(200..300).contains(&self.status) || self.base64 {
             return None;
         }
         let v: Value = serde_json::from_str(&self.body).ok()?;
@@ -564,6 +560,30 @@ impl PageAnswer {
             required_actions: names.filter(|a| a.len() <= 48 && a.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')).map(String::from).collect(),
         })
     }
+
+    /// The answer as the page may have it, when [`PageAnswer::login`] found
+    /// no login in it: a login one carries anyway (a refusal, or one RustCord
+    /// wouldn't take) is taken out, so the page never holds one.
+    pub fn for_page(mut self, url: &str) -> Self {
+        if !sign_in_route(url) || self.base64 {
+            return self;
+        }
+        if let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(&self.body) {
+            if fields.remove("token").is_some() {
+                self.body = Value::Object(fields).to_string();
+            }
+        }
+        self
+    }
+}
+
+/// Discord's sign-in routes, whose answers can carry a login: password, 2FA,
+/// passkey, one-time login, sign-up and the QR code's ticket.
+fn sign_in_route(url: &str) -> bool {
+    let Some(u) = api_url(url) else { return false };
+    let route = u.path().strip_prefix("/api/v").unwrap_or("");
+    let route = route.find('/').map_or("", |at| &route[at..]);
+    route.starts_with("/auth/") || route.starts_with("/users/@me/remote-auth/login")
 }
 
 /// The biggest answer a page's request may get (Discord's experiments, the
@@ -1639,6 +1659,21 @@ mod tests {
         assert!(answer(200, r#"{"encrypted_token":"aaaaaaaaaaaaaaaaaaaaaa"}"#).login("https://discord.com/api/v9/users/@me/remote-auth/login").is_none());
         assert!(answer(200, r#"{"mfa":true,"ticket":"t"}"#).login("https://discord.com/api/v9/auth/login").is_none());
         assert!(answer(200, r#"{"token":"short"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+    }
+
+    /// What the page gets of a sign-in route's answer never holds a login.
+    #[test]
+    fn a_login_in_an_answer_that_doesnt_sign_in_is_taken_out() {
+        let answer = |status: u16, body: &str| PageAnswer { status, status_text: String::new(), headers: vec![], body: body.into(), base64: false };
+        let login = "https://discord.com/api/v9/auth/login";
+        let refused = answer(400, r#"{"message":"x","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).for_page(login);
+        let body: Value = serde_json::from_str(&refused.body).unwrap();
+        assert_eq!(body, json!({ "message": "x" }));
+        // Nothing else changes: other routes, and answers without one.
+        let captcha = r#"{"captcha_key":["captcha-required"],"captcha_rqtoken":"r"}"#;
+        assert_eq!(answer(400, captcha).for_page(login).body, captcha);
+        let elsewhere = r#"{"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        assert_eq!(answer(200, elsewhere).for_page("https://discord.com/api/v9/experiments").body, elsewhere);
     }
 
     /// The page has no login of its own to send, and RustCord's is never added.
