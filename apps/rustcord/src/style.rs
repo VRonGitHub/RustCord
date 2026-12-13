@@ -1530,20 +1530,35 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
 
 /// The fonts fontconfig falls back on for sans-serif text, best first, each
 /// with characters the ones before it lack (without `--all`, `fc-match
-/// --sort` leaves out the fonts that add none). Asked once a run; none
-/// where fontconfig's tools aren't installed.
+/// --sort` leaves out the fonts that add none). Asked once a run, and given
+/// up on after 2 seconds (fontconfig rebuilding its cache, say) so the
+/// window isn't held up; none where fontconfig's tools aren't installed.
 #[cfg(target_os = "linux")]
 fn fontconfig_fallbacks() -> &'static [(std::path::PathBuf, u32)] {
     static FILES: std::sync::OnceLock<Vec<(std::path::PathBuf, u32)>> = std::sync::OnceLock::new();
-    FILES.get_or_init(|| match std::process::Command::new("fc-match").args(["--sort", "--format", "%{file}\t%{index}\n", "sans-serif"]).output() {
-        Ok(out) if out.status.success() => fc_match_files(&String::from_utf8_lossy(&out.stdout)),
-        Ok(out) => {
-            log::warn!("fonts: fc-match failed: {}", String::from_utf8_lossy(&out.stderr).trim());
-            Vec::new()
+    FILES.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("fc-match".into()).spawn(move || {
+            let _ = tx.send(std::process::Command::new("fc-match").args(["--sort", "--format", "%{file}\t%{index}\n", "sans-serif"]).output());
+        });
+        if let Err(e) = spawned {
+            log::warn!("fonts: no fallback fonts from fontconfig ({e})");
+            return Vec::new();
         }
-        Err(e) => {
-            log::info!("fonts: no fallback fonts from fontconfig (fc-match: {e})");
-            Vec::new()
+        match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(out)) if out.status.success() => fc_match_files(&String::from_utf8_lossy(&out.stdout)),
+            Ok(Ok(out)) => {
+                log::warn!("fonts: fc-match failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+                Vec::new()
+            }
+            Ok(Err(e)) => {
+                log::info!("fonts: no fallback fonts from fontconfig (fc-match: {e})");
+                Vec::new()
+            }
+            Err(_) => {
+                log::warn!("fonts: fc-match took over 2 s; no fallback fonts from fontconfig this run");
+                Vec::new()
+            }
         }
     })
 }
@@ -1570,11 +1585,20 @@ fn fc_match_files(listing: &str) -> Vec<(std::path::PathBuf, u32)> {
     files
 }
 
+/// The most fontconfig fallback fonts used. egui keeps every font of a
+/// family for each text size it draws and asks them in order for a letter
+/// the ones before lack (once per letter and size: the answer, a box too, is
+/// kept), so each one more costs a little at every size. A desktop with all
+/// of Noto lists 100 and more; the first ones cover nearly everything.
+#[cfg(any(target_os = "linux", test))]
+const MAX_LAST_RESORT_FONTS: usize = 32;
+
 /// Fonts asked after all of RustCord's own, in this order, for characters
 /// those lack. Faces already in the list, ones egui can't read (it would
 /// panic) and colour-only ones are left out: Noto Color Emoji's emoji have
 /// no outlines, so egui would draw nothing where a box at least shows
-/// something is there. Returns how many were added.
+/// something is there. At most [`MAX_LAST_RESORT_FONTS`] are added. Returns
+/// how many were.
 #[cfg(any(target_os = "linux", test))]
 fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[(std::path::PathBuf, u32)]) -> usize {
     // (`font_file` maps a file once, so a face already in the list has the
@@ -1583,6 +1607,10 @@ fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[(std::path::PathB
     let mut loaded: Vec<(*const u8, u32)> = fonts.font_data.values().filter(|d| d.only.is_none()).map(|d| (d.font.as_ptr(), d.index)).collect();
     let mut added = 0;
     for (path, index) in files {
+        if added == MAX_LAST_RESORT_FONTS {
+            log::info!("fonts: fontconfig lists {} fallback fonts, the first {MAX_LAST_RESORT_FONTS} used", files.len());
+            break;
+        }
         let Some(mut data) = font_file(path) else { continue };
         if loaded.contains(&(data.font.as_ptr(), *index)) {
             continue;
@@ -2246,6 +2274,25 @@ mod tests {
         let ctx = eframe::egui::Context::default();
         ctx.set_fonts(fonts);
         assert_eq!(fonts_drawing(&ctx, "abc"), 1);
+    }
+
+    /// However many fallback fonts fontconfig lists, at most
+    /// `MAX_LAST_RESORT_FONTS` are added (each costs a little at every size).
+    #[cfg(windows)]
+    #[test]
+    fn last_resort_fonts_are_capped() {
+        let mut files: Vec<(std::path::PathBuf, u32)> = std::fs::read_dir(super::windows_fonts())
+            .unwrap()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")))
+            .map(|p| (p, 0))
+            .collect();
+        files.sort();
+        assert!(files.len() > 2 * super::MAX_LAST_RESORT_FONTS, "{} fonts", files.len());
+        let mut fonts = super::font_definitions(&Default::default(), None);
+        let before = fonts.families[&FontFamily::Proportional].len();
+        assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), super::MAX_LAST_RESORT_FONTS);
+        assert_eq!(fonts.families[&FontFamily::Proportional].len(), before + super::MAX_LAST_RESORT_FONTS);
     }
 
     /// fontconfig's fallback fonts are files on this PC.
