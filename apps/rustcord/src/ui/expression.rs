@@ -17,7 +17,7 @@ use crate::emoji::twemoji_url;
 use crate::emoji_data::CATEGORIES;
 use crate::features::{EmojiAccess, EmojiPicker, EmojiRules, ExpressionPicker, ExpressionTab, GifPage, PickedEmoji, PickerTarget};
 use crate::style::{bold_font, icon, icon_font, overlay, rgba, POPOUT_SHADOW, Theme};
-use discord::model::{emoji_url, Gif, Guild, Id, Sticker};
+use discord::model::{emoji_url, Attachment, Embed, Gif, Guild, Id, Sticker};
 use discord::settings_proto::{decode_frecency, encode_favorite_gif_patch, FavoriteGif, Frecency};
 use eframe::egui::{
     self,
@@ -763,6 +763,41 @@ impl Tile {
     }
 }
 
+/// A GIF embed in a message as a favourite: the link it was sent as (a
+/// Tenor or Giphy page, what the picker's tiles favourite too) and its clip,
+/// or its GIF file when it has no clip. None without a link to key it by.
+pub(super) fn favourite_of_embed(e: &Embed) -> Option<FavoriteGif> {
+    let url = e.url.clone().filter(|u| !u.is_empty())?;
+    let (media, format) = match e.video.as_ref().filter(|v| !v.url.is_empty()) {
+        Some(v) => (v, 2),
+        None => {
+            let gif = [e.image.as_ref(), e.thumbnail.as_ref()].into_iter().flatten().find(|m| m.url.split(['?', '#']).next().is_some_and(|p| p.ends_with(".gif")))?;
+            (gif, 1)
+        }
+    };
+    Some(FavoriteGif { url, src: media.url.clone(), format, width: media.width.unwrap_or(0), height: media.height.unwrap_or(0), order: 0 })
+}
+
+/// A GIF file sent as an attachment, as a favourite: its link, shown from
+/// Discord's media proxy.
+pub(super) fn favourite_of_attachment(a: &Attachment) -> FavoriteGif {
+    let src = if a.proxy_url.is_empty() { a.url.clone() } else { a.proxy_url.clone() };
+    FavoriteGif { url: a.url.clone(), src, format: 1, width: a.width.unwrap_or(0), height: a.height.unwrap_or(0), order: 0 }
+}
+
+/// The star in a hovered GIF's top right corner (a picker tile, or a GIF in
+/// a message): filled gold when it's a favourite. Whether the pointer is on
+/// it, where a click favourites (or unfavourites) instead of sending or
+/// opening the GIF.
+pub(super) fn gif_star(ui: &Ui, rect: Rect, fav: bool) -> bool {
+    let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
+    let on_star = ui.rect_contains_pointer(sr);
+    ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if on_star { 210 } else { 150 }));
+    let (glyph, c) = if fav { (GLYPH_STAR_FILLED, GOLD) } else { (GLYPH_STAR, if on_star { GOLD } else { Color32::WHITE }) };
+    ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
+    on_star
+}
+
 enum GifAction {
     Back,
     Send(String),
@@ -842,15 +877,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
                 continue;
             }
             ui.painter().rect_stroke(rect, 6.0, Stroke::new(2.0_f32, t.accent));
-            let mut on_star = false;
-            if let Some(f) = favs {
-                let fav = f.is_favorite_gif(&tile.fav.url);
-                let sr = Rect::from_min_size(pos2(rect.right() - 34.0, rect.top() + 6.0), vec2(28.0, 28.0));
-                on_star = ui.rect_contains_pointer(sr);
-                ui.painter().rect_filled(sr, 6.0, Color32::from_black_alpha(if on_star { 210 } else { 150 }));
-                let (glyph, c) = if fav { (GLYPH_STAR_FILLED, GOLD) } else { (GLYPH_STAR, if on_star { GOLD } else { Color32::WHITE }) };
-                ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
-            }
+            let on_star = favs.is_some_and(|f| gif_star(ui, rect, f.is_favorite_gif(&tile.fav.url)));
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 *action = Some(if on_star { GifAction::Favourite(tile.fav.clone()) } else { GifAction::Send(tile.send.clone()) });
             }
@@ -1086,8 +1113,15 @@ impl RustCord {
         }
     }
 
+    /// The star on a hovered GIF in a message, once your favourites are
+    /// loaded (at sign-in): whether the pointer is on it.
+    pub(super) fn message_gif_star(&self, ui: &Ui, rect: Rect, gif: &FavoriteGif) -> bool {
+        let Some(f) = self.compose.frecency.as_ref() else { return false };
+        gif_star(ui, rect, f.is_favorite_gif(&gif.url))
+    }
+
     /// The star on a GIF: favourite it, or unfavourite it.
-    fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
+    pub(super) fn toggle_favorite_gif(&mut self, gif: FavoriteGif) {
         if self.api_busy("expr:fav") {
             return;
         }
@@ -1730,5 +1764,46 @@ impl RustCord {
                 self.compose.focus_composer = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod favourite_tests {
+    use super::*;
+    use discord::model::EmbedMedia;
+
+    fn media(url: &str) -> EmbedMedia {
+        EmbedMedia { url: url.into(), width: Some(498), height: Some(280), ..Default::default() }
+    }
+
+    #[test]
+    fn a_gif_embed_is_favourited_as_its_link_and_clip() {
+        let e = Embed {
+            kind: Some("gifv".into()),
+            url: Some("https://tenor.com/view/cat-123".into()),
+            thumbnail: Some(media("https://media.tenor.com/abc/cat.png")),
+            video: Some(media("https://media.tenor.com/abc/cat.mp4")),
+            ..Default::default()
+        };
+        let f = favourite_of_embed(&e).unwrap();
+        assert_eq!((f.url.as_str(), f.src.as_str(), f.format, f.width, f.height), ("https://tenor.com/view/cat-123", "https://media.tenor.com/abc/cat.mp4", 2, 498, 280));
+    }
+
+    #[test]
+    fn without_a_clip_the_gif_file_is_the_favourite() {
+        let e = Embed { url: Some("https://giphy.com/gifs/dog".into()), image: Some(media("https://media.giphy.com/dog.gif?cid=1")), ..Default::default() };
+        let f = favourite_of_embed(&e).unwrap();
+        assert_eq!((f.src.as_str(), f.format), ("https://media.giphy.com/dog.gif?cid=1", 1));
+        // Nothing to key it by, or nothing that moves: no star.
+        assert!(favourite_of_embed(&Embed { url: None, ..e.clone() }).is_none());
+        assert!(favourite_of_embed(&Embed { image: Some(media("https://example.com/a.png")), ..e }).is_none());
+    }
+
+    #[test]
+    fn a_gif_attachment_shows_from_the_media_proxy() {
+        let a = Attachment { url: "https://cdn.discordapp.com/attachments/1/2/a.gif".into(), proxy_url: "https://media.discordapp.net/attachments/1/2/a.gif".into(), width: Some(320), height: Some(240), ..Default::default() };
+        let f = favourite_of_attachment(&a);
+        assert_eq!((f.url.as_str(), f.src.as_str(), f.format), ("https://cdn.discordapp.com/attachments/1/2/a.gif", "https://media.discordapp.net/attachments/1/2/a.gif", 1));
+        assert_eq!(favourite_of_attachment(&Attachment { proxy_url: String::new(), ..a.clone() }).src, a.url);
     }
 }

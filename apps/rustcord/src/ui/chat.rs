@@ -40,6 +40,8 @@ pub enum UiAction {
     MemberMenu { guild: Id, user: Box<User>, pos: Pos2 },
     /// Open an image / GIF in the in-app viewer.
     View(crate::features::MediaView),
+    /// The star on a GIF in a message: favourite it, or unfavourite it.
+    FavouriteGif(discord::settings_proto::FavoriteGif),
     /// A server tag was clicked: show that server's card.
     OpenTag { guild: Id, pos: Pos2 },
     /// A sticker in a message was clicked: its popout (pack or server).
@@ -1547,6 +1549,7 @@ impl RustCord {
                 }
             }
             UiAction::View(v) => self.viewer = Some(v),
+            UiAction::FavouriteGif(gif) => self.toggle_favorite_gif(gif),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor } => self.open_sticker_popout(sticker, channel, message, anchor),
         }
@@ -2761,7 +2764,11 @@ impl RustCord {
                     ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
                     ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
                 }
-                if r.clicked() {
+                let favourite = (is_gif && r.hovered()).then(|| super::expression::favourite_of_attachment(a));
+                let on_star = favourite.as_ref().is_some_and(|f| self.message_gif_star(ui, r.rect, f));
+                if let (true, true, Some(f)) = (r.clicked(), on_star, favourite) {
+                    actions.push(UiAction::FavouriteGif(f));
+                } else if r.clicked() {
                     // Open in the viewer, at a size that fits a big window.
                     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
                     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
