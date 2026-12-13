@@ -271,6 +271,15 @@ pub(super) fn blurred(url: &str) -> String {
     format!("{base}{}format=webp&width=24&height=24", if base.contains('?') { '&' } else { '?' })
 }
 
+/// An embed card's colour bar (or a component container's accent bar), for
+/// the card's rectangle `card` and the width of its outline. The outline is drawn outside the rectangle, so the
+/// bar starts there too: 4 px wide from the outer edge and as tall as the
+/// outline, like Discord's left border, instead of leaving the outline's left
+/// side showing beside it as a thin line.
+fn embed_bar(card: Rect, outline: f32) -> Rect {
+    Rect::from_min_max(pos2(card.left() - outline, card.top() - outline), pos2(card.left() - outline + 4.0, card.bottom() + outline))
+}
+
 impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
@@ -689,9 +698,10 @@ impl RustCord {
         let mut local = Vec::new();
         // Discord: --background-surface-high, or --background-mod-subtle over a
         // client theme; 4 px corners.
+        let outline = Stroke::new(1.0_f32, t.border_subtle);
         let frame = Frame::none()
             .fill(if t.layered() { t.bg_hover } else { t.surface_high })
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
+            .stroke(outline)
             .rounding(4.0)
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.
             .inner_margin(Margin { left: 16.0, right: 17.0, top: 3.0, bottom: 17.0 })
@@ -801,7 +811,8 @@ impl RustCord {
             return;
         }
         actions.append(&mut local);
-        ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, bar);
+        let corner = 4.0 + outline.width;
+        ui.painter().rect_filled(embed_bar(r, outline.width), Rounding { nw: corner, sw: corner, ne: 0.0, se: 0.0 }, bar);
         // Discord's "remove all embeds" ✕, just right of the card while hovered.
         if can_suppress {
             let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
@@ -1165,9 +1176,10 @@ impl RustCord {
             17 => {
                 ui.add_space(4.0);
                 let w = ui.available_width().min(600.0);
+                let outline = Stroke::new(1.0_f32, t.border_subtle);
                 let frame = Frame::none()
                     .fill(t.surface_high)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                    .stroke(outline)
                     .rounding(8.0)
                     .inner_margin(Margin { left: if c.accent_color.is_some() { 20.0 } else { 16.0 }, right: 16.0, top: 16.0, bottom: 16.0 })
                     .show(ui, |ui| {
@@ -1180,7 +1192,8 @@ impl RustCord {
                 if let Some(col) = c.accent_color {
                     let r = frame.response.rect;
                     let bar = Color32::from_rgb((col >> 16) as u8, (col >> 8) as u8, col as u8);
-                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), Rounding { nw: 8.0, sw: 8.0, ne: 0.0, se: 0.0 }, bar);
+                    let corner = 8.0 + outline.width;
+                    ui.painter().rect_filled(embed_bar(r, outline.width), Rounding { nw: corner, sw: corner, ne: 0.0, se: 0.0 }, bar);
                 }
             }
             _ => {}
@@ -1554,6 +1567,14 @@ fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Compo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_colour_bar_covers_the_outline_beside_it() {
+        let card = Rect::from_min_max(pos2(64.0, 66.0), pos2(400.0, 356.0));
+        let bar = embed_bar(card, 1.0);
+        // From the outline's outer edge, 4 px wide, as tall as the outline.
+        assert_eq!(bar, Rect::from_min_max(pos2(63.0, 65.0), pos2(67.0, 357.0)));
+    }
 
     /// Discord's component states: in a server you only preview (or while an
     /// interaction is on its way) buttons and select menus are off; link
