@@ -286,8 +286,10 @@ impl RustCord {
             ui.add_space(if shown == 0 && m.attachments.is_empty() && m.sticker_items.is_empty() && m.poll.is_none() { 2.0 } else { 4.0 });
             shown += 1;
         };
+        // FakeNitro draws its links as emoji and stickers: not their previews.
+        let fake = self.fake_nitro().filter(|o| o.transforms() && !m.embeds.is_empty());
         for (idx, e, extras) in merged(&m.embeds) {
-            if e.kind.as_deref() == Some("poll_result") {
+            if e.kind.as_deref() == Some("poll_result") || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
                 continue;
             }
             let parts = Parts::of(e);

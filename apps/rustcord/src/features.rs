@@ -84,12 +84,17 @@ pub struct EmojiRules {
     pub nitro: bool,
     /// Other servers' emoji are allowed in this channel.
     pub external: bool,
+    /// FakeNitro's emoji bypass, for a message: every server emoji can be
+    /// picked, unavailable ones too (the ones you can't use go out as links).
+    pub fake: bool,
 }
 
 impl EmojiRules {
     pub fn access(&self, from: Id, animated: bool, managed: bool) -> EmojiAccess {
         let own = self.here == Some(from);
-        if !own && !self.external {
+        if self.fake {
+            EmojiAccess::Usable
+        } else if !own && !self.external {
             EmojiAccess::Hidden
         } else if !self.nitro && ((!own && !managed) || animated) {
             EmojiAccess::Locked
@@ -940,7 +945,19 @@ impl RustCord {
             Some(c) => self.store.channel_perms(c).map_or(true, |p| p & discord::model::permissions::USE_EXTERNAL_EMOJIS != 0),
             None => true,
         };
-        EmojiRules { here, nitro: self.has_nitro(), external }
+        EmojiRules { here, nitro: self.has_nitro(), external, fake: false }
+    }
+
+    /// [`Self::emoji_rules`] for what goes into a message, where FakeNitro's
+    /// emoji bypass (when it's on) lets every server emoji be picked.
+    pub fn message_emoji_rules(&self, channel: Option<Id>) -> EmojiRules {
+        let fake = self.fake_nitro().is_some_and(|o| o.emoji_bypass);
+        EmojiRules { fake, ..self.emoji_rules(channel) }
+    }
+
+    /// FakeNitro's settings, while it's on.
+    pub fn fake_nitro(&self) -> Option<rencord::plugins::fake_nitro::Options> {
+        self.rencord.enabled(rencord::plugins::fake_nitro::ID).map(|p| rencord::plugins::fake_nitro::Options::new(&p.settings))
     }
 
     /// Whether the server emoji `id` can be used in `channel`. An emoji not
@@ -968,9 +985,11 @@ impl RustCord {
     pub fn pick_emoji(&mut self, picked: PickedEmoji, keep_open: bool) {
         let Some(picker) = self.emoji_picker.as_ref() else { return };
         // (The pickers don't offer these; a Nitro-locked emoji would reach
-        // Discord as plain ":name:" text.)
+        // Discord as plain ":name:" text. With FakeNitro a message's go out
+        // as links: see `fake_nitro_emojis`.)
         if let PickedEmoji::Custom { id, .. } = &picked {
-            if self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
+            let faked = matches!(picker.target, PickerTarget::Insert { .. }) && self.message_emoji_rules(None).fake;
+            if !faked && self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
                 return;
             }
         }
@@ -1084,7 +1103,7 @@ impl RustCord {
     /// like Discord does when you send. A Nitro-locked emoji stays `:name:`
     /// text. Text inside `code` is left alone.
     pub fn expand_shortcodes(&self, text: &str, channel: Id) -> String {
-        let rules = self.emoji_rules(Some(channel));
+        let rules = self.message_emoji_rules(Some(channel));
         let mut guilds = self.store.guild_order.clone();
         if let Some(g) = rules.here {
             guilds.retain(|x| *x != g);
@@ -1096,7 +1115,7 @@ impl RustCord {
                     gs.guild.emojis.iter().find(|e| {
                         e.name.as_deref() == Some(name)
                             && e.id.is_some()
-                            && e.available != Some(false)
+                            && (e.available != Some(false) || rules.fake)
                             && rules.access(*g, e.animated, e.managed) == EmojiAccess::Usable
                     })
                 });
@@ -1842,11 +1861,13 @@ pub struct StickerPopout {
     pub opened: u64,
     /// "Show More Stickers" is open.
     pub show_more: bool,
+    /// FakeNitro drew it from a link or a GIF (its popout says so).
+    pub fake: bool,
 }
 
 impl RustCord {
     /// Clicked a sticker: open its popout (again on the same one closes it).
-    pub fn open_sticker_popout(&mut self, sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: egui::Rect) {
+    pub fn open_sticker_popout(&mut self, sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: egui::Rect, fake: bool) {
         if self.sticker_popout.as_ref().is_some_and(|p| p.sticker.id == sticker.id && p.message == message) {
             self.sticker_popout = None;
             return;
@@ -1857,7 +1878,7 @@ impl RustCord {
             self.api_take(&format!("sticker:{id}"));
         }
         self.api_get_once(&format!("sticker:{id}"), format!("/stickers/{id}"));
-        self.sticker_popout = Some(StickerPopout { sticker, channel, message, anchor, opened: self.frame(), show_more: false });
+        self.sticker_popout = Some(StickerPopout { sticker, channel, message, anchor, opened: self.frame(), show_more: false, fake });
     }
 }
 

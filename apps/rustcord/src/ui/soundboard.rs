@@ -212,7 +212,10 @@ impl RustCord {
         guilds.sort_by(|a, b| (Some(a.0) != call_guild).cmp(&(Some(b.0) != call_guild)).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase())));
         let query = self.soundboard.search.trim().to_lowercase();
         let matches = |s: &Sound| query.is_empty() || s.name.to_lowercase().contains(&query);
-        let usable = |s: &Sound| s.available && (s.guild.is_none() || s.guild == call_guild || nitro);
+        // FakeNitro makes every sound available, as Vencord's does (other
+        // servers' still need Nitro: Discord plays them, not RustCord).
+        let all_available = self.fake_nitro().is_some();
+        let usable = |s: &Sound| (s.available || all_available) && (s.guild.is_none() || s.guild == call_guild || nitro);
         let mut all: HashMap<Id, Sound> = HashMap::new();
         for s in self.soundboard.guild_sounds.values().flatten().chain(defaults.iter()) {
             all.insert(s.id, s.clone());

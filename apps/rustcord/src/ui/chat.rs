@@ -48,7 +48,8 @@ pub enum UiAction {
     /// A server tag was clicked: show that server's card.
     OpenTag { guild: Id, pos: Pos2 },
     /// A sticker in a message was clicked: its popout (pack or server).
-    OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect },
+    /// `fake`: drawn by FakeNitro from a link or a GIF.
+    OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect, fake: bool },
     AudioToggle(String),
     AudioSeek(String, f32),
     /// Play a track that isn't playing yet from this far in.
@@ -1683,7 +1684,7 @@ impl RustCord {
             }
             UiAction::View(v) => self.viewer = Some(v),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
-            UiAction::OpenSticker { sticker, channel, message, anchor } => self.open_sticker_popout(sticker, channel, message, anchor),
+            UiAction::OpenSticker { sticker, channel, message, anchor, fake } => self.open_sticker_popout(sticker, channel, message, anchor, fake),
         }
     }
 
@@ -3759,6 +3760,8 @@ impl RustCord {
         actions: &mut Vec<UiAction>,
     ) -> Option<(f32, Rect)> {
         let t = &self.theme;
+        // FakeNitro: links to emoji and stickers drawn as them.
+        let mut fake = self.fake_nitro_view(m);
 
         if let Some(es) = editing.as_mut().filter(|e| e.msg == m.id) {
             let id = egui::Id::new(("edit", m.id.0));
@@ -3845,9 +3848,10 @@ impl RustCord {
                     ui.add_space(4.0);
                     ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
-            } else if !m.content.is_empty() && !link_only_media(m) {
+            } else if !m.content.is_empty() && (fake.as_ref().is_some_and(|f| f.text.is_some()) || !link_only_media(m)) {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
                 self.edited_suffix.set(m.edited_timestamp.is_some());
+                *self.fake_nitro_text.borrow_mut() = fake.as_mut().and_then(|f| f.text.take());
                 self.render_markdown(ui, m, &m.content, color, forced, actions);
                 edited_shown = m.edited_timestamp.is_some() && !self.edited_suffix.take();
             }
@@ -3920,12 +3924,20 @@ impl RustCord {
         if let (Some(keys), _) = self.invites.of(m) {
             self.invite_cards(ui, m, &keys, actions);
         }
-        self.attachments_ui(ui, &m.attachments, actions);
+        match fake.as_ref().filter(|f| !f.sticker_files.is_empty()) {
+            // (FakeNitro draws GIF uploads that are stickers as stickers.)
+            Some(f) => {
+                let files: Vec<Attachment> = m.attachments.iter().filter(|a| !f.sticker_files.contains(&a.id)).cloned().collect();
+                self.attachments_ui(ui, &files, actions);
+            }
+            None => self.attachments_ui(ui, &m.attachments, actions),
+        }
 
-        // Stickers.
+        // Stickers (and FakeNitro's, after them).
         // Discord's "Play sticker animations": 0 always, 1 on hover, 2 never.
         let sticker_anim = super::sticker_animation();
-        for s in &m.sticker_items {
+        let fake_stickers = fake.as_ref().map_or(&[][..], |f| f.stickers.as_slice());
+        for (s, faked) in m.sticker_items.iter().map(|s| (s, false)).chain(fake_stickers.iter().map(|s| (s, true))) {
             let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 160.0), egui::Sense::click());
             let open = self.sticker_popout.as_ref().is_some_and(|p| p.sticker.id == s.id && p.message == m.id);
             if open {
@@ -3959,7 +3971,7 @@ impl RustCord {
                 })
             };
             if resp.clicked() {
-                actions.push(UiAction::OpenSticker { sticker: s.clone(), channel: m.channel_id, message: m.id, anchor: rect });
+                actions.push(UiAction::OpenSticker { sticker: s.clone(), channel: m.channel_id, message: m.id, anchor: rect, fake: faked });
             }
         }
 
@@ -4099,7 +4111,14 @@ impl RustCord {
         // Streamer Mode → Hide invite links.
         let masked = super::HIDE_INVITES.load(std::sync::atomic::Ordering::Relaxed).then(|| mask_invites(text));
         let text = masked.as_deref().unwrap_or(text);
-        let blocks = markdown::parse(text);
+        let mut blocks = markdown::parse(text);
+        // FakeNitro: its links drawn as the emoji (kept until the end, for
+        // their tooltips).
+        let fake = self.fake_nitro_text.borrow_mut().take();
+        if let Some(mut f) = fake {
+            blocks = self.fake_nitro_blocks(blocks, &mut f);
+            *self.fake_nitro_text.borrow_mut() = Some(f);
+        }
         // Emoji-only messages are shown "jumbo", like Discord.
         let emoji_size = match emoji {
             Some(px) => px,
@@ -4255,6 +4274,7 @@ impl RustCord {
         if edited && !edited_inline {
             self.edited_suffix.set(true);
         }
+        self.fake_nitro_text.borrow_mut().take();
     }
 
     /// How wide `text` would be on unbroken lines (its widest line), as
@@ -4501,7 +4521,9 @@ impl RustCord {
                     }
                     Inline::Emoji { name, id, animated } => {
                         let url = super::emoji_img(*id, *animated, 96);
-                        inline_emoji(ui, url, size, emoji_size).on_hover_text(format!(":{name}:"));
+                        let fake = self.fake_nitro_text.borrow().as_ref().is_some_and(|f| f.faked.contains(id));
+                        let tip = if fake { format!(":{name}:\n{}", crate::i18n::tr(super::fake_nitro::EMOJI_NOTICE)) } else { format!(":{name}:") };
+                        inline_emoji(ui, url, size, emoji_size).on_hover_text(tip);
                     }
                     Inline::Unicode { seq, style } => {
                         let hidden = style.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k)));

@@ -375,6 +375,18 @@ impl RustCord {
         self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0)
     }
 
+    /// The Nitro tier the Go Live qualities are judged by: Nitro's while
+    /// FakeNitro's stream quality bypass is on, so every resolution and
+    /// frame rate can be picked (and Discord's Nitro strip goes). Only the
+    /// picture changes: Discord still sets the bitrate (REMB).
+    fn stream_premium(&self) -> u8 {
+        if self.fake_nitro().is_some_and(|o| o.stream_quality) {
+            2
+        } else {
+            self.premium_type()
+        }
+    }
+
     /// The boost level of the server whose voice channel you're in (None in a DM call).
     fn voice_guild_tier(&self) -> Option<u8> {
         let guild = self.voice.as_ref()?.guild?;
@@ -409,7 +421,7 @@ impl RustCord {
         // As Discord does on opening: a Stream Mode it doesn't have becomes
         // Gaming, and a Custom quality you can't use here (Nitro ended, another
         // server) becomes 720p at 30 FPS.
-        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let (premium, tier) = (self.stream_premium(), self.voice_guild_tier());
         let prefs = &mut self.voice_ui.prefs;
         if !matches!(prefs.stream_preset, PRESET_GAMING | PRESET_SCREENSHARE | PRESET_CUSTOM) {
             prefs.stream_preset = PRESET_GAMING;
@@ -1388,7 +1400,7 @@ impl RustCord {
     /// one says what unlocks it.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
-        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let (premium, tier) = (self.stream_premium(), self.voice_guild_tier());
         let saved = &self.voice_ui.prefs;
         let mut preset = saved.stream_preset;
         let mut custom = voice::StreamQuality { max_height: saved.stream_resolution, fps: saved.stream_fps };

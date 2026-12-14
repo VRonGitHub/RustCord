@@ -160,6 +160,8 @@ impl RustCord {
         // just above the tag dialog).
         let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
+        // (FakeNitro unlocks what goes into a message, not reactions.)
+        let rules = if matches!(picker.target, PickerTarget::Insert { .. }) { self.message_emoji_rules(channel) } else { self.emoji_rules(channel) };
         // Its lists: your frecency settings and the server's top emoji.
         let guild = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         self.want_frecency();
@@ -189,7 +191,7 @@ impl RustCord {
                         let rects = expression::panel_rects(full, false, true);
                         ui.painter().hline(full.x_range(), rects.body().top(), Stroke::new(1.0_f32, t.border_subtle));
                         let hint = if reacting { crate::i18n::tr("Find the perfect reaction") } else { crate::i18n::tr("Find the perfect emoji") };
-                        picked = self.emoji_panel(ui, &t, &rects, "react", channel, &mut search, &mut shown, hint, first_frame);
+                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, &mut search, &mut shown, hint, first_frame);
                     });
             });
 
@@ -574,7 +576,7 @@ impl RustCord {
     /// from discovery).
     pub fn sticker_popout_ui(&mut self, ctx: &egui::Context) {
         let Some(p) = self.sticker_popout.as_ref() else { return };
-        let (item, channel, opened, show_more) = (p.sticker.clone(), p.channel, p.opened, p.show_more);
+        let (item, channel, opened, show_more, fake) = (p.sticker.clone(), p.channel, p.opened, p.show_more, p.fake);
         // Follow the sticker as the chat scrolls; out of view: close.
         let frame = ctx.cumulative_pass_nr();
         let anchor = match ctx.data(|d| d.get_temp::<(Rect, u64)>(egui::Id::new("sticker_popout_anchor"))) {
@@ -635,8 +637,10 @@ impl RustCord {
         const PAD: f32 = 16.0;
         const INNER: f32 = W - 2.0 * PAD;
         let (mut view_pack, mut get_nitro, mut go_guild, mut toggle_more) = (false, false, None, false);
-        // Discord's 48 px row: the sticker, then its name over a line of text.
+        // Discord's 48 px row: the sticker, then its name over a line of text
+        // (FakeNitro's notice after it, as Vencord adds it).
         let header = |ui: &mut Ui, text: &str| {
+            let text = if fake { format!("{text} {}", crate::i18n::tr(super::fake_nitro::STICKER_NOTICE)) } else { text.to_string() };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());

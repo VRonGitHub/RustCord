@@ -385,6 +385,9 @@ pub struct RustCord {
     /// Set while a message's text is drawn to end its last line with
     /// "(edited)"; still set afterwards if the text didn't end in a line.
     pub edited_suffix: std::cell::Cell<bool>,
+    /// Set while a message's text is drawn with FakeNitro's links as emoji
+    /// (see `ui::fake_nitro`).
+    pub fake_nitro_text: std::cell::RefCell<Option<crate::ui::fake_nitro::FakeText>>,
     /// Set when a line of markdown wrapped onto a second row (an embed
     /// whose text wraps is as wide as it can be).
     pub markup_wrapped: std::cell::Cell<bool>,
@@ -622,6 +625,10 @@ pub struct RustCord {
     pub spotify_panel: crate::ui::spotify_player::SpotifyPanel,
     /// "Leaving RustCord": a link to a non-Discord site, waiting for an answer.
     pub leaving: Option<crate::ui::leaving::Leaving>,
+    /// FakeNitro's "Hold on!": a message or edit waiting for an answer.
+    pub fake_nitro_ask: Option<crate::ui::fake_nitro::Ask>,
+    /// FakeNitro: an animated sticker being made into a GIF to send.
+    pub fake_nitro_gif: Option<crate::ui::fake_nitro::StickerGif>,
     /// The link "Visit Site" just let through.
     pub allowed_link: Option<String>,
     /// Following an announcement channel: Discord's Follow window.
@@ -868,6 +875,7 @@ impl RustCord {
             forum: Default::default(),
             markup_semibold: Default::default(),
             edited_suffix: Default::default(),
+            fake_nitro_text: Default::default(),
             markup_wrapped: Default::default(),
             picture_w: Default::default(),
             interaction: None,
@@ -957,6 +965,8 @@ impl RustCord {
             spam_warnings: Default::default(),
             spotify_panel: Default::default(),
             leaving: None,
+            fake_nitro_ask: None,
+            fake_nitro_gif: None,
             allowed_link: None,
             follow: None,
             apps: HashMap::new(),
@@ -3695,7 +3705,26 @@ impl RustCord {
         self.ctx.request_repaint();
     }
 
-    pub fn send_message(&mut self, channel: Id, content: String) {
+    pub fn send_message(&mut self, channel: Id, typed: String) {
+        let content = self.expand_shortcodes(&typed, channel);
+        let content = self.resolve_mentions(&content, channel);
+        let Some(faked) = self.fake_nitro_emojis(&content, channel) else {
+            self.send_prepared(channel, content, None, None);
+            return;
+        };
+        // (The emoji FakeNitro made links count as used, as they would have.)
+        let used = Some(crate::ui::emoji_frecency::keys_in_text(&content));
+        if self.fake_nitro_asks(channel) {
+            self.fake_nitro_ask = Some(crate::ui::fake_nitro::Ask::Send { channel, content: faked, typed, used, uploads: None });
+        } else {
+            self.send_prepared(channel, faked, None, used);
+        }
+    }
+
+    /// Send a message as it is: with `uploads`, or the message box's files
+    /// when None. `used`: the emoji it counts as using (when None, the ones
+    /// in it).
+    pub fn send_prepared(&mut self, channel: Id, content: String, uploads: Option<Vec<discord::model::Upload>>, used: Option<Vec<String>>) {
         let Some(me) = self.store.me.clone() else { return };
         // Talking in a channel catches you up (no more bar or NEW line).
         if self.new_since.is_some_and(|n| n.channel == channel) {
@@ -3706,8 +3735,6 @@ impl RustCord {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
-        let content = self.expand_shortcodes(&content, channel);
-        let content = self.resolve_mentions(&content, channel);
 
         let reply = self.reply.take().filter(|r| r.channel == channel);
         let mut out = OutgoingMessage {
@@ -3728,13 +3755,16 @@ impl RustCord {
             self.toast(crate::i18n::tr("A Rencord plugin blocked this message."), false);
             return;
         }
-        out.uploads = self
-            .uploads
-            .remove(&channel)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|u| discord::model::Upload { filename: u.name, data: u.data })
-            .collect();
+        out.uploads = match uploads {
+            Some(files) => files,
+            None => self
+                .uploads
+                .remove(&channel)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|u| discord::model::Upload { filename: u.name, data: u.data })
+                .collect(),
+        };
         if out.content.trim().is_empty() && out.uploads.is_empty() {
             return;
         }
@@ -3763,7 +3793,7 @@ impl RustCord {
         self.store.insert_message(local);
         self.last_typing_sent = None;
         // (Counts towards Frequently Used, as Discord counts emoji you send.)
-        self.track_emoji(crate::ui::emoji_frecency::keys_in_text(&out.content), false);
+        self.track_emoji(used.unwrap_or_else(|| crate::ui::emoji_frecency::keys_in_text(&out.content)), false);
         self.backend.send(Command::Send(out));
     }
 
@@ -3829,6 +3859,18 @@ impl RustCord {
             }
             return;
         }
+        if let Some(faked) = self.fake_nitro_emojis(&e.text, e.channel) {
+            let typed = std::mem::replace(&mut e.text, faked);
+            if self.fake_nitro_asks(e.channel) {
+                self.fake_nitro_ask = Some(crate::ui::fake_nitro::Ask::Edit { edit: e, typed });
+                return;
+            }
+        }
+        self.submit_edit(e);
+    }
+
+    /// Send an edit as it is (Rencord plugins still have their say).
+    pub fn submit_edit(&mut self, mut e: EditState) {
         if !self.rencord.before_edit(e.channel, &mut e.text) {
             self.toast(crate::i18n::tr("A Rencord plugin blocked this edit."), false);
             return;
@@ -5109,6 +5151,7 @@ impl eframe::App for RustCord {
         self.spam_warnings_ui(ctx);
         self.invite_window_ui(ctx);
         self.leaving_ui(ctx);
+        self.fake_nitro_ui(ctx);
         self.incoming_call_ui(ctx);
         self.toasts_ui(ctx);
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.

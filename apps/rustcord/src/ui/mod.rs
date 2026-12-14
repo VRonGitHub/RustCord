@@ -9,6 +9,7 @@ mod connections;
 mod embeds;
 pub mod reactions;
 mod expression;
+pub mod fake_nitro;
 pub mod forum;
 mod friends;
 pub mod friend_nickname;

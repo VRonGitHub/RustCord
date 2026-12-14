@@ -1343,13 +1343,14 @@ impl RustCord {
     /// Every server's stickers you can see (this server first, then in your
     /// server list's order), with Frequently Used on top: Discord's ranking
     /// plus stickers sent from RustCord.
-    fn sticker_sections(&self, channel: Id, query: &str) -> Sections<StickerItem> {
+    /// `all`: unavailable ones too (FakeNitro's sticker bypass).
+    fn sticker_sections(&self, channel: Id, query: &str, all: bool) -> Sections<StickerItem> {
         let q = query.trim().to_lowercase();
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let total: usize = self.store.guilds.values().map(|g| g.guild.stickers.len()).sum();
         let frecency = self.compose.frecency.as_ref().map(|f| (f.version, f.stickers.len()));
         let recent: &[Id] = self.compose.recent_stickers.as_deref().unwrap_or(&[]);
-        let sig = signature((&q, here, self.store.guilds.len(), self.store.guild_order.len(), total, frecency, recent));
+        let sig = signature((&q, here, self.store.guilds.len(), self.store.guild_order.len(), total, frecency, recent, all));
         cached(&self.ctx, "stickers", sig, || {
             let mut order: Vec<Id> = Vec::with_capacity(self.store.guilds.len());
             order.extend(here);
@@ -1364,7 +1365,7 @@ impl RustCord {
             for gid in order {
                 let Some(g) = self.store.guilds.get(&gid) else { continue };
                 let mut items = Vec::new();
-                for s in g.guild.stickers.iter().filter(|s| s.available != Some(false)) {
+                for s in g.guild.stickers.iter().filter(|s| all || s.available != Some(false)) {
                     let item = StickerItem { id: s.id, name: s.name.clone(), format: s.format_type, guild: gid };
                     if q.is_empty() || s.name.to_lowercase().contains(&q) || s.tags.to_lowercase().contains(&q) {
                         items.push(item.clone());
@@ -1402,10 +1403,12 @@ impl RustCord {
         let (resp, _) = search_field(&mut sui, t, &mut search, "Find the perfect sticker", "stickers", focus);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
 
-        let sections = self.sticker_sections(channel, &search);
+        let fake = self.fake_nitro().is_some_and(|o| o.sticker_bypass);
+        let sections = self.sticker_sections(channel, &search, fake);
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let nitro = self.store.me.as_ref().and_then(|m| m.premium_type).unwrap_or(0) > 0;
-        let locked = |s: &StickerItem| !nitro && Some(s.guild) != here;
+        // (FakeNitro sends the ones you can't use as links.)
+        let locked = |s: &StickerItem| !fake && !nitro && Some(s.guild) != here;
         // Discord's "Sticker animation" setting: 2 = never.
         let animate = super::sticker_animation() != 2;
         let (mut send, mut hovered) = (None, None);
@@ -1483,15 +1486,25 @@ impl RustCord {
     }
 
     fn send_sticker(&mut self, channel: Id, id: Id) {
-        let mut body = json!({ "content": "", "sticker_ids": [id.to_string()], "nonce": Id::from_timestamp_ms(crate::app::now_ms()).0.to_string() });
-        // Replying: the sticker is the reply, like a GIF or text would be.
-        if let Some(r) = self.reply.take_if(|r| r.channel == channel) {
-            body["message_reference"] = json!({ "message_id": r.msg.to_string(), "channel_id": channel.to_string() });
-            if !r.mention {
-                body["allowed_mentions"] = json!({ "parse": ["users", "roles", "everyone"], "replied_user": false });
+        match self.fake_nitro_sticker(channel, id) {
+            // (FakeNitro sent it as a link or a GIF.)
+            Some(true) => {}
+            Some(false) => {
+                self.close_expression();
+                return;
+            }
+            None => {
+                let mut body = json!({ "content": "", "sticker_ids": [id.to_string()], "nonce": Id::from_timestamp_ms(crate::app::now_ms()).0.to_string() });
+                // Replying: the sticker is the reply, like a GIF or text would be.
+                if let Some(r) = self.reply.take_if(|r| r.channel == channel) {
+                    body["message_reference"] = json!({ "message_id": r.msg.to_string(), "channel_id": channel.to_string() });
+                    if !r.mention {
+                        body["allowed_mentions"] = json!({ "parse": ["users", "roles", "everyone"], "replied_user": false });
+                    }
+                }
+                self.api("sticker:send", Method::POST, format!("/channels/{channel}/messages"), Some(body));
             }
         }
-        self.api("sticker:send", Method::POST, format!("/channels/{channel}/messages"), Some(body));
         // Discord only learns what you use from the client: remember it here.
         let list = self.compose.recent_stickers.get_or_insert_with(Vec::new);
         list.retain(|s| *s != id);
@@ -1526,7 +1539,7 @@ impl RustCord {
                 // Server emoji by ID, wherever you share a server with them.
                 let custom = |id: Id| -> Option<EmojiItem> {
                     self.store.guilds.iter().find_map(|(gid, g)| {
-                        let e = g.guild.emojis.iter().find(|e| e.id == Some(id) && e.available != Some(false))?;
+                        let e = g.guild.emojis.iter().find(|e| e.id == Some(id) && (e.available != Some(false) || rules.fake))?;
                         let locked = match rules.access(*gid, e.animated, e.managed) {
                             EmojiAccess::Usable => false,
                             EmojiAccess::Locked => true,
@@ -1582,7 +1595,7 @@ impl RustCord {
                     .guild
                     .emojis
                     .iter()
-                    .filter(|e| e.available != Some(false))
+                    .filter(|e| e.available != Some(false) || rules.fake)
                     .filter_map(|e| {
                         let (id, name) = (e.id?, e.name.as_ref()?);
                         let locked = match rules.access(gid, e.animated, e.managed) {
@@ -1626,7 +1639,7 @@ impl RustCord {
         t: &Theme,
         r: &PanelRects,
         salt: &str,
-        channel: Option<Id>,
+        rules: EmojiRules,
         search: &mut String,
         shown: &mut Option<(String, String, Option<Id>)>,
         hint: &str,
@@ -1637,7 +1650,7 @@ impl RustCord {
         let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search.with_max_x(tone_button.left() - 12.0)));
         let (resp, _) = search_field(&mut sui, t, search, hint, salt, focus);
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        let sections = self.emoji_sections(search, self.emoji_rules(channel), salt == "react");
+        let sections = self.emoji_sections(search, rules, salt == "react");
         let (mut picked, mut hovered, mut anim_now) = (None, None, None);
         if sections.is_empty() {
             centred_note(ui, t, r.body, crate::i18n::tr("No emoji match that search."));
@@ -1728,7 +1741,8 @@ impl RustCord {
         let channel = p.channel;
         let mut search = std::mem::take(&mut p.emoji_search);
         let mut shown = p.emoji_hovered.take();
-        let picked = self.emoji_panel(ui, t, r, "expr", Some(channel), &mut search, &mut shown, "Find the perfect emoji", focus);
+        let rules = self.message_emoji_rules(Some(channel));
+        let picked = self.emoji_panel(ui, t, r, "expr", rules, &mut search, &mut shown, "Find the perfect emoji", focus);
         if let Some(p) = self.compose.expression.as_mut() {
             p.emoji_search = search;
             p.emoji_hovered = shown;
