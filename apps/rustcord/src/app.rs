@@ -178,6 +178,8 @@ pub struct RustCord {
     pub theme_status: String,
     pub theme_input: String,
     pub quick_css_input: String,
+    /// Settings → Rencord Plugins: its search and filter.
+    pub plugin_search: crate::ui::plugin_search::PluginSearch,
 
     pub current_guild: Option<Id>,
     pub current_channel: Option<Id>,
@@ -763,6 +765,7 @@ impl RustCord {
             theme_status: String::new(),
             theme_input: rencord.theme.source.clone().unwrap_or_default(),
             quick_css_input: rencord.theme.quick_css.clone(),
+            plugin_search: Default::default(),
             rencord,
             current_guild: None,
             current_channel: None,
@@ -2969,6 +2972,7 @@ impl RustCord {
                     "settings-games" => SettingsTab::RegisteredGames,
                     "settings-appearance" => SettingsTab::Appearance,
                     "settings-themes" => SettingsTab::Themes,
+                    "settings-plugins" => SettingsTab::Plugins,
                     "settings-process" => SettingsTab::ProcessViewer,
                     "settings-experimental" => SettingsTab::Experimental,
                     "settings-language" => SettingsTab::Language,

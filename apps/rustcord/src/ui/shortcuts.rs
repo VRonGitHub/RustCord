@@ -503,7 +503,9 @@ impl RustCord {
     fn focus_search(&self, ctx: &egui::Context) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("settings_search_edit")));
+                // (The Plugins page has a search of its own.)
+                let id = if self.settings_tab == crate::app::SettingsTab::Plugins { super::plugin_search::edit_id() } else { egui::Id::new("settings_search_edit") };
+                ctx.memory_mut(|m| m.request_focus(id));
             }
             return;
         }

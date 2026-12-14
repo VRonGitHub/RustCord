@@ -10,10 +10,11 @@
 //! accessibility…) are saved locally in `prefs.json`.
 
 use super::button::{Button, Size};
+use super::plugin_search::{self, Filter};
 use super::{paint_avatar, toggle_switch};
 use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
-use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
+use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     ScrollArea, Sense, Slider, Stroke, TextEdit, Ui,
@@ -69,8 +70,11 @@ fn value_text(v: &SettingValue) -> String {
 }
 
 /// Generic widget for a declarative plugin setting. Returns the new value if changed.
-fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue) -> Option<SettingValue> {
+/// `words`: the plugin search's, tinted in its label and description.
+fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
     let mut out = None;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let label = |color: Color32| plugin_search::marked(t, def.label, words, false, body.clone(), color, f32::INFINITY);
     match &def.kind {
         SettingKind::Bool { .. } => {
             let mut on = matches!(current, SettingValue::Bool(true));
@@ -79,11 +83,11 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
                     out = Some(SettingValue::Bool(on));
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new(def.label).color(t.header_primary));
+                ui.label(label(t.header_primary));
             });
         }
         SettingKind::Text { multiline, placeholder, .. } => {
-            ui.label(RichText::new(def.label).color(t.header_primary));
+            ui.label(label(t.header_primary));
             let mut s = value_text(&current);
             let r = if *multiline {
                 ui.add(TextEdit::multiline(&mut s).hint_text(*placeholder).desired_rows(3).desired_width(f32::INFINITY).code_editor())
@@ -99,7 +103,7 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
                 SettingValue::Number(n) => n,
                 _ => *min,
             };
-            if ui.add(Slider::new(&mut n, *min..=*max).text(def.label)).changed() {
+            if ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color()))).changed() {
                 out = Some(SettingValue::Number(n));
             }
         }
@@ -107,7 +111,7 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
             let cur = value_text(&current);
             let cur_label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(def.label).color(t.header_primary));
+                ui.label(label(t.header_primary));
                 crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(220.0).selected_text(cur_label).show_ui(ui, |ui| {
                     for (value, label) in options.iter() {
                         if crate::ui::select::option(ui, cur == *value, *label).clicked() {
@@ -119,7 +123,7 @@ fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
         }
     }
     if !def.description.is_empty() {
-        ui.label(RichText::new(def.description).size(12.0).color(t.text_muted));
+        ui.label(plugin_search::marked(t, def.description, words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
     }
     ui.add_space(8.0);
     out
@@ -823,7 +827,8 @@ impl RustCord {
         let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
-        let mut close = !dialog && !popup && ctx.input(|i| i.key_pressed(Key::Escape));
+        // (Escape in the plugin search shuts its suggestions or clears it first.)
+        let mut close = !dialog && !popup && !self.plugin_search.takes_escape(ctx) && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
@@ -3059,13 +3064,49 @@ impl RustCord {
         );
         ui.add_space(12.0);
 
+        // The search box and filter, then the suggestions under the box.
+        let entries = self.rencord.entries();
+        let field = self.plugin_search.bar(ui, t, entries);
+        let hits = self.plugin_search.results(entries);
+        self.plugin_search.suggestions(ui, t, field, entries, &hits);
+        let words = plugin_search::words(&self.plugin_search.query);
+        let total = entries.len();
+        let summary = if words.is_empty() && self.plugin_search.filter == Filter::All {
+            crate::i18n::trf("Plugins: {total} · Enabled: {enabled}", &[("total", &total), ("enabled", &entries.iter().filter(|e| e.enabled).count())])
+        } else {
+            crate::i18n::trf("Plugins: {shown} of {total}", &[("shown", &hits.len()), ("total", &total)])
+        };
+        ui.add_space(8.0);
+        ui.label(RichText::new(summary).size(12.0).color(t.text_muted));
+        ui.add_space(8.0);
+
+        if hits.is_empty() {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                let why = if words.is_empty() { "No plugins match this filter." } else { "No plugins match your search." };
+                ui.label(RichText::new(crate::i18n::tr(why)).size(15.0).color(t.header_secondary));
+                ui.add_space(10.0);
+                if !words.is_empty() && Button::secondary("Clear search").size(Size::Sm).show(ui, t).clicked() {
+                    self.plugin_search.query.clear();
+                }
+                if self.plugin_search.filter != Filter::All && Button::secondary("Show all plugins").size(Size::Sm).show(ui, t).clicked() {
+                    self.plugin_search.filter = Filter::All;
+                }
+            });
+            return;
+        }
+
+        // A new query opens the settings of the plugins listed for them.
+        let reveal = self.plugin_search.new_query() && !words.is_empty();
+        let body = egui::TextStyle::Body.resolve(ui.style());
         let mut toggles = Vec::new();
         let mut changes = Vec::new();
-        for (i, e) in self.rencord.entries().iter().enumerate() {
-            Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
+        for hit in &hits {
+            let (i, e) = (hit.index, &entries[hit.index]);
+            let card = Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(bold(e.meta.name).size(16.0).color(t.header_primary));
+                    ui.label(plugin_search::marked(t, e.meta.name, &words, true, bold_font(16.0), t.header_primary, f32::INFINITY));
                     if e.meta.vencord_equivalent.is_some() {
                         ui.label(RichText::new(crate::i18n::tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
                     }
@@ -3076,21 +3117,30 @@ impl RustCord {
                         }
                     });
                 });
-                ui.label(RichText::new(e.meta.description).color(t.text_normal));
+                ui.label(plugin_search::marked(t, e.meta.description, &words, false, body.clone(), t.text_normal, f32::INFINITY));
                 if let Some(c) = &e.crashed {
                     ui.colored_label(t.danger, c);
                 }
-                ui.label(RichText::new(crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))])).size(11.5).color(t.text_muted));
+                let by = crate::i18n::trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
+                ui.label(plugin_search::marked(t, &by, &words, false, FontId::proportional(11.5), t.text_muted, f32::INFINITY));
                 if !e.settings.defs().is_empty() {
-                    CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary)).id_salt(("plugin_settings", i)).show(ui, |ui| {
-                        for def in e.settings.defs() {
-                            if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key)) {
-                                changes.push((i, def.key, v));
+                    CollapsingHeader::new(RichText::new(crate::i18n::tr("Settings")).color(t.header_secondary))
+                        .id_salt(("plugin_settings", i))
+                        .open((reveal && hit.place == plugin_search::Place::Setting).then_some(true))
+                        .show(ui, |ui| {
+                            for def in e.settings.defs() {
+                                if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), &words) {
+                                    changes.push((i, def.key, v));
+                                }
                             }
-                        }
-                    });
+                        });
                 }
             });
+            // Picked from the suggestions: a ring that fades.
+            let glow = self.plugin_search.glow(ui.ctx(), e.meta.id);
+            if glow > 0.0 {
+                ui.painter().rect_stroke(card.response.rect.shrink(1.0), 7.0, Stroke::new(2.0_f32, t.accent.gamma_multiply(glow)));
+            }
             ui.add_space(8.0);
         }
         for (i, on) in toggles {

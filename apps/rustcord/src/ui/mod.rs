@@ -21,6 +21,7 @@ pub mod interactions;
 mod login;
 mod members;
 mod mentions;
+pub mod plugin_search;
 pub mod search;
 pub mod select;
 pub mod motion;
