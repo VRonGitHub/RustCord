@@ -530,8 +530,28 @@ fn video_extension(url: &str) -> &'static str {
     ["mp4", "m4v", "mov", "webm", "mkv", "avi"].into_iter().find(|e| *e == ext).unwrap_or("mp4")
 }
 
+/// Why a video couldn't be downloaded.
+enum DownloadError {
+    /// Its address answered 404 or 410: the file is gone (a deleted post,
+    /// or a link that expired at the site Discord's proxy fetches from).
+    Gone,
+    Failed(String),
+}
+
+impl From<String> for DownloadError {
+    fn from(e: String) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl From<&str> for DownloadError {
+    fn from(e: &str) -> Self {
+        Self::Failed(e.to_string())
+    }
+}
+
 /// Download `url` to a temporary file, in pieces (never whole in memory).
-fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, String> {
+fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, DownloadError> {
     use std::io::Write;
     let dir = temp_dir().ok_or("no cache folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -539,20 +559,24 @@ fn download_to_file(url: &str, stop: &AtomicBool) -> Result<String, String> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
     // (Errors without the address: attachment links are signed.)
     rt.block_on(async {
-        let mut r = reqwest::get(url).await.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
+        let r = reqwest::get(url).await.map_err(|e| e.without_url().to_string())?;
+        if matches!(r.status(), reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+            return Err(DownloadError::Gone);
+        }
+        let mut r = r.error_for_status().map_err(|e| e.without_url().to_string())?;
         let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
         let mut written = 0u64;
         while let Some(piece) = r.chunk().await.map_err(|e| e.without_url().to_string())? {
             if stop.load(Ordering::Relaxed) {
-                return Err("stopped".to_string());
+                return Err(DownloadError::Failed("stopped".to_string()));
             }
             written += piece.len() as u64;
             if written > MAX_VIDEO_DOWNLOAD {
-                return Err("the video is too big to download".to_string());
+                return Err(DownloadError::Failed("the video is too big to download".to_string()));
             }
             file.write_all(&piece).map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok::<(), DownloadError>(())
     })?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -574,7 +598,10 @@ fn run(url: &str, local: Option<String>, shared: &Arc<Mutex<Shared>>, ctl: &Arc<
                 if never_started && source == url && !ctl.stop.load(Ordering::Relaxed) {
                     log::info!("video: couldn't stream ({e}); downloading it instead");
                     clear_temp();
-                    source = download_to_file(url, &ctl.stop).map_err(|e| crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]))?;
+                    source = download_to_file(url, &ctl.stop).map_err(|e| match e {
+                        DownloadError::Gone => crate::i18n::tr("This video is no longer available.").to_string(),
+                        DownloadError::Failed(e) => crate::i18n::trf("Couldn't load the video: {e}", &[("e", &e)]),
+                    })?;
                     if let Ok(mut s) = shared.lock() {
                         s.local = Some(source.clone());
                     }

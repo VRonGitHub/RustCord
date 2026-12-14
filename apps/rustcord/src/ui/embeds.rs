@@ -509,8 +509,13 @@ impl RustCord {
             None => {
                 if let Some(p) = poster {
                     let image = egui::Image::new(p).rounding(rounding);
-                    bare = !matches!(image.load_for_size(ui.ctx(), rect.size()), Ok(egui::load::TexturePoll::Ready { .. }));
-                    image.paint_at(ui, rect);
+                    let poll = image.load_for_size(ui.ctx(), rect.size());
+                    bare = !matches!(poll, Ok(egui::load::TexturePoll::Ready { .. }));
+                    // (A poster that failed would draw egui's warning sign
+                    // over the box: the black box shows instead.)
+                    if poll.is_ok() {
+                        image.paint_at(ui, rect);
+                    }
                 }
             }
         }
@@ -539,8 +544,19 @@ impl RustCord {
         let st = p.state();
         if let Some(err) = &st.error {
             painter.rect_filled(rect, rounding, Color32::from_black_alpha(170));
-            painter.text(rect.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, err, FontId::proportional(13.0), Color32::WHITE);
-            painter.text(rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, crate::i18n::tr("Click to open it in your browser"), FontId::proportional(12.0), crate::style::rgba(255, 255, 255, 170));
+            // Wrapped to the box (a portrait video's is narrow), centred together.
+            let width = (rect.width() - 24.0).max(40.0);
+            let centred = |text: String, size: f32, color: Color32| {
+                let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(size), color, width);
+                job.halign = egui::Align::Center;
+                ui.fonts(|f| f.layout_job(job))
+            };
+            let message = centred(err.clone(), 13.0, Color32::WHITE);
+            let hint = centred(crate::i18n::tr("Click to open it in your browser").to_string(), 12.0, crate::style::rgba(255, 255, 255, 170));
+            let top = rect.center().y - (message.size().y + 6.0 + hint.size().y) / 2.0;
+            let below = top + message.size().y + 6.0;
+            painter.galley(pos2(rect.center().x, top), message, Color32::WHITE);
+            painter.galley(pos2(rect.center().x, below), hint, Color32::WHITE);
             if resp.clone().on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 actions.push(UiAction::OpenUrl(url.to_string()));
             }
