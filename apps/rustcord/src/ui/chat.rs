@@ -2274,10 +2274,7 @@ impl RustCord {
                         if dated {
                             self.divider(&mut row, &date(), unread_here);
                         }
-                        self.message_row(&mut row, m, grouped, me, prev_toolbar, editing, actions);
-                        if unread_here && !dated {
-                            new_line(&row, start + 8.0);
-                        }
+                        self.message_row(&mut row, m, grouped, unread_here && !dated, me, prev_toolbar, editing, actions);
                         let full = row.cursor().top() - start;
                         if gone_look.is_none() {
                             self.message_motion.borrow_mut().measured(m, full);
@@ -2287,11 +2284,7 @@ impl RustCord {
                         if dated {
                             self.divider(ui, &date(), unread_here);
                         }
-                        self.message_row(ui, m, grouped, me, prev_toolbar, editing, actions);
-                        if unread_here && !dated {
-                            // Discord's NEW line sits in the gap above the group.
-                            new_line(ui, start + 8.0);
-                        }
+                        self.message_row(ui, m, grouped, unread_here && !dated, me, prev_toolbar, editing, actions);
                     }
                     pad_to_whole(ui, origin);
                     if jump_here {
@@ -3327,12 +3320,14 @@ impl RustCord {
         });
     }
 
+    /// `new_above`: Discord's NEW line goes in the gap above it.
     #[allow(clippy::too_many_arguments)]
     fn message_row(
         &self,
         ui: &mut Ui,
         m: &Message,
         grouped: bool,
+        new_above: bool,
         me: Option<Id>,
         prev_toolbar: Option<(Id, Rect)>,
         editing: &mut Option<EditState>,
@@ -3341,6 +3336,11 @@ impl RustCord {
         let t = &self.theme;
         let top = ui.cursor().top();
         let bg = ui.painter().add(Shape::Noop);
+        // The NEW line, in the gap above the group: over the hover background,
+        // under the message's toolbar (which sticks out over it).
+        if new_above {
+            new_line(ui, top + 8.0);
+        }
         // Discord: each message padded 2 px top and bottom, 17 px more above
         // a group (the trailing gap below is the list's 3 px item spacing).
         // (The 16 px is Accessibility → Space Between Message Groups.)
