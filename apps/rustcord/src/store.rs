@@ -211,6 +211,14 @@ fn parse_list_item(v: &Value) -> Option<ListItem> {
     })
 }
 
+/// A member list row's member, as the shared member cache keeps them.
+fn list_member(item: &Option<ListItem>) -> Option<(Id, MemberInfo)> {
+    match item {
+        Some(ListItem::Member { user, nick, roles, styles, .. }) => Some((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() })),
+        _ => None,
+    }
+}
+
 /// Discord's member list id for a channel: "everyone" when @everyone can see
 /// it, else a murmur3 hash of the view-channel overwrites. Ported from Serein
 /// (crates/model/src/permissions.rs, MIT OR Apache-2.0), which follows
@@ -1992,6 +2000,10 @@ impl Store {
         let Some(gid) = Id::from_value(&v["guild_id"]) else { return };
         let Some(list_id) = v["id"].as_str() else { return };
         let mut fresh_presences = Vec::new();
+        // Members this update brings: only theirs go into the shared member
+        // cache. The rest of the list is as old as the op that brought it,
+        // and copying it back each time undid newer GUILD_MEMBER_UPDATEs.
+        let mut fresh_members = Vec::new();
         let list = self.member_lists.entry((gid, list_id.to_string())).or_default();
         if let Some(n) = v["member_count"].as_u64() {
             list.member_count = n as u32;
@@ -2025,11 +2037,13 @@ impl Store {
                             list.items.resize(idx + 1, None);
                         }
                         list.items[idx] = parse_list_item(item);
+                        fresh_members.extend(list_member(&list.items[idx]));
                     }
                 }
                 "INSERT" => {
                     let idx = index(&op["index"]).min(list.items.len());
                     list.items.insert(idx, parse_list_item(&op["item"]));
+                    fresh_members.extend(list_member(&list.items[idx]));
                 }
                 "UPDATE" => {
                     let idx = index(&op["index"]);
@@ -2040,6 +2054,7 @@ impl Store {
                         list.items.resize(idx + 1, None);
                     }
                     list.items[idx] = parse_list_item(&op["item"]);
+                    fresh_members.extend(list_member(&list.items[idx]));
                 }
                 "DELETE" => {
                     let idx = index(&op["index"]);
@@ -2056,12 +2071,10 @@ impl Store {
                 _ => {}
             }
         }
-        // Keep the shared presence/user/member caches warm from the list.
-        let mut fresh_members = Vec::new();
+        // Keep the shared presence/user caches warm from the list.
         for item in list.items.iter().flatten() {
-            if let ListItem::Member { user, presence, nick, roles, styles, .. } = item {
+            if let ListItem::Member { user, presence, .. } = item {
                 fresh_presences.push((user.clone(), presence.clone()));
-                fresh_members.push((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() }));
             }
         }
         for (u, p) in fresh_presences {
@@ -3393,5 +3406,26 @@ mod tests {
         let two = &store.messages[&Id(2)];
         assert_eq!((two.list.len(), two.list[0].id, two.has_more), (MAX_MESSAGES_PER_CHANNEL, Id(n - 299), true));
         assert_eq!(store.messages[&Id(3)].list[0].id, Id(20), "kept from where you left it");
+    }
+
+    /// A member list update writes the members it brings into the member
+    /// cache, not the whole list again: Alice's newer nick (from a
+    /// GUILD_MEMBER_UPDATE) stays when an op about Bob comes in.
+    #[test]
+    fn member_list_ops_leave_newer_members_alone() {
+        let mut store = Store::default();
+        let member = |id: &str, nick: &str| json!({ "member": { "user": { "id": id, "username": nick }, "nick": nick, "roles": [] } });
+        store.member_list_update(&json!({
+            "guild_id": "500", "id": "everyone", "member_count": 2, "online_count": 2,
+            "ops": [{ "op": "SYNC", "range": [0, 99], "items": [member("1", "old alice"), member("2", "bob")] }],
+        }));
+        assert_eq!(store.members[&(Id(500), Id(1))].nick.as_deref(), Some("old alice"));
+        store.remember_member(Id(500), &json!({ "user": { "id": "1" }, "nick": "alice", "roles": [] }));
+        store.member_list_update(&json!({
+            "guild_id": "500", "id": "everyone",
+            "ops": [{ "op": "UPDATE", "index": 1, "item": member("2", "bobby") }],
+        }));
+        assert_eq!(store.members[&(Id(500), Id(1))].nick.as_deref(), Some("alice"));
+        assert_eq!(store.members[&(Id(500), Id(2))].nick.as_deref(), Some("bobby"));
     }
 }
