@@ -62,13 +62,18 @@ impl RustCord {
         // small secondary button. Its yellow wash is laid on the floating
         // surface, as this card floats over the app.
         let fill = t.bg_floating.lerp_to_gamma(YELLOW, 0.08);
+        // The border is the yellow already mixed into the card, not a see-through
+        // yellow: egui centres a frame's stroke on its edge, so half of it lies
+        // outside the fill, and a see-through one let whatever is behind the card
+        // (the letters of a channel topic) show through it.
+        let border = fill.lerp_to_gamma(YELLOW, 0.32);
         egui::Area::new(egui::Id::new("spam_warnings")).order(Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 52.0)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (w, _) in &sw.shown {
                 egui::Frame::none()
                     .fill(fill)
                     .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, YELLOW.gamma_multiply(0.32)))
+                    .stroke(Stroke::new(1.0_f32, border))
                     .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(120) })
                     .inner_margin(egui::Margin { left: 12.0 + 16.0 + 16.0, right: 12.0, top: 12.0, bottom: 12.0 })
                     .show(ui, |ui| {
