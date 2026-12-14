@@ -12,14 +12,14 @@ const SPOILER: &str = "SPOILER_";
 
 impl Plugin for AnonymiseFileNames {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "AnonymiseFileNames",
-            name: "AnonymiseFileNames",
-            description: "Gives the files you upload a new name, so their original names (which can say who or where you are) aren't shared.",
-            authors: &["RustCord", "MidnightKingg"],
-            vencord_equivalent: Some("AnonymiseFileNames"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "AnonymiseFileNames",
+            "AnonymiseFileNames",
+            "Gives the files you upload a new name, so their original names (which can say who or where you are) aren't shared.",
+            &["RustCord", "MidnightKingg"],
+            Some("AnonymiseFileNames"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {

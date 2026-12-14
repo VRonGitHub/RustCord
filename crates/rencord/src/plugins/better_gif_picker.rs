@@ -15,14 +15,14 @@ pub struct BetterGifPicker;
 
 impl Plugin for BetterGifPicker {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: ID,
-            name: "BetterGifPicker",
-            description: "The GIF picker opens on your favourite GIFs instead of the trending page.",
-            authors: &["RustCord", "illnoobis"],
-            vencord_equivalent: Some("BetterGifPicker"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            ID,
+            "BetterGifPicker",
+            "The GIF picker opens on your favourite GIFs instead of the trending page.",
+            &["RustCord", "illnoobis"],
+            Some("BetterGifPicker"),
+            false,
+        )
     }
 }
 
@@ -34,7 +34,7 @@ mod tests {
     fn metadata_matches_spec() {
         let meta = BetterGifPicker.meta();
         assert_eq!(meta.id, "BetterGifPicker");
-        assert_eq!(meta.vencord_equivalent, Some("BetterGifPicker"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("BetterGifPicker"));
         assert!(!meta.default_enabled, "every ported plugin starts off");
         assert!(meta.description.contains("favourite"));
     }

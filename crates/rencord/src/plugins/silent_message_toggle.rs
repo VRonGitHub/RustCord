@@ -13,14 +13,14 @@ const SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
 
 impl Plugin for SilentMessageToggle {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "SilentMessageToggle",
-            name: "SilentMessageToggle",
-            description: "While on, your messages are sent silently, like \"@silent\": no notification sound or push for anyone.",
-            authors: &["RustCord", "MidnightKingg"],
-            vencord_equivalent: Some("SilentMessageToggle"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "SilentMessageToggle",
+            "SilentMessageToggle",
+            "While on, your messages are sent silently, like \"@silent\": no notification sound or push for anyone.",
+            &["RustCord", "MidnightKingg"],
+            Some("SilentMessageToggle"),
+            false,
+        )
     }
 
     fn before_send(&mut self, _cx: &Cx, msg: &mut OutgoingMessage) -> bool {

@@ -9,14 +9,14 @@ pub struct Translate;
 
 impl Plugin for Translate {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "Translate",
-            name: "Translate",
-            description: "Adds \"Translate\" to the menu of messages with text: it opens the text in Google Translate, in your language.",
-            authors: &["RustCord", "MidnightKingg"],
-            vencord_equivalent: Some("Translate"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "Translate",
+            "Translate",
+            "Adds \"Translate\" to the menu of messages with text: it opens the text in Google Translate, in your language.",
+            &["RustCord", "MidnightKingg"],
+            Some("Translate"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -27,7 +27,7 @@ impl Plugin for Translate {
         if msg.content.trim().is_empty() {
             return Vec::new();
         }
-        vec![MessageAction { id: "translate", label: "Translate".into(), danger: false }]
+        vec![MessageAction::new("translate", "Translate", false)]
     }
 
     fn run_message_action(&mut self, cx: &Cx, action: &str, msg: &mut Message) -> ActionOutcome {

@@ -11,6 +11,9 @@ chrono = "0.4"
 discord = { path = "../discord" }
 log = "0.4"
 regex = "1"
+# Sandboxed QuickJS runtime for JS/TS (Vencord/Equicord/Illegalcord definePlugin
+# and BetterDiscord .plugin.js) plugins; see src/script.rs.
+rquickjs = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"

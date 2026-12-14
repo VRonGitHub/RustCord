@@ -8,14 +8,14 @@ pub struct NoReplyMention;
 
 impl Plugin for NoReplyMention {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: "NoReplyMention",
-            name: "NoReplyMention",
-            description: "Replies start with \"@\" off, so they don't ping the author unless you turn it on.",
-            authors: &["RustCord", "DevModee"],
-            vencord_equivalent: Some("NoReplyMention"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            "NoReplyMention",
+            "NoReplyMention",
+            "Replies start with \"@\" off, so they don't ping the author unless you turn it on.",
+            &["RustCord", "DevModee"],
+            Some("NoReplyMention"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -47,7 +47,7 @@ mod tests {
     fn metadata_matches_spec() {
         let meta = NoReplyMention.meta();
         assert_eq!(meta.id, "NoReplyMention");
-        assert_eq!(meta.vencord_equivalent, Some("NoReplyMention"));
+        assert_eq!(meta.vencord_equivalent.as_deref(), Some("NoReplyMention"));
         assert!(!meta.default_enabled);
     }
 

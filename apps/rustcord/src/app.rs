@@ -171,6 +171,9 @@ pub struct RustCord {
 
     pub store: Store,
     pub rencord: Rencord,
+    pub plugin_search: String,
+    pub plugin_filter: crate::ui::PluginFilter,
+    pub plugin_status: String,
 
     pub theme: Theme,
     pub theme_css: String,
@@ -758,6 +761,9 @@ impl RustCord {
             theme_input: rencord.theme.source.clone().unwrap_or_default(),
             quick_css_input: rencord.theme.quick_css.clone(),
             rencord,
+            plugin_search: String::new(),
+            plugin_filter: crate::ui::PluginFilter::default(),
+            plugin_status: String::new(),
             current_guild: None,
             current_channel: None,
             last_channel: nav.as_ref().map(|n| n.last_channel.iter().copied().collect()).unwrap_or_default(),
@@ -3669,6 +3675,24 @@ impl RustCord {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let mut content = content;
+        if self.uploads.get(&channel).is_none_or(Vec::is_empty) && content.starts_with('/') {
+            let body = &content[1..];
+            let (cmd, rest) = match body.split_once(char::is_whitespace) {
+                Some((c, r)) => (c, r.trim_start()),
+                None => (body, ""),
+            };
+            if !cmd.is_empty() && !cmd.contains('/') {
+                match self.rencord.run_command(channel, cmd, rest) {
+                    rencord::CommandOutcome::Send(text) => content = text,
+                    rencord::CommandOutcome::Notice(msg) => {
+                        self.toast(msg, false);
+                        return;
+                    }
+                    rencord::CommandOutcome::NotHandled => {}
+                }
+            }
+        }
         let content = self.expand_shortcodes(&content, channel);
         let content = self.resolve_mentions(&content, channel);
 

@@ -12,14 +12,14 @@ pub struct NoPendingCount;
 
 impl Plugin for NoPendingCount {
     fn meta(&self) -> PluginMeta {
-        PluginMeta {
-            id: ID,
-            name: "NoPendingCount",
-            description: "Removes the ping count of incoming friend requests and message requests.",
-            authors: &["RustCord", "zFoudaz"],
-            vencord_equivalent: Some("NoPendingCount"),
-            default_enabled: false,
-        }
+        PluginMeta::builtin(
+            ID,
+            "NoPendingCount",
+            "Removes the ping count of incoming friend requests and message requests.",
+            &["RustCord", "zFoudaz"],
+            Some("NoPendingCount"),
+            false,
+        )
     }
 
     fn settings(&self) -> Vec<SettingDef> {
