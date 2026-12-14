@@ -986,10 +986,12 @@ impl RustCord {
         let Some(picker) = self.emoji_picker.as_ref() else { return };
         // (The pickers don't offer these; a Nitro-locked emoji would reach
         // Discord as plain ":name:" text. With FakeNitro a message's go out
-        // as links: see `fake_nitro_emojis`.)
+        // as links: see `fake_nitro_emojis`. A forum's settings check theirs
+        // below: the server's own, which need no Nitro there.)
         if let PickedEmoji::Custom { id, .. } = &picked {
             let faked = matches!(picker.target, PickerTarget::Insert { .. }) && self.message_emoji_rules(None).fake;
-            if !faked && self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
+            let settings = matches!(picker.target, PickerTarget::Settings { .. });
+            if !faked && !settings && self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
                 return;
             }
         }
@@ -1013,10 +1015,13 @@ impl RustCord {
                 return;
             }
             (PickerTarget::Settings { channel, slot }, _) => {
-                // Discord offers a server's own emoji here, and Unicode ones.
+                // Discord offers a server's own emoji here, and Unicode ones
+                // (an own one that stopped being available isn't one).
                 if let PickedEmoji::Custom { id, .. } = &picked {
                     let guild = self.store.channels.get(channel).and_then(|c| c.guild_id);
-                    let own = guild.and_then(|g| self.store.guilds.get(&g)).is_some_and(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id)));
+                    let own = guild
+                        .and_then(|g| self.store.guilds.get(&g))
+                        .is_some_and(|g| g.guild.emojis.iter().any(|e| e.id == Some(*id) && e.available != Some(false)));
                     if !own {
                         self.toast(crate::i18n::tr("Only this server's emoji can be used here."), true);
                         return;

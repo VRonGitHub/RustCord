@@ -160,8 +160,15 @@ impl RustCord {
         // just above the tag dialog).
         let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
-        // (FakeNitro unlocks what goes into a message, not reactions.)
-        let rules = if matches!(picker.target, PickerTarget::Insert { .. }) { self.message_emoji_rules(channel) } else { self.emoji_rules(channel) };
+        // (FakeNitro unlocks what goes into a message, not reactions. A
+        // forum's settings take Unicode emoji and the server's own, animated
+        // ones too: other servers' aren't shown, as in Discord's picker for
+        // community content.)
+        let rules = match picker.target {
+            PickerTarget::Insert { .. } => self.message_emoji_rules(channel),
+            PickerTarget::Settings { .. } => crate::features::EmojiRules { nitro: true, external: false, ..self.emoji_rules(channel) },
+            _ => self.emoji_rules(channel),
+        };
         // Its lists: your frecency settings and the server's top emoji.
         let guild = channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         self.want_frecency();
@@ -191,9 +198,12 @@ impl RustCord {
                         let rects = expression::panel_rects(full, false, true);
                         ui.painter().hline(full.x_range(), rects.body().top(), Stroke::new(1.0_f32, t.border_subtle));
                         let hint = if reacting { crate::i18n::tr("Find the perfect reaction") } else { crate::i18n::tr("Find the perfect emoji") };
-                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, &mut search, &mut shown, hint, first_frame);
+                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, reacting, &mut search, &mut shown, hint, first_frame);
                     });
             });
+        // (Enter belongs to the picker's search box while it's open: a
+        // dialog underneath, such as a forum tag's, mustn't take it too.)
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
 
         if let Some(p) = self.emoji_picker.as_mut() {
             p.search = search;

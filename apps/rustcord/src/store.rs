@@ -323,6 +323,10 @@ pub struct Store {
     pub session_id: Option<String>,
     pub guild_order: Vec<Id>,
     pub guilds: HashMap<Id, GuildState>,
+    /// Goes up whenever a server's emoji list is replaced (a renamed emoji
+    /// or one that stopped being available counts the same), so the emoji
+    /// picker knows to look again.
+    pub emoji_rev: u64,
     pub channels: HashMap<Id, Channel>,
     pub messages: HashMap<Id, ChannelMessages>,
     /// Your own role ids per guild, for permission checks.
@@ -737,6 +741,7 @@ impl Store {
         let Some(gs) = Id::from_value(&d["guild_id"]).and_then(|id| self.guilds.get_mut(&id)) else { return };
         if let Ok(list) = Vec::<discord::model::GuildEmoji>::deserialize(&d["emojis"]) {
             gs.guild.emojis = list;
+            self.emoji_rev += 1;
         }
     }
 
@@ -851,6 +856,7 @@ impl Store {
             }
         }
         self.guilds.insert(id, GuildState { guild, channels: channel_ids });
+        self.emoji_rev += 1;
         self.set_guild_events(id, &g["guild_scheduled_events"]);
         // A server not seen before goes in front of the others, as in
         // Discord's client (so of those in no folder, the last listed is first).

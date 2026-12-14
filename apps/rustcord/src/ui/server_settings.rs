@@ -1166,6 +1166,7 @@ impl RustCord {
         let emojis: Vec<GuildEmoji> = list.iter().filter_map(|v| GuildEmoji::deserialize(v).ok()).collect();
         if let Some(gs) = self.store.guilds.get_mut(&g) {
             gs.guild.emojis = emojis;
+            self.store.emoji_rev += 1;
         }
     }
 
