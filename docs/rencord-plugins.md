@@ -47,8 +47,10 @@ No JavaScript needed. Hooks are value-rewrites:
 
 Replace rules may set `"regex": true` (with `"case_insensitive": true`). Action
 URLs support `{content_url}`, `{author_id}`, `{channel_id}`, `{message_id}`,
-`{guild_id}` and `{setting:key}`, and must be `https://`. `commands` are
-recorded and shown in the Plugins tab; command dispatch is not wired yet.
+`{guild_id}` and `{setting:key}`, and must be `https://`. `commands` accept
+either plain names or `{ "name", "description", "output", "notice" }` objects
+for `/name args` slash commands (`output` sends text with `{args}` and
+`{setting:key}` expansion; `notice` shows a local toast without sending).
 
 ## definePlugin (Vencord / Equicord / Illegalcord)
 
@@ -72,8 +74,13 @@ What works:
 - `dependencies: ["OtherPlugin"]` — enabling this plugin enables its deps
 - `required: true` — always on, cannot be switched off
 - `enabledByDefault`, `tags`, `authors` (`Devs.*` / `EquicordDevs.*` /
-  `IllegalcordDevs.*` included), `commands` (recorded, shown)
+  `IllegalcordDevs.*` included)
+- `commands: [{ name, description, execute(args, ctx) }]` — `/name args`
+  returning a string or `{ content }` sends it; returning `{ notice }` shows a
+  local toast
 - `FluxDispatcher.subscribe(...)` from inside `start()`
+- `Rencord.storage.get/set/delete` and `console.log`/`warn`/`error` (shown in
+  the card's **Console / Dev Info** section)
 
 What does not work — and is listed in the plugin's *Partial compatibility*
 notes in the Plugins tab: webpack `patches` (RustCord has no Discord web
@@ -107,9 +114,24 @@ export default definePlugin({
 
 `module.exports = class …` (or a factory returning one). `start()` / `stop()`,
 `getName()` / `getAuthor()` / `getVersion()` / `getDescription()` (or the
-`@meta` comment) for metadata, and `BdApi.Data.load/save/delete` — kept
-in-memory for the session. `BdApi.Patcher`, `BdApi.DOM`, `BdApi.Webpack` and
-`BdApi.UI` surfaces are stubbed no-ops and noted when used.
+`@meta` comment) for metadata, and `BdApi.Data.load/save/delete` — persisted in
+`rencord.json`. `BdApi.UI.showToast` writes into the plugin's **Console / Dev
+Info** log; `BdApi.Patcher`, `BdApi.DOM`, `BdApi.Webpack` and modal surfaces
+are stubbed no-ops and noted when used.
+
+## Developing plugins in RustCord
+
+In **Settings → Rencord Plugins**:
+
+- **New Plugin…** scaffolds a starter Declarative JSON, TypeScript (`definePlugin`,
+  with `rencord.d.ts` ambient types written alongside it), or BetterDiscord
+  `.plugin.js` file and opens it.
+- **Auto-Reload** watches the plugins folder while the tab is open and reloads
+  when you save your file.
+- **Install Folder…** installs an Illegalcord-style plugin folder recursively.
+- Each external plugin card has **Open File** and a **Console / Dev Info**
+  collapsible showing its path, `console.*`/`BdApi.UI.showToast` output, and
+  hook errors.
 
 ```js
 /**

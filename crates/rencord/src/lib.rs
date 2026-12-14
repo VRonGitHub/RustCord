@@ -14,6 +14,7 @@ pub mod script;
 pub mod settings;
 pub mod theme;
 
+pub use external::TemplateKind;
 pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
 use discord::model::{Id, Message, OutgoingMessage};
@@ -165,6 +166,13 @@ pub enum ActionOutcome {
     OpenUrl(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandOutcome {
+    NotHandled,
+    Send(String),
+    Notice(String),
+}
+
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only
 /// implements what it needs.
 pub trait Plugin: Send {
@@ -218,6 +226,29 @@ pub trait Plugin: Send {
     fn run_message_action(&mut self, _cx: &Cx, _action: &str, _msg: &mut Message) -> ActionOutcome {
         ActionOutcome::Nothing
     }
+
+    /// Slash command `/name args` dispatched before sending a message.
+    fn run_command(&mut self, _cx: &Cx, _name: &str, _args: &str, _channel: Id) -> CommandOutcome {
+        CommandOutcome::NotHandled
+    }
+
+    /// Captured `console.*`, toast, and hook error lines for the developer view.
+    fn recent_logs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn clear_logs(&mut self) {}
+
+    /// Persistent key-value storage (`BdApi.Data` / `Rencord.storage`).
+    fn snapshot_data(&self) -> Option<BTreeMap<String, serde_json::Value>> {
+        None
+    }
+
+    fn restore_data(&mut self, _data: &BTreeMap<String, serde_json::Value>) {}
+
+    fn take_data_dirty(&mut self) -> bool {
+        false
+    }
 }
 
 pub struct Entry {
@@ -249,6 +280,8 @@ pub struct PluginConfig {
     pub favorite: bool,
     #[serde(default)]
     pub settings: BTreeMap<String, SettingValue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -306,10 +339,13 @@ impl Entry {
 }
 
 fn entry_from_plugin(
-    plugin: Box<dyn Plugin>,
+    mut plugin: Box<dyn Plugin>,
     saved: Option<&PluginConfig>,
     origin_path: Option<PathBuf>,
 ) -> Entry {
+    if let Some(data) = saved.map(|s| &s.data).filter(|d| !d.is_empty()) {
+        plugin.restore_data(data);
+    }
     let meta = plugin.meta();
     let runnable = meta.compat.runnable();
     let enabled = runnable && (meta.required || saved.map(|s| s.enabled).unwrap_or(meta.default_enabled));
@@ -380,8 +416,13 @@ impl Rencord {
             theme: file.theme,
         };
         let me = r.me;
+        let mut dirty = false;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
+            dirty |= e.plugin.take_data_dirty();
+        }
+        if dirty {
+            r.save();
         }
         r
     }
@@ -399,6 +440,7 @@ impl Rencord {
                             enabled: e.enabled,
                             favorite: e.favorite,
                             settings: e.settings.values().clone(),
+                            data: e.plugin.snapshot_data().unwrap_or_default(),
                         },
                     )
                 })
@@ -535,6 +577,7 @@ impl Rencord {
                     enabled: e.enabled,
                     favorite: e.favorite,
                     settings: e.settings.values().clone(),
+                    data: e.plugin.snapshot_data().unwrap_or_default(),
                 },
             );
             if e.is_external() && e.enabled {
@@ -586,6 +629,21 @@ impl Rencord {
         Ok(installed)
     }
 
+    pub fn create_template_plugin(
+        &mut self,
+        name: &str,
+        kind: TemplateKind,
+    ) -> Result<PathBuf, String> {
+        let dir = self
+            .plugins_dir
+            .clone()
+            .ok_or_else(|| "No plugins folder is available.".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't create plugins folder: {e}"))?;
+        let created = external::create_template_plugin(&dir, name, kind)?;
+        self.reload_external();
+        Ok(created)
+    }
+
     pub fn remove_external(&mut self, index: usize) -> Result<String, String> {
         let dir = self
             .plugins_dir
@@ -629,12 +687,20 @@ impl Rencord {
     /// is disabled instead of taking the client down.
     fn each(&mut self, mut f: impl FnMut(&mut dyn Plugin, &Cx) -> bool) -> bool {
         let me = self.me;
+        let mut keep = true;
+        let mut dirty = false;
         for e in self.entries.iter_mut().filter(|e| e.enabled) {
-            if !e.guarded(me, true, &mut f) {
-                return false;
+            let r = e.guarded(me, true, &mut f);
+            dirty |= e.plugin.take_data_dirty();
+            if !r {
+                keep = false;
+                break;
             }
         }
-        true
+        if dirty {
+            self.save();
+        }
+        keep
     }
 
     pub fn before_send(&mut self, msg: &mut OutgoingMessage) -> bool {
@@ -701,9 +767,50 @@ impl Rencord {
 
     pub fn run_message_action(&mut self, index: usize, action: &str, msg: &mut Message) -> ActionOutcome {
         let me = self.me;
-        match self.entries.get_mut(index) {
-            Some(e) if e.enabled => e.guarded(me, ActionOutcome::Nothing, |p, cx| p.run_message_action(cx, action, msg)),
-            _ => ActionOutcome::Nothing,
+        let (out, dirty) = match self.entries.get_mut(index) {
+            Some(e) if e.enabled => {
+                let out = e.guarded(me, ActionOutcome::Nothing, |p, cx| p.run_message_action(cx, action, msg));
+                (out, e.plugin.take_data_dirty())
+            }
+            _ => (ActionOutcome::Nothing, false),
+        };
+        if dirty {
+            self.save();
+        }
+        out
+    }
+
+    pub fn run_command(&mut self, channel: Id, name: &str, args: &str) -> CommandOutcome {
+        let me = self.me;
+        let mut dirty = false;
+        let mut outcome = CommandOutcome::NotHandled;
+        for e in self.entries.iter_mut().filter(|e| e.enabled) {
+            if !e.meta.commands.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let r = e.guarded(me, CommandOutcome::NotHandled, |p, cx| p.run_command(cx, name, args, channel));
+            dirty |= e.plugin.take_data_dirty();
+            if r != CommandOutcome::NotHandled {
+                outcome = r;
+                break;
+            }
+        }
+        if dirty {
+            self.save();
+        }
+        outcome
+    }
+
+    pub fn plugin_logs(&self, index: usize) -> Vec<String> {
+        self.entries
+            .get(index)
+            .map(|e| e.plugin.recent_logs())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_plugin_logs(&mut self, index: usize) {
+        if let Some(e) = self.entries.get_mut(index) {
+            e.plugin.clear_logs();
         }
     }
 }

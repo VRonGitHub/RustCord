@@ -3040,9 +3040,35 @@ impl RustCord {
         );
         ui.add_space(8.0);
 
-        // Action bar: Install, Open Folder, Reload, Disable All
+        // Auto-Reload: poll external plugin file mtimes every second while the tab is open.
+        let auto_reload_id = egui::Id::new("rencord_auto_reload");
+        let mtime_state_id = egui::Id::new("rencord_auto_reload_state");
+        let mut auto_reload = ui.data(|d| d.get_temp::<bool>(auto_reload_id).unwrap_or(false));
+        if auto_reload {
+            if let Some(dir) = self.rencord.plugins_dir().map(std::path::Path::to_path_buf) {
+                let now = ui.input(|i| i.time);
+                let (last_check, last_sig): (f64, u64) = ui.data(|d| d.get_temp(mtime_state_id).unwrap_or((0.0, 0)));
+                if now - last_check >= 1.0 {
+                    let sig = plugins_dir_signature(&dir);
+                    if last_sig != 0 && sig != last_sig {
+                        let rep = self.rencord.reload_external();
+                        self.plugin_status = if rep.errors.is_empty() {
+                            format!("Auto-reloaded {} external plugin(s).", rep.loaded)
+                        } else {
+                            format!("Auto-reloaded {} external plugin(s) with {} issue(s).", rep.loaded, rep.errors.len())
+                        };
+                    }
+                    ui.data_mut(|d| d.insert_temp(mtime_state_id, (now, sig)));
+                }
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+        }
+
+        // Action bar: Install, Install Folder, New Plugin, Open Folder, Reload, Auto-Reload, Disable All
         let disable_confirm_id = egui::Id::new("rencord_disable_all_confirm");
+        let new_plugin_open_id = egui::Id::new("rencord_new_plugin_open");
         let confirming_disable = ui.data(|d| d.get_temp::<bool>(disable_confirm_id).unwrap_or(false));
+        let mut new_plugin_open = ui.data(|d| d.get_temp::<bool>(new_plugin_open_id).unwrap_or(false));
         let mut do_disable_all = false;
         ui.horizontal_wrapped(|ui| {
             if primary_button(ui, t, "Install Plugin…").clicked() {
@@ -3056,6 +3082,18 @@ impl RustCord {
                         Err(e) => self.plugin_status = format!("Couldn't install plugin: {e}"),
                     }
                 }
+            }
+            if secondary_button(ui, t, "Install Folder…").clicked() {
+                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Install Plugin Folder")).pick_folder() {
+                    match self.rencord.install_plugin_file(&path) {
+                        Ok(name) => self.plugin_status = format!("Installed {name}."),
+                        Err(e) => self.plugin_status = format!("Couldn't install plugin folder: {e}"),
+                    }
+                }
+            }
+            if secondary_button(ui, t, if new_plugin_open { "Close Builder" } else { "New Plugin…" }).clicked() {
+                new_plugin_open = !new_plugin_open;
+                ui.data_mut(|d| d.insert_temp(new_plugin_open_id, new_plugin_open));
             }
             if secondary_button(ui, t, "Open Plugins Folder").clicked() {
                 if let Some(dir) = self.rencord.plugins_dir() {
@@ -3073,6 +3111,16 @@ impl RustCord {
                     format!("Reloaded {} external plugin(s) with {} issue(s).", rep.loaded, rep.errors.len())
                 };
             }
+            if ui.checkbox(&mut auto_reload, crate::i18n::tr("Auto-Reload")).on_hover_text(crate::i18n::tr("Watch plugins folder and reload when files change")).changed() {
+                ui.data_mut(|d| d.insert_temp(auto_reload_id, auto_reload));
+                if auto_reload {
+                    if let Some(dir) = self.rencord.plugins_dir() {
+                        let sig = plugins_dir_signature(dir);
+                        let now = ui.input(|i| i.time);
+                        ui.data_mut(|d| d.insert_temp(mtime_state_id, (now, sig)));
+                    }
+                }
+            }
             if enabled_count > 0 {
                 let label = if confirming_disable { "Confirm Disable All" } else { "Disable All" };
                 if action_button(ui, t, label, ButtonKind::CriticalSecondary).clicked() {
@@ -3087,6 +3135,48 @@ impl RustCord {
                 ui.data_mut(|d| d.insert_temp(disable_confirm_id, false));
             }
         });
+        if new_plugin_open {
+            ui.add_space(6.0);
+            let name_id = egui::Id::new("rencord_new_plugin_name");
+            let kind_id = egui::Id::new("rencord_new_plugin_kind");
+            let mut draft_name = ui.data(|d| d.get_temp::<String>(name_id).unwrap_or_default());
+            let mut draft_kind = ui.data(|d| d.get_temp::<rencord::TemplateKind>(kind_id).unwrap_or(rencord::TemplateKind::VencordScript));
+            Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(bold("Create New Plugin").size(14.0).color(t.header_primary));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(TextEdit::singleline(&mut draft_name).hint_text("MyPlugin").desired_width(180.0));
+                    crate::ui::select::Select::from_id_salt("rencord_new_plugin_kind_sel")
+                        .width(240.0)
+                        .selected_text(draft_kind.label())
+                        .show_ui(ui, |ui| {
+                            for k in rencord::TemplateKind::ALL {
+                                if crate::ui::select::option(ui, draft_kind == k, k.label()).clicked() {
+                                    draft_kind = k;
+                                }
+                            }
+                        });
+                    if primary_button(ui, t, "Create & Load").clicked() {
+                        match self.rencord.create_template_plugin(&draft_name, draft_kind) {
+                            Ok(path) => {
+                                self.plugin_status = format!("Created {}.", path.display());
+                                draft_name.clear();
+                                ui.data_mut(|d| d.insert_temp(new_plugin_open_id, false));
+                                open_directory(&path);
+                            }
+                            Err(e) => self.plugin_status = format!("Couldn't create plugin: {e}"),
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Scaffolds a starter plugin with settings, a /command, and rencord.d.ts for TypeScript autocomplete.").size(11.5).color(t.text_muted));
+            });
+            ui.data_mut(|d| {
+                d.insert_temp(name_id, draft_name);
+                d.insert_temp(kind_id, draft_kind);
+            });
+        }
         if do_disable_all {
             self.rencord.disable_all();
             self.plugin_status = "Disabled all plugins.".into();
@@ -3123,6 +3213,27 @@ impl RustCord {
                     }
                 });
         });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            for f in [
+                PluginFilter::All,
+                PluginFilter::Enabled,
+                PluginFilter::BuiltIn,
+                PluginFilter::User,
+                PluginFilter::Favorites,
+                PluginFilter::Issues,
+            ] {
+                let count = self.rencord.entries().iter().filter(|e| f.matches(e)).count();
+                let active = self.plugin_filter == f;
+                let text = format!("{} ({count})", f.label());
+                let btn = egui::Button::new(RichText::new(text).size(11.5).color(if active { Color32::WHITE } else { t.text_normal }))
+                    .fill(if active { t.accent } else { t.bg_secondary })
+                    .rounding(12.0);
+                if ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.plugin_filter = f;
+                }
+            }
+        });
         ui.add_space(10.0);
 
         let query = self.plugin_search.trim().to_ascii_lowercase();
@@ -3146,6 +3257,7 @@ impl RustCord {
         let mut toggles = Vec::new();
         let mut fav_toggles = Vec::new();
         let mut changes = Vec::new();
+        let mut clear_logs_idx = None;
         let mut remove_idx = None;
         for i in indices {
             let e = &self.rencord.entries()[i];
@@ -3177,7 +3289,8 @@ impl RustCord {
                         ui.label(RichText::new(" required ").size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
                     }
                     if !e.meta.commands.is_empty() {
-                        ui.label(RichText::new(format!(" commands: {} ", e.meta.commands.join(", "))).size(10.5).strong().color(Color32::WHITE).background_color(t.bg_tertiary));
+                        let cmds: Vec<String> = e.meta.commands.iter().map(|c| format!("/{c}")).collect();
+                        ui.label(RichText::new(format!(" {} ", cmds.join("  "))).size(10.5).strong().color(Color32::WHITE).background_color(t.bg_tertiary));
                     }
                     if let Some(badge) = e.meta.compat.badge() {
                         let bg = match e.meta.compat {
@@ -3228,10 +3341,46 @@ impl RustCord {
                     });
                 }
                 if e.is_external() {
+                    let logs = self.rencord.plugin_logs(i);
+                    let dev_title = if logs.is_empty() {
+                        "Console / Dev Info".to_string()
+                    } else {
+                        format!("Console / Dev Info ({})", logs.len())
+                    };
+                    CollapsingHeader::new(RichText::new(dev_title).color(t.header_secondary)).id_salt(("plugin_dev", i)).show(ui, |ui| {
+                        if let Some(origin) = &e.origin_path {
+                            ui.label(RichText::new(format!("Path: {}", origin.display())).size(11.5).color(t.text_muted));
+                        }
+                        if logs.is_empty() {
+                            ui.label(RichText::new("No console output yet.").size(11.5).color(t.text_muted));
+                        } else {
+                            Frame::none().fill(t.bg_primary).rounding(6.0).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for line in &logs {
+                                    let c = if line.starts_with("[error]") {
+                                        t.danger
+                                    } else if line.starts_with("[warn]") {
+                                        Color32::from_rgb(250, 166, 26)
+                                    } else {
+                                        t.text_normal
+                                    };
+                                    ui.label(RichText::new(line).size(11.5).monospace().color(c));
+                                }
+                            });
+                            if secondary_button(ui, t, "Clear Logs").clicked() {
+                                clear_logs_idx = Some(i);
+                            }
+                        }
+                    });
                     let rem_id = egui::Id::new(("rencord_remove_confirm", i));
                     let confirming_remove = ui.data(|d| d.get_temp::<bool>(rem_id).unwrap_or(false));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
+                        if let Some(origin) = &e.origin_path {
+                            if secondary_button(ui, t, "Open File").clicked() {
+                                open_directory(origin);
+                            }
+                        }
                         let label = if confirming_remove { "Click again to Remove" } else { "Remove" };
                         if action_button(ui, t, label, ButtonKind::CriticalSecondary).clicked() {
                             if confirming_remove {
@@ -3254,6 +3403,9 @@ impl RustCord {
         }
         for (i, key, value) in changes {
             self.rencord.set_setting(i, &key, value);
+        }
+        if let Some(i) = clear_logs_idx {
+            self.rencord.clear_plugin_logs(i);
         }
         if let Some(i) = remove_idx {
             match self.rencord.remove_external(i) {
@@ -4156,10 +4308,11 @@ pub enum PluginFilter {
     Illegalcord,
     BetterDiscord,
     User,
+    Issues,
 }
 
 impl PluginFilter {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::All,
         Self::Enabled,
         Self::Disabled,
@@ -4170,6 +4323,7 @@ impl PluginFilter {
         Self::Illegalcord,
         Self::BetterDiscord,
         Self::User,
+        Self::Issues,
     ];
 
     fn label(self) -> &'static str {
@@ -4183,7 +4337,8 @@ impl PluginFilter {
             Self::Equicord => "Equicord",
             Self::Illegalcord => "Illegalcord",
             Self::BetterDiscord => "BetterDiscord",
-            Self::User => "User Plugins",
+            Self::User => "External",
+            Self::Issues => "Issues",
         }
     }
 
@@ -4199,8 +4354,37 @@ impl PluginFilter {
             Self::Illegalcord => e.meta.source == PluginSource::Illegalcord,
             Self::BetterDiscord => e.meta.source == PluginSource::BetterDiscord,
             Self::User => e.meta.source == PluginSource::User || e.is_external(),
+            Self::Issues => !e.runnable() || e.crashed.is_some() || matches!(e.meta.compat, CompatStatus::Partial(_)),
         }
     }
+}
+
+fn plugins_dir_signature(dir: &std::path::Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else { continue };
+        let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for p in entries {
+            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.')) {
+                continue;
+            }
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(meta) = p.metadata() {
+                p.hash(&mut hasher);
+                meta.len().hash(&mut hasher);
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        dur.as_nanos().hash(&mut hasher);
+                    }
+                }
+            }
+        }
+    }
+    hasher.finish()
 }
 
 fn plugin_matches(e: &Entry, query_lower: &str, filter: PluginFilter) -> bool {

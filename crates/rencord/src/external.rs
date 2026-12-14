@@ -2,8 +2,8 @@
 //! JS/TS metadata inspection for `~/.config/rustcord/plugins/`.
 
 use crate::{
-    ActionOutcome, CompatStatus, Cx, DeleteAction, MessageAction, Plugin, PluginMeta,
-    PluginSource, SettingDef,
+    ActionOutcome, CommandOutcome, CompatStatus, Cx, DeleteAction, MessageAction, Plugin,
+    PluginMeta, PluginSource, SettingDef,
 };
 use discord::model::{Id, Message, OutgoingMessage};
 use regex::{Regex, RegexBuilder};
@@ -78,6 +78,13 @@ pub fn load_dir(
 }
 
 fn is_plugin_file(path: &Path) -> bool {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".d.ts"))
+    {
+        return false;
+    }
     matches!(
         path.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref(),
         Some("json" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx")
@@ -219,9 +226,27 @@ struct JsonPluginFile {
     settings: Vec<JsonSetting>,
     #[serde(default)]
     hooks: JsonHooks,
-    /// Slash-command names this plugin would register (metadata only).
+    /// Slash commands this plugin registers (`"name"` or `{ "name", "output", "notice" }`).
     #[serde(default)]
-    commands: Vec<String>,
+    commands: Vec<JsonCommandEntry>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+enum JsonCommandEntry {
+    Name(String),
+    Full(JsonCommand),
+}
+
+#[derive(Clone, Deserialize)]
+struct JsonCommand {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    output: Option<String>,
+    #[serde(default)]
+    notice: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -335,6 +360,7 @@ pub struct DeclarativePlugin {
     keep_deleted_messages: bool,
     keep_deleted_messages_setting: Option<String>,
     message_actions: Vec<ActionRule>,
+    commands: Vec<JsonCommand>,
 }
 
 fn compile_replace(rule: ReplaceRule) -> Result<CompiledReplace, String> {
@@ -475,6 +501,25 @@ pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
         parsed.authors.into_iter().map(Cow::Owned).collect()
     };
 
+    let commands: Vec<JsonCommand> = parsed
+        .commands
+        .into_iter()
+        .map(|c| match c {
+            JsonCommandEntry::Name(name) => JsonCommand {
+                name,
+                description: String::new(),
+                output: None,
+                notice: None,
+            },
+            JsonCommandEntry::Full(cmd) => cmd,
+        })
+        .filter(|c| !c.name.trim().is_empty())
+        .collect();
+    let command_names: Vec<Cow<'static, str>> = commands
+        .iter()
+        .map(|c| Cow::Owned(c.name.trim().trim_start_matches('/').to_string()))
+        .collect();
+
     let meta = PluginMeta {
         id: Cow::Owned(id),
         name: Cow::Owned(name),
@@ -486,7 +531,7 @@ pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
         version: parsed.version.map(Cow::Owned),
         tags: parsed.tags.into_iter().map(Cow::Owned).collect(),
         compat: CompatStatus::Full,
-        commands: parsed.commands.into_iter().map(Cow::Owned).collect(),
+        commands: command_names,
         required: false,
         dependencies: Vec::new(),
     };
@@ -507,6 +552,7 @@ pub fn parse_json_plugin(raw: &str) -> Result<DeclarativePlugin, String> {
         keep_deleted_messages: parsed.hooks.keep_deleted_messages,
         keep_deleted_messages_setting: parsed.hooks.keep_deleted_messages_setting,
         message_actions: parsed.hooks.message_actions,
+        commands,
     })
 }
 
@@ -673,6 +719,224 @@ impl Plugin for DeclarativePlugin {
             ActionOutcome::Nothing
         }
     }
+
+    fn run_command(&mut self, cx: &Cx, name: &str, args: &str, _channel: Id) -> CommandOutcome {
+        let Some(cmd) = self
+            .commands
+            .iter()
+            .find(|c| c.name.trim_start_matches('/').eq_ignore_ascii_case(name))
+        else {
+            return CommandOutcome::NotHandled;
+        };
+        if let Some(output) = &cmd.output {
+            let text = interpolate_settings(output, cx).replace("{args}", args);
+            return CommandOutcome::Send(text.trim().to_string());
+        }
+        if let Some(notice) = &cmd.notice {
+            let text = interpolate_settings(notice, cx).replace("{args}", args);
+            return CommandOutcome::Notice(text);
+        }
+        let _ = &cmd.description;
+        CommandOutcome::NotHandled
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TemplateKind {
+    DeclarativeJson,
+    VencordScript,
+    BetterDiscord,
+}
+
+impl TemplateKind {
+    pub const ALL: [Self; 3] = [Self::DeclarativeJson, Self::VencordScript, Self::BetterDiscord];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DeclarativeJson => "Declarative JSON (.rencord.json)",
+            Self::VencordScript => "Vencord / Rencord TypeScript (.ts)",
+            Self::BetterDiscord => "BetterDiscord (.plugin.js)",
+        }
+    }
+}
+
+/// TypeScript ambient declarations placed alongside scaffolded `.ts` plugins.
+pub const RENCORD_DTS: &str = r#"declare const OptionType: {
+    readonly STRING: 0;
+    readonly NUMBER: 1;
+    readonly BIGINT: 2;
+    readonly BOOLEAN: 3;
+    readonly SELECT: 4;
+    readonly SLIDER: 5;
+};
+
+declare function definePluginSettings<T extends Record<string, { type: number; description?: string; default?: unknown; options?: Array<{ label: string; value: unknown; default?: boolean }> }>>(
+    def: T,
+): { def: T; store: { [K in keyof T]: any } };
+
+declare function definePlugin(def: {
+    name: string;
+    description: string;
+    authors?: Array<string | { name: string }>;
+    version?: string;
+    tags?: string[];
+    dependencies?: string[];
+    required?: boolean;
+    enabledByDefault?: boolean;
+    settings?: { def: unknown; store: Record<string, any> };
+    commands?: Array<string | { name: string; description?: string; execute?: (args: string, ctx: { channelId: string }) => string | { content?: string; notice?: string } | void }>;
+    start?: () => void;
+    stop?: () => void;
+    onBeforeMessageSend?: (channelId: string, msg: { content: string }, opts?: unknown) => { cancel?: boolean } | void;
+    onBeforeMessageEdit?: (channelId: string, messageId: string, msg: { content: string }) => { cancel?: boolean } | void;
+    flux?: {
+        MESSAGE_CREATE?: (msg: { id: string; channel_id: string; content: string; author?: { id: string; username: string } }) => void;
+        MESSAGE_UPDATE?: (msg: { id: string; channel_id: string; content: string }) => void;
+        MESSAGE_DELETE?: (msg: { id: string; channel_id: string }) => void;
+    };
+}): unknown;
+
+declare const Devs: Record<string, { name: string }>;
+declare const FluxDispatcher: {
+    subscribe(event: string, fn: (payload: any) => void): void;
+    unsubscribe(event: string, fn: (payload: any) => void): void;
+};
+declare const BdApi: {
+    Data: { load(plugin: string, key: string): any; save(plugin: string, key: string, data: any): void; delete(plugin: string, key: string): void };
+    UI: { showToast(message: string): void };
+    Logger: { log(...args: any[]): void; warn(...args: any[]): void; error(...args: any[]): void };
+};
+declare const Rencord: {
+    storage: { get(key: string): any; set(key: string, value: any): void; delete(key: string): void };
+    log(...args: any[]): void;
+};
+"#;
+
+pub fn create_template_plugin(
+    plugins_dir: &Path,
+    name: &str,
+    kind: TemplateKind,
+) -> Result<PathBuf, String> {
+    let display_name = name.trim();
+    if display_name.is_empty() {
+        return Err("Plugin name cannot be empty.".into());
+    }
+    let slug: String = display_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() || slug == "." || slug == ".." {
+        return Err("Plugin name must contain letters or digits.".into());
+    }
+    let cmd_slug = slug.to_ascii_lowercase();
+    std::fs::create_dir_all(plugins_dir)
+        .map_err(|e| format!("couldn't create plugins folder: {e}"))?;
+
+    let (filename, body) = match kind {
+        TemplateKind::DeclarativeJson => (
+            format!("{slug}.rencord.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "name": display_name,
+                "description": "Custom declarative Rencord plugin.",
+                "authors": ["You"],
+                "version": "1.0.0",
+                "default_enabled": true,
+                "commands": [
+                    {
+                        "name": cmd_slug,
+                        "description": "Send a greeting or transform args",
+                        "output": "{args} {setting:suffix}"
+                    }
+                ],
+                "settings": [
+                    { "key": "suffix", "label": "Suffix", "type": "text", "default": "✨" }
+                ],
+                "hooks": {
+                    "before_send_replace": [{ "find": ":wave:", "replace": "👋" }]
+                }
+            }))
+            .map_err(|e| e.to_string())?,
+        ),
+        TemplateKind::VencordScript => {
+            let dts_path = plugins_dir.join("rencord.d.ts");
+            if !dts_path.exists() {
+                let _ = std::fs::write(&dts_path, RENCORD_DTS);
+            }
+            (
+                format!("{slug}.ts"),
+                format!(
+                    r#"/// <reference path="./rencord.d.ts" />
+import definePlugin, {{ OptionType }} from "@utils/types";
+import {{ definePluginSettings }} from "@api/Settings";
+
+const settings = definePluginSettings({{
+    suffix: {{ type: OptionType.STRING, description: "Text appended by /{cmd_slug}", default: "✨" }},
+}});
+
+export default definePlugin({{
+    name: {name_json},
+    description: "Custom Rencord TypeScript plugin.",
+    authors: ["You"],
+    version: "1.0.0",
+    enabledByDefault: true,
+    settings,
+    commands: [
+        {{
+            name: {cmd_json},
+            description: "Format text with your configured suffix",
+            execute(args) {{
+                console.log("Running /{cmd_slug} with:", args);
+                return {{ content: (args || "Hello") + " " + settings.store.suffix }};
+            }},
+        }},
+    ],
+    start() {{
+        console.log("{slug} started");
+    }},
+    onBeforeMessageSend(_channelId, msg) {{
+        // Mutate msg.content or return {{ cancel: true }}
+    }},
+}});
+"#,
+                    name_json = serde_json::to_string(display_name).unwrap_or_else(|_| "\"MyPlugin\"".into()),
+                    cmd_json = serde_json::to_string(&cmd_slug).unwrap_or_else(|_| "\"myplugin\"".into()),
+                ),
+            )
+        }
+        TemplateKind::BetterDiscord => (
+            format!("{slug}.plugin.js"),
+            format!(
+                r#"/**
+ * @name {display_name}
+ * @description Custom BetterDiscord-compatible Rencord plugin.
+ * @author You
+ * @version 1.0.0
+ */
+module.exports = class {ident} {{
+    start() {{
+        const runs = (BdApi.Data.load({name_json}, "runs") || 0) + 1;
+        BdApi.Data.save({name_json}, "runs", runs);
+        BdApi.UI.showToast("{display_name} started (run #" + runs + ")");
+    }}
+
+    stop() {{
+        console.log("{display_name} stopped");
+    }}
+}};
+"#,
+                ident = slug.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>(),
+                name_json = serde_json::to_string(display_name).unwrap_or_else(|_| "\"MyPlugin\"".into()),
+            ),
+        ),
+    };
+
+    let dest = plugins_dir.join(&filename);
+    if dest.exists() {
+        return Err(format!("'{}' already exists.", dest.display()));
+    }
+    std::fs::write(&dest, body).map_err(|e| format!("couldn't write plugin template: {e}"))?;
+    Ok(dest)
 }
 
 // ---- Multi-source JS/TS inspector (fallback preview when the JS subset
@@ -1409,6 +1673,7 @@ mod tests {
                 enabled: true,
                 favorite: false,
                 settings: Default::default(),
+                data: Default::default(),
             },
         );
         std::fs::write(
@@ -1423,5 +1688,74 @@ mod tests {
 
         let r = Rencord::load_with_plugins_dir(Some(cfg), None);
         assert!(r.enabled("AlwaysTrust").is_some());
+    }
+
+    #[test]
+    fn scaffolds_create_load_and_run_commands_and_persist_data() {
+        let dir = TempDir::new("scaffolds");
+        let plugins_dir = dir.0.join("plugins");
+        let cfg = dir.0.join("rencord.json");
+
+        let mut r = Rencord::load_with_plugins_dir(Some(cfg.clone()), Some(plugins_dir.clone()));
+
+        let json_path = r.create_template_plugin("JsonStarter", TemplateKind::DeclarativeJson).unwrap();
+        assert!(json_path.is_file());
+        let ts_path = r.create_template_plugin("TsStarter", TemplateKind::VencordScript).unwrap();
+        assert!(ts_path.is_file());
+        assert!(plugins_dir.join("rencord.d.ts").is_file(), "rencord.d.ts should be created");
+        let bd_path = r.create_template_plugin("BdStarter", TemplateKind::BetterDiscord).unwrap();
+        assert!(bd_path.is_file());
+        assert!(r.load_errors().is_empty(), "{:?}", r.load_errors());
+
+        // Declarative command
+        assert_eq!(
+            r.run_command(Id(1), "jsonstarter", "hi"),
+            CommandOutcome::Send("hi ✨".into())
+        );
+        // QuickJS command
+        assert_eq!(
+            r.run_command(Id(1), "tsstarter", "world"),
+            CommandOutcome::Send("world ✨".into())
+        );
+        assert_eq!(
+            r.run_command(Id(1), "unknowncmd", ""),
+            CommandOutcome::NotHandled
+        );
+
+        // BdStarter writes run count into BdApi.Data on start(); enabling & reloading persists it
+        let bd_idx = r.entries().iter().position(|e| e.meta.id == "BdStarter").unwrap();
+        r.set_enabled(bd_idx, true);
+        let bd_logs = r.plugin_logs(bd_idx);
+        assert!(bd_logs.iter().any(|l| l.contains("run #1")), "{bd_logs:?}");
+
+        let mut r2 = Rencord::load_with_plugins_dir(Some(cfg), Some(plugins_dir));
+        let bd_idx2 = r2.entries().iter().position(|e| e.meta.id == "BdStarter").unwrap();
+        let bd_logs2 = r2.plugin_logs(bd_idx2);
+        assert!(bd_logs2.iter().any(|l| l.contains("run #2")), "{bd_logs2:?}");
+        r2.clear_plugin_logs(bd_idx2);
+        assert!(r2.plugin_logs(bd_idx2).is_empty());
+    }
+
+    #[test]
+    fn declarative_notice_command_and_invalid_scaffold_name() {
+        let dir = TempDir::new("json-cmd");
+        let plugins_dir = dir.0.join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        std::fs::write(
+            plugins_dir.join("ping.rencord.json"),
+            r#"{
+                "name": "PingCmd",
+                "default_enabled": true,
+                "commands": [{ "name": "ping", "notice": "pong {args}" }]
+            }"#,
+        )
+        .unwrap();
+
+        let mut r = Rencord::load_with_plugins_dir(None, Some(plugins_dir.clone()));
+        assert_eq!(
+            r.run_command(Id(1), "ping", "42"),
+            CommandOutcome::Notice("pong 42".into())
+        );
+        assert!(r.create_template_plugin("///", TemplateKind::DeclarativeJson).is_err());
     }
 }

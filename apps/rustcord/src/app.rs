@@ -3539,6 +3539,24 @@ impl RustCord {
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xFFF;
         let nonce = Id(Id::from_timestamp_ms(now_ms()).0 | n);
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let mut content = content;
+        if self.uploads.get(&channel).is_none_or(Vec::is_empty) && content.starts_with('/') {
+            let body = &content[1..];
+            let (cmd, rest) = match body.split_once(char::is_whitespace) {
+                Some((c, r)) => (c, r.trim_start()),
+                None => (body, ""),
+            };
+            if !cmd.is_empty() && !cmd.contains('/') {
+                match self.rencord.run_command(channel, cmd, rest) {
+                    rencord::CommandOutcome::Send(text) => content = text,
+                    rencord::CommandOutcome::Notice(msg) => {
+                        self.toast(msg, false);
+                        return;
+                    }
+                    rencord::CommandOutcome::NotHandled => {}
+                }
+            }
+        }
         let content = self.expand_shortcodes(&content, channel);
         let content = self.resolve_mentions(&content, channel);
 
