@@ -25,6 +25,10 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
+<a href="https://buymeacoffee.com/vr_official"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="44" alt="Fund RustCord on Buy Me a Coffee"></a>
+
+<sub>Donations fund RustCord's development.</sub>
+
 <img src="docs/screenshots/chat.png" width="900" alt="RustCord showing a server's chat, channel list and member list">
 
 </div>
@@ -37,69 +41,171 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 ## 📦 Downloads
 
 Everything is on the [Releases](https://github.com/VRonGitHub/RustCord/releases) page.
-Only download RustCord from there. Releases after 0.4.47 can't be changed once published and
-come with GitHub's release attestation, so with the [GitHub CLI](https://cli.github.com) you can
-check that a file is exactly the one published here:
-`gh release verify-asset v<version> <file> -R VRonGitHub/RustCord`.
+Only download RustCord from there. **RustCord has no official website yet:** sites that offer
+it, such as rustcord.net, are fakes, and that one spreads malware.
 
-**Windows:** run **`RustCordSetup-<version>.exe`**. Windows 10 (1903 or newer) or Windows 11; no
-administrator rights needed.
+Releases from 0.4.48 on can't be changed once published and come with GitHub's release
+attestation, so with the [GitHub CLI](https://cli.github.com) you can check that a file is
+exactly the one published here:
+
+```sh
+gh release verify-asset v<version> <file> -R VRonGitHub/RustCord
+```
+
+### 🪟 Windows
+
+Windows 10 (1903 or newer) or Windows 11. No administrator rights needed.
+
+#### Option 1 — The installer
+
+Download **`RustCordSetup-<version>.exe`** from
+[Releases](https://github.com/VRonGitHub/RustCord/releases/latest) and run it.
 
 - The installer isn't code-signed, so SmartScreen may warn the first time: **More info → Run anyway**.
-- Check your download against its `.sha256` file with
-  `(Get-FileHash -Algorithm SHA256 .\RustCordSetup-<version>.exe).Hash`.
-- Updating is running a newer installer: your settings and login stay.
+- RustCord then keeps itself up to date (turn that off in **Settings → About**). Running a newer
+  installer updates it too, and your settings and login stay.
+- To check your download against its `.sha256` file, in PowerShell:
 
-**Linux (experimental):** download **`RustCord-<version>-linux-x86_64.tar.gz`**, unpack it and run
-`./install.sh` (for your account only, no root). It adds RustCord to your app menu;
-`./install.sh --uninstall` removes it again.
+  ```powershell
+  (Get-FileHash -Algorithm SHA256 .\RustCordSetup-<version>.exe).Hash
+  ```
+
+#### Option 2 — Scoop
+
+With [Scoop](https://scoop.sh), in PowerShell:
+
+```powershell
+scoop bucket add rustcord https://github.com/VRonGitHub/RustCord
+scoop install rustcord/rustcord
+```
+
+Scoop keeps that copy up to date, with `scoop update rustcord`.
+
+### 🐧 Linux (experimental)
+
+Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…).
+
+#### Step 1 — Install WebKitGTK 4.1
+
+The login page needs it:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-0   # Ubuntu / Debian
+sudo dnf install webkit2gtk4.1         # Fedora
+sudo pacman -S webkit2gtk-4.1          # Arch
+```
+
+#### Step 2 — Install RustCord
+
+Download **`RustCord-<version>-linux-x86_64.tar.gz`** from
+[Releases](https://github.com/VRonGitHub/RustCord/releases/latest), unpack it and run
+`install.sh`. It installs RustCord for your account only (no root) and adds it to your app menu:
+
+```sh
+tar -xzf RustCord-<version>-linux-x86_64.tar.gz
+cd RustCord-<version>-linux-x86_64
+./install.sh
+```
 
 - RustCord installed this way keeps itself up to date (turn that off in **Settings → About**).
-  A copy from a package manager, such as the AUR's, is updated by the package manager instead.
+- `./install.sh --uninstall` removes it again.
+- To check your download first:
 
-- Needs a 64-bit distribution from 2022 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, Arch…)
-  with WebKitGTK 4.1 for the login page: `sudo apt install libwebkit2gtk-4.1-0` on Ubuntu/Debian,
-  `sudo dnf install webkit2gtk4.1` on Fedora, `sudo pacman -S webkit2gtk-4.1` on Arch.
-- Your login is kept in your desktop's keyring (GNOME Keyring or KDE Wallet). Some desktops,
+  ```sh
+  sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256
+  ```
+
+#### On Arch: the AUR instead
+
+Instead of steps 1 and 2, you can install
+[`rustcord-bin`](https://aur.archlinux.org/packages/rustcord-bin), which a member of the
+community packs from this download, with your AUR helper (it brings WebKitGTK along):
+
+```sh
+yay -S rustcord-bin
+```
+
+A copy from a package manager is updated by the package manager instead of by RustCord.
+
+#### Good to know
+
+- **Your login** is kept in your desktop's keyring (GNOME Keyring or KDE Wallet). Some desktops,
   such as Lubuntu's, don't run one: `install.sh` says so, and without one RustCord asks you to
-  log in at every start. `sudo apt install gnome-keyring libpam-gnome-keyring` and logging out
-  and back in fixes that on Ubuntu/Debian.
-- Chat, voice calls, Go Live and everything else work, except the camera for now. On a Wayland
-  desktop RustCord runs through XWayland.
-- Go Live asks your desktop which screen or window to share (its screen-sharing portal, with
-  PipeWire) and needs GStreamer's PipeWire plugin: `sudo apt install gstreamer1.0-pipewire` on
-  Ubuntu/Debian, `sudo dnf install pipewire-gstreamer` on Fedora, `sudo pacman -S
-  gst-plugin-pipewire` on Arch. It encodes on NVIDIA (NVENC) and Intel or AMD (VA-API) graphics
-  when GStreamer's plugins for them are installed (`gstreamer1.0-plugins-bad` on Ubuntu/Debian),
-  and on the processor otherwise. On an X11 desktop it can also share a whole screen directly,
-  with GStreamer's Good plugins. The stream's sound comes from your other applications through
-  PulseAudio's client library (`libpulse0`, `pulseaudio-libs` or `libpulse`, which desktops
-  install anyway, also with PipeWire); RustCord starts without it, and a share then has no sound.
-  Options → Stream Audio in the Go Live window limits the sound to the applications you choose,
-  also while you're live.
-- RustCord has a notification-area icon, and closing the window leaves it running there, as
-  Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
-  and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.
-- New on Linux, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
-  Check your download with `sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256`.
+  log in at every start. On Ubuntu/Debian this fixes it, after logging out and back in:
 
-**macOS (experimental):** download **`RustCord-<version>-macos-universal.dmg`**, open it and drag
-RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 or newer.
+  ```sh
+  sudo apt install gnome-keyring libpam-gnome-keyring
+  ```
+
+- **What works:** chat, voice and video calls, Go Live and everything else. On a Wayland desktop
+  RustCord runs through XWayland.
+- **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
+
+  ```sh
+  sudo apt install gstreamer1.0-plugins-good   # Ubuntu / Debian
+  sudo dnf install gstreamer1-plugins-good     # Fedora
+  sudo pacman -S gst-plugins-good              # Arch
+  ```
+
+  One app uses a webcam at a time: if it doesn't open, close the other one.
+- **Go Live** asks your desktop which screen or window to share (its screen-sharing portal, with
+  PipeWire) and needs GStreamer's PipeWire plugin:
+
+  ```sh
+  sudo apt install gstreamer1.0-pipewire   # Ubuntu / Debian
+  sudo dnf install pipewire-gstreamer      # Fedora
+  sudo pacman -S gst-plugin-pipewire       # Arch
+  ```
+
+  It encodes on NVIDIA (NVENC) and Intel or AMD (VA-API) graphics when GStreamer's plugins for
+  them are installed (`gstreamer1.0-plugins-bad` on Ubuntu/Debian), and on the processor
+  otherwise. On an X11 desktop it can also share a whole screen directly, with GStreamer's Good
+  plugins. The stream's sound comes from your other applications through PulseAudio's client
+  library (`libpulse0`, `pulseaudio-libs` or `libpulse`, which desktops install anyway, also with
+  PipeWire); RustCord starts without it, and a share then has no sound. Options → Stream Audio
+  in the Go Live window limits the sound to the applications you choose, also while you're live.
+- **The tray icon:** RustCord has a notification-area icon, and closing the window leaves it
+  running there, as Discord does (turn that off in System → General → Minimize RustCord to
+  System Tray). KDE, XFCE and Cinnamon show the icon out of the box; on GNOME, install the
+  AppIndicator extension first.
+- Linux support is still new, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
+
+### 🍎 macOS (experimental)
+
+One app for Apple Silicon and Intel Macs, macOS 11 or newer.
+
+#### Step 1 — Install RustCord
+
+Download **`RustCord-<version>-macos-universal.dmg`** from
+[Releases](https://github.com/VRonGitHub/RustCord/releases/latest), open it and drag RustCord
+into Applications.
 
 - RustCord in Applications keeps itself up to date (turn that off in **Settings → About**). One
   started straight from the disk image doesn't.
+- To check your download first:
 
-- It isn't notarized by Apple, so macOS blocks the first start: try to open it once, then choose
-  **System Settings → Privacy & Security → Open Anyway**. (Or in Terminal:
-  `xattr -dr com.apple.quarantine /Applications/RustCord.app`.)
+  ```sh
+  shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256
+  ```
+
+#### Step 2 — Allow the first start
+
+RustCord isn't notarized by Apple, so macOS blocks the first start: try to open it once, then
+choose **System Settings → Privacy & Security → Open Anyway**. Or in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/RustCord.app
+```
+
+#### Good to know
+
 - After an update macOS may ask whether RustCord can use its saved login in your Keychain:
   **Always Allow**. It asks for the microphone in your first call.
-- Chat, voice calls, Rich Presence and the unread badge on the Dock icon work; Go Live screen
-  sharing, video attachments, desktop notifications and spell checking are Windows-only for
-  now. The camera is experimental on macOS: turn it on in **Settings → Experimental → Cameras
-  on macOS** (macOS asks for camera access the first time).
-- New on macOS, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
-  Check your download with `shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256`.
+- **What works:** chat, voice calls, Rich Presence and the unread badge on the Dock icon. Go Live
+  screen sharing, video attachments, desktop notifications and spell checking aren't on macOS
+  yet. The camera is experimental on macOS: turn it on in **Settings → Experimental → Cameras on
+  macOS** (macOS asks for camera access the first time).
+- macOS support is still new, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
 
 <a id="highlights"></a>
 ## ⚡ Highlights
@@ -110,7 +216,7 @@ RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 o
 - 🎙️ **Voice, video and Go Live:** calls with noise suppression and echo cancellation, camera, screen sharing up to 60 fps, soundboard.
 - 🧩 **Rencord:** a built-in mod system with ports of popular Vencord plugins, plus Vencord/BetterDiscord themes.
 - 🔒 **Private:** no telemetry, no tracking calls, your token stays in your system's credential store.
-- 🖥️ **Windows, Linux and macOS:** a Windows installer, and experimental Linux and macOS builds.
+- 🖥️ **Windows, Linux and macOS:** a Windows installer (or Scoop), and experimental Linux and macOS builds.
 
 <a id="showcase"></a>
 ## ✨ Showcase
@@ -143,7 +249,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | RAM, idle in the background | **~50 MB** working set, ~250 MB private |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
-| Installer download | **~18 MB** |
+| Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
 
 The official app and Electron-based clients run a full Chromium browser with several processes.
 Compare them yourself in Task Manager, or open RustCord's **Settings → Performance → Process Viewer**, which
@@ -154,7 +260,9 @@ shows what RustCord uses, live.
 
 RustCord builds on Windows with Rust 1.98 or newer and the MSVC toolchain (Rust's default there).
 
-**1. Install the tools** (once), in PowerShell:
+### Step 1 — Install the tools
+
+Once, in PowerShell:
 
 ```powershell
 winget install -e --id Rustlang.Rustup
@@ -183,11 +291,17 @@ NASM's installer doesn't add it to PATH, so add it (it installs for your user, i
 [Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$env:LOCALAPPDATA\bin\NASM", "User")
 ```
 
-Then open a new terminal, so it finds them. `cargo --version`, `cmake --version` and
-`nasm -v` should all answer. NASM also gives OpenH264, the software video codec for Go Live and
-cameras, its fast assembly.
+Then open a new terminal, so it finds them. These should all answer:
 
-**2. Get the code and run it:**
+```powershell
+cargo --version
+cmake --version
+nasm -v
+```
+
+NASM also gives OpenH264, the software video codec for Go Live and cameras, its fast assembly.
+
+### Step 2 — Get the code and run it
 
 ```powershell
 git clone https://github.com/VRonGitHub/RustCord.git
@@ -200,8 +314,14 @@ The first build compiles about 490 crates: 7 minutes on a 6-core Intel i5-8400, 
 in `target`. Later ones only rebuild what changed. The program ends up in
 `target\release\rustcord.exe`, which you can run directly from then on.
 
-**3. Optional: build the installer.** `build-installer.cmd` builds everything in release mode and
-writes `dist\RustCordSetup-<version>.exe` with its `.sha256`.
+### Step 3 — Build the installer (optional)
+
+`build-installer.cmd` builds everything in release mode and writes
+`dist\RustCordSetup-<version>.exe` with its `.sha256`:
+
+```powershell
+.\build-installer.cmd
+```
 
 <details>
 <summary><b>Building on Linux</b></summary>
@@ -236,9 +356,16 @@ sh packaging/linux/package.sh         # dist/RustCord-<version>-linux-x86_64.tar
 <details>
 <summary><b>Building on macOS</b></summary>
 
-Install Rust with [rustup](https://rustup.rs), Git and the Xcode Command Line Tools
-(`xcode-select --install`), plus CMake (`brew install cmake`; on an Intel Mac optionally
-`brew install nasm` too, for OpenH264's fast assembly), then build it:
+Install Rust with [rustup](https://rustup.rs), Git, the Xcode Command Line Tools and CMake (on
+an Intel Mac optionally NASM too, for OpenH264's fast assembly):
+
+```sh
+xcode-select --install
+brew install cmake
+brew install nasm   # optional, Intel Macs only
+```
+
+Then build it:
 
 ```sh
 cargo run --release -- --demo         # try it straight away
@@ -397,6 +524,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | FirstTimeChat | FirstTimeChat | Marks a user's first seen message in a channel so it is easy to spot when someone posts there for the first time. |
 | BetterFolders | BetterFolders | An open folder's servers get a column of their own beside the server list, plus rules for when folders open and close. |
 | NoPendingCount | NoPendingCount | No count badges for incoming friend requests and message requests (each can be kept). |
+| BetterGifPicker | BetterGifPicker | The GIF picker opens on your favourite GIFs instead of the trending page. |
+| ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
+| FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
 turned off instead of taking RustCord down.
@@ -450,9 +580,10 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 
 - **Logging in** happens on Discord's own login page (password, 2FA, captcha, QR code, passkey),
   shown in an embedded browser (WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS) and
-  closed as soon as you're in. RustCord only receives the session token, keeps it in Windows
-  Credential Manager, your Linux desktop's keyring or the macOS Keychain, and only ever sends it
-  to discord.com.
+  closed as soon as you're in. What the page asks of Discord's API, RustCord sends for it on
+  its own connection, so the session token goes straight to RustCord and never to the page.
+  RustCord keeps it in Windows Credential Manager, your Linux desktop's keyring or the macOS
+  Keychain, and only ever sends it to discord.com.
 - **No telemetry:** RustCord sends none and doesn't call Discord's tracking endpoints.
 - **Blending in:** it presents itself to Discord as Discord's own web client, and paces its
   requests like it, because clients that stand out risk being flagged by Discord's anti-spam.
@@ -495,8 +626,9 @@ It installs for your Windows account only, without administrator rights, into
 an entry in **Settings → Apps → Installed apps**. A newer installer updates RustCord in place
 and keeps your settings and login; it warns before replacing a newer version with an older one.
 
-Its last page asks whether to **keep RustCord up to date automatically** (ticked by default; also
-under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
+Its first page shows where it installs (**Change** picks another folder, with the space it needs
+and what is free) and has switches for the desktop shortcut and **Automatic updates** (on by
+default; also under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
 after it starts and every 6 hours, downloads its installer, checks it against the published
 SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
 bar restarts into it.
@@ -504,9 +636,12 @@ bar restarts into it.
 Uninstalling removes the program, its shortcuts and its Installed apps entry. Your settings and
 login stay unless you tick **Also delete my settings, cache and saved login**.
 
-For scripts: `RustCordSetup.exe /S [--dir <folder>] [--no-desktop] [--no-launch]
-[--auto-update | --no-auto-update]` installs silently, and `rustcord-uninstall.exe /S [--delete-data]`
-removes it.
+For scripts, these install and uninstall silently:
+
+```powershell
+RustCordSetup.exe /S [--dir <folder>] [--no-desktop] [--no-launch] [--auto-update | --no-auto-update]
+rustcord-uninstall.exe /S [--delete-data]
+```
 
 </details>
 
@@ -519,6 +654,7 @@ removes it.
 | `apps/setup` | The Windows installer and uninstaller |
 | `packaging/linux` | The Linux package: desktop entry, install script, packing script |
 | `packaging/macos` | The macOS app bundle and .dmg, and the smoke test GitHub runs on it |
+| `packaging/winget`, `bucket` | The winget manifests and the Scoop bucket, which `package-managers.yml` brings up to date for every release |
 | `crates/discord` | Discord's data models, REST client with rate-limit pacing, gateway |
 | `crates/voice` | Voice calls, camera and Go Live, with end-to-end encryption |
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
@@ -551,9 +687,9 @@ ever sees it.
 <summary><b>Does it run on macOS or Linux?</b></summary>
 
 Both, as experimental builds (see [Downloads](#downloads)), macOS on Apple Silicon and Intel.
-Everything but the camera, and on macOS Go Live screen sharing; on macOS also no video
-attachments, desktop notifications or spell checking yet. On macOS the camera can be tried as an
-experiment (Settings → Experimental → Cameras on macOS).
+Everything but, on macOS, Go Live screen sharing, video attachments, desktop notifications and
+spell checking for now. On macOS the camera can be tried as an experiment (Settings → Experimental
+→ Cameras on macOS).
 
 </details>
 
@@ -585,9 +721,14 @@ icons and behaviour are taken from Discord's web client and rebuilt natively.
 ## 🤝 Contributing
 
 Bug reports, ideas and pull requests are welcome: open an
-[issue](https://github.com/VRonGitHub/RustCord/issues) to start. Before a pull request, please
-run `cargo test --workspace` and `cargo clippy --workspace`. By contributing you agree that your
-contribution is released under the project's licence.
+[issue](https://github.com/VRonGitHub/RustCord/issues) to start. Before a pull request, please run:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace
+```
+
+By contributing you agree that your contribution is released under the project's licence.
 
 Found a security problem? Please [report it privately](https://github.com/VRonGitHub/RustCord/security/advisories/new)
 instead of opening an issue (see [SECURITY.md](SECURITY.md)).
