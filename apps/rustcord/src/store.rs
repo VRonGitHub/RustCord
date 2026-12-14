@@ -1442,8 +1442,15 @@ impl Store {
                 by_parent.entry(p).or_default().push(c);
             }
         }
+        // A category with nothing in it you can see is left out, as on
+        // Discord, except for those who can manage its channels: they see an
+        // empty one (a category just made, say).
+        let manages = |c: &Channel| base.and_then(|b| self.channel_perms_from(c, b)).is_some_and(|p| p & (permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS) == permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS);
         for cat in cats {
-            let Some(mut children) = by_parent.remove(&cat.id) else { continue };
+            let mut children = by_parent.remove(&cat.id).unwrap_or_default();
+            if children.is_empty() && !manages(cat) {
+                continue;
+            }
             children.sort_by_key(order);
             rows.push(ChannelRow::Category { id: cat.id, name: row_name(cat) });
             rows.extend(children.into_iter().flat_map(&row));
@@ -2668,6 +2675,31 @@ mod tests {
         store.show_hidden = true;
         assert_eq!(rows(&store, gid), ["general", "[Staff]", "mod-chat", "Hidden channel"]);
         assert_eq!(store.first_text_channel(Some(gid)), Some(Id(13)));
+    }
+
+    /// A category with nothing in it shows only to those who can manage
+    /// its channels (on Discord too): a category you just made appears.
+    #[test]
+    fn empty_categories_show_to_channel_managers() {
+        let mut store = Store { me: Some(discord::model::User { id: Id(1), ..Default::default() }), ..Default::default() };
+        let view = permissions::VIEW_CHANNEL.to_string();
+        let manage = (permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS).to_string();
+        let gid = store
+            .upsert_guild(&json!({
+                "id": "500", "name": "Server",
+                "roles": [
+                    { "id": "500", "name": "@everyone", "permissions": view, "position": 0 },
+                    { "id": "600", "name": "Admins", "permissions": manage, "position": 1 },
+                ],
+                "channels": [{ "id": "13", "type": 0, "name": "general", "position": 0 }],
+            }))
+            .unwrap();
+        store.my_roles.insert(gid, vec![]);
+        // CHANNEL_CREATE for a new, empty category.
+        store.upsert_channel(&json!({ "id": "20", "type": 4, "name": "New Category", "guild_id": "500", "position": 1 }));
+        assert_eq!(rows(&store, gid), ["general"], "a member doesn't see it");
+        store.my_roles.insert(gid, vec![Id(600)]);
+        assert_eq!(rows(&store, gid), ["general", "[New Category]"], "whoever made it does");
     }
 
     /// A friend nickname names them in DMs and group DMs (channel names,
