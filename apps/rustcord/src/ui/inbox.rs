@@ -407,7 +407,13 @@ impl RustCord {
         if tag == crate::saved::ALL_TAG {
             match result {
                 Ok(v) => self.saved.load(&v),
-                Err(e) => log::warn!("saved messages: {e}"),
+                // Discord web takes a failed fetch as nothing saved (an
+                // account that never saved one gets 404 Unknown Saved
+                // Messages): empty lists rather than waiting for ever.
+                Err(e) => {
+                    log::warn!("saved messages: {e}");
+                    self.saved.load(&Value::Null);
+                }
             }
             return;
         }
