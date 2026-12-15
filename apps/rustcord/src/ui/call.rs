@@ -198,7 +198,8 @@ impl RustCord {
         let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER));
         let cy = header.center().y;
         let p = ui.painter_at(header);
-        p.text(pos2(header.left() + 24.0, cy), Align2::CENTER_CENTER, icon::SPEAK, icon_font(18.0), t.interactive_normal);
+        let stage = self.is_stage(channel);
+        p.text(pos2(header.left() + 24.0, cy), Align2::CENTER_CENTER, if stage { icon::STAGE } else { icon::SPEAK }, icon_font(18.0), t.interactive_normal);
         let title = paint_text_emoji(ui, &p, pos2(header.left() + 42.0, cy), &name, bold_font(16.0), t.header_primary);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut right = header.right() - 12.0;
@@ -234,7 +235,11 @@ impl RustCord {
                 ),
             };
             p.circle_filled(pos2(title.right() + 12.0, cy), 2.0, t.text_muted);
-            p.text(pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+            let timer = p.text(pos2(title.right() + 22.0, cy), Align2::LEFT_CENTER, text, FontId::proportional(13.0), color);
+            // A live Stage's topic follows.
+            if stage {
+                self.stage_header_topic(ui, &t, timer.right(), cy, right - 8.0, channel);
+            }
         }
         ui.painter().hline(header.x_range(), header.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
 
@@ -243,7 +248,18 @@ impl RustCord {
         let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
         let main_right = full.right() - chat_w;
         let body = Rect::from_min_max(pos2(full.left() + 16.0, header.bottom() + 16.0), pos2(main_right - 16.0, full.bottom() - bar_h.max(16.0)));
-        if in_call {
+        if in_call && stage && !self.store.stage_instances.contains_key(&channel) {
+            self.stage_waiting(ui, &t, body, channel);
+            self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
+            self.stage_tray(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), channel);
+        } else if in_call {
+            // A Stage: the audience along the bottom, the speakers' tiles above.
+            let body = if stage {
+                let used = self.stage_audience(ui, &t, body, channel);
+                body.with_max_y(body.bottom() - if used > 0.0 { used + 12.0 } else { 0.0 })
+            } else {
+                body
+            };
             let mut tiles_area = if watching.is_some() { self.watching_stage(ui, &t, body) } else { body };
             // No stream on the stage: a focused camera can have it.
             if tiles_area == body {
@@ -251,6 +267,9 @@ impl RustCord {
             }
             invite |= self.call_tiles(ui, &t, tiles_area, channel, gid, can_invite && watching.is_none());
             self.call_controls(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), can_invite);
+            if stage {
+                self.stage_tray(ui, &t, Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom())), channel);
+            }
             if chat_w == 0.0 {
                 let area = Rect::from_min_max(pos2(full.left() + 16.0, body.top()), pos2(main_right - 16.0, full.bottom() - bar_h - 8.0));
                 if self.message_previews_ui(ui, area, channel) {
@@ -341,8 +360,12 @@ impl RustCord {
         let me = self.store.me_id();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         let mut ids = self.store.voice.get(&channel).cloned().unwrap_or_default();
+        // A Stage's tiles are its speakers (the audience is listed below them).
+        if self.is_stage(channel) {
+            ids.retain(|u| !self.store.voice_flags_in(channel, *u).suppress);
+        }
         if let Some(me) = me {
-            if in_call {
+            if in_call && (!self.is_stage(channel) || ids.contains(&me)) {
                 ids.retain(|u| *u != me);
                 ids.insert(0, me);
             }
@@ -378,6 +401,32 @@ impl RustCord {
                 tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, stream_muted: None }, live)
             })
             .collect()
+    }
+
+    /// "Focus This Person" on someone without a camera picture: their tile, big,
+    /// on the stage (they keep their small tile in the strip). Click it to
+    /// unfocus, right-click for their menu. False once they've left the call.
+    pub(crate) fn person_stage(&mut self, ui: &mut Ui, stage: Rect, user: Id) -> bool {
+        let Some(channel) = self.voice.as_ref().map(|v| v.channel) else { return false };
+        let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        let Some(tile) = self.call_tile_data(channel, gid).into_iter().find(|t| t.id == user && !t.screen && !t.ringing) else { return false };
+        let t = self.theme.clone();
+        let resp = paint_tile(ui, &t, stage, &tile, false, true);
+        if resp.clicked() {
+            self.camera.focused = None;
+        }
+        if resp.secondary_clicked() {
+            let at = resp.interact_pointer_pos().unwrap_or(stage.center());
+            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(user, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        }
+        true
+    }
+
+    /// Someone in `channel` has their camera on (Discord's "has video": what
+    /// "Focus This Person" needs).
+    pub(crate) fn call_has_camera(&self, channel: Id) -> bool {
+        let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
+        (in_call && self.camera.on.is_some()) || self.store.voice.get(&channel).is_some_and(|users| users.iter().any(|id| self.store.voice_flags_in(channel, *id).video))
     }
 
     /// The participant grid. Returns true if "Invite to Voice" was clicked.
@@ -452,7 +501,7 @@ impl RustCord {
                 let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
                 let rect = Rect::from_min_size(min, size);
-                let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id));
+                let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false);
                 if let Some(act) = tile_buttons(ui, rect, tile) {
                     tile_act = Some((tile.id, act));
                 }
@@ -476,7 +525,7 @@ impl RustCord {
                 for (i, tile) in tiles.iter().enumerate() {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
                     let rect = Rect::from_min_size(min, size);
-                    let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id));
+                    let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false);
                     if let Some(act) = tile_buttons(ui, rect, tile) {
                         tile_act = Some((tile.id, act));
                     }
@@ -687,7 +736,7 @@ impl RustCord {
         let r = ui.interact(b, egui::Id::new("call_join"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let fill = if r.hovered() { VOICE_GREEN.lerp_to_gamma(Color32::WHITE, 0.1) } else { VOICE_GREEN };
         ui.painter().rect_filled(b, 10.0, fill);
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Join Voice"), bold_font(15.0), Color32::WHITE);
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr(if self.is_stage(channel) { "Join Stage" } else { "Join Voice" }), bold_font(15.0), Color32::WHITE);
         if let Some(other) = self.voice.as_ref().map(|v| v.channel).filter(|c| *c != channel) {
             let other = self.store.channels.get(&other).and_then(|c| c.name.clone()).unwrap_or_default();
             p.text(pos2(c.x, b.bottom() + 16.0), Align2::CENTER_CENTER, crate::i18n::trf("You'll leave {other}.", &[("other", &other)]), FontId::proportional(13.0), t.text_muted);
@@ -812,7 +861,7 @@ impl RustCord {
             if round_button(ui, end, egui::Id::new("call_stop_watching"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), crate::style::icon::CLOSE, 18.0, Color32::WHITE, "Stop Watching").clicked() {
                 self.stop_watching();
             }
-        } else if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 22.0, Color32::WHITE, "Disconnect").clicked() {
+        } else if round_button(ui, end, egui::Id::new("call_hang_up"), red, red.lerp_to_gamma(Color32::BLACK, 0.15), HANG_UP, 22.0, Color32::WHITE, "Disconnect").clicked() && !self.stage_disconnect_prompt() {
             self.leave_voice();
         }
 
@@ -956,16 +1005,17 @@ fn tile_buttons(ui: &mut Ui, rect: Rect, tile: &Tile) -> Option<TileAct> {
 }
 
 /// One participant: colour or banner, avatar (green ring while talking),
-/// name pill with mute / deafen marks.
-fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool) -> egui::Response {
+/// name pill with mute / deafen marks. `stage`: the focused person's big tile
+/// (they keep their small one in the strip below).
+fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool, stage: bool) -> egui::Response {
     if !tile.ringing {
-        return paint_tile_body(ui, t, rect, tile, watched);
+        return paint_tile_body(ui, t, rect, tile, watched, stage);
     }
     // Discord's ringing tile: the whole tile at 30 %, and around it a 3 px
     // outline that pulses twice every 2.5 s, growing 2.5 % as it fades.
     let mut dim = ui.new_child(egui::UiBuilder::new().max_rect(rect.expand(rect.width().max(rect.height()) * 0.0125 + 4.0)));
     dim.multiply_opacity(0.3);
-    let resp = paint_tile_body(&mut dim, t, rect, tile, watched);
+    let resp = paint_tile_body(&mut dim, t, rect, tile, watched, stage);
     let outline = |grow: f32, alpha: f32| {
         let r = Rect::from_center_size(rect.center(), rect.size() * grow).expand(1.5);
         dim.painter().rect_stroke(r, 15.5, Stroke::new(3.0_f32, Color32::WHITE.gamma_multiply(alpha)));
@@ -991,8 +1041,8 @@ fn paint_tile(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool) ->
     resp
 }
 
-fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool) -> egui::Response {
-    let resp = ui.interact(rect, egui::Id::new(("call_tile", tile.id.0, tile.screen)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: bool, stage: bool) -> egui::Response {
+    let resp = ui.interact(rect, egui::Id::new(("call_tile", tile.id.0, tile.screen, stage)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let r = 14.0;
     let p = ui.painter_at(rect.expand(2.0));
     let person = &tile.person;
@@ -1385,6 +1435,8 @@ impl RustCord {
                     accept = yr.on_hover_text(crate::i18n::tr("Join Call")).clicked();
                 });
         });
+        // Discord's Esc declines (and Ctrl + Enter answers, in shortcuts.rs).
+        decline |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if accept {
             self.accept_call(channel);
         } else if decline {

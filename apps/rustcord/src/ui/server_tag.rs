@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::i18n::{tr, trf};
-use crate::style::{medium, rgb, rgba};
+use crate::style::{bold_font, medium, rgb, rgba};
 use crate::ui::tag_badges::{self, DEFAULT_BADGES, PACKS, PRESETS};
 use crate::ui::SizedOffScreen;
 use eframe::egui::{text::LayoutJob, Galley, Painter, Pos2};

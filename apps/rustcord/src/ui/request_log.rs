@@ -6,6 +6,7 @@
 //! Recording lives in `discord::reqlog` and only runs while the experiment
 //! is on; the log is in memory only.
 
+use super::button::{Button, Look, Size};
 use crate::app::RustCord;
 use crate::style::{bold_font, medium, overlay, Theme};
 use discord::reqlog::{self, Entry, Kind};
@@ -175,9 +176,11 @@ impl RustCord {
             ui.checkbox(&mut st.api, "API");
             ui.checkbox(&mut st.media, crate::i18n::tr("Pictures & media"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                clear = ui.button(crate::i18n::tr("Clear")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                clear = Button::secondary("Clear").size(Size::Sm).show(ui, t).clicked();
+                // Pausing is a toggle: the blurple button while paused.
                 let paused = st.paused.is_some();
-                if ui.selectable_label(paused, crate::i18n::tr(if paused { "Paused" } else { "Pause" })).clicked() {
+                let (look, label) = if paused { (Look::Primary, "Paused") } else { (Look::Secondary, "Pause") };
+                if Button::new(look, label).size(Size::Sm).show(ui, t).clicked() {
                     st.paused = if paused { None } else { Some(reqlog::latest()) };
                 }
             });

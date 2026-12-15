@@ -638,7 +638,7 @@ impl RustCord {
             }
             StickerDialog::Delete { id, name } => {
                 let id = *id;
-                let out = dialog(ui, t, "Delete Sticker", "Delete", Btn::Danger, true, |ui| {
+                let out = dialog(ui, t, "Delete Sticker", "Delete", Btn::Critical, true, |ui| {
                     ui.label(RichText::new(trf("Are you sure you want to delete {name}? This can't be undone.", &[("name", &name)])).size(15.0).color(t.text_normal));
                 });
                 if out == Some(true) {
@@ -1011,7 +1011,7 @@ impl RustCord {
             }
             SoundDialog::Delete { id, name } => {
                 let id = *id;
-                let out = dialog(ui, t, "Delete Sound", "Delete", Btn::Danger, true, |ui| {
+                let out = dialog(ui, t, "Delete Sound", "Delete", Btn::Critical, true, |ui| {
                     ui.label(RichText::new(trf("Are you sure you want to delete {name}? This can't be undone.", &[("name", &name)])).size(15.0).color(t.text_normal));
                 });
                 if out == Some(true) {

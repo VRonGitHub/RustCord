@@ -436,13 +436,9 @@ pub fn rustcord_tooltip_above(ui: &Ui, anchor: Rect, t: &Theme, m: &crate::regis
     });
 }
 
-/// Discord's secondary button: mod 12 % (16 % hovered), a faint 1 px edge,
-/// 8 px corners, 14/18 medium white label.
-fn secondary_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> egui::Response {
-    let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect(rect, 8.0, overlay(if r.hovered() { 0.16 } else { 0.12 }), Stroke::new(1.0_f32, crate::style::rgba(143, 143, 152, 10)));
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, crate::i18n::tr(label), crate::style::medium(14.0), Color32::from_rgb(251, 251, 251));
-    r
+/// Discord's small secondary button over `rect` (32 px tall).
+fn secondary_button(ui: &mut Ui, t: &Theme, rect: Rect, id: egui::Id, label: &str) -> egui::Response {
+    super::button::Button::secondary(label).size(super::button::Size::Sm).show_at(ui, t, rect, id)
 }
 
 /// The rarity chip: 18 px pill, 8 px padding, a 12 px icon and the name in
@@ -607,7 +603,7 @@ impl RustCord {
             let bar_top = left.bottom() - 65.0;
             p.hline(left.x_range(), bar_top + 0.5, Stroke::new(1.0_f32, t.border_subtle));
             let btn = Rect::from_min_size(pos2(left.left() + 16.0, bar_top + 17.0), vec2(232.0, 32.0));
-            open_customize = secondary_button(ui, btn, egui::Id::new("badges_customise"), "Customise Your Badges").clicked();
+            open_customize = secondary_button(ui, &t, btn, egui::Id::new("badges_customise"), "Customise Your Badges").clicked();
 
             // ---- right: the selected badge ----
             let close_r = Rect::from_min_size(pos2(right.right() - 48.0, right.top() + 16.0), vec2(32.0, 32.0));
@@ -711,7 +707,7 @@ impl RustCord {
                             ui.painter().galley(pos2(dr.left(), dr.center().y - g.size().y / 2.0), g, t.text_normal);
                             if let Some(l) = label {
                                 let br = Rect::from_min_size(pos2(dr.right() - btn_w, dr.center().y - 16.0), vec2(btn_w, 32.0));
-                                if secondary_button(ui, br, egui::Id::new(("badge_cta", b.id)), l).clicked() {
+                                if secondary_button(ui, &t, br, egui::Id::new(("badge_cta", b.id)), l).clicked() {
                                     cta = Some(b.id);
                                 }
                             }
@@ -900,7 +896,7 @@ impl RustCord {
                     dragging_tile = dragged_paint;
                     ui.add_space(16.0);
                     let (vb, _) = ui.allocate_exact_size(vec2(328.0, 32.0), Sense::hover());
-                    view_badges = secondary_button(ui, vb, egui::Id::new("badges_view"), "View Badges").clicked();
+                    view_badges = secondary_button(ui, &t, vb, egui::Id::new("badges_view"), "View Badges").clicked();
                 });
         });
         // The tile under the pointer while it's dragged, above everything.
