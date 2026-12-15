@@ -2605,7 +2605,7 @@ impl RustCord {
                 } else {
                     msg.content.clone()
                 };
-                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| msg.display_name().to_string()), text));
+                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| msg.display_name().to_string()), text, msg.author.avatar_or_default(128)));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
                 }
@@ -2634,8 +2634,8 @@ impl RustCord {
                 } else if pings {
                     self.store.read_states.entry(channel).or_default().mentions += 1;
                 }
-                if let Some((guild, who, text)) = alert {
-                    self.message_alert(guild, channel, author, &who, &text);
+                if let Some((guild, who, text, avatar)) = alert {
+                    self.message_alert(guild, channel, author, &who, &text, avatar);
                 }
             }
             // Your settings changed (here or in another Discord app).
@@ -4618,7 +4618,7 @@ impl RustCord {
 
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
-    fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str) {
+    fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String) {
         let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
         if muted || blocked || self.store.my_status == "dnd" {
@@ -4639,7 +4639,7 @@ impl RustCord {
         let body = self.readable_mentions(guild, channel, text);
         let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
         self.notified = Some((guild, channel));
-        crate::tray::notify(&title, &body);
+        crate::tray::notify_with_avatar(title, body, avatar);
         // Discord flashes the taskbar button along with the notification
         // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
         if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {

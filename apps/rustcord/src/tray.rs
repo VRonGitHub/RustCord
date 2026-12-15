@@ -43,7 +43,7 @@ pub enum TrayAction {
 }
 
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, notify_with_avatar, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -75,6 +75,8 @@ pub fn set_quitting() {}
 pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
 pub fn notify(_: &str, _: &str) {}
+#[cfg(not(windows))]
+pub fn notify_with_avatar(_: String, _: String, _: String) {}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
 #[cfg(not(windows))]
@@ -351,7 +353,7 @@ mod win {
     use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
+    use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     const WM_TRAY: u32 = WM_APP + 1;
@@ -487,6 +489,77 @@ mod win {
     /// A Windows notification from the tray icon (silent: RustCord plays its
     /// own sound). Clicking it sends [`TrayAction::Notification`].
     pub fn notify(title: &str, text: &str) {
+        show_notification(title, text, None);
+    }
+
+    /// A message's notification: [`notify`] with its sender's avatar (at the
+    /// address `avatar`) in place of RustCord's logo, as Discord's show it
+    /// (#431). One thread loads the avatars and shows the notifications, so
+    /// they keep their order and nothing is decoded on the UI thread.
+    pub fn notify_with_avatar(title: String, text: String, avatar: String) {
+        type Alert = (String, String, String);
+        static ALERTS: OnceLock<Option<Mutex<Sender<Alert>>>> = OnceLock::new();
+        let alerts = ALERTS.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Alert>();
+            let show = move || {
+                for (title, text, avatar) in rx {
+                    show_notification(&title, &text, avatar_canvas(&avatar).as_ref());
+                }
+            };
+            std::thread::Builder::new().name("rustcord-notify".into()).spawn(show).ok()?;
+            Some(Mutex::new(tx))
+        });
+        let alert = (title, text, avatar);
+        let unsent = match alerts.as_ref().and_then(|a| a.lock().ok()) {
+            Some(tx) => tx.send(alert).err().map(|e| e.0),
+            None => Some(alert),
+        };
+        if let Some((title, text, _)) = unsent {
+            notify(&title, &text);
+        }
+    }
+
+    /// The picture at `url` as a notification shows it, from the pictures
+    /// RustCord keeps or downloaded. None if it can't be had within
+    /// [`AVATAR_WAIT`]: the message matters more than its picture.
+    fn avatar_canvas(url: &str) -> Option<Canvas> {
+        use eframe::egui::load::BytesPoll;
+        const AVATAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+        let ctx = CTX.get()?;
+        let asked = std::time::Instant::now();
+        let bytes = loop {
+            match ctx.try_load_bytes(url) {
+                Ok(BytesPoll::Ready { bytes, .. }) => break bytes,
+                Ok(BytesPoll::Pending { .. }) if asked.elapsed() < AVATAR_WAIT => std::thread::sleep(std::time::Duration::from_millis(20)),
+                _ => return None,
+            }
+        };
+        let picture = crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(&bytes).map_err(|e| e.to_string())).ok()?;
+        // Windows takes a large icon or bigger (32 px at 100 %) and shows it
+        // at 48: twice the large icon stays sharp.
+        // SAFETY: a plain system metric.
+        let n = unsafe { GetSystemMetrics(SM_CXICON) }.clamp(32, 128) as usize * 2;
+        Some(round_picture(&picture, n))
+    }
+
+    /// `picture` filling a circle `n` pixels across.
+    fn round_picture(picture: &image::DynamicImage, n: usize) -> Canvas {
+        let pixels = picture.resize_to_fill(n as u32, n as u32, image::imageops::FilterType::Triangle).to_rgba8();
+        let c = n as f32 / 2.0 - 0.5;
+        let outside = circle(c, c, n as f32 / 2.0);
+        let mut cv = Canvas::new(n);
+        for (x, y, p) in pixels.enumerate_pixels() {
+            let edge = (0.5 - outside(x as f32, y as f32)).clamp(0.0, 1.0);
+            cv.put(x as usize, y as usize, [p[0], p[1], p[2]], p[3] as f32 / 255.0 * edge);
+        }
+        cv
+    }
+
+    /// Show a notification, with `picture` or else the tray icon's own.
+    fn show_notification(title: &str, text: &str, picture: Option<&Canvas>) {
+        /// The last notification's picture: Windows may still be drawing it,
+        /// so it goes when the next one is up.
+        static PICTURE: AtomicIsize = AtomicIsize::new(0);
         let h = TRAY_HWND.load(Ordering::Acquire);
         if h == 0 {
             return;
@@ -495,6 +568,11 @@ mod win {
             let mut nid = icon_data(h as HWND);
             nid.uFlags = NIF_INFO;
             nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
+            let icon = picture.map_or(std::ptr::null_mut(), |p| p.icon());
+            if !icon.is_null() {
+                nid.hBalloonIcon = icon;
+                nid.dwInfoFlags |= NIIF_LARGE_ICON;
+            }
             let put = |text: &str, out: &mut [u16]| {
                 let max = out.len() - 1;
                 for (i, c) in text.encode_utf16().take(max).enumerate() {
@@ -505,6 +583,10 @@ mod win {
             // An empty text would remove the notification instead of showing it.
             put(if text.is_empty() { " " } else { text }, &mut nid.szInfo);
             Shell_NotifyIconW(NIM_MODIFY, &nid);
+            let last = PICTURE.swap(icon as isize, Ordering::AcqRel);
+            if last != 0 {
+                DestroyIcon(last as HICON);
+            }
         }
     }
 
@@ -1273,6 +1355,26 @@ mod win {
                         super::DestroyIcon(made);
                     }
                 }
+            }
+        }
+
+        #[test]
+        fn an_avatar_fills_a_circle_and_becomes_an_icon() {
+            // Wider than tall, so it's cropped, not squeezed.
+            let picture = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(200, 100, image::Rgba([10, 120, 240, 255])));
+            let n = 64;
+            let cv = super::round_picture(&picture, n);
+            let at = |x: usize, y: usize| &cv.px[(y * n + x) * 4..][..4];
+            // (Premultiplied BGRA.)
+            assert_eq!(at(n / 2, n / 2), [240, 120, 10, 255]);
+            assert_eq!(at(n / 2, 1), [240, 120, 10, 255]);
+            assert_eq!(at(0, 0), [0, 0, 0, 0]);
+            assert_eq!(at(n - 1, n - 1), [0, 0, 0, 0]);
+            // SAFETY: GDI calls on objects made here; the icon is destroyed again.
+            unsafe {
+                let icon = cv.icon();
+                assert!(!icon.is_null());
+                super::DestroyIcon(icon);
             }
         }
 
