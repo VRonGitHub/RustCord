@@ -548,6 +548,13 @@ pub struct LocalPrefs {
     /// Self mute / deafen, kept across restarts like Discord's client.
     pub self_mute: bool,
     pub self_deaf: bool,
+    /// The panels on the right of a chat, shown or hidden with the header's
+    /// button and kept across restarts like Discord's client (#430): the
+    /// member list in servers, the one in group DMs (Discord keeps the two
+    /// apart) and the profile in 1:1 DMs.
+    pub show_members: bool,
+    pub show_group_members: bool,
+    pub show_dm_profile: bool,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
     /// your profile, as other RustCord users see it).
     pub share_rustcord: bool,
@@ -758,6 +765,9 @@ impl Default for LocalPrefs {
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
+            show_members: true,
+            show_group_members: true,
+            show_dm_profile: true,
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             skin_tone: 0,
@@ -2141,6 +2151,18 @@ mod tests {
         let back = super::load_prefs(Some(&dir));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(back.self_mute && back.self_deaf);
+    }
+
+    #[test]
+    fn a_hidden_side_panel_stays_hidden_after_a_restart() {
+        // A file from before they were kept: all shown.
+        let old: super::LocalPrefs = serde_json::from_str(r#"{"zoom":1.1}"#).unwrap();
+        assert!(old.show_members && old.show_group_members && old.show_dm_profile);
+        let hidden = super::LocalPrefs { show_dm_profile: false, ..Default::default() };
+        let back: super::LocalPrefs = serde_json::from_value(serde_json::to_value(&hidden).unwrap()).unwrap();
+        assert!(!back.show_dm_profile);
+        // Each panel is kept apart from the others.
+        assert!(back.show_members && back.show_group_members);
     }
 
     #[test]

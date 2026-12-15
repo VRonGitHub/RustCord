@@ -1230,18 +1230,19 @@ impl RustCord {
             }
         };
         match kind {
-            (k, true) if channel_kind::is_thread(k) => self.toggle_thread_roster(ch),
+            (k, true) if channel_kind::is_thread(k) => return self.toggle_thread_roster(ch),
             (_, true) => {
-                self.show_members = !self.show_members;
-                slide(self.show_members, &self.ctx);
+                self.prefs.show_members = !self.prefs.show_members;
+                slide(self.prefs.show_members, &self.ctx);
             }
             (channel_kind::GROUP_DM, _) => {
-                self.show_group_members = !self.show_group_members;
-                slide(self.show_group_members, &self.ctx);
+                self.prefs.show_group_members = !self.prefs.show_group_members;
+                slide(self.prefs.show_group_members, &self.ctx);
             }
-            (channel_kind::DM, _) if super::dm_profile_fits(&self.ctx) => self.show_dm_profile = !self.show_dm_profile,
-            _ => {}
+            (channel_kind::DM, _) if super::dm_profile_fits(&self.ctx) => self.prefs.show_dm_profile = !self.prefs.show_dm_profile,
+            _ => return,
         }
+        self.save_prefs();
     }
 
     /// The header's pin button (Ctrl + P too): the pins popout open or shut.
@@ -1514,17 +1515,17 @@ impl RustCord {
                             if thread {
                                 self.thread_options(ui, ch);
                             }
-                            let on = if thread { self.thread_roster_open(ch) } else { self.show_members };
+                            let on = if thread { self.thread_roster_open(ch) } else { self.prefs.show_members };
                             let r = header_icon(ui, &t, icon::PEOPLE, on, if on { crate::i18n::tr("Hide Member List") } else { crate::i18n::tr("Show Member List") });
                             toggle_members = r.clicked();
                         } else if is_group {
-                            let on = self.show_group_members;
+                            let on = self.prefs.show_group_members;
                             toggle_group_members = header_icon(ui, &t, icon::PEOPLE, on, if on { crate::i18n::tr("Hide Member List") } else { crate::i18n::tr("Show Member List") }).clicked();
                         } else if is_dm {
                             // Discord offers the profile panel only in a window at
                             // least 1132 px wide (greyed out, "(Unavailable)", below).
                             if super::dm_profile_fits(ui.ctx()) {
-                                let on = self.show_dm_profile;
+                                let on = self.prefs.show_dm_profile;
                                 let r = header_icon(ui, &t, icon::USER_CIRCLE, on, if on { crate::i18n::tr("Hide User Profile") } else { crate::i18n::tr("Show User Profile") });
                                 toggle_profile = r.clicked();
                             } else {

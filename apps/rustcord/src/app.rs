@@ -361,10 +361,6 @@ pub struct RustCord {
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
     pub retired_login_view: Option<(crate::login_view::LoginView, Instant)>,
-    /// Member list on the right (server channels).
-    pub show_members: bool,
-    /// Member list on the right in group DMs (Discord keeps the two apart).
-    pub show_group_members: bool,
     /// The "Invite to Group DM" / "Add Friends to DM" dialog.
     pub group_invite: Option<crate::ui::group_dm::GroupInvite>,
     /// The "Leave '<group>'" confirmation dialog.
@@ -441,8 +437,6 @@ pub struct RustCord {
     pub search_input: String,
     /// The list of filters under the search box.
     pub search_suggest: crate::ui::search::SearchSuggest,
-    /// Profile panel on the right of 1:1 DMs.
-    pub show_dm_profile: bool,
     /// Back / forward navigation history (title bar arrows).
     pub nav_back: Vec<NavEntry>,
     pub nav_forward: Vec<NavEntry>,
@@ -939,8 +933,6 @@ impl RustCord {
             captcha: None,
             login_opened_at: None,
             retired_login_view: None,
-            show_members: true,
-            show_group_members: true,
             group_invite: None,
             group_leave: None,
             group_admin: None,
@@ -978,7 +970,6 @@ impl RustCord {
             search_sent: None,
             search_sort: Default::default(),
             search_filters: None,
-            show_dm_profile: true,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_current: None,

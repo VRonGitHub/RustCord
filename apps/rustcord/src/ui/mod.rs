@@ -653,7 +653,7 @@ impl RustCord {
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     self.mod_view_ui(ui);
                 });
-        } else if let Some(ch) = group.filter(|_| self.show_group_members) {
+        } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -668,7 +668,7 @@ impl RustCord {
                     })
                 });
         } else if in_guild_text && self.current_channel.is_some_and(|ch| {
-            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.show_members }
+            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
         }) {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
@@ -688,7 +688,7 @@ impl RustCord {
                         }
                     })
                 });
-        } else if let Some(user) = self.dm_recipient().filter(|_| self.show_dm_profile && dm_profile_fits(&ctx)) {
+        } else if let Some(user) = self.dm_recipient().filter(|_| self.prefs.show_dm_profile && dm_profile_fits(&ctx)) {
             // Discord's 320 px aside over the chat's own background, the
             // profile card floating inside it.
             SidePanel::right("dm_profile")
