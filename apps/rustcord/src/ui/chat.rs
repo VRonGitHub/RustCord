@@ -5629,6 +5629,8 @@ impl RustCord {
         let focus_messages = up && self.msg_focus.keyboard;
         let placeholder = if channel.guild_id.is_some() { crate::i18n::trf("Message #{name}", &[("name", &name)]) } else { crate::i18n::trf("Message @{name}", &[("name", &name)]) };
 
+        let scheduled = self.compose.schedule.is_some_and(|(c, _)| c == ch);
+        let command = self.compose.command.as_ref().is_some_and(|d| d.channel == ch);
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
         let (mut plus, mut emoji_at, mut upload_action, mut gif_at) = (None, None, None, None);
         let (mut gift, mut sticker_at) = (false, None);
@@ -5871,7 +5873,7 @@ impl RustCord {
                     apps = b.on_hover_text(crate::i18n::tr("Apps")).clicked();
                     if self.prefs.send_button {
                         let (r, b) = button(ui, false);
-                        let ready = !draft.trim().is_empty();
+                        let ready = send_button_ready(&draft, has_uploads, scheduled || command);
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
                         ui.painter().rect_filled(sq, 8.0, if !ready { t.accent.gamma_multiply(0.4) } else if b.hovered() { t.accent_hover() } else { t.accent });
                         let c = r.center();
@@ -5931,14 +5933,14 @@ impl RustCord {
             }
         }
         let send = send || send_clicked;
-        if send && self.compose.command.as_ref().is_some_and(|d| d.channel == ch) {
+        if send && command {
             self.submit_command(ch);
         } else if send {
             let text = draft.trim().to_string();
             // Over Discord's limit the message isn't sent and stays in the box.
             if let Some(over) = over_limit(&text, self.store.me.as_ref().and_then(|u| u.premium_type)) {
                 self.compose.too_long = Some(over);
-            } else if self.compose.schedule.is_some_and(|(c, _)| c == ch) {
+            } else if scheduled {
                 if !text.is_empty() {
                     draft.clear();
                     self.send_scheduled(ch, text);
@@ -6896,6 +6898,10 @@ fn chat_blocker(ui: &mut Ui, t: &crate::style::Theme, id: &'static str, glyph: O
     clicked
 }
 
+fn send_button_ready(draft: &str, has_uploads: bool, text_only: bool) -> bool {
+    (has_uploads && !text_only) || !draft.trim().is_empty()
+}
+
 /// (length, limit) when `text` is over Discord's message limit. Discord web
 /// allows 4,000 with Nitro (premium type 2; Classic and Basic don't get it)
 /// and 2,000 otherwise, and counts as JavaScript does: UTF-16 units, so an
@@ -6983,6 +6989,16 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_send_button_accepts_attachments_without_a_caption() {
+        assert!(send_button_ready("", true, false));
+        assert!(send_button_ready("  ", true, false));
+        assert!(!send_button_ready("  ", false, false));
+        assert!(!send_button_ready("", true, true));
+        assert!(send_button_ready("caption", false, false));
+        assert!(send_button_ready("text", false, true));
+    }
 
     #[test]
     fn pictures_lay_out_like_discords_mosaic() {
