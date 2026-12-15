@@ -767,6 +767,7 @@ mod mac_proc {
             committed: usage.ri_phys_footprint,
             handles: std::fs::read_dir("/dev/fd").map(|d| d.count() as u32).unwrap_or(0),
             cpu_seconds: seconds(own.ru_utime) + seconds(own.ru_stime),
+            command_line: None,
         })
     }
 }
@@ -816,6 +817,7 @@ mod linux_proc {
             committed: kb("VmData:").unwrap_or(0),
             handles: std::fs::read_dir(dir.join("fd")).map(|d| d.count() as u32).unwrap_or(0),
             cpu_seconds: (field(11) + field(12)) as f64 / TICKS,
+            command_line: None,
         })
     }
 
