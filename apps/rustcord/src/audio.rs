@@ -175,7 +175,13 @@ pub struct AudioPlayer {
     pub waiting_for: Option<String>,
     /// Where to begin a track whose waveform was clicked before it was playing.
     pub start_at: Option<(String, f32)>,
-    pub muted: bool,
+    /// The volume and mute a player opens with: the last ones set in any
+    /// player (Discord web's `MediaPlayerVolume`, kept in prefs).
+    pub remembered: MediaVolume,
+    /// Each player's own volume and mute by URL, taken from `remembered` when
+    /// the player is first shown. As on Discord, muting one of several files
+    /// leaves the others as they were. (Filled while drawing, hence the cell.)
+    players: std::cell::RefCell<HashMap<String, MediaVolume>>,
     /// Discord's own sounds by their name in Discord's client ("user_join"…),
     /// downloaded from Discord once and kept in the cache folder.
     cue_sounds: HashMap<&'static str, Arc<[u8]>>,
@@ -321,6 +327,47 @@ impl Cue {
     }
 }
 
+/// A media player's volume: where its slider is (0 to 1) and whether it's
+/// muted. Discord web plays it at slider^2.8 of full volume (its
+/// perceptual curve, `w` in its bundle), so the slider's middle is quiet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MediaVolume {
+    pub level: f32,
+    pub muted: bool,
+}
+
+impl Default for MediaVolume {
+    fn default() -> Self {
+        MediaVolume { level: 1.0, muted: false }
+    }
+}
+
+/// Discord's slider-to-volume curve: slider^2.8.
+pub fn amplitude(level: f32) -> f32 {
+    let p = level.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        0.0
+    } else {
+        p.powf(2.8)
+    }
+}
+
+impl MediaVolume {
+    /// What the sound is multiplied by.
+    pub fn gain(self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            amplitude(self.level)
+        }
+    }
+
+    /// Silent: muted, or the slider at the bottom (Discord's crossed-out speaker).
+    pub fn silent(self) -> bool {
+        self.muted || self.level <= 0.0
+    }
+}
+
 pub struct TrackState {
     pub playing: bool,
     pub loading: bool,
@@ -329,6 +376,11 @@ pub struct TrackState {
 }
 
 impl AudioPlayer {
+    /// A player whose files open at `remembered`.
+    pub fn with_volume(remembered: MediaVolume) -> Self {
+        AudioPlayer { remembered, ..Default::default() }
+    }
+
     pub fn state(&self, url: &str) -> TrackState {
         let loading = self.waiting_for.as_deref() == Some(url);
         match self.current.as_ref().filter(|p| p.url == url) {
@@ -370,7 +422,7 @@ impl AudioPlayer {
         let duration = source.total_duration();
 
         let sink = Sink::connect_new(output.mixer());
-        sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+        sink.set_volume(self.volume(url).gain());
         sink.append(source);
         sink.play(); // force start - connect_new can leave it paused on first open
         // Parked when the speakers closed: on from where it was.
@@ -471,10 +523,45 @@ impl AudioPlayer {
         }
     }
 
-    pub fn toggle_mute(&mut self) {
-        self.muted = !self.muted;
-        if let Some(p) = &self.current {
-            p.sink.set_volume(if self.muted { 0.0 } else { 1.0 });
+    /// The volume of the player for `url`.
+    pub fn volume(&self, url: &str) -> MediaVolume {
+        let mut players = self.players.borrow_mut();
+        if let Some(v) = players.get(url) {
+            return *v;
+        }
+        // (Kept for the last few hundred players only; the ones on screen
+        // start again from the remembered volume.)
+        if players.len() >= 256 {
+            players.clear();
+        }
+        players.insert(url.to_string(), self.remembered);
+        self.remembered
+    }
+
+    /// Mute or unmute the player for `url` (only that one).
+    pub fn toggle_mute(&mut self, url: &str) {
+        let mut v = self.volume(url);
+        v.muted = !v.muted;
+        // Unmuted at the bottom of the slider: back up, or nothing would play.
+        if !v.muted && v.level <= 0.0 {
+            v.level = 1.0;
+        }
+        self.set_player_volume(url, v);
+    }
+
+    /// The slider of the player for `url` moved to `level`: moving it
+    /// unmutes, as on Discord.
+    pub fn set_level(&mut self, url: &str, level: f32) {
+        self.set_player_volume(url, MediaVolume { level: level.clamp(0.0, 1.0), muted: false });
+    }
+
+    fn set_player_volume(&mut self, url: &str, v: MediaVolume) {
+        // The next player opens like this one (a slider pulled to the bottom
+        // is remembered as muted, keeping the last real volume).
+        self.remembered = MediaVolume { level: if v.level > 0.0 { v.level } else { self.remembered.level }, muted: v.silent() };
+        self.players.get_mut().insert(url.to_string(), v);
+        if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
+            p.sink.set_volume(v.gain());
         }
     }
 
@@ -668,5 +755,26 @@ mod tests {
         assert_eq!(Cue::FILES[..Cue::ALL.len()], Cue::ALL);
         assert_eq!(Cue::from_url(&Cue::Message.url()), Some(Cue::Message));
         assert_eq!(Cue::from_url("https://discord.com/assets/other.mp3"), None);
+    }
+
+    #[test]
+    fn each_player_keeps_its_own_volume() {
+        let mut a = AudioPlayer::with_volume(MediaVolume { level: 0.8, muted: false });
+        // Muting one of a message's files leaves the others as they were.
+        assert!(!a.volume("two.mp3").muted);
+        a.toggle_mute("one.mp3");
+        assert!(a.volume("one.mp3").muted);
+        assert!(!a.volume("two.mp3").muted, "a player already shown keeps its own state");
+        a.set_level("two.mp3", 0.5);
+        assert!(a.volume("one.mp3").muted);
+        assert_eq!(a.volume("two.mp3"), MediaVolume { level: 0.5, muted: false });
+        // A player opened next starts where the last change left off.
+        assert_eq!(a.volume("three.mp3"), MediaVolume { level: 0.5, muted: false });
+        // The slider pulled to the bottom: silent, remembered as muted at the last real level.
+        a.set_level("two.mp3", 0.0);
+        assert!(a.volume("two.mp3").silent());
+        assert_eq!(a.remembered, MediaVolume { level: 0.5, muted: true });
+        // Discord's curve: half way up is about 14 % of full volume.
+        assert!((MediaVolume { level: 0.5, muted: false }.gain() - 0.1436).abs() < 0.001);
     }
 }

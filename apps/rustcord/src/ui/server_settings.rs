@@ -40,6 +40,11 @@ mod community_pages;
 mod roles_page;
 #[path = "ss_forum.rs"]
 mod forum_settings;
+// Mod View (beside the chat; it shares the permission list and the audit log's sentences).
+#[path = "mod_view.rs"]
+mod mod_view_page;
+pub(super) use mod_view_page::WIDTH as MOD_VIEW_WIDTH;
+pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
 pub(super) use community_pages::save_bar as page_save_bar;
 use forum_settings::TagForm;
 use roles_page::{tag_role_members, AddMembers};
@@ -231,7 +236,7 @@ const PERM_GROUPS: &[(&str, &[PermDef])] = &[
 // ---- constants -----------------------------------------------------------------
 
 /// Discord's slowmode choices.
-const SLOWMODE: &[(u32, &str)] = &[
+pub(super) const SLOWMODE: &[(u32, &str)] = &[
     (0, "Off"),
     (5, "5 seconds"),
     (10, "10 seconds"),
@@ -763,6 +768,7 @@ enum Act {
     Refetch(String, String),
     PickIcon,
     CreateRole,
+    DuplicateRole(Id),
     DeleteRole(Id),
     /// New positions for the roles that moved.
     MoveRoles(Vec<(Id, i64)>),
@@ -875,6 +881,17 @@ impl RustCord {
         }
     }
 
+    /// Open Server Settings on Roles with `role`'s editor open (Mod View's
+    /// role chips), or on its first page when you can't manage roles.
+    pub fn open_server_role(&mut self, guild: Id, role: Id) {
+        self.open_server_roles(guild);
+        let ctx = self.ctx.clone();
+        if let Some(mut st) = ctx.data(|d| d.get_temp::<Ss>(state_id())).filter(|st| st.page == Page::Roles) {
+            st.role_sel = Some(role);
+            ctx.data_mut(|d| d.insert_temp(state_id(), st));
+        }
+    }
+
     /// Open Server Settings on its Server Tag page (its first page when you
     /// can't manage the server): where the tag's letters, badge and colours
     /// are set, or the "Unlock with Boosting" prompt without the perk.
@@ -953,6 +970,12 @@ impl RustCord {
             }
         });
         self.ctx.data_mut(|d| d.insert_temp(state_id(), st));
+    }
+
+    /// Close Server / Channel Settings without asking about unsaved changes
+    /// (after the server changed hands, as Discord does).
+    pub fn close_server_settings(&self) {
+        self.ctx.data_mut(|d| d.remove::<Ss>(state_id()));
     }
 
     /// Is Server / Channel Settings showing?
@@ -1467,6 +1490,13 @@ impl RustCord {
                 let Some(g) = guild else { return };
                 // No permissions given: Discord starts it with @everyone's.
                 self.ss_send(st, Pending::CreateRole, Method::POST, format!("/guilds/{g}/roles"), Some(json!({ "name": "new role", "color": 0 })));
+            }
+            Act::DuplicateRole(id) => {
+                let Some(g) = guild else { return };
+                let Some(Ok(Value::Array(list))) = self.api_result(&tag_roles(g)) else { return };
+                let Some(source) = list.iter().find(|r| vid(r, "id") == Some(id)) else { return };
+                let body = roles_page::duplicate_role(source);
+                self.ss_send(st, Pending::CreateRole, Method::POST, format!("/guilds/{g}/roles"), Some(body));
             }
             Act::DeleteRole(id) => {
                 let Some(g) = guild else { return };
@@ -3704,7 +3734,7 @@ pub(super) fn paint_check(ui: &Ui, r: Rect, color: u32) {
 
 fn paint_acronym(ui: &Ui, t: &Theme, r: Rect, name: &str) {
     ui.painter().circle_filled(r.center(), r.width() / 2.0, overlay(0.16));
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, super::acronym(name), bold_font(r.width() * 0.3), t.header_primary);
+    ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, super::acronym(name), bold_font(r.width() * 0.3), t.header_primary);
 }
 
 /// Discord's select.
@@ -4070,7 +4100,7 @@ fn tri_set(allow: u64, deny: u64, bit: u64, state: i8) -> (u64, u64) {
 }
 
 /// Same overwrites (order doesn't matter) = "synced with category".
-fn overwrites_synced(a: &[PermissionOverwrite], b: &[PermissionOverwrite]) -> bool {
+pub(super) fn overwrites_synced(a: &[PermissionOverwrite], b: &[PermissionOverwrite]) -> bool {
     a.len() == b.len()
         && a.iter().all(|x| {
             b.iter().any(|y| y.id == x.id && y.is_member() == x.is_member() && y.allow_bits() == x.allow_bits() && y.deny_bits() == x.deny_bits())

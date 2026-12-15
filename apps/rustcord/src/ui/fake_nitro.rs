@@ -271,7 +271,7 @@ impl RustCord {
             let Some(job) = self.fake_nitro_gif.take() else { return };
             match result {
                 Ok(gif) => {
-                    let file = Upload { filename: format!("{}.gif", job.sticker), data: UploadData::Memory(gif.into()) };
+                    let file = Upload { filename: format!("{}.gif", job.sticker), description: None, data: UploadData::Memory(gif.into()) };
                     self.send_prepared(job.channel, String::new(), Some(vec![file]), None);
                 }
                 Err(e) => {

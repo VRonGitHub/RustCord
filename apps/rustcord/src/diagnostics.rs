@@ -705,6 +705,9 @@ pub struct ProcessInfo {
     pub handles: u32,
     /// Processor time used since it started, in seconds.
     pub cpu_seconds: f64,
+    /// An embedded browser process's command line (WebView2's say what each
+    /// one does and whose profile it serves); `None` for anything else.
+    pub command_line: Option<String>,
 }
 
 /// RustCord's process and every process under it (the embedded browser
@@ -875,6 +878,11 @@ mod win_mem {
         fn K32QueryWorkingSet(process: isize, info: *mut usize, cb: u32) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(process: isize, class: u32, info: *mut u8, len: u32, returned: *mut u32) -> i32;
+    }
+
     /// Bytes of the working set no other process shares (what Task Manager
     /// lists as a process's memory): the pages not flagged Shared.
     fn private_working_set(process: isize, working_set: usize) -> Option<u64> {
@@ -906,6 +914,42 @@ mod win_mem {
             }
             GetProcessHandleCount(process, &mut info.handles);
         }
+    }
+
+    /// A process's command line (ProcessCommandLineInformation, which needs
+    /// only the limited query right): a UNICODE_STRING whose text follows it
+    /// in the same buffer.
+    fn command_line(process: isize) -> Option<String> {
+        const CLASS: u32 = 60;
+        let mut needed = 0u32;
+        // SAFETY: a size query (no buffer); `needed` is a live local.
+        unsafe { NtQueryInformationProcess(process, CLASS, std::ptr::null_mut(), 0, &mut needed) };
+        if !(16..=1 << 20).contains(&needed) {
+            return None;
+        }
+        // (u64s: the UNICODE_STRING at its start wants pointer alignment.)
+        let mut buf = vec![0u64; (needed as usize).div_ceil(8)];
+        // SAFETY: `buf` holds `needed` bytes, as the call was told.
+        if unsafe { NtQueryInformationProcess(process, CLASS, buf.as_mut_ptr().cast(), needed, &mut needed) } < 0 {
+            return None;
+        }
+        #[repr(C)]
+        struct UnicodeString {
+            bytes: u16,
+            _max: u16,
+            text: *const u16,
+        }
+        // SAFETY: the call filled the buffer, which starts with a
+        // UNICODE_STRING and is at least as big (checked above).
+        let s = unsafe { buf.as_ptr().cast::<UnicodeString>().read() };
+        let (start, end) = (buf.as_ptr() as usize, buf.as_ptr() as usize + buf.len() * 8);
+        let len = s.bytes as usize / 2;
+        // Its text must lie inside this same buffer.
+        if s.text.is_null() || (s.text as usize) < start || s.text as usize + len * 2 > end {
+            return None;
+        }
+        // SAFETY: `len` u16s at `text`, inside `buf` (checked just above).
+        Some(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s.text, len) }))
     }
 
     /// RustCord's own working set and commit, in bytes.
@@ -960,6 +1004,9 @@ mod win_mem {
                 }
                 if h != 0 {
                     fill(p, h);
+                    if p.name.eq_ignore_ascii_case("msedgewebview2.exe") {
+                        p.command_line = command_line(h);
+                    }
                     CloseHandle(h);
                 }
             }

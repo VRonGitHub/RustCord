@@ -478,12 +478,12 @@ impl VideoPlayer {
         self.ctl.wake();
     }
 
-    /// What the sound plays at.
+    /// What the sound plays at: Discord's curve over the slider.
     fn gain(&self) -> f32 {
         if self.muted {
             0.0
         } else {
-            self.volume
+            crate::audio::amplitude(self.volume)
         }
     }
 

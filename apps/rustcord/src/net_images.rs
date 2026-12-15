@@ -247,11 +247,10 @@ impl FastImages {
                     }
                     .into_rgba8();
                     let size = [rgba.width() as usize, rgba.height() as usize];
-                    // An avatar: its dominant colour, for profiles without a banner.
+                    // An avatar: its dominant colour, for profiles without a
+                    // banner; an invite's picture: the two it's shaded with.
                     if crate::palette::wants(&uri) {
-                        if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
-                            crate::palette::remember(&uri, c);
-                        }
+                        crate::palette::remember(&uri, crate::palette::pair(rgba.as_raw(), size[0], size[1]));
                     }
                     Ok(rgba_into_image(size, rgba.into_raw()))
                 });

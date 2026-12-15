@@ -142,7 +142,7 @@ impl RustCord {
                 }
                 None => {
                     p.rect_filled(icon, 10.0, t.bg_secondary);
-                    p.text(icon.center(), Align2::CENTER_CENTER, super::acronym(&name), FontId::proportional(12.0), t.header_primary);
+                    p.with_clip_rect(icon).text(icon.center(), Align2::CENTER_CENTER, super::acronym(&name), FontId::proportional(12.0), t.header_primary);
                 }
             }
             let tag_font = bold_font(14.0);

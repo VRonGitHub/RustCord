@@ -44,6 +44,9 @@ pub enum Look {
     Critical,
     CriticalSecondary,
     Positive,
+    /// White on a picture or a coloured card (Discord's overlay-primary):
+    /// a black label.
+    OverlayPrimary,
 }
 
 /// A button's size (see the module's notes).
@@ -112,6 +115,9 @@ fn white_edge() -> Color32 {
 /// Discord's red buttons (--control-critical-primary-*), the same in every theme.
 pub const CRITICAL: [Color32; 3] = [Color32::from_rgb(210, 45, 57), Color32::from_rgb(169, 35, 46), Color32::from_rgb(151, 29, 40)];
 
+/// Discord's white buttons over pictures (--control-overlay-primary-*).
+pub const OVERLAY_PRIMARY: [Color32; 3] = [Color32::WHITE, Color32::from_rgb(224, 224, 227), Color32::from_rgb(194, 194, 199)];
+
 /// Discord's green buttons (--control-connected-*), the same in every theme.
 pub const POSITIVE: [Color32; 3] = [Color32::from_rgb(0, 133, 69), Color32::from_rgb(0, 108, 55), Color32::from_rgb(0, 95, 48)];
 
@@ -127,6 +133,7 @@ impl Look {
             Look::Critical => (CRITICAL[state], white_edge(), Color32::WHITE),
             Look::CriticalSecondary => (grey, c.border, c.critical_text),
             Look::Positive => (POSITIVE[state], white_edge(), Color32::WHITE),
+            Look::OverlayPrimary => (OVERLAY_PRIMARY[state], rgba(151, 151, 159, 31), Color32::BLACK),
         }
     }
 }

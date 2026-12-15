@@ -218,7 +218,7 @@ pub(super) fn heading(ui: &mut Ui, t: &Theme, text: &str) {
 /// The answer to a "verify it's you" step as Discord checks it. Authenticator
 /// apps show codes in groups ("123 456") and backup codes are often copied with
 /// a dash, so spaces and dashes are dropped from both; a password is sent as typed.
-fn mfa_answer(kind: &str, typed: &str) -> String {
+pub(crate) fn mfa_answer(kind: &str, typed: &str) -> String {
     match kind {
         "totp" | "backup" => typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect(),
         _ => typed.to_string(),
@@ -696,7 +696,7 @@ impl RustCord {
 
     /// Change one of your Discord settings that only exists in Discord's newer
     /// settings store (`path`: its field numbers; see `settings_proto`).
-    fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
+    pub(super) fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
         match self.account_proto.set(path, leaf) {
             Ok(patch) => {
                 self.apply_proto_settings();
@@ -824,7 +824,9 @@ impl RustCord {
         // (A Connections or Keyboard Shortcuts dialog takes Escape and outside clicks itself.)
         // (So do the popups of Settings → Profiles, and the invite window.)
         let profile_popup = self.profile_editor.popup_open() || self.tag_picker.is_some() || self.emoji_picker.is_some() || self.custom_status_dialog.is_some() || self.badge_window.is_some();
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some();
+        // (And the soundboard picker Entrance Sounds opens.)
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open();
+        let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
         // (Escape in the plugin search shuts its suggestions or clears it first.)
@@ -844,7 +846,7 @@ impl RustCord {
             // their own, and raising the window every frame buried them.
             // RustCord's dropdowns keep themselves above the window.)
             let me = ui.layer_id();
-            if !ui.ctx().memory(|m| m.any_popup_open()) {
+            if !picker && !ui.ctx().memory(|m| m.any_popup_open()) {
                 ui.ctx().move_to_top(me);
             } else {
                 // egui puts a popup on top only the first time it's ever
@@ -951,6 +953,7 @@ impl RustCord {
                         text_line(ui, row.left() + 40.0, row.center().y, crate::i18n::tr(p.label), if selected { crate::style::medium(16.0) } else { FontId::proportional(16.0) }, fg, row.width() - 44.0);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.settings_tab = p.tab;
+                            super::standing::close_page(ui.ctx());
                             ui.data_mut(|d| d.insert_temp(active_id, 0usize));
                         }
                         // Its sections: all of them while the page is open,
@@ -975,6 +978,7 @@ impl RustCord {
                             }
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.settings_tab = p.tab;
+                                super::standing::close_page(ui.ctx());
                                 ui.data_mut(|d| {
                                     d.insert_temp(jump_id(), *i);
                                     d.insert_temp(active_id, *i);
@@ -1012,7 +1016,12 @@ impl RustCord {
             // Header: where you are, and the close button.
             let title = NAV.iter().flat_map(|(_, pages)| pages.iter()).find(|p| p.tab == self.settings_tab).map_or("Profiles", |p| p.label);
             let title = crate::i18n::tr(title);
-            ui.painter().text(pos2(side.right() + 16.0, modal.top() + 25.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
+            let standing = self.settings_tab == SettingsTab::Account && super::standing::page_open(ui.ctx());
+            if standing {
+                self.standing_breadcrumb(ui, &t, pos2(side.right() + 16.0, modal.top() + 25.0));
+            } else {
+                ui.painter().text(pos2(side.right() + 16.0, modal.top() + 25.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
+            }
             let x = Rect::from_center_size(pos2(modal.right() - 25.0, modal.top() + 25.0), vec2(32.0, 32.0));
             let xr = ui.interact(x, egui::Id::new("settings_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Close (Esc)"));
             if xr.hovered() {
@@ -1025,7 +1034,8 @@ impl RustCord {
             let content = Rect::from_min_max(pos2(side.right(), modal.top() + 50.0), pos2(modal.right() - 4.0, modal.bottom() - 1.0));
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
-            ScrollArea::vertical().id_salt(("settings_content", self.settings_tab as u8)).auto_shrink([false, false]).show(&mut cui, |ui| {
+            // (Account Standing's page scrolls on its own, from the top.)
+            ScrollArea::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 let col = 696.0_f32.min(content.width() - 56.0);
                 let pad = ((content.width() - 12.0 - col) / 2.0).max(16.0);
                 ui.horizontal_top(|ui| {
@@ -1035,6 +1045,7 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.add_space(if content.height() < 520.0 { 24.0 } else { 64.0 });
                         match self.settings_tab {
+                            SettingsTab::Account if standing => self.standing_page(ui, &t),
                             SettingsTab::Account => self.account_tab(ui, &t),
                             SettingsTab::Profiles => self.profiles_tab(ui, &t),
                             SettingsTab::DataPrivacy => self.data_privacy_tab(ui, &t),
@@ -1083,6 +1094,7 @@ impl RustCord {
 
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
         self.settings_open = false;
+        super::standing::close_page(ctx);
         self.let_go_of_nitro_pictures(ctx);
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
@@ -1265,65 +1277,46 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(shown_id, !shown));
         }
         if shown {
-            for dev in sessions.iter().flatten() {
-                let info = &dev["client_info"];
-                let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device"));
-                let platform = info["platform"].as_str().unwrap_or("");
-                let place = info["location"].as_str().unwrap_or("");
-                let hash = dev["id_hash"].as_str().unwrap_or("").to_string();
-                let name = if platform.is_empty() { os.to_string() } else { format!("{os} · {platform}") };
-                let mut log_out = false;
-                Frame::none().fill(overlay(0.04)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&name).font(crate::style::medium(15.0)).color(t.header_primary));
-                            if !place.is_empty() {
-                                ui.label(RichText::new(place).size(13.0).color(t.text_muted));
-                            }
-                        });
-                        if !hash.is_empty() {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                log_out = secondary_button(ui, t, "Log Out").clicked();
-                            });
-                        }
-                    });
-                });
+            // Discord web's layout: this login first, then the others with
+            // a Log Out each, then one row that logs them all out.
+            let current = self.auth_session.clone();
+            let list: Vec<Value> = sessions.into_iter().flatten().collect();
+            let (mine, others): (Vec<&Value>, Vec<&Value>) = list.iter().partition(|d| current.is_some() && d["id_hash"].as_str() == current.as_deref());
+            if !mine.is_empty() {
+                ui.label(RichText::new(crate::i18n::tr("Current Device")).font(crate::style::medium(12.0)).color(t.header_secondary));
                 ui.add_space(6.0);
-                if log_out {
-                    self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: name.clone(), ..Default::default() };
+                for dev in mine {
+                    self.device_card(ui, t, dev, false);
                 }
-                if self.account_edit.kind == 4 && self.account_edit.device == hash {
-                    self.account_editor(ui, t, 4);
+                ui.add_space(8.0);
+            }
+            if !others.is_empty() {
+                if current.is_some() {
+                    ui.label(RichText::new(crate::i18n::tr("Other Devices")).font(crate::style::medium(12.0)).color(t.header_secondary));
+                    ui.add_space(6.0);
+                }
+                for dev in &others {
+                    self.device_card(ui, t, dev, true);
                 }
             }
-            note(ui, t, "One of these is this RustCord: logging it out signs you out here.");
+            if current.is_none() {
+                note(ui, t, "One of these is this RustCord: logging it out signs you out here.");
+            }
+            // (Discord's "Some older devices may not be shown here" note.)
+            note(ui, t, if mfa { "Some older devices may not be shown here." } else { "Some older devices may not be shown here. To log them out, please change your password." });
+            // Only when RustCord knows which one is this login, so it never logs itself out.
+            let hashes: Vec<&str> = others.iter().filter_map(|d| d["id_hash"].as_str()).filter(|h| !h.is_empty()).collect();
+            if current.is_some() && !hashes.is_empty() {
+                if button_row(ui, t, "Log out of all known devices", "You'll have to log back in on all logged out devices.", "Log Out All Known Devices", ButtonKind::Critical) {
+                    self.account_edit = crate::features::AccountEdit { kind: 5, device: hashes.join(","), ..Default::default() };
+                }
+                self.account_editor(ui, t, 5);
+            }
         }
 
         section(ui, t, 2, "Account Status");
         web(ui, t, "Age Group", "Some content and settings meant for adults are only available once Discord has confirmed that you're an adult.");
-        if !self.demo {
-            self.api_get_once("us:standing", "/safety-hub/@me");
-        }
-        let standing = match self.api_results.get("us:standing") {
-            Some(Ok(v)) => v["account_standing"]["state"].as_u64(),
-            _ => None,
-        };
-        match standing {
-            Some(state) => {
-                let (label, about, color) = match state {
-                    100 => ("All good!", "Thanks for keeping Discord's Terms of Service and Community Guidelines. Your account has no active violations.", Color32::from_rgb(0x23, 0xa5, 0x5a)),
-                    200 => ("Limited", "You broke Discord's rules. Some parts of Discord are limited for your account for now.", Color32::from_rgb(0xf0, 0xb2, 0x32)),
-                    300 => ("Very limited", "You broke Discord's rules more than once or severely. More of Discord is limited for your account.", Color32::from_rgb(0xf0, 0x7a, 0x32)),
-                    400 => ("At risk", "Your account is at risk of being suspended if Discord's rules are broken again.", t.danger),
-                    _ => ("Suspended", "Your account is suspended.", t.danger),
-                };
-                side_row(ui, t, "Account Standing", about, false, 150.0, |ui| {
-                    ui.label(RichText::new(crate::i18n::tr(label)).font(crate::style::medium(15.0)).color(color));
-                });
-            }
-            None => web(ui, t, "Account Standing", "Whether any parts of Discord are limited for your account because of rule violations."),
-        }
+        self.standing_row(ui, t);
 
         section(ui, t, 3, "Family Centre");
         if button_row(ui, t, "Set up Family Centre", "Connect with a parent or guardian so they can stay in the loop. Your messages stay private and you'll always see exactly what they see.", "Open on discord.com", ButtonKind::Secondary) {
@@ -1345,6 +1338,40 @@ impl RustCord {
         }
         if open_mfa {
             self.open_discord(ui, "manage multi-factor authentication");
+        }
+    }
+
+    /// One logged-in device in Settings → Devices, with its Log Out.
+    fn device_card(&mut self, ui: &mut Ui, t: &Theme, dev: &Value, can_log_out: bool) {
+        let info = &dev["client_info"];
+        let os = info["os"].as_str().unwrap_or(crate::i18n::tr("Unknown device"));
+        let platform = info["platform"].as_str().unwrap_or("");
+        let place = info["location"].as_str().unwrap_or("");
+        let hash = dev["id_hash"].as_str().unwrap_or("").to_string();
+        let name = if platform.is_empty() { os.to_string() } else { format!("{os} · {platform}") };
+        let mut log_out = false;
+        Frame::none().fill(overlay(0.04)).rounding(8.0).inner_margin(Margin::symmetric(14.0, 10.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(&name).font(crate::style::medium(15.0)).color(t.header_primary));
+                    if !place.is_empty() {
+                        ui.label(RichText::new(place).size(13.0).color(t.text_muted));
+                    }
+                });
+                if can_log_out && !hash.is_empty() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        log_out = secondary_button(ui, t, "Log Out").clicked();
+                    });
+                }
+            });
+        });
+        ui.add_space(6.0);
+        if log_out {
+            self.account_edit = crate::features::AccountEdit { kind: 4, device: hash.clone(), device_name: name, ..Default::default() };
+        }
+        if self.account_edit.kind == 4 && self.account_edit.device == hash {
+            self.account_editor(ui, t, 4);
         }
     }
 
@@ -1415,6 +1442,16 @@ impl RustCord {
                     }
                 }
                 self.toast(crate::i18n::tr("That device was logged out."), false);
+            }
+            5 => {
+                let gone = std::mem::take(&mut self.account_edit).device;
+                let gone: std::collections::HashSet<&str> = gone.split(',').collect();
+                if let Some(Ok(s)) = self.api_results.get_mut("us:sessions") {
+                    if let Some(list) = s["user_sessions"].as_array_mut() {
+                        list.retain(|d| !d["id_hash"].as_str().is_some_and(|h| gone.contains(h)));
+                    }
+                }
+                self.toast(crate::i18n::tr("Your other devices were logged out."), false);
             }
             _ => {}
         }
@@ -1532,6 +1569,19 @@ impl RustCord {
                         });
                         ui.add_space(6.0);
                         ui.label(RichText::new(crate::i18n::tr("Changing your password logs your other devices out. RustCord stays signed in.")).size(13.0).color(t.text_muted));
+                    }
+                    5 => {
+                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Log out every other device? Discord will ask you to verify it's you.")).size(14.0).color(t.text_normal)).wrap());
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.add_enabled_ui(!busy, |ui| {
+                                if action_button(ui, t, "Log Out All Known Devices", ButtonKind::Critical).clicked() {
+                                    let hashes: Vec<&str> = e.device.split(',').collect();
+                                    send = Some((5, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": hashes }))));
+                                }
+                            });
+                            cancel = secondary_button(ui, t, "Cancel").clicked();
+                        });
                     }
                     _ => {
                         ui.add(egui::Label::new(RichText::new(crate::i18n::trf("Log out {name}? Discord will ask you to verify it's you.", &[("name", &e.device_name)])).size(14.0).color(t.text_normal)).wrap());
@@ -1659,12 +1709,7 @@ impl RustCord {
     fn messaging_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = self.settings_ready(ui, t);
         section(ui, t, 0, "Content Filters");
-        subheading(ui, t, "Sensitive content filters");
-        note(ui, t, "Choose how you want to see image-based media detected by Discord's sensitive content filters.");
-        let levels: &[(u64, &str)] = &[(1, "Show"), (2, "Blur"), (3, "Block")];
-        self.proto_choice(ui, t, &[6, 29, 2], "Direct messages from friends", "Show, blur or block mature sexual and graphic media.", levels, 1);
-        self.proto_choice(ui, t, &[6, 29, 3], "Direct messages from others", "", levels, 2);
-        self.proto_choice(ui, t, &[6, 29, 1], "Messages in server channels", "", levels, 1);
+        self.content_filters_ui(ui, t);
         if ready {
             self.discord_toggle(ui, t, "view_nsfw_commands", "Allow access to age-restricted commands from apps in DMs", "Allows people 18+ to access commands marked as age-restricted in DMs. Applies to all apps.", false, false);
             self.discord_toggle(ui, t, "view_nsfw_guilds", "Allow access to age-restricted servers on iOS", "Access age-restricted servers (18+) on iOS devices, after joining them on desktop.", false, false);
@@ -1930,7 +1975,16 @@ impl RustCord {
 
         section(ui, t, 4, "Advanced");
         if ready {
-            self.discord_toggle(ui, t, "enable_tts_command", "Allow playback and usage of /tts command", "", false, true);
+            self.proto_toggle(ui, t, &[6, 16], "Allow playback and usage of /tts command", "", false, true, true);
+        }
+        {
+            // Discord's order: all channels, the selected one, never.
+            let labels = ["For all channels", "Only for currently selected channel", "Never"];
+            let current = 2 - self.prefs.tts_notifications.min(2) as usize;
+            if let Some(i) = choice_row(ui, t, "tts_notifications", "Speak all messages out loud", "Speaks messages out loud, even if they weren't using the /tts command.", &labels, current) {
+                self.prefs.tts_notifications = 2 - i as u8;
+                self.save_prefs();
+            }
         }
         if ready {
             let secs = self.setting_value("afk_timeout").and_then(|v| v.as_u64()).unwrap_or(600);
@@ -2433,6 +2487,10 @@ impl RustCord {
             self.prefs.sync_theme = v;
             crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
+        if let Some(v) = toggle_row(ui, t, "Apply theme to other users' profiles", "", self.prefs.profile_theme_sync) {
+            self.prefs.profile_theme_sync = v;
+            self.save_prefs();
+        }
         if let Some(v) = toggle_row(ui, t, "Show other users' profile themes", "Off: everyone's profile is drawn in your theme's colours instead of their own.", self.prefs.profile_themes) {
             self.prefs.profile_themes = v;
             self.save_prefs();
@@ -2529,8 +2587,10 @@ impl RustCord {
             self.prefs.spellcheck = v;
             self.save_prefs();
         }
-        self.proto_toggle(ui, t, &[6, 28], "Show stickers in autocomplete results", "Used by Discord's official apps.", false, true, true);
-        self.proto_toggle(ui, t, &[6, 39], "Show games in autocomplete results", "Used by Discord's official apps.", false, true, true);
+        // (Stickers after the emoji in the ":" list; off unless turned on, as on Discord.)
+        self.proto_toggle(ui, t, &[6, 28], "Show stickers in autocomplete results", "Allows stickers to appear in your autocomplete results.", false, false, true);
+        // ("@game" in the message box's "@" list.)
+        self.proto_toggle(ui, t, &[6, 39], "Show games in autocomplete results", "", false, true, true);
         if let Some(v) = toggle_row(ui, t, "Show send message button", "", self.prefs.send_button) {
             self.prefs.send_button = v;
             self.save_prefs();
@@ -2540,7 +2600,19 @@ impl RustCord {
         self.typing_effects(ui, t);
 
         section(ui, t, 6, "Search");
-        self.proto_toggle(ui, t, &[6, 36], "By default, search across all my DMs", "In Discord's official apps, search all your DMs instead of only the selected one.", false, false, true);
+        // Discord's choice of where a search from a DM looks.
+        if self.proto_ready() {
+            subheading(ui, t, "By default, searching in DMs...");
+            let all = self.account_proto.bool(&[6, 36]).unwrap_or(false);
+            for (title, on) in [("Searches only in the selected DM", false), ("Searches across all my DMs", true)] {
+                if radio_row(ui, t, title, "", all == on) && all != on {
+                    self.set_proto(&[6, 36], Leaf::BoolValue(on));
+                }
+                ui.add_space(8.0);
+            }
+        } else {
+            locked_row(ui, t, "By default, searching in DMs...", "", Locked::Web);
+        }
 
         section(ui, t, STREAMER_MODE_SECTION, "Streamer Mode");
         let mut changed = false;
@@ -2857,10 +2929,13 @@ impl RustCord {
         }
 
         section(ui, t, general + 1, "Default Keybinds");
-        use super::shortcuts::{groups, hint, key_text, COMBOS_TOGGLE, MAC};
+        use super::shortcuts::{group_note, groups, hint, key_text, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         for (name, list) in groups(MAC) {
             subheading(ui, t, name);
+            if let Some(n) = group_note(name) {
+                note(ui, t, crate::i18n::tr(n));
+            }
             for s in list {
                 ui.horizontal(|ui| {
                     ui.set_height(36.0);
@@ -3740,7 +3815,8 @@ impl RustCord {
             self.voice_ui.changed();
         }
         note(ui, t, "Control how loud sounds are for you personally.");
-        web(ui, t, "Entrance Sounds", "Choose a Soundboard sound to automatically play whenever you join a voice channel.");
+        ui.add_space(16.0);
+        self.entrance_sounds_setting(ui, t);
 
         #[cfg(windows)]
         {
@@ -3790,7 +3866,7 @@ impl RustCord {
 }
 
 /// Small bold caption over a field (Discord: "Microphone", "Speaker Volume").
-fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.label(RichText::new(text).font(bold_font(14.0)).color(t.header_primary));
     ui.add_space(6.0);

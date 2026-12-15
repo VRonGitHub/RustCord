@@ -67,55 +67,35 @@ impl RustCord {
         // Security Actions / Report Raid: Community servers, moderators.
         let moderator = community && has(super::guild_menu::INCIDENT_PERMS);
         let lurking = self.store.lurking.contains(&guild);
+        let dev = self.developer_mode();
         let mut picked: Option<GuildAct> = None;
         let mut tag_page = false;
         let medium14 = crate::style::medium(14.0);
 
+        // Discord web's GuildHeaderPopout (measured 2026-12-14): a 220 px menu
+        // centred under the header, 4 px below it, with the usual menu rows
+        // (36 px, a 20 px icon 8 px in, the label in 14/18 medium) and a
+        // lighter edge than the right-click menus (mod 12 %).
+        const MENU_W: f32 = 220.0;
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
-            .fixed_pos(pos2(anchor.left() + 8.0, anchor.bottom() + 4.0))
+            .fixed_pos(pos2((anchor.center().x - MENU_W / 2.0).round(), anchor.bottom() + 4.0))
             .constrain(true)
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(t.bg_floating)
-                    .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                    .shadow(POPOUT_SHADOW)
-                    .inner_margin(Margin::symmetric(6.0, 6.0))
+                super::ctx_menu_frame(&t)
+                    .stroke(Stroke::new(1.0_f32, overlay(0.12)))
                     .show(ui, |ui| {
-                        ui.set_width(anchor.width() - 28.0);
+                        ui.set_width(MENU_W - 2.0 - 16.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // glyph, label, danger?, checkbox state; true when clicked
-                        let row = |ui: &mut Ui, glyph: &str, label: &str, danger: bool, check: Option<bool>| -> bool {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                            let color = if danger { t.danger } else if resp.hovered() { t.header_primary } else { t.interactive_normal };
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, 4.0, if danger { t.danger.gamma_multiply(0.15) } else { overlay(0.16) });
-                            }
-                            super::paint_icon(ui.painter(), Rect::from_center_size(r.left_center() + vec2(14.0, 0.0), vec2(18.0, 18.0)), glyph, color);
-                            // Long labels end in "…" before the checkbox, as Discord's do.
-                            let room = if check.is_some() { 44.0 } else { 12.0 };
-                            let mut job = egui::text::LayoutJob::simple_singleline(tr(label).to_owned(), medium14.clone(), color);
-                            job.wrap = egui::text::TextWrapping { max_width: (r.width() - 32.0 - room).max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-                            let g = ui.painter().layout_job(job);
-                            ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, color);
+                        let row = |ui: &mut Ui, glyph: &'static str, label: &str, danger: bool, check: Option<bool>| -> bool {
+                            let resp = super::ctx_row(ui, &t, Some(glyph), label, check.map(|_| super::CTX_CONTROL), danger, true);
                             if let Some(on) = check {
-                                let b = Rect::from_center_size(r.right_center() - vec2(16.0, 0.0), vec2(18.0, 18.0));
-                                if on {
-                                    ui.painter().rect_filled(b, 4.0, t.accent);
-                                    ui.painter().text(b.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(11.0), Color32::WHITE);
-                                } else {
-                                    ui.painter().rect_stroke(b, 4.0, Stroke::new(1.5_f32, t.interactive_normal));
-                                }
+                                super::guild_menu::paint_check(ui, &t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), on);
                             }
-                            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                            resp.clicked()
                         };
-                        let sep = |ui: &mut Ui| {
-                            ui.add_space(4.0);
-                            let y = ui.cursor().top();
-                            ui.painter().hline(ui.max_rect().x_range().shrink(6.0), y, Stroke::new(1.0_f32, t.border_subtle));
-                            ui.add_space(4.0);
-                        };
+                        let sep = |ui: &mut Ui| super::ctx_separator(ui, &t);
                         let mut pick = |on: bool, act: GuildAct| {
                             if on {
                                 picked = Some(act);
@@ -125,18 +105,20 @@ impl RustCord {
                         // offers Leave Server alone there (and the ID).
                         if lurking {
                             pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
-                            sep(ui);
-                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            if dev {
+                                sep(ui);
+                                pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                            }
                             return;
                         }
 
                         pick(row(ui, icon::BOOST, "Server Boost", false, None), GuildAct::Boost);
                         // The tag's chip in front of "Server Tag".
                         if let Some((tag, badge)) = &tag {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                            let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(36.0)), Sense::click());
+                            let color = t.header_primary;
                             if resp.hovered() {
-                                ui.painter().rect_filled(r, 4.0, overlay(0.16));
+                                ui.painter().rect_filled(r, 4.0, t.bg_hover);
                             }
                             let p = ui.painter();
                             let chip_w = super::tag_adopt::tag_chip(ui, p, &t, pos2(r.left() + 8.0, r.center().y - 9.0), tag, badge.as_deref(), 16.0, 12.0);
@@ -184,8 +166,11 @@ impl RustCord {
                         if !owner {
                             pick(row(ui, icon::LEAVE, "Leave Server", true, None), GuildAct::Leave);
                         }
-                        sep(ui);
-                        pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                        // (Copy Server ID only with Developer Mode, as on Discord.)
+                        if dev {
+                            sep(ui);
+                            pick(row(ui, icon::ID, "Copy Server ID", false, None), GuildAct::CopyId);
+                        }
                     });
             });
 
@@ -309,20 +294,32 @@ impl RustCord {
                 });
                 done |= off && unchanged;
             }
-            ServerDialog::CreateChannel { guild, parent, name, kind, private, category } => {
+            ServerDialog::CreateChannel { guild, parent, name, kind, private, category, clone } => {
                 let (guild, parent, category) = (*guild, *parent, *category);
                 let parent_name = parent.and_then(|p| self.store.channels.get(&p)).and_then(|c| c.name.clone());
                 let me = self.store.me_id();
                 let admin = self.store.has_perm(guild, permissions::ADMINISTRATOR);
+                let source = clone.and_then(|c| self.store.channels.get(&c)).cloned();
                 let mut create = false;
-                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), name, kind, private, &mut create);
+                let duplicate = source.as_ref().map(crate::store::Store::channel_label);
+                done |= create_channel_dialog(ctx, &t, category, parent_name.as_deref(), duplicate.as_deref(), name, kind, private, &mut create);
                 if create {
                     let k = if category { 4 } else { *kind };
                     let mut body = json!({ "name": name.trim(), "type": k });
                     if let Some(p) = parent.filter(|_| !category) {
                         body["parent_id"] = json!(p.to_string());
                     }
-                    if *private {
+                    if let Some(c) = &source {
+                        // Duplicate Channel: Discord sends the original's
+                        // overwrites, bitrate and user limit with it.
+                        body["permission_overwrites"] = serde_json::to_value(&c.permission_overwrites).unwrap_or_default();
+                        if let Some(b) = c.bitrate {
+                            body["bitrate"] = json!(b);
+                        }
+                        if channel_kind::is_voice(c.kind) {
+                            body["user_limit"] = json!(c.user_limit);
+                        }
+                    } else if *private {
                         // Hidden from @everyone; you keep access if you aren't an admin.
                         let mut ows = vec![json!({ "id": guild.to_string(), "type": 0, "allow": "0", "deny": permissions::VIEW_CHANNEL.to_string() })];
                         if let (false, Some(me)) = (admin, me) {
@@ -376,6 +373,7 @@ fn create_channel_dialog(
     t: &crate::style::Theme,
     category: bool,
     parent: Option<&str>,
+    duplicate: Option<&str>,
     name: &mut String,
     kind: &mut u8,
     private: &mut bool,
@@ -397,7 +395,14 @@ fn create_channel_dialog(
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // Title, "in <category>", close.
                 let top = ui.cursor().min;
-                ui.label(RichText::new(if category { tr("Create Category") } else { tr("Create Channel") }).font(bold_font(20.0)).color(t.header_primary));
+                let title = if category {
+                    tr("Create Category")
+                } else if duplicate.is_some() {
+                    tr("Duplicate Channel")
+                } else {
+                    tr("Create Channel")
+                };
+                ui.label(RichText::new(title).font(bold_font(20.0)).color(t.header_primary));
                 if let Some(p) = parent.filter(|_| !category) {
                     ui.add_space(6.0);
                     ui.label(RichText::new(trf("in {p}", &[("p", &p)])).size(14.0).color(t.text_muted));
@@ -408,7 +413,8 @@ fn create_channel_dialog(
                 close |= xr.clicked();
                 ui.add_space(24.0);
 
-                if !category {
+                // (A duplicate keeps the original's type.)
+                if !category && duplicate.is_none() {
                     ui.label(RichText::new(tr("Channel Type")).font(bold_font(16.0)).color(t.header_primary));
                     ui.add_space(12.0);
                     for (k, title, desc) in [
@@ -479,23 +485,31 @@ fn create_channel_dialog(
                     });
                 ui.add_space(20.0);
 
-                // Private toggle.
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("\u{E72E}").font(icon_font(14.0)).color(t.header_primary));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(if category { tr("Private Category") } else { tr("Private Channel") }).font(bold_font(15.0)).color(t.header_primary));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        super::toggle_switch(ui, private, t);
-                    });
-                });
-                ui.add_space(6.0);
-                let desc = if category {
-                    "By making a category private, only selected members and roles will be able to view this category. Synced channels in this category will automatically match to this setting."
+                if let Some(original) = duplicate {
+                    // Discord's note instead of the private switch.
+                    let prefix = if *kind == 0 || *kind == 5 || *kind == 15 { "#" } else { "" };
+                    let note = trf("A new channel will be created with the same permissions, user limit and bitrate as {channel}.", &[("channel", &format!("{prefix}{original}"))]);
+                    ui.add(egui::Label::new(RichText::new(note).size(14.0).color(t.text_muted)).wrap());
+                    ui.add_space(24.0);
                 } else {
-                    "Only selected members and roles will be able to view this channel."
-                };
-                ui.add(egui::Label::new(RichText::new(tr(desc)).size(13.0).color(t.text_muted)).wrap());
-                ui.add_space(24.0);
+                    // Private toggle.
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("\u{E72E}").font(icon_font(14.0)).color(t.header_primary));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(if category { tr("Private Category") } else { tr("Private Channel") }).font(bold_font(15.0)).color(t.header_primary));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            super::toggle_switch(ui, private, t);
+                        });
+                    });
+                    ui.add_space(6.0);
+                    let desc = if category {
+                        "By making a category private, only selected members and roles will be able to view this category. Synced channels in this category will automatically match to this setting."
+                    } else {
+                        "Only selected members and roles will be able to view this channel."
+                    };
+                    ui.add(egui::Label::new(RichText::new(tr(desc)).size(13.0).color(t.text_muted)).wrap());
+                    ui.add_space(24.0);
+                }
 
                 // Cancel / Create.
                 ui.horizontal(|ui| {

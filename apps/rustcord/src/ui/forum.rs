@@ -15,9 +15,10 @@ use std::collections::HashMap;
 
 use crate::app::RustCord;
 use crate::features::ForumView;
+use crate::sensitive::Scan;
 use crate::store::Store;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
-use discord::model::permissions::{ADMINISTRATOR, MANAGE_CHANNELS, SEND_MESSAGES, VIEW_CHANNEL};
+use discord::model::permissions::{ADMINISTRATOR, MANAGE_CHANNELS, MANAGE_THREADS, SEND_MESSAGES, VIEW_CHANNEL};
 use discord::model::{channel_kind, Channel, ForumTag, Id, Message};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response, RichText, ScrollArea, Sense,
@@ -28,8 +29,6 @@ use serde_json::json;
 
 /// Posts per request (Discord's page size).
 const PAGE: usize = 25;
-/// Manage Threads: may use moderated tags.
-const MANAGE_THREADS: u64 = 1 << 34;
 /// Gallery columns: Discord's narrowest and widest, and the gap.
 const GRID_MIN: f32 = 320.0;
 const GRID_MAX: f32 = 450.0;
@@ -89,6 +88,17 @@ pub struct ForumState {
     setup_done_at: Option<f64>,
 }
 
+impl ForumState {
+    /// A post's first message, as its card shows it.
+    pub(crate) fn first_message(&self, post: Id) -> Option<&Message> {
+        self.first.get(&post)
+    }
+
+    pub(crate) fn first_message_mut(&mut self, post: Id) -> Option<&mut Message> {
+        self.first.get_mut(&post)
+    }
+}
+
 #[derive(Default)]
 struct PostDraft {
     message: String,
@@ -116,12 +126,20 @@ fn tag_emoji(tag: &ForumTag) -> Option<String> {
     }
 }
 
-/// A picture from the post's first message, cut to `px` square.
-fn thumbnail(m: &Message, px: u32) -> Option<String> {
-    let url = m.attachments.iter().find(|a| a.is_image()).map(|a| a.proxy_url.clone()).filter(|u| !u.is_empty()).or_else(|| {
-        m.embeds.iter().find_map(|e| e.thumbnail.as_ref().or(e.image.as_ref())).and_then(|i| i.proxy_url.clone())
-    })?;
-    Some(format!("{url}{}width={px}&height={px}", if url.contains('?') { '&' } else { '?' }))
+/// A picture from the post's first message, cut to `px` square, and
+/// whether the sensitive content filters cover it (`mask`, `valid`: see
+/// `crate::sensitive`).
+fn thumbnail(m: &Message, px: u32, mask: u8, valid: i64) -> Option<(String, Scan)> {
+    let picture = m.attachments.iter().find(|a| a.is_image()).filter(|a| !a.proxy_url.is_empty());
+    let (url, scan) = match picture {
+        Some(a) => (a.proxy_url.clone(), crate::sensitive::attachment(a, mask, valid)),
+        None => {
+            let e = m.embeds.iter().find(|e| e.thumbnail.as_ref().or(e.image.as_ref()).is_some_and(|i| i.proxy_url.is_some()))?;
+            let url = e.thumbnail.as_ref().or(e.image.as_ref()).and_then(|i| i.proxy_url.clone())?;
+            (url, crate::sensitive::embed(e, m.author.bot, mask, valid))
+        }
+    };
+    Some((format!("{url}{}width={px}&height={px}", if url.contains('?') { '&' } else { '?' }), scan))
 }
 
 /// The reaction a post card shows: the forum's default one (with no count
@@ -243,7 +261,8 @@ struct Card<'a> {
     preview: Option<Option<(String, String)>>,
     /// The author's picture, for the gallery card.
     avatar: Option<String>,
-    thumb: Option<String>,
+    /// The picture, and whether it is covered (it isn't fetched then).
+    thumb: Option<(String, Scan)>,
     /// The first message's leading reaction: picture and count.
     reaction: Option<(Option<String>, u32, bool)>,
     messages: u32,
@@ -366,10 +385,14 @@ fn post_card(ui: &mut Ui, t: &Theme, c: &Card) -> Response {
     let r = clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, "•", FontId::proportional(16.0), t.interactive_muted);
     clip.text(pos2(r.right() + 8.0, mid), Align2::LEFT_CENTER, &c.when, FontId::proportional(14.0), t.text_normal);
 
-    if let Some(url) = &c.thumb {
+    if let Some((url, scan)) = &c.thumb {
         let r = Rect::from_min_size(pos2(rect.right() - 11.0 - 72.0, rect.top() + 13.0), vec2(72.0, 72.0));
-        ui.painter().rect_filled(r, 8.0, overlay(0.12));
-        super::paint_cover(ui, r, url, egui::Rounding::same(8.0));
+        if *scan == Scan::Clear {
+            ui.painter().rect_filled(r, 8.0, overlay(0.12));
+            super::paint_cover(ui, r, url, egui::Rounding::same(8.0));
+        } else {
+            super::sensitive::covered_thumb(ui, t, r, *scan);
+        }
     }
     resp
 }
@@ -424,9 +447,13 @@ fn grid_card(ui: &mut Ui, t: &Theme, c: &Card, w: f32) -> Response {
 
     // The picture, or the first message in a box that fades out.
     let media = Rect::from_min_size(pos2(left, rect.top() + 60.0), vec2(w - 26.0, ((w - 26.0).max(1.0) * 2.0 / 3.0).ceil()));
-    if let Some(url) = &c.thumb {
-        clip.rect_filled(media, 8.0, overlay(0.12));
-        super::paint_cover(ui, media, url, egui::Rounding::same(8.0));
+    if let Some((url, scan)) = &c.thumb {
+        if *scan == Scan::Clear {
+            clip.rect_filled(media, 8.0, overlay(0.12));
+            super::paint_cover(ui, media, url, egui::Rounding::same(8.0));
+        } else {
+            super::sensitive::covered_thumb(ui, t, media, *scan);
+        }
         if !c.tags.is_empty() {
             paint_card_tags(ui, &clip, t, &c.tags, pos2(rect.left() + 18.0, media.bottom() + 2.0 - 24.0), true);
         }
@@ -501,6 +528,30 @@ enum ViewChange {
     ClearTags,
 }
 
+pub(super) fn post_tags(ui: &mut Ui, t: &Theme, channel: &Channel, can_moderate: bool, tags: &mut Vec<Id>) {
+    let mut usable = channel.available_tags.iter().filter(|g| can_moderate || !g.moderated).peekable();
+    if usable.peek().is_some() {
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for tag in usable {
+                let on = tags.contains(&tag.id);
+                // Discord allows five tags on a post.
+                let full = !on && tags.len() >= 5;
+                let emoji = tag_emoji(tag);
+                let r = pill(ui, t, &tag.name, emoji.as_deref(), on, 32.0, if full { Sense::hover() } else { Sense::click() });
+                if r.clicked() {
+                    if on {
+                        tags.retain(|i| *i != tag.id);
+                    } else {
+                        tags.push(tag.id);
+                    }
+                }
+            }
+        });
+    }
+}
+
 impl RustCord {
     /// This forum's Sort & View choices, with its own defaults filled in:
     /// (sort by creation, gallery, match all tags).
@@ -559,10 +610,17 @@ impl RustCord {
             self.store.upsert_channel(t);
             ids.extend(Id::from_value(&t["id"]));
         }
+        let mut firsts = Vec::new();
         for m in v["first_messages"].as_array().into_iter().flatten() {
             if let Ok(m) = Message::deserialize(m) {
+                firsts.push((m.channel_id, m.id));
                 self.forum.first.insert(m.channel_id, m);
             }
+        }
+        // Their pictures not scanned yet are asked about together, as
+        // Discord web does for the cards.
+        for (post, id) in firsts {
+            self.ask_scans(post, &[id], std::time::Duration::ZERO, true);
         }
         self.forum.listed.extend(ids.iter().copied());
         (ids, v["has_more"].as_bool().unwrap_or(false))
@@ -755,7 +813,7 @@ impl RustCord {
                 None => None,
             },
             avatar: first.map(|m| m.author.avatar_or_default(48)),
-            thumb: first.and_then(|m| thumbnail(m, thumb_px)),
+            thumb: first.and_then(|m| thumbnail(m, thumb_px, self.sensitive_mask(m), self.store.age.scan_version)),
             reaction: first.and_then(|m| leading_reaction(forum, m)),
             messages: post.message_count.unwrap_or(0),
             when: ago(last.timestamp_ms()),
@@ -822,6 +880,7 @@ impl RustCord {
         let can_moderate = self.store.channel_perms(channel).is_none_or(|p| p & MANAGE_THREADS != 0);
         let posting = self.api_busy("forum:create");
         let title_id = egui::Id::new("forum_title");
+        let mut thread_menu = None;
         let (mut open, mut reload, mut more, mut submit, mut cancel) = (None, false, false, false, false);
         let mut toggle_tag = None;
         let (mut view_at, mut tags_at) = (None, None);
@@ -915,27 +974,7 @@ impl RustCord {
                                         .text_color(t.text_normal)
                                         .char_limit(2000),
                                 );
-                                let usable: Vec<&ForumTag> = channel.available_tags.iter().filter(|g| can_moderate || !g.moderated).collect();
-                                if !usable.is_empty() {
-                                    ui.add_space(12.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                                        for tag in usable {
-                                            let on = draft.tags.contains(&tag.id);
-                                            // Discord allows five tags on a post.
-                                            let full = !on && draft.tags.len() >= 5;
-                                            let emoji = tag_emoji(tag);
-                                            let r = pill(ui, &t, &tag.name, emoji.as_deref(), on, 32.0, if full { Sense::hover() } else { Sense::click() });
-                                            if r.clicked() {
-                                                if on {
-                                                    draft.tags.retain(|i| *i != tag.id);
-                                                } else {
-                                                    draft.tags.push(tag.id);
-                                                }
-                                            }
-                                        }
-                                    });
-                                }
+                                post_tags(ui, &t, channel, can_moderate, &mut draft.tags);
                                 ui.add_space(12.0);
                                 let need_tag = channel.flags & Channel::FLAG_REQUIRE_TAG != 0 && draft.tags.is_empty();
                                 let ready = !self.forum.query.trim().is_empty() && !draft.message.trim().is_empty() && !need_tag && !posting;
@@ -1131,10 +1170,13 @@ impl RustCord {
                         .channels
                         .values()
                         .filter(|c| c.parent_id == Some(ch) && !c.archived() && channel_kind::is_thread(c.kind))
-                        .filter(|c| self.forum.active.contains(&c.id) || (self.forum.active_loaded && wanted(c)))
+                        .filter(|c| (self.forum.active_loaded || self.forum.active.contains(&c.id)) && wanted(c))
                         .collect();
                     posts.sort_by_key(|c| std::cmp::Reverse(if by_creation { c.id } else { c.last_message_id.unwrap_or(c.id).max(c.id) }));
-                    posts.extend(self.forum.posts.iter().filter_map(|id| self.store.channels.get(id)).filter(|c| c.archived()));
+                    // Keep newly closed posts reachable while the archived pages are open.
+                    posts.extend(self.forum.active.iter().filter_map(|id| self.store.channels.get(id))
+                        .filter(|c| c.archived() && wanted(c) && !self.forum.posts.contains(&c.id)));
+                    posts.extend(self.forum.posts.iter().filter_map(|id| self.store.channels.get(id)).filter(|c| c.archived() && wanted(c)));
                     // Searching: what Discord found instead, in its order.
                     let searching = self.forum.search.is_some();
                     let found = self.forum.search.as_ref().and_then(|s| s.1.as_ref());
@@ -1152,7 +1194,11 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing = vec2(GRID_GAP, 0.0);
                                 for post in row {
                                     let title = Store::channel_label(post);
-                                    if grid_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px), w).clicked() {
+                                    let resp = grid_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px), w);
+                                    if resp.secondary_clicked() {
+                                        thread_menu = Some((post.id, resp.interact_pointer_pos().unwrap_or(resp.rect.center())));
+                                    }
+                                    if resp.clicked() {
                                         open = Some(post.id);
                                     }
                                 }
@@ -1162,7 +1208,11 @@ impl RustCord {
                     } else {
                         for post in posts {
                             let title = Store::channel_label(post);
-                            if post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px)).clicked() {
+                            let resp = post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px));
+                            if resp.secondary_clicked() {
+                                thread_menu = Some((post.id, resp.interact_pointer_pos().unwrap_or(resp.rect.center())));
+                            }
+                            if resp.clicked() {
                                 open = Some(post.id);
                             }
                             ui.add_space(16.0);
@@ -1287,6 +1337,9 @@ impl RustCord {
             self.forum_load(ch, 0);
         } else if more {
             self.forum_load(ch, self.forum.posts.len());
+        }
+        if let Some((id, at)) = thread_menu {
+            self.open_channel_menu(id, at);
         }
         if let Some(id) = open {
             self.select_channel(Some(id));

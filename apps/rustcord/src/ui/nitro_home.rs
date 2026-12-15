@@ -546,7 +546,7 @@ fn heading(ui: &mut Ui, cx: f32, w: f32, english: &str) {
 
 /// A box's purple glow: Discord's gradient along it, showing at the top and
 /// fading towards the bottom's middle.
-fn glow(ui: &Ui, rect: Rect, r: f32, from: Color32, to: Color32) {
+pub(super) fn glow(ui: &Ui, rect: Rect, r: f32, from: Color32, to: Color32) {
     gradient::shaded(ui.painter(), rect, r, 24, 12, |q| {
         let x = ((q.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let y = ((q.y - rect.top()) / rect.height()).clamp(0.0, 1.0);

@@ -1808,6 +1808,46 @@ pub mod icon {
     pub const ORBS: &str = "\u{F101A}";
     pub const USER_CIRCLE_FILLED: &str = "\u{F101B}";
     pub const CHEVRON_SMALL_RIGHT: &str = "\u{F101C}";
+    pub const CHEVRON_SMALL_LEFT: &str = "\u{F1035}";
+    /// Discord's ArrowsUpDownIcon (the search results' Sort).
+    pub const ARROWS_UP_DOWN: &str = "\u{F1034}";
+    /// Discord's FiltersHorizontalIcon (the search results' Filters).
+    pub const FILTERS: &str = "\u{F1036}";
+    /// EmbedIcon, PollsIcon, RobotIcon, WebhookIcon and UserIcon (the
+    /// search Filters window's Has and Author Type).
+    pub const EMBED: &str = "\u{F1037}";
+    pub const POLLS: &str = "\u{F1038}";
+    pub const ROBOT: &str = "\u{F1039}";
+    pub const WEBHOOK: &str = "\u{F103A}";
+    pub const USER: &str = "\u{F103B}";
+    /// Discord's VoiceLowIcon (a media player's volume under half).
+    pub const SPEAKER_LOW: &str = "\u{F103C}";
+    /// DenyIcon (messages from someone you blocked) and ChatXIcon (removed
+    /// from a suspended account).
+    pub const DENY: &str = "\u{F103D}";
+    pub const CHAT_X: &str = "\u{F103E}";
+    /// TimerIcon (slowmode, beside the typing line).
+    pub const TIMER: &str = "\u{F103F}";
+    /// MagnifyingGlassPlus/MinusIcon (the media viewer's Zoom In / Out).
+    pub const ZOOM_IN: &str = "\u{F1040}";
+    pub const ZOOM_OUT: &str = "\u{F1041}";
+    /// WindowLaunchIcon and DownloadIcon in Discord's own shapes (OPEN_EXTERNAL
+    /// and DOWNLOAD are Segoe's on Windows).
+    pub const WINDOW_LAUNCH: &str = "\u{F1042}";
+    pub const SAVE_MEDIA: &str = "\u{F1043}";
+    /// The formatting bar's TextBold/Italic/Underline/Strikethrough, Quote
+    /// and Code icons.
+    pub const BOLD: &str = "\u{F1044}";
+    pub const ITALIC: &str = "\u{F1045}";
+    pub const UNDERLINE: &str = "\u{F1046}";
+    pub const STRIKETHROUGH: &str = "\u{F1047}";
+    pub const QUOTE: &str = "\u{F1048}";
+    pub const CODE: &str = "\u{F1049}";
+    /// HourglassIcon, ListViewIcon, XSmallBoldIcon, XSmallIcon (join applications).
+    pub const HOURGLASS: &str = "\u{F104A}";
+    pub const LIST_VIEW: &str = "\u{F104B}";
+    pub const X_SMALL_BOLD: &str = "\u{F104C}";
+    pub const X_SMALL: &str = "\u{F104D}";
     /// CircleInformationIcon, ArrowSmallLeft/Right, EyeSlashIcon.
     pub const CIRCLE_INFO: &str = "\u{F101D}";
     pub const ARROW_LEFT: &str = "\u{F101E}";
@@ -1829,6 +1869,23 @@ pub mod icon {
     pub const CROWN: &str = "\u{F1029}";
     /// ChatIcon (solid bubble): the Message button on a friends-list row.
     pub const CHAT: &str = "\u{F102A}";
+    /// DpadIcon, UserPlayIcon and EyeIcon: the "+" menu's invites to play,
+    /// listen along and watch.
+    pub const DPAD: &str = "\u{F102B}";
+    pub const USER_PLAY: &str = "\u{F102C}";
+    pub const EYE: &str = "\u{F100D}";
+    /// The platforms a game is on (beside "@game" results): Discord's
+    /// screen, phone, controller and Roblox icons.
+    pub const DESKTOP: &str = "\u{E7F4}";
+    pub const MOBILE: &str = "\u{F102D}";
+    pub const ROBLOX: &str = "\u{F102E}";
+    /// A game invite's platforms: Discord's Xbox, PlayStation, Apple,
+    /// Android and VR headset icons.
+    pub const XBOX: &str = "\u{F102F}";
+    pub const PLAYSTATION: &str = "\u{F1030}";
+    pub const APPLE: &str = "\u{F1031}";
+    pub const VR_HEADSET: &str = "\u{F1032}";
+    pub const ANDROID: &str = "\u{F1033}";
     pub const INVITE: &str = "\u{E8FA}";
     pub const MIC_OFF: &str = "\u{F781}";
     pub const DEAFENED: &str = "\u{F100F}";

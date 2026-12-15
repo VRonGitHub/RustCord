@@ -5,23 +5,28 @@ mod chat;
 mod chat_placeholder;
 pub mod emoji_frecency;
 mod compose_tools;
+mod format_bar;
+pub mod applications;
 mod connections;
 mod embeds;
 pub mod reactions;
 mod expression;
 pub mod fake_nitro;
 pub mod forum;
-mod friends;
+pub(crate) mod friends;
+pub(crate) mod context_apps;
 pub mod friend_nickname;
 pub mod follow;
 pub mod voice_status;
 pub mod guild_pages;
+mod onboarding;
 pub mod boosts;
 pub mod button;
 pub mod interactions;
 mod login;
 mod members;
 mod mentions;
+pub mod message_keys;
 pub mod plugin_search;
 pub mod search;
 pub mod select;
@@ -29,18 +34,28 @@ pub mod motion;
 pub mod message_motion;
 pub mod press;
 mod popups;
+mod media_viewer;
 pub mod process_viewer;
 mod profile;
+pub use profile::ReplySource;
 pub use profile::ProfileMore;
 pub mod profile_editor;
 pub use settings::mic_meter;
 mod profile_effect;
-mod profile_theme;
+pub(crate) mod profile_theme;
 mod server;
 mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
 mod home_button;
+pub mod favorites;
+pub mod stage;
+pub mod gate;
+pub mod super_reactions;
+pub mod switcher;
+pub mod emoji_popout;
+pub mod expression_favorites;
+pub mod inbox;
 pub use guild_badge::GuildBadge;
 pub mod tag_adopt;
 mod settings;
@@ -57,6 +72,9 @@ mod typing_fx;
 pub mod ui_theme;
 mod dock;
 pub mod voice_menu;
+pub mod voice_warning;
+pub mod sensitive;
+pub mod standing;
 pub mod soundboard;
 pub mod badges;
 pub mod invite;
@@ -66,6 +84,10 @@ pub mod switch_accounts;
 pub mod moderation;
 pub mod guild_menu;
 pub mod channel_menu;
+pub(crate) mod text_preview;
+pub(crate) mod activity_invite;
+pub(crate) mod game_mentions;
+pub(crate) mod thread;
 pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
@@ -80,6 +102,7 @@ pub mod app_directory;
 pub mod discover;
 pub mod voice_notice;
 pub mod updates;
+pub mod typed_shortcuts;
 
 use crate::app::{RustCord, Screen};
 use crate::dates::{Format, Relative, Shown};
@@ -119,7 +142,7 @@ impl RustCord {
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), crate::i18n::tr("Discover").into())),
             Screen::Main => match self.current_guild {
-                Some(crate::app::FAVORITES) => Some((None, crate::i18n::tr("Favourites").into())),
+                Some(crate::app::FAVORITES) => Some((Some(format!("glyph:{}", icon::STAR)), crate::i18n::tr("Favourites").into())),
                 // A server without an icon gets its acronym tile, as in Discord.
                 Some(g) => self.store.guilds.get(&g).map(|gs| (gs.guild.icon_url(32).or_else(|| Some(format!("acronym:{}", acronym(&gs.guild.name)))), gs.guild.name.clone())),
                 None if self.friends_open || self.current_channel.is_none() => {
@@ -249,9 +272,7 @@ impl RustCord {
                 }
                 if let Some(at) = open_inbox {
                     if self.inbox.take().is_none() {
-                        self.inbox = Some((at, None));
-                        self.inbox_opened_frame = ctx.cumulative_pass_nr();
-                        self.backend.send(crate::backend::Command::FetchMentions);
+                        self.open_inbox(at);
                     }
                 }
                 // Drag area (everything else). Under Windows' title bar this
@@ -277,7 +298,7 @@ impl RustCord {
                         let r = Rect::from_center_size(pos2(pos.x + 8.0, pos.y), vec2(16.0, 16.0));
                         if let Some(a) = u.strip_prefix("acronym:") {
                             ui.painter().rect_filled(r, 4.0, Color32::from_rgb(15, 15, 29));
-                            ui.painter().text(r.center(), Align2::CENTER_CENTER, a, crate::style::medium(6.0), t.text_normal);
+                            ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, a, crate::style::medium(6.0), t.text_normal);
                         } else if let Some(g) = u.strip_prefix("glyph:") {
                             paint_icon(ui.painter(), r, g, t.interactive_normal);
                         } else if u == "discover:" {
@@ -334,6 +355,7 @@ impl RustCord {
         if self.folders_last_guild != self.current_guild {
             self.better_folders_switched();
         }
+        self.applications_tick();
         SidePanel::left("guild_bar")
             .exact_width(GUILD_BAR)
             .resizable(false)
@@ -413,41 +435,53 @@ impl RustCord {
             let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(saved, 0.0));
             ctx.data_mut(|d| d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect }));
         }
-        let sidebar = SidePanel::left(panel_id)
-            .default_width(saved)
-            .width_range((SIDEBAR_MIN - GUILD_BAR)..=(SIDEBAR_MAX - GUILD_BAR))
-            .resizable(true)
-            .show_separator_line(false)
-            .frame(Frame::none().fill(fill(t.bg_secondary)))
-            .show(ctx, |ui| {
-                let full = ui.max_rect();
-                paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t);
-                // Contents in a child that can't widen the panel: a resizable
-                // panel keeps any overflow and would grow every frame.
-                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
-                inner.set_clip_rect(full.intersect(ui.clip_rect()));
-                self.channel_sidebar(&mut inner);
-                ui.advance_cursor_after_rect(full);
-            });
-        // Only a drag of the edge changes the width; saved when it's let go.
-        if dragging {
-            self.prefs.sidebar_width = (sidebar.response.rect.width() + GUILD_BAR).round();
-        }
-        if dropped {
-            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
-        }
+        // An application's page takes the channel list's place too, as in
+        // Discord (the user panel keeps its width over it).
+        let application = self.application_guild();
+        let sidebar_rect = if application.is_some() {
+            let left = ctx.available_rect();
+            Rect::from_min_size(left.min, vec2(0.0, left.height()))
+        } else {
+            let sidebar = SidePanel::left(panel_id)
+                .default_width(saved)
+                .width_range((SIDEBAR_MIN - GUILD_BAR)..=(SIDEBAR_MAX - GUILD_BAR))
+                .resizable(true)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(fill(t.bg_secondary)))
+                .show(ctx, |ui| {
+                    let full = ui.max_rect();
+                    paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t);
+                    // Contents in a child that can't widen the panel: a resizable
+                    // panel keeps any overflow and would grow every frame.
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
+                    inner.set_clip_rect(full.intersect(ui.clip_rect()));
+                    self.channel_sidebar(&mut inner);
+                    ui.advance_cursor_after_rect(full);
+                });
+            // Only a drag of the edge changes the width; saved when it's let go.
+            if dragging {
+                self.prefs.sidebar_width = (sidebar.response.rect.width() + GUILD_BAR).round();
+            }
+            if dropped {
+                crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            }
+            sidebar.response.rect
+        };
         self.perf.add("sidebar", start);
         let start = std::time::Instant::now();
         // Members / Server Boosts / Server Shop replace the chat.
-        let guild_page = self.guild_page_active();
+        let guild_page = self.guild_page_active() && application.is_none();
         // (The member list and the DM profile sit under the chat header, as in
         // Discord: see `chat_side_panel`.)
-        if self.search.is_some() {
+        if application.is_some() {
+            // (Nothing beside an application's page.)
+        } else if self.search.is_some() {
             SidePanel::right("search_panel")
                 .exact_width(420.0)
                 .resizable(false)
                 .frame(Frame::none().fill(t.bg_primary))
                 .show(ctx, |ui| self.search_panel(ui));
+            self.search_filters_ui(ctx);
         } else if self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
             SidePanel::right("new_thread")
                 .exact_width(420.0)
@@ -478,7 +512,9 @@ impl RustCord {
             .frame(Frame::none().fill(fill(t.bg_primary)))
             .show(ctx, |ui| {
                 paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
-                if guild_page {
+                if let Some(g) = application {
+                    self.application_page_ui(ui, g)
+                } else if guild_page {
                     self.guild_page_ui(ui)
                 } else if self.showing_call_view() {
                     self.call_view_ui(ui)
@@ -490,7 +526,7 @@ impl RustCord {
 
         // The refreshed layout's content panel: hairline border with a rounded
         // top-left corner around the channel list + chat.
-        let content = Rect::from_min_max(sidebar.response.rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
+        let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
         // (Stopping above the floating user panel: this layer can end up over that
         // card, and its left edge then ran down between your avatar and your name.)
         let above_panel = ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height());
@@ -501,17 +537,22 @@ impl RustCord {
             // notice runs along the channel list only.
             let (l, top) = (content.left() + 0.5, content.top() + 0.5);
             frame.line_segment([pos2(l, content.top()), pos2(l, content.bottom())], border);
-            frame.line_segment([pos2(content.left(), top), pos2(sidebar.response.rect.right(), top)], border);
+            frame.line_segment([pos2(content.left(), top), pos2(sidebar_rect.right(), top)], border);
         } else {
             frame.rect_stroke(content, egui::Rounding { nw: 8.0, ..Default::default() }, border);
         }
 
-        self.floating_user_panel(ctx, sidebar.response.rect.right());
+        // (Over an application's page: as wide as over the channel list.)
+        let panel_right = if application.is_some() { sidebar_rect.right() + saved } else { sidebar_rect.right() };
+        self.floating_user_panel(ctx, panel_right);
+        self.applications_ui(ctx);
         self.voice_menu_ui(ctx);
         self.soundboard_ui(ctx);
         self.pins_popout(ctx);
+        self.result_menu_ui(ctx);
         self.stranger_confirm_ui(ctx);
         self.message_too_long_ui(ctx);
+        self.channel_topic_ui(ctx);
         self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
@@ -521,14 +562,24 @@ impl RustCord {
         self.leave_group_ui(ctx);
         self.bot_modal_ui(ctx);
         self.threads_popout_ui(ctx);
+        self.inbox_keys(ctx);
         self.inbox_popout(ctx);
+        self.saved_limit_ui(ctx);
+        self.favorites_menu_ui(ctx);
+        self.favorites_dialogs_ui(ctx);
+        self.stage_dialogs_ui(ctx);
+        self.gate_dialogs_ui(ctx);
+        self.tts_pump(ctx);
+        self.permission_sync_ui(ctx);
         self.context_menu_ui(ctx);
         self.moderation_ui(ctx);
         self.guild_dialog_ui(ctx);
         self.profile_save_answers();
         self.dm_menu_ui(ctx);
+        self.group_admin_ui(ctx);
         self.app_directory_ui(ctx);
         self.compose_tick();
+        self.attachment_dialogs_ui(ctx);
         self.plus_menu_ui(ctx);
         self.poll_dialog_ui(ctx);
         self.schedule_dialog_ui(ctx);
@@ -536,6 +587,7 @@ impl RustCord {
         self.app_launcher_ui(ctx);
         self.mention_list_ui(ctx);
         self.emoji_picker_ui(ctx);
+        self.picker_favorites_menu_ui(ctx);
         self.forward_ui(ctx);
         self.profile_ui(ctx);
         self.full_profile_ui(ctx);
@@ -556,6 +608,8 @@ impl RustCord {
         self.tag_popout_ui(ctx);
         self.tag_adopt_ui(ctx);
         self.sticker_popout_ui(ctx);
+        self.emoji_popout_ui(ctx);
+        self.super_reaction_dialogs_ui(ctx);
         self.server_dialog_ui(ctx);
         self.join_prompt_ui(ctx);
         self.add_server_ui(ctx);
@@ -586,7 +640,20 @@ impl RustCord {
         // Opened from the header, the list slides in from the window's right
         // edge (Phoenix); the chat makes room for it at once.
         let slide = MEMBERS * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
-        if let Some(ch) = group.filter(|_| self.show_group_members) {
+        if in_guild_text && self.mod_view_shown() {
+            // Mod View takes the member list's place while it's open.
+            SidePanel::right("mod_view")
+                .exact_width(server_settings::MOD_VIEW_WIDTH)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(t.page(t.bg_primary)))
+                .show_inside(ui, |ui| {
+                    side_surface(&ctx, ui, &t);
+                    let r = ui.max_rect();
+                    ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
+                    self.mod_view_ui(ui);
+                });
+        } else if let Some(ch) = group.filter(|_| self.show_group_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -600,7 +667,9 @@ impl RustCord {
                         self.group_member_list_ui(ui, ch)
                     })
                 });
-        } else if in_guild_text && self.show_members {
+        } else if in_guild_text && self.current_channel.is_some_and(|ch| {
+            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.show_members }
+        }) {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -612,7 +681,11 @@ impl RustCord {
                         // Discord's hairline down its left edge.
                         let r = ui.max_rect();
                         ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
-                        self.member_list_ui(ui)
+                        if let Some(ch) = self.current_channel.filter(|&ch| self.is_thread(ch)) {
+                            self.thread_roster_ui(ui, ch);
+                        } else {
+                            self.member_list_ui(ui);
+                        }
                     })
                 });
         } else if let Some(user) = self.dm_recipient().filter(|_| self.show_dm_profile && dm_profile_fits(&ctx)) {
@@ -2519,17 +2592,25 @@ pub(crate) fn platform_indicators_ui(
     resp.on_hover_text(tip);
 }
 
-/// Server-icon text for guilds without an icon: "Rust Lounge" → "RL".
+/// Server-icon text for a server without an icon, by Discord's rule (its
+/// getAcronym): "'s " counts as a space, each run of ASCII letters, digits
+/// and underscores (JavaScript's \w) becomes its first character, anything
+/// else stays, and the spaces go. "Rust Lounge" → "RL", "Ferris's Café" →
+/// "FCé". There's no limit: icons cut it off at their edge, as Discord's do.
 pub fn acronym(name: &str) -> String {
-    let a: String = name
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(4)
-        .collect();
-    if a.is_empty() {
+    let mut out = String::new();
+    let mut in_word = false;
+    for c in name.replace("'s ", " ").chars() {
+        let word = c.is_ascii_alphanumeric() || c == '_';
+        if !(c.is_whitespace() || (word && in_word)) {
+            out.push(c);
+        }
+        in_word = word;
+    }
+    if out.is_empty() {
         "?".into()
     } else {
-        a
+        out
     }
 }
 
@@ -2768,6 +2849,21 @@ pub fn modal_border(t: &Theme) -> Color32 {
 /// 1132 px wide (`window.innerWidth >= 1132` in its web app).
 pub fn dm_profile_fits(ctx: &egui::Context) -> bool {
     ctx.screen_rect().width() >= 1132.0
+}
+
+#[cfg(test)]
+mod acronym_tests {
+    #[test]
+    fn acronyms_are_discords() {
+        use super::acronym;
+        assert_eq!(acronym("Rust Lounge"), "RL");
+        assert_eq!(acronym("RustCord Testing Branch V2"), "RTBV");
+        assert_eq!(acronym("Ferris's Café"), "FCé");
+        assert_eq!(acronym("🦀 Crab Rave"), "🦀CR");
+        assert_eq!(acronym("my-cool_server"), "m-c");
+        assert_eq!(acronym("A B C D E F G"), "ABCDEFG");
+        assert_eq!(acronym("   "), "?");
+    }
 }
 
 #[cfg(test)]
