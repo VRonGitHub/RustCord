@@ -63,6 +63,7 @@ pub enum UiAction {
     Reply { channel: Id, msg: Id },
     StartEdit { channel: Id, msg: Id },
     Forward { channel: Id, msg: Id },
+    Delete { channel: Id, msg: Id },
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
     /// A server message's author was right-clicked: the member menu.
@@ -1998,6 +1999,11 @@ impl RustCord {
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
+            UiAction::Delete { channel, msg } => {
+                if let Some(m) = self.store.message(channel, msg).cloned() {
+                    self.ask_delete(m);
+                }
+            }
             UiAction::AudioToggle(url) => self.audio_toggle(&url),
             UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
             UiAction::AudioFrom(url, f) => {
@@ -3259,6 +3265,7 @@ impl RustCord {
             Forward,
             Edit,
             More,
+            Delete,
         }
         let t = &self.theme;
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
@@ -3275,7 +3282,10 @@ impl RustCord {
                 tools.push(Tool::Edit);
             }
         }
-        tools.push(Tool::More);
+        // With Shift held, Delete takes the three dots' place where you may
+        // delete the message, and doesn't ask first (see `ask_delete`).
+        let delete = ui.input(|i| i.modifiers.shift) && (m.meta.failed || live && (Some(m.author.id) == me || self.can_manage_messages(m.channel_id)));
+        tools.push(if delete { Tool::Delete } else { Tool::More });
 
         const CELL: f32 = 32.0;
         let width = CELL * tools.len() as f32 + 4.0;
@@ -3289,7 +3299,9 @@ impl RustCord {
 
         for (i, tool) in tools.iter().enumerate() {
             let cell = Rect::from_min_size(pos2(bar.left() + 2.0 + i as f32 * CELL, bar.top() + 2.0), vec2(CELL, CELL));
-            let r = ui.interact(cell, egui::Id::new(("message_toolbar", m.id.0, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            // (Delete has its own id: a click begun on the three dots can't end on it.)
+            let slot = if matches!(tool, Tool::Delete) { usize::MAX } else { i };
+            let r = ui.interact(cell, egui::Id::new(("message_toolbar", m.id.0, slot)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.hovered() {
                 ui.painter().rect_filled(cell.shrink(2.0), 4.0, t.bg_hover);
             }
@@ -3323,6 +3335,10 @@ impl RustCord {
                 Tool::More => {
                     glyph(icon::MORE);
                     ("More", UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos: cell.left_bottom() + vec2(-200.0, 4.0) })
+                }
+                Tool::Delete => {
+                    ui.painter().text(cell.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(18.0), t.danger);
+                    ("Delete", UiAction::Delete { channel: m.channel_id, msg: m.id })
                 }
             };
             if r.on_hover_text(crate::i18n::tr(tip)).clicked() {
