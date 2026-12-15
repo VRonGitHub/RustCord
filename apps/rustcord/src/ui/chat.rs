@@ -1357,9 +1357,15 @@ impl RustCord {
                     // Discord's search box: clamp(64px, 100cqi - 320px, 244px), so a
                     // narrow chat (search results open) shrinks it before the title.
                     let search_w = (ui.available_width() - 320.0).clamp(64.0, 244.0);
-                    let left_w = (ui.available_width() - 176.0 - search_w).max(64.0);
+                    // The title gets what the buttons leave (their width as last
+                    // frame laid them out) and is cut there: like Discord's, it
+                    // gives way first, and the buttons never draw over it.
+                    let buttons_id = egui::Id::new("chat_header_buttons_w");
+                    let buttons_w: f32 = ui.ctx().data(|d| d.get_temp(buttons_id)).unwrap_or(176.0);
+                    let left_w = (ui.available_width() - buttons_w - search_w - 8.0).max(0.0);
                     ui.scope(|ui| {
                         ui.set_max_width(left_w);
+                        ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
                         // From Favorites: the server's picture (or acronym) and "›"
                         // first, like Discord's breadcrumb.
                         if let Some(g) = channel.guild_id.filter(|_| via_favorites).and_then(|g| self.store.guilds.get(&g)) {
@@ -1465,7 +1471,7 @@ impl RustCord {
                             }
                         }
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         // Search box: Discord's 244 × 32 (narrower in a narrow chat), a
                         // hairline border on the surface, 14 px medium placeholder,
@@ -1571,6 +1577,11 @@ impl RustCord {
                             }
                         }
                     });
+                    let buttons = (right.response.rect.width() - search_w).max(0.0);
+                    if (buttons - buttons_w).abs() > 0.5 {
+                        ui.ctx().data_mut(|d| d.insert_temp(buttons_id, buttons));
+                        ui.ctx().request_repaint();
+                    }
                 });
             });
         if thread {
