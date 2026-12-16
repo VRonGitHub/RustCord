@@ -272,13 +272,25 @@ pub(super) fn blurred(url: &str) -> String {
     format!("{base}{}format=webp&width=24&height=24", if base.contains('?') { '&' } else { '?' })
 }
 
-/// An embed card's colour bar (or a component container's accent bar), for
-/// the card's rectangle `card` and the width of its outline. The outline is drawn outside the rectangle, so the
-/// bar starts there too: 4 px wide from the outer edge and as tall as the
-/// outline, like Discord's left border, instead of leaving the outline's left
-/// side showing beside it as a thin line.
-fn embed_bar(card: Rect, outline: f32) -> Rect {
-    Rect::from_min_max(pos2(card.left() - outline, card.top() - outline), pos2(card.left() - outline + 4.0, card.bottom() + outline))
+/// Where an embed card's colour bar (or a component container's accent bar)
+/// goes, for the card's rectangle `card` and the width of its outline: the
+/// shape to fill and the 4 px strip of it that shows. An opaque bar covers
+/// the outline beside it, like Discord's left border (from the outline's
+/// outer edge, as tall as the outline), instead of leaving the outline
+/// showing as a thin line. A see-through one (the no-colour fallback) stays
+/// inside the outline, where the two don't add up to a brighter line.
+fn embed_bar(card: Rect, outline: f32, opaque: bool) -> (Rect, Rect) {
+    let shape = if opaque { card.expand(outline) } else { card };
+    (shape, Rect::from_min_size(shape.min, vec2(4.0, shape.height())))
+}
+
+/// Paints the bar `embed_bar` places: the card's own rounded shape (corner
+/// radius `radius`) cut to its left 4 px, so the bar's corners follow the
+/// card's curve (a 4 px wide rectangle can't be rounded more than 2 px).
+fn paint_embed_bar(p: &egui::Painter, card: Rect, radius: f32, outline: f32, colour: Color32) {
+    let opaque = colour.is_opaque();
+    let (shape, strip) = embed_bar(card, outline, opaque);
+    p.with_clip_rect(strip).rect_filled(shape, if opaque { radius + outline } else { radius }, colour);
 }
 
 impl RustCord {
@@ -874,8 +886,7 @@ impl RustCord {
             return;
         }
         actions.append(&mut local);
-        let corner = 4.0 + outline.width;
-        ui.painter().rect_filled(embed_bar(r, outline.width), Rounding { nw: corner, sw: corner, ne: 0.0, se: 0.0 }, bar);
+        paint_embed_bar(ui.painter(), r, 4.0, outline.width, bar);
         // Discord's "remove all embeds" ✕, just right of the card while hovered.
         if can_suppress {
             let x = Rect::from_min_size(pos2(r.right(), r.top() - 2.0), vec2(20.0, 26.0));
@@ -1276,8 +1287,7 @@ impl RustCord {
                 if let Some(col) = c.accent_color {
                     let r = frame.response.rect;
                     let bar = Color32::from_rgb((col >> 16) as u8, (col >> 8) as u8, col as u8);
-                    let corner = 8.0 + outline.width;
-                    ui.painter().rect_filled(embed_bar(r, outline.width), Rounding { nw: corner, sw: corner, ne: 0.0, se: 0.0 }, bar);
+                    paint_embed_bar(ui.painter(), r, 8.0, outline.width, bar);
                 }
             }
             _ => {}
@@ -1701,9 +1711,20 @@ mod tests {
     #[test]
     fn the_colour_bar_covers_the_outline_beside_it() {
         let card = Rect::from_min_max(pos2(64.0, 66.0), pos2(400.0, 356.0));
-        let bar = embed_bar(card, 1.0);
+        let (shape, strip) = embed_bar(card, 1.0, true);
         // From the outline's outer edge, 4 px wide, as tall as the outline.
-        assert_eq!(bar, Rect::from_min_max(pos2(63.0, 65.0), pos2(67.0, 357.0)));
+        assert_eq!(strip, Rect::from_min_max(pos2(63.0, 65.0), pos2(67.0, 357.0)));
+        assert_eq!(shape, card.expand(1.0));
+    }
+
+    #[test]
+    fn a_see_through_bar_stays_inside_the_outline() {
+        let card = Rect::from_min_max(pos2(64.0, 66.0), pos2(400.0, 356.0));
+        let (shape, strip) = embed_bar(card, 1.0, false);
+        assert_eq!(shape, card);
+        assert_eq!(strip, Rect::from_min_max(pos2(64.0, 66.0), pos2(68.0, 356.0)));
+        // The no-colour fallback is see-through.
+        assert!(!overlay(0.2).is_opaque());
     }
 
     /// Discord's component states: in a server you only preview (or while an
