@@ -472,7 +472,7 @@ pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bo
     ui.interact(bar, egui::Id::new("ss_access_save_bar"), Sense::click());
     ui.painter_at(bar.shrink(4.0)).text(pos2(bar.left() + 16.0, bar.center().y), Align2::LEFT_CENTER, tr("Careful — you have unsaved changes!"), super::bold_font(15.0), t.header_primary);
     let mut bui = ui.new_child(UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 8.0))).layout(Layout::right_to_left(Align::Center)));
-    let save = btn(&mut bui, t, Btn::Success, if saving { tr("Saving…") } else { tr("Save Changes") }, !saving).clicked();
+    let save = super::save_button(&mut bui, t, saving).clicked();
     bui.add_space(4.0);
     let reset = link(&mut bui, tr("Reset"), t.text_normal).clicked() && !saving;
     (save, reset)
@@ -813,7 +813,7 @@ impl RustCord {
         if draft.trim() != saved {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if btn(ui, t, Btn::Success, if busy { tr("Saving…") } else { tr("Save Changes") }, !busy).clicked() {
+                if btn(ui, t, Btn::Positive, if busy { tr("Saving…") } else { tr("Save Changes") }, !busy).clicked() {
                     let d = draft.trim();
                     patch_guild(acts, g, json!({ "description": if d.is_empty() { Value::Null } else { json!(d) } }));
                 }
@@ -827,7 +827,7 @@ impl RustCord {
         heading(ui, t, "Disable Community");
         help(ui, t, tr("Turns off Community features like Server Insights and Server Discovery. Your channels and settings stay."));
         ui.add_space(12.0);
-        if btn(ui, t, Btn::Danger, tr("Disable Community"), !busy).clicked() {
+        if btn(ui, t, Btn::Critical, tr("Disable Community"), !busy).clicked() {
             st.confirm_disable = true;
         }
         if st.confirm_disable {
@@ -847,7 +847,7 @@ impl RustCord {
                     );
                 },
                 |ui| {
-                    if btn(ui, t, Btn::Danger, tr("Disable Community"), !busy).clicked() {
+                    if btn(ui, t, Btn::Critical, tr("Disable Community"), !busy).clicked() {
                         confirm = true;
                     }
                     ui.add_space(8.0);

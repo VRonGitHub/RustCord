@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.48"
+version = "0.4.50-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2676,6 +2676,16 @@ checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
 dependencies = [
  "opaque-debug",
  "polyval",
+]
+
+[[package]]
+name = "gif"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80792593675e051cf94a4b111980da2ba60d4a83e43e0048c5693baab3977045"
+dependencies = [
+ "color_quant",
+ "weezl",
 ]
 
 [[package]]
@@ -3632,7 +3642,7 @@ dependencies = [
  "bytemuck",
  "byteorder-lite",
  "color_quant",
- "gif",
+ "gif 0.14.2",
  "image-webp",
  "moxcms",
  "num-traits",
@@ -3866,6 +3876,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
@@ -5905,7 +5921,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.48"
+version = "0.4.50-beta.1"
 dependencies = [
  "chrono",
  "discord",
@@ -5973,8 +5989,11 @@ version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cadccb3d99a9efb8e5e00c16fbb732cbe400db2ec7fc004697ee7d97d86cf1f4"
 dependencies = [
+ "gif 0.12.0",
+ "jpeg-decoder",
  "log",
  "pico-args",
+ "png 0.17.16",
  "rgb",
  "svgtypes",
  "tiny-skia",
@@ -6086,7 +6105,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.48"
+version = "0.4.50-beta.1"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6101,6 +6120,9 @@ dependencies = [
  "embed-resource",
  "env_logger",
  "flate2",
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-video",
  "gtk",
  "iana-time-zone",
  "image",
@@ -6119,6 +6141,7 @@ dependencies = [
  "raw-window-handle",
  "rencord",
  "reqwest",
+ "resvg",
  "rfd",
  "rodio",
  "serde",
@@ -6130,6 +6153,7 @@ dependencies = [
  "ttf-parser",
  "url",
  "voice",
+ "webview2-com",
  "windows 0.58.0",
  "windows-core 0.58.0",
  "windows-sys 0.59.0",
@@ -6139,7 +6163,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.48"
+version = "0.4.50-beta.1"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",

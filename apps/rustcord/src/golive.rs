@@ -10,6 +10,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
+use crate::ui::button::{Button, Look, Size};
 use crate::style::{bold_font, icon_font, overlay, POPOUT_SHADOW, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, RichText, Rounding, Sense, Stroke, Ui};
@@ -111,6 +112,12 @@ pub struct Watching {
     pub fullscreen: bool,
     /// Who else is watching (STREAM_CREATE / STREAM_UPDATE `viewer_ids`).
     pub viewers: Vec<Id>,
+    /// Discord's "Stream Zoom" (1-3) and "Fit stream to container" (fill the
+    /// tile, cropping), for this time you watch it.
+    pub zoom: f32,
+    pub cover: bool,
+    /// Where a zoomed picture was dragged to (from its centre, in points).
+    pub pan: egui::Vec2,
 }
 
 impl Watching {
@@ -296,6 +303,43 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
     }
 }
 
+/// A watched stream's picture in `rect`: fitted (or filling it, `cover`),
+/// zoomed about its centre and moved by `pan`. Returns the part of `rect` it
+/// covers and the part of the frame (UV) shown there.
+pub(crate) fn stream_view(rect: Rect, w: f32, h: f32, cover: bool, zoom: f32, pan: egui::Vec2) -> (Rect, Rect) {
+    let (sx, sy) = (rect.width() / w.max(1.0), rect.height() / h.max(1.0));
+    let scale = if cover { sx.max(sy) } else { sx.min(sy) } * zoom;
+    let big = Rect::from_center_size(rect.center() + pan, vec2(w * scale, h * scale));
+    let shown = big.intersect(rect);
+    let at = |p: egui::Pos2| pos2((p.x - big.left()) / big.width().max(1.0), (p.y - big.top()) / big.height().max(1.0));
+    (shown, Rect::from_min_max(at(shown.min), at(shown.max)))
+}
+
+/// How far a zoomed picture may be dragged: until its edge meets the tile's
+/// (not at all along a side where it doesn't reach the tile).
+pub(crate) fn clamp_pan(rect: Rect, w: f32, h: f32, cover: bool, zoom: f32, pan: egui::Vec2) -> egui::Vec2 {
+    let (sx, sy) = (rect.width() / w.max(1.0), rect.height() / h.max(1.0));
+    let scale = if cover { sx.max(sy) } else { sx.min(sy) } * zoom;
+    let room = ((vec2(w * scale, h * scale) - rect.size()) / 2.0).max(egui::Vec2::ZERO);
+    pan.clamp(-room, room)
+}
+
+#[test]
+fn a_stream_zooms_fills_and_pans_inside_its_tile() {
+    let tile = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0));
+    // Fitted: a 2:1 picture is letterboxed, the whole frame shown.
+    let (r, uv) = stream_view(tile, 200.0, 100.0, false, 1.0, egui::Vec2::ZERO);
+    assert_eq!((r.height(), uv), (100.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
+    // Filling the tile: the middle half of it, top to bottom.
+    let (r, uv) = stream_view(tile, 200.0, 100.0, true, 1.0, egui::Vec2::ZERO);
+    assert_eq!((r, uv.min.x, uv.max.x), (tile, 0.25, 0.75));
+    // Zoomed 2x and dragged right as far as it goes: its left edge meets the tile's.
+    let pan = clamp_pan(tile, 200.0, 100.0, false, 2.0, vec2(500.0, 50.0));
+    assert_eq!(pan, vec2(100.0, 0.0));
+    let (_, uv) = stream_view(tile, 200.0, 100.0, false, 2.0, pan);
+    assert_eq!((uv.min.x, uv.max.x), (0.0, 0.5));
+}
+
 /// `inner` fitted into `outer` keeping its aspect ratio, centred.
 pub(crate) fn fit(outer: Rect, w: f32, h: f32) -> Rect {
     let scale = (outer.width() / w.max(1.0)).min(outer.height() / h.max(1.0));
@@ -374,6 +418,18 @@ impl RustCord {
         self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0)
     }
 
+    /// The Nitro tier the Go Live qualities are judged by: Nitro's while
+    /// FakeNitro's stream quality bypass is on, so every resolution and
+    /// frame rate can be picked (and Discord's Nitro strip goes). Only the
+    /// picture changes: Discord still sets the bitrate (REMB).
+    fn stream_premium(&self) -> u8 {
+        if self.fake_nitro().is_some_and(|o| o.stream_quality) {
+            2
+        } else {
+            self.premium_type()
+        }
+    }
+
     /// The boost level of the server whose voice channel you're in (None in a DM call).
     fn voice_guild_tier(&self) -> Option<u8> {
         let guild = self.voice.as_ref()?.guild?;
@@ -408,7 +464,7 @@ impl RustCord {
         // As Discord does on opening: a Stream Mode it doesn't have becomes
         // Gaming, and a Custom quality you can't use here (Nitro ended, another
         // server) becomes 720p at 30 FPS.
-        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let (premium, tier) = (self.stream_premium(), self.voice_guild_tier());
         let prefs = &mut self.voice_ui.prefs;
         if !matches!(prefs.stream_preset, PRESET_GAMING | PRESET_SCREENSHARE | PRESET_CUSTOM) {
             prefs.stream_preset = PRESET_GAMING;
@@ -606,6 +662,9 @@ impl RustCord {
             muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
             fullscreen: false,
             viewers: Vec::new(),
+            zoom: 1.0,
+            cover: false,
+            pan: egui::Vec2::ZERO,
         });
         if !multiple {
             self.focus_stream(Some(streamer));
@@ -990,17 +1049,33 @@ impl RustCord {
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
         let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
+        let (zoom, cover, mut pan) = (w.zoom, w.cover, w.pan);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
-        let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        // Zoomed in, the picture can be dragged about (Discord's repositioning).
+        let sense = if zoom > 1.0 { Sense::click_and_drag() } else { Sense::click() };
+        let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), sense);
+        let cursor = match (zoom > 1.0, resp.dragged()) {
+            (true, true) => CursorIcon::Grabbing,
+            (true, false) => CursorIcon::Grab,
+            _ => CursorIcon::PointingHand,
+        };
+        let resp = resp.on_hover_cursor(cursor);
+        if resp.dragged() {
+            pan += resp.drag_delta();
+        }
+        pan = clamp_pan(rect, size.0 as f32, size.1 as f32, cover, zoom, pan);
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            w.pan = pan;
+        }
         let hovered = ui.rect_contains_pointer(rect);
         let p = ui.painter_at(rect.expand(3.0));
         p.rect_filled(rect, 12.0, Color32::BLACK);
-        let video = fit(rect, size.0 as f32, size.1 as f32);
+        let (video, uv) = stream_view(rect, size.0 as f32, size.1 as f32, cover, zoom, pan);
         let small = rect.width() < 320.0;
         match &tex {
             Some(tex) => {
                 // Drawn at its own size when it fits (1:1 pixels are sharpest).
-                egui::Image::new((tex.id(), video.size())).rounding(Rounding::same(8.0)).paint_at(ui, video);
+                egui::Image::new((tex.id(), video.size())).uv(uv).rounding(Rounding::same(8.0)).paint_at(ui, video);
             }
             None => {
                 let text = if connected { "Waiting for the first frame…" } else { "Connecting to the stream…" };
@@ -1153,6 +1228,20 @@ impl RustCord {
     }
 
     /// Whether `streamer`'s stream is the one shown full screen.
+    /// Stream Zoom (1-3) and Fit stream to container, while you watch it.
+    pub fn watch_view(&self, streamer: Id) -> Option<(f32, bool)> {
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.zoom, w.cover))
+    }
+
+    pub fn set_watch_view(&mut self, streamer: Id, zoom: f32, cover: bool) {
+        if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
+            (w.zoom, w.cover) = (zoom.clamp(1.0, 3.0), cover);
+            if w.zoom <= 1.0 {
+                w.pan = egui::Vec2::ZERO;
+            }
+        }
+    }
+
     pub fn watch_is_fullscreen(&self, streamer: Id) -> bool {
         self.watching.iter().any(|w| w.streamer == streamer && w.fullscreen)
     }
@@ -1163,7 +1252,7 @@ impl RustCord {
         let streamer = w.streamer;
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
-        let (tex, size) = (w.frame.clone(), w.size);
+        let (tex, size, zoom, cover, pan) = (w.frame.clone(), w.size, w.zoom, w.cover, w.pan);
         let screen = ctx.screen_rect();
         // Esc closes an open menu first.
         let menu_open = self.voice_menu_open(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer));
@@ -1173,8 +1262,9 @@ impl RustCord {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
             ui.painter().rect_filled(r, 0.0, Color32::BLACK);
             if let Some(tex) = &tex {
-                let video = fit(r, size.0 as f32, size.1 as f32);
-                egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
+                let pan = clamp_pan(r, size.0 as f32, size.1 as f32, cover, zoom, pan);
+                let (video, uv) = stream_view(r, size.0 as f32, size.1 as f32, cover, zoom, pan);
+                egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
             }
             if ui.rect_contains_pointer(r) {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
@@ -1339,22 +1429,19 @@ impl RustCord {
                         });
                     }
                     ui.add_space(10.0);
-                    let label = crate::i18n::tr(if watching { "Watching Stream" } else { "Watch Stream" });
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let b = ui.add_enabled(
-                            !watching,
-                            egui::Button::new(RichText::new(format!("{SCREEN}  {label}")).font(icon_font(14.0)).color(Color32::WHITE))
-                                .fill(if watching { overlay(0.12) } else { t.accent })
-                                .rounding(8.0)
-                                .min_size(vec2(if offer_beside { 256.0 - 36.0 - 8.0 } else { 256.0 }, 36.0)),
-                        );
-                        watch |= b.clicked();
+                        // Discord's medium buttons: the blurple one (grey and
+                        // dimmed once watching) and a square grey one beside.
+                        let (look, label) = if watching { (Look::Secondary, "Watching Stream") } else { (Look::Primary, "Watch Stream") };
+                        let w = if offer_beside { 256.0 - Size::Md.height() - 8.0 } else { 256.0 };
+                        watch |= Button::new(look, label).icon(SCREEN).width(w).enabled(!watching).show(ui, &t).clicked();
                         if offer_beside {
                             let tip = crate::i18n::tr("Start watching multiple streams");
-                            let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-                            ui.painter().rect_filled(r, 8.0, if resp.hovered() { overlay(0.24) } else { overlay(0.16) });
-                            paint_eye_plus(ui.painter(), r.center(), 20.0, t.header_primary);
+                            let (r, resp) = ui.allocate_exact_size(vec2(Size::Md.height(), Size::Md.height()), Sense::click());
+                            let (fill, edge, fg) = Look::Secondary.colors(&t, if resp.is_pointer_button_down_on() { 2 } else { usize::from(resp.hovered()) });
+                            crate::ui::button::paint(ui.painter(), r, Size::Md, fill, edge);
+                            paint_eye_plus(ui.painter(), r.center(), 20.0, fg);
                             crate::ui::a11y(&resp, egui::WidgetType::Button, tip);
                             beside |= resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked();
                         }
@@ -1390,7 +1477,7 @@ impl RustCord {
     /// one says what unlocks it.
     pub fn share_picker_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
-        let (premium, tier) = (self.premium_type(), self.voice_guild_tier());
+        let (premium, tier) = (self.stream_premium(), self.voice_guild_tier());
         let saved = &self.voice_ui.prefs;
         let mut preset = saved.stream_preset;
         let mut custom = voice::StreamQuality { max_height: saved.stream_resolution, fps: saved.stream_fps };

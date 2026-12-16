@@ -11,6 +11,7 @@
 //! Bluesky asks for your handle first; a domain is verified with a DNS record
 //! or a file on the site; Riot Games and Battle.net link from their own sites.
 
+use super::button::{Button, Look, Size};
 use super::settings::switch;
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
@@ -407,7 +408,7 @@ impl RustCord {
                         let stats = meta_lines.iter().rev().cloned().collect::<Vec<_>>().join("    ");
                         ui.label(egui::RichText::new(stats).size(12.0).color(t.text_muted));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr("Refresh")).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(60.0, 32.0)));
+                            let b = Button::secondary("Refresh").size(Size::Sm).show(ui, t);
                             if b.clicked() {
                                 self.api("conn:refresh", Method::POST, format!("/users/@me/connections/{kind}/{}/refresh", urlencoding(&id)), None);
                             }
@@ -548,7 +549,7 @@ impl RustCord {
                             ui.add_space(24.0);
                             ui.horizontal(|ui| {
                                 let other = if d.https { "Verify using DNS" } else { "Verify using HTTPS" };
-                                if ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr(other)).font(crate::style::medium(14.0)).color(t.text_link)).frame(false)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                if super::button::text_button(ui, other, 14.0, t.text_link).clicked() {
                                     switch_way = true;
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -635,8 +636,8 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
             let copied_id = egui::Id::new(("conn_copied", label));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let copied = ui.data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| ui.input(|i| i.time) - at < 2.0);
-                let fill = if copied { Color32::from_rgb(0x24, 0x80, 0x46) } else { t.accent };
-                let b = ui.add(egui::Button::new(egui::RichText::new(if copied { crate::i18n::tr("Copied") } else { crate::i18n::tr("Copy") }).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(fill).rounding(8.0).min_size(vec2(64.0, 32.0)));
+                // Green for a moment once copied, as Discord's copy box is.
+                let b = if copied { Button::new(Look::Positive, "Copied") } else { Button::primary("Copy") }.size(Size::Sm).show(ui, t);
                 if b.clicked() {
                     ui.ctx().copy_text(value.to_string());
                     let now = ui.input(|i| i.time);
@@ -659,9 +660,9 @@ fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
     });
 }
 
+/// The dialogs' action: Discord's dots in place of the label while `busy`.
 fn primary(ui: &mut Ui, t: &Theme, label: &str, enabled: bool, busy: bool) -> egui::Response {
-    let text = if busy { "…" } else { crate::i18n::tr(label) };
-    ui.add_enabled(enabled, egui::Button::new(egui::RichText::new(text).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand)
+    Button::primary(label).enabled(enabled || busy).loading(busy).show(ui, t)
 }
 
 /// Cancel (secondary) and the action, on the right. (cancelled, confirmed)
@@ -670,7 +671,7 @@ fn dialog_buttons(ui: &mut Ui, t: &Theme, cancel: &str, action: &str, enabled: b
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         a = primary(ui, t, action, enabled, busy).clicked();
         ui.add_space(8.0);
-        c = ui.add(egui::Button::new(egui::RichText::new(crate::i18n::tr(cancel)).font(crate::style::medium(14.0)).color(t.header_primary)).fill(overlay(0.12)).rounding(8.0).min_size(vec2(96.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        c = Button::secondary(cancel).show(ui, t).clicked();
     });
     (c, a)
 }

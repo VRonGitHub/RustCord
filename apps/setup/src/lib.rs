@@ -6,36 +6,43 @@
 #![cfg(windows)]
 
 pub mod archive;
+pub mod i18n;
+mod ui;
 
-use std::cell::{Cell, RefCell};
+pub use i18n::{tr, trf};
+pub use ui::*;
+
 use std::path::{Path, PathBuf};
-use windows::core::{w, Interface, GUID, HRESULT, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM, S_FALSE, S_OK, WPARAM};
+use windows::core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+    RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::RestartManager::{RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO};
 use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-use windows::Win32::UI::Controls::{
-    TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TDE_CONTENT, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_SHOW_PROGRESS_BAR, TDF_USE_HICON_MAIN,
-    TDF_VERIFICATION_FLAG_CHECKED, TDM_ENABLE_BUTTON, TDM_NAVIGATE_PAGE, TDM_SET_ELEMENT_TEXT, TDM_SET_PROGRESS_BAR_POS, TDM_SET_PROGRESS_BAR_RANGE, TDN_BUTTON_CLICKED, TDN_TIMER, TDN_VERIFICATION_CLICKED,
-    TD_ERROR_ICON, TD_INFORMATION_ICON, TD_WARNING_ICON,
-};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHCreateItemFromParsingName, SHGetKnownFolderPath,
-    SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_CREATE, SIGDN_FILESYSPATH,
+    FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHChangeNotify, SHCreateItemFromParsingName,
+    SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_CREATE, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetWindowThreadProcessId, LoadIconW, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW, SMTO_ABORTIFHUNG, WM_CLOSE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, FindWindowExW, GetWindowThreadProcessId, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_CLOSE};
 
 pub const APP: &str = "RustCord";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXE: &str = "rustcord.exe";
 pub const UNINSTALLER: &str = "rustcord-uninstall.exe";
+/// RustCord's home page (its repository), and what it is in one line (the
+/// repository's description): the website and comment that Installed apps
+/// and uninstaller tools show next to RustCord.
+pub const WEBSITE: &str = "https://github.com/VRonGitHub/RustCord";
+pub const DESCRIPTION: &str = "Lightweight native Discord client for Windows, Linux and macOS, written in Rust. No Electron, no browser engine.";
+/// RustCord's font for the installer's window (gg sans, the files the app
+/// builds in from apps/rustcord/fonts/rrsans), packed next to the programs
+/// when the building checkout has it: `fonts/<file>` in the archive.
+pub const FONT_FILES: [&str; 4] = ["rrsans.ttf", "rrsansmedium.ttf", "rrsanssemibold.ttf", "rrsansbold.ttf"];
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustCord";
 /// What the installer and RustCord both read: `AutoUpdate` (a DWORD, 0 = off;
 /// missing = on).
@@ -180,9 +187,7 @@ pub fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
     let mut key = HKEY::default();
     // SAFETY: creates (or opens) a key under the user's own hive.
     unsafe {
-        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None)
-            .ok()
-            .map_err(|e| e.to_string())?;
+        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).ok().map_err(|e| e.to_string())?;
     }
     let exe = dir.join(EXE);
     let uninstall = dir.join(UNINSTALLER);
@@ -190,6 +195,10 @@ pub fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
         ("DisplayName", APP.to_string()),
         ("DisplayVersion", VERSION.to_string()),
         ("Publisher", "RustCord".to_string()),
+        ("Comments", DESCRIPTION.to_string()),
+        ("URLInfoAbout", WEBSITE.to_string()),
+        ("HelpLink", format!("{WEBSITE}/issues")),
+        ("URLUpdateInfo", format!("{WEBSITE}/releases")),
         ("DisplayIcon", format!("{},0", exe.display())),
         ("InstallLocation", dir.display().to_string()),
         ("UninstallString", format!("\"{}\"", uninstall.display())),
@@ -224,9 +233,7 @@ pub fn auto_update() -> bool {
     let mut value = 1u32;
     let mut bytes = 4u32;
     // SAFETY: a DWORD and its size in bytes.
-    let read = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), &HSTRING::from(AUTO_UPDATE), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut bytes))
-    };
+    let read = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), &HSTRING::from(AUTO_UPDATE), RRF_RT_REG_DWORD, None, Some((&mut value as *mut u32).cast()), Some(&mut bytes)) };
     read.is_err() || value != 0
 }
 
@@ -234,9 +241,7 @@ pub fn set_auto_update(on: bool) -> Result<(), String> {
     let mut key = HKEY::default();
     // SAFETY: creates (or opens) RustCord's own key under the user's hive.
     unsafe {
-        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None)
-            .ok()
-            .map_err(|e| e.to_string())?;
+        RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None).ok().map_err(|e| e.to_string())?;
     }
     let result = set_value(key, AUTO_UPDATE, REG_DWORD, &u32::from(on).to_le_bytes());
     // SAFETY: the key opened above.
@@ -278,7 +283,9 @@ fn started_program(command: &str) -> Option<PathBuf> {
 /// Take RustCord out of what Windows starts when you sign in, when its
 /// entry starts the program in `dir` (another install's entry stays).
 pub fn remove_from_startup(dir: &Path) {
-    let Some(exe) = text_value(RUN_KEY, APP).and_then(|c| started_program(&c)) else { return };
+    let Some(exe) = text_value(RUN_KEY, APP).and_then(|c| started_program(&c)) else {
+        return;
+    };
     if !same_path(&exe, &dir.join(EXE)) {
         return;
     }
@@ -302,14 +309,32 @@ pub fn installed_version(dir: &Path) -> Option<String> {
     registered_dir().filter(|d| same_path(d, dir)).and_then(|_| registered("DisplayVersion"))
 }
 
-/// Is version `a` older than `b`? ("0.9.2" is older than "0.10".)
+/// Is version `a` older than `b`? ("0.9.2" is older than "0.10".) A
+/// pre-release comes before its version ("0.4.50-beta.1" is older than
+/// "0.4.50", newer than "0.4.49"), as RustCord's updater orders them.
 pub fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (mut a, mut b) = (parts(a), parts(b));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a < b
+    use std::cmp::Ordering;
+    let split = |v: &str| {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+        let num = core.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+        (num, pre.map(str::to_string))
+    };
+    let ((mut a_num, a_pre), (mut b_num, b_pre)) = (split(a), split(b));
+    let len = a_num.len().max(b_num.len());
+    a_num.resize(len, 0);
+    b_num.resize(len, 0);
+    let order = a_num.cmp(&b_num).then_with(|| match (&a_pre, &b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            let ident = |s: &str| s.parse::<u64>().map_or((1, 0, s.to_string()), |n| (0, n, String::new()));
+            a.split('.').map(ident).cmp(b.split('.').map(ident))
+        }
+    });
+    order == Ordering::Less
 }
 
 /// The process ids of RustCord running from `dir` (other RustCords, such as
@@ -520,7 +545,9 @@ pub fn log_out_everywhere(dir: &Path) {
     if !exe.is_file() {
         return;
     }
-    let Ok(mut child) = std::process::Command::new(&exe).arg("--logout-all").spawn() else { return };
+    let Ok(mut child) = std::process::Command::new(&exe).arg("--logout-all").spawn() else {
+        return;
+    };
     for _ in 0..80 {
         if child.try_wait().ok().flatten().is_some() {
             return;
@@ -541,7 +568,9 @@ pub fn temp_uninstaller() -> PathBuf {
 /// delete its own file while it runs, so each stays until the next setup
 /// or uninstall; one still running is left alone, as it can't be deleted.)
 pub fn remove_old_uninstallers() {
-    let Ok(list) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let Ok(list) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
     let me = std::env::current_exe().ok();
     for file in list.flatten() {
         let name = file.file_name();
@@ -553,240 +582,6 @@ pub fn remove_old_uninstallers() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Windows: Windows' own "task dialog", one window whose page can change
-// (question → progress → result) without it closing in between.
-
-/// The Cancel button, also what Esc and the window's X send.
-pub const CANCEL: i32 = 2;
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Icon {
-    /// RustCord's own icon.
-    App,
-    Info,
-    Warning,
-    Error,
-}
-
-/// One page of a window.
-pub struct Page {
-    pub icon: Icon,
-    pub heading: String,
-    pub text: String,
-    /// (id, label), left to right; the first is the default. Ids are the
-    /// caller's own, except [`CANCEL`].
-    pub buttons: Vec<(i32, String)>,
-    /// A checkbox above the buttons: (label, ticked).
-    pub checkbox: Option<(String, bool)>,
-    pub progress: bool,
-}
-
-impl Page {
-    pub fn new(icon: Icon, heading: impl Into<String>, text: impl Into<String>) -> Self {
-        Self { icon, heading: heading.into(), text: text.into(), buttons: Vec::new(), checkbox: None, progress: false }
-    }
-
-    pub fn button(mut self, id: i32, label: &str) -> Self {
-        self.buttons.push((id, label.to_string()));
-        self
-    }
-
-    pub fn checkbox(mut self, label: &str, ticked: bool) -> Self {
-        self.checkbox = Some((label.to_string(), ticked));
-        self
-    }
-
-    pub fn progress(mut self) -> Self {
-        self.progress = true;
-        self
-    }
-}
-
-/// A page as Windows wants it, with the strings it points into.
-struct Built {
-    config: TASKDIALOGCONFIG,
-    _strings: Vec<HSTRING>,
-    _buttons: Vec<TASKDIALOG_BUTTON>,
-}
-
-fn build(page: &Page, data: isize) -> Box<Built> {
-    let mut strings = Vec::new();
-    let mut keep = |s: &str| {
-        let h = HSTRING::from(s);
-        // (An HSTRING's characters live on the heap: moving it keeps the pointer good.)
-        let p = PCWSTR(h.as_ptr());
-        strings.push(h);
-        p
-    };
-    let buttons: Vec<TASKDIALOG_BUTTON> = page.buttons.iter().map(|(id, label)| TASKDIALOG_BUTTON { nButtonID: *id, pszButtonText: keep(label) }).collect();
-    let mut config = TASKDIALOGCONFIG { cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32, ..Default::default() };
-    let mut flags = TDF_CALLBACK_TIMER;
-    if page.buttons.iter().any(|(id, _)| *id == CANCEL) {
-        flags = flags | TDF_ALLOW_DIALOG_CANCELLATION;
-    }
-    if page.progress {
-        flags = flags | TDF_SHOW_PROGRESS_BAR;
-    }
-    // SAFETY: this program's own module and its icon resource (number 1).
-    let app_icon = unsafe { GetModuleHandleW(None).ok().and_then(|module| LoadIconW(module, PCWSTR(1 as *const u16)).ok()) };
-    match (page.icon, app_icon) {
-        (Icon::App, Some(icon)) => {
-            flags = flags | TDF_USE_HICON_MAIN;
-            config.Anonymous1.hMainIcon = icon;
-        }
-        (Icon::App | Icon::Info, _) => config.Anonymous1.pszMainIcon = TD_INFORMATION_ICON,
-        (Icon::Warning, _) => config.Anonymous1.pszMainIcon = TD_WARNING_ICON,
-        (Icon::Error, _) => config.Anonymous1.pszMainIcon = TD_ERROR_ICON,
-    }
-    if let Some((label, ticked)) = &page.checkbox {
-        config.pszVerificationText = keep(label);
-        if *ticked {
-            flags = flags | TDF_VERIFICATION_FLAG_CHECKED;
-        }
-    }
-    config.dwFlags = flags;
-    config.pszWindowTitle = keep(&format!("{APP} Setup"));
-    config.pszMainInstruction = keep(&page.heading);
-    config.pszContent = keep(&page.text);
-    config.cButtons = buttons.len() as u32;
-    config.pButtons = buttons.as_ptr();
-    config.nDefaultButton = page.buttons.first().map_or(0, |(id, _)| *id);
-    config.pfCallback = Some(callback);
-    config.lpCallbackData = data;
-    Box::new(Built { config, _strings: strings, _buttons: buttons })
-}
-
-/// What a window does when something happens in it.
-pub trait Handler {
-    /// A button was pressed: true closes the window.
-    fn clicked(&mut self, ui: &Ui, button: i32) -> bool;
-    /// The checkbox was ticked or cleared.
-    fn checkbox(&mut self, _ticked: bool) {}
-    /// Called about five times a second.
-    fn tick(&mut self, _ui: &Ui) {}
-}
-
-/// The open window, as a [`Handler`] sees it.
-pub struct Ui<'a> {
-    hwnd: HWND,
-    pages: &'a RefCell<Vec<Box<Built>>>,
-    data: isize,
-}
-
-impl Ui<'_> {
-    fn send(&self, message: i32, wparam: usize, lparam: isize) {
-        // SAFETY: a message to the task dialog this callback belongs to.
-        unsafe {
-            SendMessageW(self.hwnd, message as u32, WPARAM(wparam), LPARAM(lparam));
-        }
-    }
-
-    /// Replace the window's page.
-    pub fn navigate(&self, page: Page) {
-        let built = build(&page, self.data);
-        let config: *const TASKDIALOGCONFIG = &built.config;
-        // (Kept until the window closes: Windows reads it after this returns.)
-        self.pages.borrow_mut().push(built);
-        self.send(TDM_NAVIGATE_PAGE.0, 0, config as isize);
-    }
-
-    pub fn set_text(&self, text: &str) {
-        let text = HSTRING::from(text);
-        self.send(TDM_SET_ELEMENT_TEXT.0, TDE_CONTENT.0 as usize, text.as_ptr() as isize);
-    }
-
-    /// The progress bar, 0 to 1000.
-    pub fn set_progress(&self, thousandths: u32) {
-        self.send(TDM_SET_PROGRESS_BAR_RANGE.0, 0, 1000 << 16);
-        self.send(TDM_SET_PROGRESS_BAR_POS.0, thousandths.min(1000) as usize, 0);
-    }
-
-    pub fn enable(&self, button: i32, enabled: bool) {
-        self.send(TDM_ENABLE_BUTTON.0, button as usize, enabled as isize);
-    }
-
-    /// For windows opened on top of this one.
-    pub fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-}
-
-struct Context<'a> {
-    handler: RefCell<&'a mut dyn Handler>,
-    pages: RefCell<Vec<Box<Built>>>,
-    /// A handler is running (it may have a window of its own open, during
-    /// which the timer keeps firing): don't start another.
-    busy: Cell<bool>,
-}
-
-unsafe extern "system" fn callback(hwnd: HWND, message: TASKDIALOG_NOTIFICATIONS, wparam: WPARAM, _lparam: LPARAM, data: isize) -> HRESULT {
-    // SAFETY: `data` is the Context `run` keeps alive for as long as the window exists.
-    let context = unsafe { &*(data as *const Context) };
-    let is_click = message == TDN_BUTTON_CLICKED;
-    if context.busy.replace(true) {
-        return if is_click { S_FALSE } else { S_OK };
-    }
-    let ui = Ui { hwnd, pages: &context.pages, data };
-    let mut handler = context.handler.borrow_mut();
-    let mut close = true;
-    if is_click {
-        close = handler.clicked(&ui, wparam.0 as i32);
-    } else if message == TDN_VERIFICATION_CLICKED {
-        handler.checkbox(wparam.0 != 0);
-    } else if message == TDN_TIMER {
-        handler.tick(&ui);
-    }
-    drop(handler);
-    context.busy.set(false);
-    if is_click && !close {
-        S_FALSE
-    } else {
-        S_OK
-    }
-}
-
-/// Show a window starting at `page` until a button closes it; returns that
-/// button ([`CANCEL`] if it couldn't be shown) and whether the last page's
-/// checkbox was ticked.
-pub fn run(page: Page, handler: &mut dyn Handler) -> (i32, bool) {
-    let context = Context { handler: RefCell::new(handler), pages: RefCell::new(Vec::new()), busy: Cell::new(false) };
-    let first = build(&page, &context as *const Context as isize);
-    let (mut button, mut ticked) = (CANCEL, BOOL(0));
-    // SAFETY: the page and the context outlive the call, which returns when the window closes.
-    let shown = unsafe { TaskDialogIndirect(&first.config, Some(&mut button), None, Some(&mut ticked)) };
-    if shown.is_ok() {
-        (button, ticked.as_bool())
-    } else {
-        (CANCEL, false)
-    }
-}
-
-/// A one-page window: the button that closed it, and whether its checkbox
-/// was ticked.
-pub fn show(page: Page) -> (i32, bool) {
-    struct Simple;
-    impl Handler for Simple {
-        fn clicked(&mut self, _ui: &Ui, _button: i32) -> bool {
-            true
-        }
-    }
-    run(page, &mut Simple)
-}
-
-pub fn info(heading: &str, text: &str) {
-    show(Page::new(Icon::App, heading, text).button(1, "Close"));
-}
-
-pub fn error(heading: &str, text: &str) {
-    show(Page::new(Icon::Error, heading, text).button(1, "Close"));
-}
-
-/// Retry / Cancel.
-pub fn retry(heading: &str, text: &str) -> bool {
-    show(Page::new(Icon::Warning, heading, text).button(1, "Retry").button(CANCEL, "Cancel")).0 == 1
-}
-
 /// Let the user pick a folder, starting at `start` (or the nearest folder
 /// above it that exists).
 pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
@@ -794,7 +589,7 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        let _ = dialog.SetTitle(&HSTRING::from(format!("Where should {APP} be installed?")));
+        let _ = dialog.SetTitle(&HSTRING::from(tr("Where should RustCord be installed?")));
         if let Some(existing) = start.ancestors().find(|p| p.is_dir()) {
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(existing.as_os_str()), None) {
                 let _ = dialog.SetFolder(&item);
@@ -811,6 +606,14 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_and_pre_releases_are_ordered() {
+        assert!(older("0.9.2", "0.10") && older("0.4.49", "0.4.50"));
+        assert!(older("0.4.49", "0.4.50-beta.1") && older("0.4.50-beta.1", "0.4.50"));
+        assert!(older("0.4.50-beta.9", "0.4.50-beta.10") && older("0.4.50-alpha", "0.4.50-beta"));
+        assert!(!older("0.4.50-beta.1", "0.4.50-beta.1") && !older("0.4.50", "0.4.50-beta.1"));
+    }
 
     #[test]
     fn saved_logins_are_found_by_their_accounts() {

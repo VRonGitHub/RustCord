@@ -103,11 +103,41 @@ pub struct SearchQuery {
     pub pinned: Option<bool>,
     /// `authorType:` (user, bot, webhook)
     pub author_type: Vec<String>,
+    /// File types (Mod View's Media: Discord's list of picture, video and
+    /// sound extensions).
+    pub attachment_extension: Vec<String>,
+    /// The results' order (Discord's Sort menu).
+    pub sort: SearchSort,
+    /// How many results come before this page (pages of [`SEARCH_PAGE`]).
+    pub offset: u32,
+}
+
+/// Results a search page holds, as on Discord web.
+pub const SEARCH_PAGE: u32 = 25;
+
+/// Discord's search orders: Newest (its default), Oldest, Most Relevant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchSort {
+    #[default]
+    Newest,
+    Oldest,
+    Relevant,
+}
+
+impl SearchSort {
+    /// `sort_by` and `sort_order`, as Discord web sends them.
+    pub const fn api(self) -> (&'static str, &'static str) {
+        match self {
+            SearchSort::Newest => ("timestamp", "desc"),
+            SearchSort::Oldest => ("timestamp", "asc"),
+            SearchSort::Relevant => ("relevance", "desc"),
+        }
+    }
 }
 
 impl SearchQuery {
     /// The URL query, in the order Discord web writes it (read from its
-    /// requests, 2026-12-04), newest results first.
+    /// requests, 2026-12-04), ending in the order and the page.
     pub fn to_query_string(&self) -> String {
         let mut out: Vec<String> = Vec::new();
         if !self.content.is_empty() {
@@ -116,23 +146,128 @@ impl SearchQuery {
         out.extend(self.author_id.iter().map(|id| format!("author_id={id}")));
         out.extend(self.mentions.iter().map(|id| format!("mentions={id}")));
         out.extend(self.has.iter().map(|h| format!("has={}", url_encode(h))));
+        out.extend(self.attachment_extension.iter().map(|e| format!("attachment_extension={}", url_encode(e))));
         out.extend(self.channel_id.iter().map(|id| format!("channel_id={id}")));
         out.extend(self.max_id.map(|id| format!("max_id={id}")));
         out.extend(self.min_id.map(|id| format!("min_id={id}")));
         out.extend(self.pinned.map(|p| format!("pinned={p}")));
         out.extend(self.author_type.iter().map(|t| format!("author_type={}", url_encode(t))));
-        out.push("sort_by=timestamp&sort_order=desc&offset=0".into());
+        let (by, order) = self.sort.api();
+        out.push(format!("sort_by={by}&sort_order={order}&offset={}", self.offset));
         out.join("&")
+    }
+
+    /// The body of a search across all your DMs, as Discord web sends it to
+    /// `/users/@me/messages/search/tabs`: its "messages" tab, a page of 25
+    /// results in the chosen order, with an exact total. `in:` goes in
+    /// `channel_ids`.
+    pub fn to_dm_tabs_body(&self) -> Value {
+        let ids = |v: &[Id]| Value::from(v.iter().map(|i| i.to_string()).collect::<Vec<_>>());
+        let mut tab = serde_json::Map::new();
+        let (by, order) = self.sort.api();
+        tab.insert("sort_by".into(), json!(by));
+        tab.insert("sort_order".into(), json!(order));
+        if !self.content.is_empty() {
+            tab.insert("content".into(), json!(self.content));
+        }
+        if !self.author_id.is_empty() {
+            tab.insert("author_id".into(), ids(&self.author_id));
+        }
+        if !self.mentions.is_empty() {
+            tab.insert("mentions".into(), ids(&self.mentions));
+        }
+        if !self.has.is_empty() {
+            tab.insert("has".into(), json!(self.has));
+        }
+        if let Some(id) = self.max_id {
+            tab.insert("max_id".into(), json!(id.to_string()));
+        }
+        if let Some(id) = self.min_id {
+            tab.insert("min_id".into(), json!(id.to_string()));
+        }
+        if let Some(p) = self.pinned {
+            tab.insert("pinned".into(), json!(p));
+        }
+        if !self.author_type.is_empty() {
+            tab.insert("author_type".into(), json!(self.author_type));
+        }
+        tab.insert("offset".into(), json!(self.offset));
+        tab.insert("limit".into(), json!(SEARCH_PAGE));
+        let mut body = serde_json::Map::new();
+        if !self.channel_id.is_empty() {
+            body.insert("channel_ids".into(), ids(&self.channel_id));
+        }
+        body.insert("tabs".into(), json!({ "messages": tab }));
+        body.insert("track_exact_total_hits".into(), json!(true));
+        Value::Object(body)
     }
 }
 
-pub(crate) fn url_encode(s: &str) -> String {
+/// A search response's total and hits: each result is a group of messages
+/// (the hit and, from older APIs, its neighbours) or the hit alone.
+fn search_hits(v: &Value) -> (u64, Vec<Message>) {
+    let total = v["total_results"].as_u64().unwrap_or(0);
+    let hits = v["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|group| match group.as_array() {
+            Some(arr) => arr.iter().find(|m| m["hit"].as_bool() == Some(true)).or_else(|| arr.first()),
+            None => Some(group),
+        })
+        .filter_map(|m| serde_json::from_value::<Message>(m.clone()).ok())
+        .collect();
+    (total, hits)
+}
+
+/// JavaScript's `encodeURIComponent`, which Discord web's query values go
+/// through: `!*'()` stay as they are. (In a query, the URL parser then turns
+/// `'` into `%27`, in a browser and in reqwest alike.)
+pub fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// The clip format RustCord asks the GIF picker for. Discord web asks for
+/// `webm` (its Linux app for `tinywebp`); RustCord decodes MP4 with Windows'
+/// own decoder and has no WebM (VP9) decoder.
+const GIF_FORMAT: &str = "mp4";
+
+/// The GIF picker's first page, the way Discord web asks for it when the
+/// picker opens: its categories, and in `gifs[0]` the clip on the "Trending
+/// GIFs" tile.
+pub fn gif_categories_path() -> String {
+    gif_path(GifList::FirstPage, &gif_locale())
+}
+
+/// The lists the GIF picker asks Discord for.
+enum GifList<'a> {
+    /// Categories and the "Trending GIFs" tile's clip.
+    FirstPage,
+    /// The "Trending GIFs" page.
+    Trending,
+    /// A search, or a category (its name is the query).
+    Search(&'a str),
+}
+
+/// A GIF list's request, path and parameter order as Discord web's (read
+/// 2026-12-06). No `provider`: Discord picks it (Klipy now).
+fn gif_path(list: GifList, locale: &str) -> String {
+    let locale = url_encode(locale);
+    match list {
+        GifList::FirstPage => format!("/gifs/trending?locale={locale}&media_format={GIF_FORMAT}"),
+        GifList::Trending => format!("/gifs/trending-gifs?media_format={GIF_FORMAT}&locale={locale}"),
+        GifList::Search(q) => format!("/gifs/search?q={}&media_format={GIF_FORMAT}&locale={locale}", url_encode(q)),
+    }
+}
+
+/// The language GIF results come in: the account's, as in Discord web.
+fn gif_locale() -> String {
+    account_locale().unwrap_or_else(|| crate::fingerprint::discord_locale().into())
 }
 
 /// A path as it may be logged: without its query string (search text, IDs).
@@ -294,6 +429,52 @@ pub fn invite_code(input: &str) -> Option<String> {
     let code = s.rsplit('/').next().unwrap_or(s);
     let ok = !code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     ok.then(|| code.to_string())
+}
+
+/// What a lookup for a message's invite card came to.
+#[derive(Debug)]
+pub enum InviteLookup {
+    /// Discord's answer, whatever its status (429 included).
+    Answered { status: u16, body: Value },
+    /// Not sent: its route (or the whole API) is held after a 429, for this
+    /// long. Discord web's resolver doesn't send one then either
+    /// (`failImmediatelyWhenRateLimited`).
+    Held(Duration),
+}
+
+/// `{"a":1,"b":2}` with the keys in this order, as JavaScript's
+/// `JSON.stringify` writes an object (a field it would leave out, being
+/// `undefined`, is left out of `fields`).
+pub fn ordered_json(fields: &[(&str, Value)]) -> String {
+    let mut out = String::from("{");
+    for (k, v) in fields {
+        if out.len() > 1 {
+            out.push(',');
+        }
+        out.push_str(&Value::from(*k).to_string());
+        out.push(':');
+        out.push_str(&v.to_string());
+    }
+    out.push('}');
+    out
+}
+
+/// The lookup Discord web sends for an invite in a message (its
+/// `resolveInvite`): the code, then the event, channel and message the link
+/// named. `None` unless `code` is only the characters a code is made of.
+pub fn invite_lookup_path(code: &str, event: Option<Id>, channel: Option<Id>, message: Option<Id>) -> Option<String> {
+    let ok = !code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !ok {
+        return None;
+    }
+    let mut path = format!("/invites/{code}?with_counts=true&with_expiration=true");
+    for (name, id) in [("guild_scheduled_event_id", event), ("target_channel_id", channel), ("target_message_id", message)] {
+        if let Some(id) = id {
+            path.push_str(&format!("&{name}={id}"));
+        }
+    }
+    path.push_str("&with_permissions=true");
+    Some(path)
 }
 
 /// A snowflake sent as a JSON string.
@@ -1029,6 +1210,20 @@ impl Http {
         Ok(serde_json::from_value(self.send_json(Method::GET, &path, None, &[], held).await?)?)
     }
 
+    /// A page of messages around `around` (the Inbox's unread previews, which
+    /// Discord web loads around your last read message), paced like history.
+    /// A page of messages after `after` (newer than the history a jump
+    /// loaded), paced like history.
+    pub async fn messages_after(&self, channel: Id, after: Id, limit: u8) -> Result<Vec<Message>> {
+        let held = ratelimit::history_page().await;
+        Ok(serde_json::from_value(self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&after={after}"), None, &[], held).await?)?)
+    }
+
+    pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Value> {
+        let held = ratelimit::history_page().await;
+        self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&around={around}"), None, &[], held).await
+    }
+
     pub async fn send_message(&self, msg: &OutgoingMessage) -> Result<Message> {
         let body = serde_json::to_value(msg)?;
         let path = format!("/channels/{}/messages", msg.channel_id);
@@ -1118,7 +1313,7 @@ impl Http {
             if !resp.status().is_success() {
                 return Err(anyhow!("uploading {} failed ({})", u.filename, resp.status().as_u16()));
             }
-            attachments.push(json!({ "id": i.to_string(), "filename": u.filename, "uploaded_filename": stored }));
+            attachments.push(stored_attachment(i, u, stored));
         }
         Ok(attachments)
     }
@@ -1144,18 +1339,27 @@ impl Http {
             .await
     }
 
-    /// Pinned messages, newest pin first. Discord's current endpoint
-    /// (`/messages/pins`, `{items: [{message, pinned_at}]}`), falling back to
-    /// the older `/pins` list.
-    pub async fn pins(&self, channel: Id) -> Result<Vec<Message>> {
-        match self.request(Method::GET, &format!("/channels/{channel}/messages/pins?limit=50"), None).await {
-            Ok(v) if v["items"].is_array() => Ok(v["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|i| serde_json::from_value::<Message>(i["message"].clone()).ok())
-                .collect()),
-            _ => Ok(serde_json::from_value(self.request(Method::GET, &format!("/channels/{channel}/pins"), None).await?)?),
+    /// A page of pinned messages, newest pin first, as Discord web asks for
+    /// them: 25 at a time (`/messages/pins`, `{items: [{message, pinned_at}],
+    /// has_more}`), the next page `before` the last one's `pinned_at`. A first
+    /// page falls back to the older `/pins` list (all of them, no more pages).
+    pub async fn pins(&self, channel: Id, before: Option<&str>) -> Result<PinsPage> {
+        let mut path = format!("/channels/{channel}/messages/pins?limit=25");
+        if let Some(b) = before {
+            path.push_str("&before=");
+            path.push_str(&js_iso(b).replace(':', "%3A"));
+        }
+        match self.request(Method::GET, &path, None).await {
+            Ok(v) if v["items"].is_array() => {
+                let items = v["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+                Ok(PinsPage {
+                    messages: items.iter().filter_map(|i| serde_json::from_value::<Message>(i["message"].clone()).ok()).collect(),
+                    last_pinned_at: items.last().and_then(|i| i["pinned_at"].as_str()).map(str::to_string),
+                    has_more: v["has_more"].as_bool().unwrap_or(false),
+                })
+            }
+            Err(e) if before.is_some() => Err(e),
+            _ => Ok(PinsPage { messages: serde_json::from_value(self.request(Method::GET, &format!("/channels/{channel}/pins"), None).await?)?, last_pinned_at: None, has_more: false }),
         }
     }
 
@@ -1223,8 +1427,13 @@ impl Http {
     /// Friend request by username (the Add Friend box), with the answer to a
     /// captcha Discord demanded for it: the same request again with the
     /// answer's headers, as Discord's client retries any captcha-challenged one.
-    pub async fn send_friend_request(&self, username: &str, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<()> {
-        let body = json!({ "username": username, "discriminator": null });
+    /// Add Friend by username, with the optional note Discord web sends
+    /// (left out when there's none, as web leaves it).
+    pub async fn send_friend_request(&self, username: &str, note: Option<&str>, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<()> {
+        let mut body = json!({ "username": username, "discriminator": null });
+        if let Some(note) = note {
+            body["note"] = json!(note);
+        }
         let mut extra = vec![context_header("Add Friend")];
         extra.extend(captcha_headers(captcha));
         self.request_with(Method::POST, "/users/@me/relationships", Some(body), &extra).await?;
@@ -1275,13 +1484,28 @@ impl Http {
         Ok(serde_json::from_value(v)?)
     }
 
-    /// Recent mentions (the inbox), newest first.
-    pub async fn mentions(&self) -> Result<Vec<Message>> {
-        let path = "/users/@me/mentions?limit=25&roles=true&everyone=true";
-        Ok(serde_json::from_value(self.request(Method::GET, path, None).await?)?)
+    /// Recent mentions (the inbox), newest first: 25 before `before`, in
+    /// one server or all of them, with or without @role and @everyone ones,
+    /// asked in the order Discord web asks.
+    pub async fn mentions(&self, before: Option<Id>, guild: Option<Id>, roles: bool, everyone: bool) -> Result<Vec<Message>> {
+        let mut path = String::from("/users/@me/mentions?");
+        if let Some(b) = before {
+            path.push_str(&format!("before={b}&"));
+        }
+        path.push_str("limit=25");
+        if let Some(g) = guild {
+            path.push_str(&format!("&guild_id={g}"));
+        }
+        path.push_str(&format!("&roles={roles}&everyone={everyone}"));
+        Ok(serde_json::from_value(self.request(Method::GET, &path, None).await?)?)
     }
 
-    /// Discord's GIF picker: trending GIFs (no query) or a search, via Tenor.
+    /// "Mark As Read" on a mention in the Inbox: it leaves the list.
+    pub async fn delete_mention(&self, message: Id) -> Result<()> {
+        self.request(Method::DELETE, &format!("/users/@me/mentions/{message}"), None).await?;
+        Ok(())
+    }
+
     /// Click a bot's button or pick from its select menu (`values`), the way
     /// the official client does: an interaction of type 3.
     #[allow(clippy::too_many_arguments)]
@@ -1353,20 +1577,13 @@ impl Http {
         Ok(serde_json::from_value(v)?)
     }
 
-    pub async fn subscriptions(&self) -> Result<Vec<crate::commerce::Subscription>> {
-        let v = self.request(Method::GET, "/users/@me/billing/subscriptions", None).await?;
-        Ok(serde_json::from_value(v)?)
-    }
-
-    /// GIF search / trending, as MP4 clips (`src` and `preview`): Discord's own
-    /// picker asks for video too (webm). A clip is a fraction of the GIF
-    /// file's size, and Windows decodes it on the GPU.
+    /// A GIF search, or the "Trending GIFs" page (no query), as MP4 clips
+    /// (`src` and `preview`): Discord's own picker asks for video too (webm).
+    /// A clip is a fraction of the GIF file's size, and Windows decodes it on
+    /// the GPU.
     pub async fn gifs(&self, query: Option<&str>) -> Result<Vec<Gif>> {
-        let path = match query {
-            Some(q) => format!("/gifs/search?q={}&media_format=mp4&provider=tenor&locale=en-US", url_encode(q)),
-            None => "/gifs/trending-gifs?media_format=mp4&provider=tenor&locale=en-US".to_string(),
-        };
-        let v = self.request(Method::GET, &path, None).await?;
+        let list = query.map_or(GifList::Trending, GifList::Search);
+        let v = self.request(Method::GET, &gif_path(list, &gif_locale()), None).await?;
         Ok(v.as_array()
             .into_iter()
             .flatten()
@@ -1387,18 +1604,19 @@ impl Http {
             // 202: Discord is still indexing this server.
             return Err(anyhow!("Discord is still indexing this server's messages. Try again in a few seconds."));
         }
-        let total = v["total_results"].as_u64().unwrap_or(0);
-        let mut hits = Vec::new();
-        for group in v["messages"].as_array().into_iter().flatten() {
-            let arr = group.as_array().cloned().unwrap_or_default();
-            let hit = arr.iter().find(|m| m["hit"].as_bool() == Some(true)).or_else(|| arr.first());
-            if let Some(m) = hit {
-                if let Ok(m) = serde_json::from_value::<Message>(m.clone()) {
-                    hits.push(m);
-                }
-            }
+        Ok(search_hits(&v))
+    }
+
+    /// Message search across all your DMs (Discord's "Search all DMs").
+    /// Returns (total, hits).
+    pub async fn search_dms(&self, query: &SearchQuery) -> Result<(u64, Vec<Message>)> {
+        let v = self.request(Method::POST, "/users/@me/messages/search/tabs", Some(query.to_dm_tabs_body())).await?;
+        let tab = &v["tabs"]["messages"];
+        if tab.get("messages").is_none() {
+            // 202: Discord is still indexing your messages.
+            return Err(anyhow!("Before searching, Discord needs to index your messages. Try again in a few seconds."));
         }
-        Ok((total, hits))
+        Ok(search_hits(tab))
     }
 
     /// Mark a channel read up to `message`. Returns the ack token to send next time.
@@ -1452,6 +1670,13 @@ impl Http {
         Ok(())
     }
 
+    /// Send a friend request to someone from Friends → Suggestions, marked
+    /// as such like Discord's client does.
+    pub async fn add_suggested_friend(&self, user: Id, location: &str) -> Result<()> {
+        self.request_with(Method::PUT, &format!("/users/@me/relationships/{user}"), Some(json!({ "from_friend_suggestion": true })), &[context_header(location)]).await?;
+        Ok(())
+    }
+
     /// Remove a friend / decline or cancel a request (`location` as in [`Http::add_friend`]).
     pub async fn remove_relationship(&self, user: Id, location: &str) -> Result<()> {
         self.request_with(Method::DELETE, &format!("/users/@me/relationships/{user}"), None, &[context_header(location)]).await?;
@@ -1499,6 +1724,51 @@ impl Http {
         Ok(guild)
     }
 
+    /// Look an invite up (`path` from [`invite_lookup_path`]), once: the
+    /// caller paces and retries the way Discord web's resolver does. For a
+    /// message's card (`card`) it isn't sent at all while its route is held
+    /// after a 429, as web's isn't (`failImmediatelyWhenRateLimited`); a
+    /// clicked link's waits its turn. A 429's body says how long the route is
+    /// held (`retry_after`, seconds).
+    pub async fn lookup_invite(&self, path: &str, card: bool) -> Result<InviteLookup> {
+        let route = ratelimit::route_key(&Method::GET, path);
+        if card {
+            if let Err(wait) = ratelimit::try_acquire(&route) {
+                return Ok(InviteLookup::Held(wait));
+            }
+        } else {
+            ratelimit::acquire(&route).await;
+        }
+        let (status, mut body) = self.request_raw(Method::GET, path, None, &[]).await?;
+        if let Some(answer) = body.as_object_mut().filter(|a| status == 429 && !a.contains_key("retry_after")) {
+            answer.insert("retry_after".into(), json!(ratelimit::held(&route).as_secs_f64()));
+        }
+        Ok(InviteLookup::Answered { status, body })
+    }
+
+    /// Accept an invite the way Discord web does from a message's invite
+    /// card or its invite window: `POST /invites/{code}` with the gateway
+    /// session (and the card's `invite_instance_id`) in the body, and where
+    /// the click came from (`context`, Discord's field order) as
+    /// `X-Context-Properties`. Returns Discord's answer: the invite, with
+    /// its `guild` and `channel`.
+    pub async fn accept_invite(&self, code: &str, session: Option<&str>, instance: Option<&str>, context: &[(&str, Value)], captcha: Option<&crate::model::CaptchaAnswer>) -> Result<Value> {
+        let code = invite_code(code).ok_or_else(|| anyhow!("That isn't an invite."))?;
+        let mut extra = vec![("X-Context-Properties", {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(ordered_json(context))
+        })];
+        extra.extend(captcha_headers(captcha));
+        let mut body = serde_json::Map::new();
+        if let Some(s) = session {
+            body.insert("session_id".into(), s.into());
+        }
+        if let Some(i) = instance {
+            body.insert("invite_instance_id".into(), i.into());
+        }
+        self.request_with(Method::POST, &format!("/invites/{code}"), Some(Value::Object(body)), &extra).await
+    }
+
     pub async fn set_pinned(&self, channel: Id, id: Id, pinned: bool) -> Result<()> {
         let path = format!("/channels/{channel}/pins/{id}");
         let method = if pinned { Method::PUT } else { Method::DELETE };
@@ -1526,9 +1796,16 @@ impl Http {
         Ok(())
     }
 
-    /// Add (`add = true`) or remove your reaction.
-    pub async fn react(&self, channel: Id, message: Id, emoji: &ReactionEmoji, add: bool) -> Result<()> {
-        let path = format!("/channels/{channel}/messages/{message}/reactions/{}/@me", emoji.api_path());
+    /// Add (`add = true`) or remove your reaction, or (`burst`) your Super
+    /// Reaction, as Discord web asks: with where it was clicked
+    /// (`location`, e.g. "Message Inline Button") and its type.
+    pub async fn react(&self, channel: Id, message: Id, emoji: &ReactionEmoji, add: bool, burst: bool, location: &str) -> Result<()> {
+        let (e, loc, kind) = (emoji.api_path(), url_encode(location), u8::from(burst));
+        let path = if add {
+            format!("/channels/{channel}/messages/{message}/reactions/{e}/@me?location={loc}&type={kind}")
+        } else {
+            format!("/channels/{channel}/messages/{message}/reactions/{e}/{kind}/@me?location={loc}&burst={burst}")
+        };
         let method = if add { Method::PUT } else { Method::DELETE };
         self.request(method, &path, None).await?;
         Ok(())
@@ -1546,9 +1823,69 @@ impl Http {
     }
 }
 
+fn stored_attachment(index: usize, upload: &Upload, stored: &str) -> Value {
+    let mut entry = json!({ "id": index.to_string(), "filename": upload.filename, "uploaded_filename": stored });
+    if let Some(description) = &upload.description {
+        entry["description"] = json!(description);
+    }
+    if upload.filename.starts_with("SPOILER_") {
+        entry["is_spoiler"] = json!(true);
+    }
+    entry
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dm_search_body_is_discord_webs() {
+        let q = SearchQuery { content: "hi".into(), author_id: vec![Id(5)], channel_id: vec![Id(9)], pinned: Some(true), ..Default::default() };
+        let body = q.to_dm_tabs_body();
+        assert_eq!(body, json!({
+            "channel_ids": ["9"],
+            "tabs": { "messages": { "sort_by": "timestamp", "sort_order": "desc", "content": "hi", "author_id": ["5"], "pinned": true, "offset": 0, "limit": 25 } },
+            "track_exact_total_hits": true,
+        }));
+        // Without in:, no channel_ids at all.
+        assert!(SearchQuery::default().to_dm_tabs_body().get("channel_ids").is_none());
+        // Discord web's Oldest, page 3.
+        let q = SearchQuery { content: "hi".into(), sort: SearchSort::Oldest, offset: 50, ..Default::default() };
+        assert_eq!(q.to_dm_tabs_body()["tabs"]["messages"], json!({ "sort_by": "timestamp", "sort_order": "asc", "content": "hi", "offset": 50, "limit": 25 }));
+    }
+
+    #[test]
+    fn search_orders_and_pages_are_discord_webs() {
+        let q = |sort, offset| SearchQuery { content: "crab".into(), sort, offset, ..Default::default() }.to_query_string();
+        assert_eq!(q(SearchSort::Newest, 0), "content=crab&sort_by=timestamp&sort_order=desc&offset=0");
+        assert_eq!(q(SearchSort::Oldest, 25), "content=crab&sort_by=timestamp&sort_order=asc&offset=25");
+        assert_eq!(q(SearchSort::Relevant, 9975), "content=crab&sort_by=relevance&sort_order=desc&offset=9975");
+    }
+
+    #[test]
+    fn search_hits_take_groups_or_messages() {
+        let m = |id: u64, hit: bool| json!({"id": id.to_string(), "channel_id": "1", "content": "", "timestamp": "2026-12-14T00:00:00+00:00", "author": {"id": "2", "username": "a"}, "hit": hit});
+        let (total, hits) = search_hits(&json!({"total_results": 3, "messages": [[m(7, false), m(8, true)], m(9, false)]}));
+        assert_eq!(total, 3);
+        assert_eq!(hits.iter().map(|h| h.id.0).collect::<Vec<_>>(), vec![8, 9]);
+    }
+
+    #[test]
+    fn stored_attachments_include_only_supplied_metadata() {
+        let mut file = Upload {
+            filename: "cat.png".into(), description: None,
+            data: UploadData::Disk("original.png".into()),
+        };
+        assert_eq!(stored_attachment(0, &file, "cloud/key"), json!({
+            "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key"
+        }));
+        file.filename = "SPOILER_cat.png".into();
+        file.description = Some("A sleeping cat".into());
+        assert_eq!(stored_attachment(1, &file, "cloud/key"), json!({
+            "id": "1", "filename": "SPOILER_cat.png", "uploaded_filename": "cloud/key",
+            "description": "A sleeping cat", "is_spoiler": true
+        }));
+    }
 
     /// Requests carry what a browser adds to a page's own API calls, and the
     /// origin only on writes.
@@ -1782,6 +2119,19 @@ mod tests {
         );
     }
 
+    /// Discord web's GIF picker requests (2026-12-06), apart from the clip
+    /// format (`webm` there).
+    #[test]
+    fn gif_requests_ask_like_discord_web() {
+        assert_eq!(gif_path(GifList::FirstPage, "en-US"), "/gifs/trending?locale=en-US&media_format=mp4");
+        assert_eq!(gif_path(GifList::Trending, "en-GB"), "/gifs/trending-gifs?media_format=mp4&locale=en-GB");
+        assert_eq!(gif_path(GifList::Search("hello"), "en-US"), "/gifs/search?q=hello&media_format=mp4&locale=en-US");
+        // What web put on the wire for `it's ok!*()~é`.
+        let path = gif_path(GifList::Search("it's ok!*()~é"), "en-US");
+        let url = reqwest::Url::parse(&format!("{API_BASE}{path}")).unwrap();
+        assert_eq!(url.query(), Some("q=it%27s%20ok!*()~%C3%A9&media_format=mp4&locale=en-US"));
+    }
+
     /// A file from disk goes out whole, with the length given up front
     /// (storage upload links want Content-Length, not chunks).
     #[test]
@@ -1853,6 +2203,24 @@ mod tests {
     }
 
     #[test]
+    fn invite_lookups_are_web_shaped() {
+        assert_eq!(invite_lookup_path("rust", None, None, None).as_deref(), Some("/invites/rust?with_counts=true&with_expiration=true&with_permissions=true"));
+        assert_eq!(
+            invite_lookup_path("a-B9", Some(Id(1)), Some(Id(2)), Some(Id(3))).as_deref(),
+            Some("/invites/a-B9?with_counts=true&with_expiration=true&guild_scheduled_event_id=1&target_channel_id=2&target_message_id=3&with_permissions=true")
+        );
+        assert_eq!(invite_lookup_path("../users/@me", None, None, None), None);
+        assert_eq!(invite_lookup_path("", None, None, None), None);
+    }
+
+    #[test]
+    fn ordered_json_keeps_the_order() {
+        let s = ordered_json(&[("location", json!("Invite Button Embed")), ("location_guild_id", Value::Null), ("location_channel_id", json!("5")), ("location_channel_type", json!(1))]);
+        assert_eq!(s, r#"{"location":"Invite Button Embed","location_guild_id":null,"location_channel_id":"5","location_channel_type":1}"#);
+        assert_eq!(ordered_json(&[]), "{}");
+    }
+
+    #[test]
     fn api_errors_keep_their_text_and_code() {
         let e: anyhow::Error = ApiError { status: 400, code: Some(STRANGER_REQUEST_NEEDS_CONFIRMATION), message: "Confirm it".into() }.into();
         assert_eq!(ApiError::code_of(&e), Some(80013));
@@ -1863,3 +2231,31 @@ mod tests {
         assert_eq!(ApiError::code_of(&anyhow!("couldn't reach Discord")), None);
     }
 }
+
+/// One page of a channel's pins (see [`Http::pins`]).
+#[derive(Debug, Clone, Default)]
+pub struct PinsPage {
+    pub messages: Vec<Message>,
+    /// The page's last pin time: where the next page starts.
+    pub last_pinned_at: Option<String>,
+    pub has_more: bool,
+}
+
+/// Discord's `pinned_at` (`2026-12-14T18:48:00.123456+00:00`) as JavaScript's
+/// `Date.toISOString()` writes it, which is how Discord web sends `before`:
+/// milliseconds and a `Z`. Other shapes are kept as they are.
+fn js_iso(ts: &str) -> String {
+    let Some(base) = ts.strip_suffix("+00:00").or_else(|| ts.strip_suffix('Z')) else { return ts.to_string() };
+    let (secs, frac) = base.split_once('.').unwrap_or((base, ""));
+    let ms: String = frac.chars().chain(std::iter::repeat('0')).take(3).collect();
+    format!("{secs}.{ms}Z")
+}
+
+#[test]
+fn pin_times_read_like_javascript() {
+    assert_eq!(js_iso("2026-12-14T18:48:00.123456+00:00"), "2026-12-14T18:48:00.123Z");
+    assert_eq!(js_iso("2026-12-14T18:48:00+00:00"), "2026-12-14T18:48:00.000Z");
+    assert_eq!(js_iso("2026-12-14T18:48:00.5Z"), "2026-12-14T18:48:00.500Z");
+    assert_eq!(js_iso("2026-12-14T19:48:00+01:00"), "2026-12-14T19:48:00+01:00");
+}
+

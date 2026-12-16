@@ -5,7 +5,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
-use eframe::egui::{self, vec2, Align2, Button, Color32, Frame, Order, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, Frame, Order, RichText, Sense};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 
@@ -47,9 +47,27 @@ impl CameraState {
     }
 
     /// A new call: its cameras replace the last call's.
-    pub fn set_feeds(&mut self, feeds: Arc<voice::CameraFeeds>) {
+    pub fn set_feeds(&mut self, feeds: Arc<voice::CameraFeeds>, hidden: &std::collections::HashSet<u64>) {
+        feeds.set_hidden(hidden.iter().copied());
         self.feeds = Some(feeds);
         self.remote.clear();
+    }
+
+    /// Cameras hidden on this screen changed ("Disable Video"): those stop
+    /// being decoded.
+    pub fn set_hidden(&mut self, hidden: &std::collections::HashSet<u64>) {
+        if let Some(f) = &self.feeds {
+            f.set_hidden(hidden.iter().copied());
+        }
+        self.remote.retain(|user, _| !hidden.contains(user));
+    }
+
+    /// The call is over: its cameras' last pictures (3.5 MB apiece at 720p,
+    /// and a texture each) go now, not when the next call replaces them.
+    pub fn clear_call(&mut self) {
+        if self.feeds.take().is_some() || !self.remote.is_empty() {
+            self.remote.clear();
+        }
     }
 
     /// `user`'s camera picture, while their camera is on and a picture has arrived.
@@ -212,8 +230,19 @@ impl RustCord {
         self.camera.test_texture.clone()
     }
 
-    /// Each frame: a test nobody is looking at lets go of the camera.
+    /// Each frame: a test nobody is looking at lets go of the camera, and a camera that
+    /// stopped by itself (unplugged, or used by another app) says why.
     pub fn camera_tick(&mut self) {
+        if let Some(e) = self.camera.on.as_ref().and_then(|c| c.failure()) {
+            log::warn!("camera: {e}");
+            self.stop_camera();
+            self.toast(crate::i18n::tr(e).to_string(), true);
+        }
+        if let Some(e) = self.camera.test.as_ref().and_then(|c| c.failure()) {
+            log::warn!("camera test: {e}");
+            self.stop_camera_test();
+            self.camera.test_error = Some(crate::i18n::tr(e).to_string());
+        }
         let looking = self.camera.confirm || (self.settings_open && self.settings_tab == crate::app::SettingsTab::VoiceVideo);
         if self.camera.testing() && !looking {
             self.stop_camera_test();
@@ -260,10 +289,9 @@ impl RustCord {
                 }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let go = ui.add_enabled(error.is_none(), Button::new(RichText::new(crate::i18n::tr("Turn On Camera")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).rounding(8.0).min_size(vec2(0.0, 38.0)));
-                    turn_on = go.clicked();
-                    ui.add_space(8.0);
-                    if ui.add(Button::new(RichText::new(crate::i18n::tr("Cancel")).font(crate::style::medium(14.0)).color(t.header_primary)).frame(false).min_size(vec2(70.0, 38.0))).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    turn_on = crate::ui::button::Button::primary("Turn On Camera").enabled(error.is_none()).show(ui, &t).clicked();
+                    if crate::ui::button::text_button(ui, "Cancel", 14.0, t.header_primary).clicked() {
                         close = true;
                     }
                 });
@@ -296,8 +324,9 @@ impl RustCord {
         }
     }
 
-    /// Clicking a camera tile: that camera on the stage, as in Discord; the
-    /// same tile again goes back to the grid.
+    /// Clicking a camera tile, or "Focus This Person": that person on the
+    /// stage, as in Discord; the same tile (or "Unfocus This Person") again
+    /// goes back to the grid.
     pub fn focus_camera(&mut self, user: discord::model::Id) {
         if self.camera.focused == Some(user) {
             self.camera.focused = None;
@@ -310,16 +339,22 @@ impl RustCord {
 
     /// The focused camera, big, above a strip of the call's tiles (like a watched
     /// stream's stage). Double-click for full screen, right-click for their menu.
-    /// Returns the rect left for the tiles: all of `area` with no camera focused.
+    /// Someone focused without a picture (camera off, or never on) gets their
+    /// tile there instead. Returns the rect left for the tiles: all of `area`
+    /// with nobody focused.
     pub fn camera_stage(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> egui::Rect {
         let Some(user) = self.camera.focused else { return area };
+        let strip = 118.0_f32.min(area.height() * 0.24);
+        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
+        let strip_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max);
         let Some(tex) = self.camera_picture(&ui.ctx().clone(), user) else {
-            // Their camera went off, or they left.
+            if self.person_stage(ui, stage, user) {
+                return strip_rect;
+            }
+            // They left the call.
             self.camera.focused = None;
             return area;
         };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
         let resp = ui.interact(stage, egui::Id::new("camera_stage"), Sense::click());
         let p = ui.painter_at(stage);
         p.rect_filled(stage, 12.0, Color32::BLACK);
@@ -343,7 +378,7 @@ impl RustCord {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
             self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
-        egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max)
+        strip_rect
     }
 
     /// Full screen for the focused camera (or back).

@@ -2,7 +2,7 @@
 //! under the title bar, with a notice bar above it when there is something to say.
 
 use crate::app::RustCord;
-use eframe::egui::{self, vec2, Align2, Button, CentralPanel, Color32, Frame, Rect, RichText, Sense, Stroke, UiBuilder};
+use eframe::egui::{self, vec2, Align2, CentralPanel, Color32, Frame, Rect, RichText, Sense, Stroke, UiBuilder};
 
 /// Discord's notice bar: 36 px, 14 px medium text, centred.
 const NOTICE: f32 = 36.0;
@@ -38,19 +38,33 @@ impl RustCord {
                 }
             }
             match self.login.open_error.clone() {
-                // WebView2 couldn't start: say so, and offer another go.
+                // WebView2 couldn't start: say so, and offer another go (and,
+                // where it isn't installed, Microsoft's installer first).
                 Some(err) => {
                     self.login.webview_rect = None;
-                    let rect = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), 140.0));
+                    let no_runtime = self.login.no_runtime;
+                    let rect = Rect::from_center_size(area.center(), vec2(area.width().min(440.0), if no_runtime { 220.0 } else { 160.0 }));
                     ui.allocate_new_ui(UiBuilder::new().max_rect(rect), |ui| {
                         ui.vertical_centered(|ui| {
                             ui.label(crate::style::bold(crate::i18n::tr("Couldn't open the login page")).size(20.0).color(t.header_primary));
                             ui.add_space(8.0);
-                            ui.label(RichText::new(err).size(14.0).color(t.header_secondary));
+                            let detail = if no_runtime {
+                                crate::i18n::tr("Discord's login page needs Microsoft's WebView2 Runtime, which isn't on this PC. Install it, then choose Try Again.").to_string()
+                            } else {
+                                err
+                            };
+                            ui.label(RichText::new(detail).size(14.0).color(t.header_secondary));
                             ui.add_space(16.0);
-                            let retry = Button::new(RichText::new(crate::i18n::tr("Try Again")).font(crate::style::medium(14.0)).color(Color32::WHITE)).fill(t.accent).min_size(vec2(120.0, 38.0));
-                            if ui.add(retry).clicked() {
+                            if no_runtime {
+                                if super::button::Button::primary("Get WebView2").show(ui, &t).clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(crate::login_view::RUNTIME_DOWNLOAD));
+                                }
+                                ui.add_space(8.0);
+                            }
+                            let again = if no_runtime { super::button::Button::secondary("Try Again") } else { super::button::Button::primary("Try Again") };
+                            if again.show(ui, &t).clicked() {
                                 self.login.open_error = None;
+                                self.login.no_runtime = false;
                             }
                         });
                     });
