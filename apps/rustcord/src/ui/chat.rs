@@ -85,6 +85,8 @@ pub enum UiAction {
     MemberMenu { guild: Id, user: Box<User>, pos: Pos2 },
     /// Open an image / GIF in the in-app viewer.
     View(crate::features::MediaView),
+    /// The star on a GIF in a message: favourite it, or unfavourite it.
+    FavouriteGif(discord::settings_proto::FavoriteGif),
     /// A message's pictures in the viewer, open on the one clicked.
     ViewMany(crate::features::Viewer),
     /// A server tag was clicked: show that server's card.
@@ -2173,6 +2175,7 @@ impl RustCord {
             UiAction::OpenFullProfile { user, tab } => self.open_full_profile_on(*user, None, tab),
             UiAction::View(v) => self.viewer = Some(v.into()),
             UiAction::ViewMany(v) => self.viewer = Some(v),
+            UiAction::FavouriteGif(gif) => self.toggle_favorite_gif(gif),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor, fake } => self.open_sticker_popout(sticker, channel, message, anchor, fake),
             UiAction::OpenEmoji { emoji, message, anchor } => self.open_emoji_popout(emoji, message, anchor),
@@ -3888,9 +3891,7 @@ impl RustCord {
                 ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
                 ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
             }
-            if r.clicked() {
-                actions.push(open(a));
-            }
+            self.picture_clicked(ui, &r, a, open, actions);
             r.on_hover_cursor(CursorIcon::PointingHand);
         } else if super::text_preview::previewable(a) && self.text_preview_ui(ui, a, actions) {
             // Discord's plaintext preview (a file card when it can't be read).
@@ -3915,6 +3916,19 @@ impl RustCord {
                         });
                     });
                 });
+        }
+    }
+
+    /// A click on an attached picture (drawn as `r`) opens it. A hovered GIF
+    /// has the GIF picker's star, where a click favourites it instead.
+    fn picture_clicked(&self, ui: &Ui, r: &egui::Response, a: &Attachment, open: &dyn Fn(&Attachment) -> UiAction, actions: &mut Vec<UiAction>) {
+        let favourite = (is_gif_attachment(a) && r.hovered()).then(|| super::expression::favourite_of_attachment(a));
+        let on_star = favourite.as_ref().is_some_and(|f| self.message_gif_star(ui, r.rect, f));
+        if r.clicked() {
+            actions.push(match favourite.filter(|_| on_star) {
+                Some(f) => UiAction::FavouriteGif(f),
+                None => open(a),
+            });
         }
     }
 
@@ -3959,9 +3973,7 @@ impl RustCord {
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
                 super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
-                if resp.clicked() {
-                    actions.push(open(a));
-                }
+                self.picture_clicked(ui, &resp, a, open, actions);
             }
             if sens.shown {
                 self.sensitive_eye(ui, rect, &sens, actions);

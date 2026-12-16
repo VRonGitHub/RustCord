@@ -402,7 +402,14 @@ impl RustCord {
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
+            // Discord's star, as on the GIF picker's tiles.
+            let favourite = if r.hovered() { super::expression::favourite_of_embed(e) } else { None };
+            let on_star = favourite.as_ref().is_some_and(|f| self.message_gif_star(ui, r.rect, f));
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                if let (true, Some(f)) = (on_star, favourite) {
+                    actions.push(UiAction::FavouriteGif(f));
+                    return;
+                }
                 let image = e.gif_url().unwrap_or_else(|| still.clone());
                 let link = e.url.clone().unwrap_or_else(|| media.url.clone());
                 actions.push(UiAction::View(crate::features::MediaView { image, video, link, size: Some((dw, dh)), file: None }));
