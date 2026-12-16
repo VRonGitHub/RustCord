@@ -22,7 +22,7 @@ mod show_hidden_channels;
 mod silent_message_toggle;
 mod silent_typing;
 mod text_replace;
-mod translate;
+pub mod translate;
 pub mod ui_plugins;
 mod unindent;
 

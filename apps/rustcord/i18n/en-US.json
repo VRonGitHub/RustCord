@@ -111,6 +111,7 @@
   "Reset to default colours": "Reset to default colors",
   "Right-click any channel or DM and add to your Favourites for quick access.": "Right-click any channel or DM and add to your Favorites for quick access.",
   "Role Colours": "Role Colors",
+  "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.": "RustCord uses a Vencord or BetterDiscord theme's colors (--background-primary, --text-normal, --brand-experiment, …), the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.",
   "Search Favourites": "Search Favorites",
   "Search or create a post…": "Search or create a post...",
   "Searching…": "Searching...",

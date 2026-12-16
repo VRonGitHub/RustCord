@@ -235,8 +235,8 @@ impl RustCord {
                         None => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
                     };
                     let clicked = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    if clicked && out.is_some() {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::LATEST_PAGE));
+                    if let Some(version) = out.as_deref().filter(|_| clicked) {
+                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::release_page(version)));
                     } else {
                         update = clicked;
                     }
@@ -356,6 +356,7 @@ impl RustCord {
             self.better_folders_switched();
         }
         self.applications_tick();
+        self.onboarding_tick();
         SidePanel::left("guild_bar")
             .exact_width(GUILD_BAR)
             .resizable(false)
@@ -436,9 +437,12 @@ impl RustCord {
             ctx.data_mut(|d| d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect }));
         }
         // An application's page takes the channel list's place too, as in
-        // Discord (the user panel keeps its width over it).
+        // Discord (the user panel keeps its width over it), and so does a
+        // new member's onboarding (with no user panel).
         let application = self.application_guild();
-        let sidebar_rect = if application.is_some() {
+        let onboarding = self.onboarding_shown();
+        let full_page = application.is_some() || onboarding.is_some();
+        let sidebar_rect = if full_page {
             let left = ctx.available_rect();
             Rect::from_min_size(left.min, vec2(0.0, left.height()))
         } else {
@@ -470,11 +474,12 @@ impl RustCord {
         self.perf.add("sidebar", start);
         let start = std::time::Instant::now();
         // Members / Server Boosts / Server Shop replace the chat.
-        let guild_page = self.guild_page_active() && application.is_none();
+        let guild_page = self.guild_page_active() && !full_page;
         // (The member list and the DM profile sit under the chat header, as in
         // Discord: see `chat_side_panel`.)
-        if application.is_some() {
-            // (Nothing beside an application's page.)
+        if full_page || self.onboarding_blocked().is_some() {
+            // (Nothing beside an application's page or onboarding: not a
+            // split thread of a server whose onboarding holds it back.)
         } else if self.search.is_some() {
             SidePanel::right("search_panel")
                 .exact_width(420.0)
@@ -512,10 +517,16 @@ impl RustCord {
             .frame(Frame::none().fill(fill(t.bg_primary)))
             .show(ctx, |ui| {
                 paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
-                if let Some(g) = application {
+                if let Some(g) = onboarding {
+                    self.onboarding_page_ui(ui, g)
+                } else if let Some(g) = application {
                     self.application_page_ui(ui, g)
                 } else if guild_page {
                     self.guild_page_ui(ui)
+                } else if let Some(g) = self.onboarding_blocked() {
+                    // (Before a voice channel's view too: its Open Chat
+                    // would show the chat onboarding holds back.)
+                    self.onboarding_blocked_ui(ui, g)
                 } else if self.showing_call_view() {
                     self.call_view_ui(ui)
                 } else {
@@ -529,7 +540,7 @@ impl RustCord {
         let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
         // (Stopping above the floating user panel: this layer can end up over that
         // card, and its left edge then ran down between your avatar and your name.)
-        let above_panel = ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height());
+        let above_panel = if onboarding.is_some() { ctx.screen_rect() } else { ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height()) };
         let frame = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("content_frame"))).with_clip_rect(above_panel);
         let border = Stroke::new(1.0_f32, t.border_subtle);
         if notice {
@@ -544,7 +555,9 @@ impl RustCord {
 
         // (Over an application's page: as wide as over the channel list.)
         let panel_right = if application.is_some() { sidebar_rect.right() + saved } else { sidebar_rect.right() };
-        self.floating_user_panel(ctx, panel_right);
+        if onboarding.is_none() {
+            self.floating_user_panel(ctx, panel_right);
+        }
         self.applications_ui(ctx);
         self.voice_menu_ui(ctx);
         self.soundboard_ui(ctx);
@@ -653,7 +666,7 @@ impl RustCord {
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     self.mod_view_ui(ui);
                 });
-        } else if let Some(ch) = group.filter(|_| self.show_group_members) {
+        } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
             SidePanel::right("group_members")
                 .exact_width(MEMBERS)
                 .resizable(false)
@@ -668,7 +681,7 @@ impl RustCord {
                     })
                 });
         } else if in_guild_text && self.current_channel.is_some_and(|ch| {
-            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.show_members }
+            if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
         }) {
             SidePanel::right("member_list")
                 .exact_width(MEMBERS)
@@ -688,7 +701,7 @@ impl RustCord {
                         }
                     })
                 });
-        } else if let Some(user) = self.dm_recipient().filter(|_| self.show_dm_profile && dm_profile_fits(&ctx)) {
+        } else if let Some(user) = self.dm_recipient().filter(|_| self.prefs.show_dm_profile && dm_profile_fits(&ctx)) {
             // Discord's 320 px aside over the chat's own background, the
             // profile card floating inside it.
             SidePanel::right("dm_profile")
@@ -793,7 +806,7 @@ impl RustCord {
 
     /// While files are dragged over the window: "Upload to #channel".
     fn drop_overlay(&self, ctx: &egui::Context) {
-        if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) || self.bot_modal.is_some() || self.onboarding_covers_chat() {
             return;
         }
         let Some(ch) = self.current_channel else { return };
@@ -1079,6 +1092,20 @@ pub fn paint_theme_surface(ctx: &egui::Context, painter: &egui::Painter, rect: R
         }
         None => false,
     }
+}
+
+/// A theme's wallpaper behind everything, covering the window as CSS's
+/// `background-size: cover` does (centred, cut to the window's shape).
+pub fn paint_wallpaper(ctx: &egui::Context, picture: &egui::TextureHandle) {
+    let screen = ctx.screen_rect();
+    let size = picture.size_vec2();
+    if size.x < 1.0 || size.y < 1.0 || screen.width() < 1.0 || screen.height() < 1.0 {
+        return;
+    }
+    let scale = (screen.width() / size.x).max(screen.height() / size.y);
+    let shown = vec2(screen.width() / (size.x * scale), screen.height() / (size.y * scale));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), shown);
+    ctx.layer_painter(egui::LayerId::background()).image(picture.id(), screen, uv, Color32::WHITE);
 }
 
 /// [`paint_theme_surface`]'s shapes (for a slot reserved under a frame).

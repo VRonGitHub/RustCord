@@ -602,7 +602,81 @@ fn chan(id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32) -> Va
     })
 }
 
+/// The demo's READY, with the onboarding server when it's asked for.
 fn ready() -> Value {
+    let mut v = demo_ready();
+    if onboarding_demo() {
+        if let Some(guilds) = v["guilds"].as_array_mut() {
+            guilds.push(onboarding_guild());
+        }
+        if let Some(members) = v["merged_members"].as_array_mut() {
+            members.push(json!([{ "user_id": ME.to_string(), "roles": [], "flags": 8, "pending": true, "joined_at": iso(crate::app::now_ms() - 60_000) }]));
+        }
+    }
+    v
+}
+
+/// Dev aid (`RUSTCORD_DEV_ONBOARDING=1`): "Crab Club", a Community server
+/// just joined whose onboarding (three questions, then its rules) is still
+/// to do, answered here as Discord would. `=fail` fails its first fetch,
+/// which leaves the "You must complete onboarding" page.
+const G_ONBOARD: u64 = 80;
+
+fn onboarding_demo() -> bool {
+    crate::diagnostics::dev_var_os("RUSTCORD_DEV_ONBOARDING").is_some()
+}
+
+fn onboarding_guild() -> Value {
+    let c = |id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32| {
+        json!({ "id": id.to_string(), "type": kind, "name": name, "position": position, "parent_id": parent.map(|p| p.to_string()), "permission_overwrites": [] })
+    };
+    json!({
+        "id": G_ONBOARD.to_string(), "name": "Crab Club", "icon": null, "splash": null, "owner_id": FERRIS.to_string(),
+        "features": ["COMMUNITY", "GUILD_ONBOARDING", "GUILD_ONBOARDING_HAS_PROMPTS", "GUILD_ONBOARDING_EVER_ENABLED", "MEMBER_VERIFICATION_GATE_ENABLED"],
+        "rules_channel_id": "82",
+        "roles": [
+            { "id": G_ONBOARD.to_string(), "name": "@everyone", "permissions": "3072", "position": 0 },
+            { "id": "86", "name": "Rustacean", "color": 15_105_570, "position": 1, "permissions": "0" },
+            { "id": "87", "name": "Learner", "color": 3_447_003, "position": 2, "permissions": "0" },
+        ],
+        "channels": [c(81, 4, "Welcome", None, 0), c(82, 0, "rules", Some(81), 0), c(83, 0, "general", Some(81), 1), c(84, 0, "rust-help", Some(81), 2), c(85, 0, "show-and-tell", Some(81), 3)],
+    })
+}
+
+/// Crab Club's onboarding questions (the last one isn't asked in onboarding).
+fn onboarding_prompts() -> Value {
+    let option = |id: u64, title: &str, description: &str, emoji: Option<&str>, roles: &[u64], channels: &[u64]| {
+        json!({ "id": id.to_string(), "title": title, "description": description, "emoji": emoji.map(|e| json!({ "id": null, "name": e })),
+            "role_ids": roles.iter().map(u64::to_string).collect::<Vec<_>>(), "channel_ids": channels.iter().map(u64::to_string).collect::<Vec<_>>() })
+    };
+    json!({
+        "guild_id": G_ONBOARD.to_string(), "enabled": true, "mode": 0, "default_channel_ids": ["83"], "responses": [],
+        "prompts": [
+            { "id": "800", "type": 0, "title": "What brings you to Crab Club?", "single_select": false, "required": true, "in_onboarding": true, "options": [
+                option(801, "Learning Rust", "Beginner questions are welcome", Some("🦀"), &[87], &[84]),
+                option(802, "Building things", "Show what you made", Some("🛠️"), &[86], &[85]),
+                option(803, "Crab raves", "", Some("🎉"), &[], &[85]),
+                option(804, "Just reading", "Lurking is fine too", Some("📚"), &[], &[]),
+            ]},
+            { "id": "810", "type": 0, "title": "How long have you used Rust?", "single_select": true, "required": false, "in_onboarding": true, "options": [
+                option(811, "Less than a year", "", None, &[], &[]),
+                option(812, "One to three years", "", None, &[], &[]),
+                option(813, "Longer than that", "", None, &[86], &[]),
+            ]},
+            { "id": "820", "type": 1, "title": "Which editor do you use?", "single_select": false, "required": false, "in_onboarding": true, "options": [
+                option(821, "VS Code", "", None, &[], &[]),
+                option(822, "Neovim", "", None, &[], &[]),
+                option(823, "Zed", "", None, &[], &[]),
+                option(824, "RustRover", "", None, &[], &[]),
+            ]},
+            { "id": "830", "type": 0, "title": "Want event pings?", "single_select": true, "required": false, "in_onboarding": false, "options": [
+                option(831, "Yes please", "", None, &[], &[]),
+            ]},
+        ],
+    })
+}
+
+fn demo_ready() -> Value {
     let mut mod_only = chan(C_MOD_ONLY, 0, "mod-only", Some(C_VEN_CAT), 3);
     // @everyone is denied VIEW_CHANNEL here, so RustCord's permission
     // calculation hides it like the official client would.
@@ -639,7 +713,7 @@ fn ready() -> Value {
             {
                 "id": G_RUST.to_string(), "name": "Rust Lounge", "icon": null, "owner_id": ME.to_string(),
                 "roles": roles_json(G_RUST),
-                "voice_states": [{ "user_id": CLIPPY.to_string(), "channel_id": C_HANGOUT.to_string() }],
+                "voice_states": hangout_voice(),
                 "channels": [
                     chan(C_RUST_TEXT, 4, "Text Channels", None, 0),
                     chan(C_GENERAL, 0, "general", Some(C_RUST_TEXT), 0),
@@ -965,6 +1039,17 @@ const FILLER: &[(u64, &str)] = &[
     (CORRO, "cargo build --release and go make a coffee"),
     (CLIPPY, "have you considered adding more lifetimes"),
 ];
+
+/// Who's in Hangout: Clippy, and with RUSTCORD_DEV_CALL (a pretend call, for
+/// looking at a fuller one) Ferris (muted), Corro (deafened) and the bot too.
+fn hangout_voice() -> Value {
+    let state = |id: u64, mute: bool, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": C_HANGOUT.to_string(), "self_mute": mute, "self_deaf": deaf });
+    let mut people = vec![state(CLIPPY, false, false)];
+    if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BOT, false, false)]);
+    }
+    Value::Array(people)
+}
 
 const MESSAGE_GAP_MS: u64 = 170_000;
 const PAGE: u64 = 50;
@@ -1360,6 +1445,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 em.emit(Event::DmOpened(json!({ "id": id.to_string(), "type": 1, "recipients": [crate::demo::user(user.0)] })));
             }
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
+            Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
+            Command::FetchWallpaper(url) => crate::backend::spawn_wallpaper_fetch(client.clone(), url, em.clone()),
             Command::FetchTextPreview(url) => {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };
@@ -1598,6 +1685,39 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                         "message_preview": { "content": "Don't forget the release notes!", "author": user(ME) },
                     }])),
                 });
+            }
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_ONBOARD}/onboarding") => {
+                static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                let fail = crate::diagnostics::dev_var("RUSTCORD_DEV_ONBOARDING").is_ok_and(|v| v == "fail") && !FAILED.swap(true, std::sync::atomic::Ordering::Relaxed);
+                em.emit(Event::Api { tag, result: if fail { Err("Network error".into()) } else { Ok(onboarding_prompts()) } });
+            }
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_ONBOARD}/roles/member-counts") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ G_ONBOARD.to_string(): 48_213, "86": 1_234, "87": 87 })) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_ONBOARD}/member-verification")) => {
+                let rules = ["Be kind. No harassment, hate speech or personal attacks.", "Keep it on topic: **Rust** in #rust-help, projects in #show-and-tell.", "No spam or self-promotion without asking a moderator first.", "Don't share anyone's personal information.", "Follow Discord's [Community Guidelines](https://discord.com/guidelines)."];
+                em.emit(Event::Api { tag, result: Ok(json!({ "version": "2026-12-16T12:00:00.000000+00:00", "description": "Crab Club's rules",
+                    "form_fields": [{ "field_type": "TERMS", "label": "Read and agree to the server rules", "values": rules, "required": true }] })) });
+            }
+            Command::Api { tag, method, path, .. } if method == reqwest::Method::PUT && path == format!("/guilds/{G_ONBOARD}/requests/@me") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "guild_id": G_ONBOARD.to_string(), "user_id": ME.to_string(), "application_status": "APPROVED", "status": "APPROVED" })) });
+                dispatch(&em, "GUILD_MEMBER_UPDATE", json!({ "guild_id": G_ONBOARD.to_string(), "user": user(ME), "roles": [], "flags": 8, "pending": false, "joined_at": iso(crate::app::now_ms() - 60_000) }));
+            }
+            Command::Api { tag, method, path, body, .. } if method == reqwest::Method::POST && path == format!("/guilds/{G_ONBOARD}/onboarding-responses") => {
+                let body = body.unwrap_or_default();
+                // The roles the answers give come with Discord's member update.
+                let picked: Vec<String> = body["onboarding_responses"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+                let mut roles = Vec::new();
+                for p in onboarding_prompts()["prompts"].as_array().into_iter().flatten() {
+                    for o in p["options"].as_array().into_iter().flatten() {
+                        if o["id"].as_str().is_some_and(|id| picked.iter().any(|p| p == id)) {
+                            roles.extend(o["role_ids"].as_array().into_iter().flatten().cloned());
+                        }
+                    }
+                }
+                em.emit(Event::Api { tag, result: Ok(body) });
+                sleep(Duration::from_millis(400)).await;
+                dispatch(&em, "GUILD_MEMBER_UPDATE", json!({ "guild_id": G_ONBOARD.to_string(), "user": user(ME), "roles": roles, "flags": 10, "pending": false, "joined_at": iso(crate::app::now_ms() - 60_000) }));
             }
             Command::Api { tag, path, .. } if path == "/users/@me/join-request-guilds" => {
                 em.emit(Event::Api { tag, result: Ok(json!([{ "id": G_APPLIED.to_string(), "name": "Crab Club (invite only)", "icon": null, "splash": null, "features": ["MEMBER_VERIFICATION_MANUAL_APPROVAL"] }])) });

@@ -281,8 +281,8 @@ pub struct VoicePrefs {
     pub push_to_talk: bool,
     pub ptt_key: u32,
     /// System > Custom Keybinds: Toggle Mute and Toggle Deafen (Windows), a
-    /// virtual key with `overlay::MOD_*` modifier bits, as recorded by
-    /// `overlay::combo_pressed`; key 0: not set.
+    /// virtual key (a mouse button too) with `overlay::MOD_*` modifier bits,
+    /// as recorded by `hotkey::toggle_combo_pressed`; key 0: not set.
     pub toggle_mute_key: u32,
     pub toggle_mute_mods: u32,
     pub toggle_deafen_key: u32,

@@ -147,6 +147,11 @@ pub enum Command {
     /// Trending GIFs (None) or a GIF search.
     FetchGifs(Option<String>),
     FetchTheme(String),
+    /// The `@import`s of a local theme file (`quick`: of QuickCSS), for the
+    /// theme or QuickCSS loaded as `generation`.
+    FetchThemeImports { quick: bool, generation: u64, css: String },
+    /// The picture a theme lays behind everything.
+    FetchWallpaper(String),
     /// A text attachment's first 50 KB, for its preview.
     FetchTextPreview(String),
     /// Quests + Orbs balance.
@@ -311,6 +316,9 @@ pub enum Event {
     SpotifyFailed(String),
     Error(String),
     Theme { source: String, result: Result<String, String> },
+    /// What [`Command::FetchThemeImports`] brought in (empty: nothing).
+    ThemeImports { quick: bool, generation: u64, css: String },
+    Wallpaper { url: String, result: Result<egui::ColorImage, String> },
     /// A text attachment's start, and how many bytes of it weren't fetched.
     TextPreview { url: String, result: Result<(String, u64), String> },
     Profile { user: Id, guild: Option<Id>, result: Result<UserProfile, String> },
@@ -840,6 +848,8 @@ async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
 
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
+    #[cfg(windows)]
+    tokio::task::spawn_blocking(crate::login_view::remove_old_data);
     // Dev aids: RUSTCORD_CAPABILITIES=<number|none> picks what IDENTIFY sends;
     // RUSTCORD_DUMP_SHAPES=<folder> records the shape of gateway events there.
     if let Ok(c) = crate::diagnostics::dev_var("RUSTCORD_CAPABILITIES") {
@@ -1999,6 +2009,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchTheme(url) => spawn_theme_fetch(http.plain_client().clone(), url, em.clone()),
+            Command::FetchThemeImports { quick, generation, css } => spawn_theme_imports(http.plain_client().clone(), quick, generation, css, em.clone()),
+            Command::FetchWallpaper(url) => spawn_wallpaper_fetch(http.plain_client().clone(), url, em.clone()),
             Command::FetchTextPreview(url) => {
                 let (client, em) = (http.plain_client().clone(), em.clone());
                 tokio::spawn(async move {
@@ -2129,16 +2141,26 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Strin
 /// first so the theme's own variables override them.
 async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, String> {
     let root = fetch_text(client, &normalize_theme_url(url)).await?;
-    let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(&root)
-        .into_iter()
-        .map(|u| (u, 1))
-        .collect();
+    let start = root.trim_start().get(..15).unwrap_or_default().to_ascii_lowercase();
+    if start.starts_with("<!doctype html") || start.starts_with("<html") {
+        return Err("that link opens a web page, not a .css file (use the theme's download or \"raw\" link)".into());
+    }
+    let imported = fetch_imports(client, &root).await;
+    Ok(if imported.is_empty() { root } else { format!("{imported}\n{root}") })
+}
+
+/// The CSS that `css`'s `@import`s (https:// only) bring in, up to a few
+/// levels and a dozen files, joined in the order they apply. Google Fonts
+/// are skipped (RustCord uses the fonts installed on the PC), and so is a
+/// file that couldn't be fetched.
+async fn fetch_imports(client: &reqwest::Client, css: &str) -> String {
+    let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(css).into_iter().map(|u| (u, 1)).collect();
     let mut imported = Vec::new();
     while let Some((u, depth)) = queue.pop_front() {
         if imported.len() >= 12 || u.contains("fonts.googleapis.com") {
             continue;
         }
-        if let Ok(css) = fetch_text(client, &u).await {
+        if let Ok(css) = fetch_text(client, &normalize_theme_url(&u)).await {
             if depth < 3 {
                 queue.extend(rencord::theme::extract_imports(&css).into_iter().map(|x| (x, depth + 1)));
             }
@@ -2146,8 +2168,100 @@ async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, Stri
         }
     }
     imported.reverse();
-    imported.push(root);
-    Ok(imported.join("\n"))
+    imported.join("\n")
+}
+
+pub fn spawn_theme_imports(client: reqwest::Client, quick: bool, generation: u64, css: String, em: Emitter) {
+    tokio::spawn(async move {
+        let css = fetch_imports(&client, &css).await;
+        em.emit(Event::ThemeImports { quick, generation, css });
+    });
+}
+
+/// A wallpaper file over this size isn't fetched (a 4K JPEG is a few MB).
+const WALLPAPER_MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The largest a wallpaper is kept, in pixels: bigger ones are scaled down
+/// to fit (a screen shows no more, and each pixel is 4 bytes on the GPU).
+const WALLPAPER_MAX_SIZE: (u32, u32) = (2560, 1600);
+
+/// The theme's wallpaper (see `rencord::theme::Translation::wallpaper`),
+/// decoded off the UI thread and fitted into [`WALLPAPER_MAX_SIZE`]. The
+/// file is kept in the cache folder, so a restart shows it without asking
+/// the theme's site again; only the newest one is kept.
+pub fn spawn_wallpaper_fetch(client: reqwest::Client, url: String, em: Emitter) {
+    tokio::spawn(async move {
+        let result = fetch_wallpaper(&client, &url).await;
+        em.emit(Event::Wallpaper { url, result });
+    });
+}
+
+async fn fetch_wallpaper(client: &reqwest::Client, url: &str) -> Result<egui::ColorImage, String> {
+    if !url.starts_with("https://") {
+        return Err("only https:// pictures are loaded".into());
+    }
+    let dir = crate::paths::cache_dir().map(|d| d.join("theme-wallpaper"));
+    let file = dir.as_ref().map(|d| d.join(format!("{:016x}", wallpaper_key(url))));
+    let cached = match &file {
+        Some(f) => tokio::fs::read(f).await.ok(),
+        None => None,
+    };
+    let bytes = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let sent = std::time::Instant::now();
+            // What Discord web's picture request sends: some hosts
+            // (4kwallpapers.com) refuse one without a browser's user agent and
+            // a Referer.
+            let resp = client
+                .get(url)
+                .header(reqwest::header::USER_AGENT, discord::fingerprint::user_agent())
+                .header(reqwest::header::REFERER, "https://discord.com/")
+                .header(reqwest::header::ACCEPT, "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                .send()
+                .await
+                .map_err(|e| e.without_url().to_string())?;
+            let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let mut body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+                if body.len() + chunk.len() > WALLPAPER_MAX_BYTES {
+                    discord::reqlog::record_media("GET", url, sent, Some(status), body.len() as u64, Some("too big; not read".into()));
+                    return Err(format!("the picture is over {} MB", WALLPAPER_MAX_BYTES / (1024 * 1024)));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            discord::reqlog::record_media("GET", url, sent, Some(status), body.len() as u64, None);
+            if let (Some(dir), Some(file)) = (&dir, &file) {
+                // (Only the newest wallpaper is kept.)
+                if let Ok(mut old) = tokio::fs::read_dir(dir).await {
+                    while let Ok(Some(entry)) = old.next_entry().await {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
+                }
+                if tokio::fs::create_dir_all(dir).await.is_ok() {
+                    let _ = tokio::fs::write(file, &body).await;
+                }
+            }
+            body
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        crate::net_images::survive_panic("wallpaper", || {
+            let picture = crate::net_images::decode_limited(&bytes).map_err(|e| format!("not a picture RustCord can show ({e})"))?;
+            let (w, h) = WALLPAPER_MAX_SIZE;
+            let picture = if picture.width() > w || picture.height() > h { picture.resize(w, h, image::imageops::FilterType::Triangle) } else { picture };
+            let rgba = picture.into_rgba8();
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            Ok(crate::net_images::rgba_into_image(size, rgba.into_raw()))
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The cache file's name for a wallpaper link (FNV-1a).
+fn wallpaper_key(url: &str) -> u64 {
+    url.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// An account change; see [`Command::Account`].

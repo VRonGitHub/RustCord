@@ -40,6 +40,8 @@ pub struct LoginState {
     pub notice: Option<String>,
     /// Why the login page couldn't be opened (WebView2 failed to start).
     pub open_error: Option<String>,
+    /// It couldn't because this PC has no WebView2 Runtime.
+    pub no_runtime: bool,
     /// Where the login page goes: under the title bar and the notice bar.
     pub webview_rect: Option<egui::Rect>,
 }
@@ -118,6 +120,29 @@ const CREDENTIAL_STORE: &str = if cfg!(windows) {
 /// Why a plain-http theme isn't loaded: anyone on the network could swap it.
 const THEME_HTTPS_ONLY: &str = "Themes load over https:// only (a plain http:// link could be changed on its way to you).";
 
+/// See [`RustCord::theme_extra`].
+#[derive(Default)]
+pub struct ThemeExtra {
+    /// The CSS a local theme file's `@import`s brought in (a theme from a
+    /// link has its own in `theme_css`), and QuickCSS's.
+    pub imports: String,
+    pub quick_imports: String,
+    /// Raised with every theme / QuickCSS loaded, so imports fetched for an
+    /// earlier one are dropped.
+    pub generation: u64,
+    pub quick_generation: u64,
+    /// The wallpaper the theme names, and once loaded its picture.
+    pub wallpaper: Option<String>,
+    pub wallpaper_texture: Option<egui::TextureHandle>,
+    pub wallpaper_error: Option<String>,
+    /// The themes folder's files (None: to be read again), and when the
+    /// Themes page was last drawn and whether RustCord had the focus then:
+    /// opening the page, or coming back from the folder, reads it again.
+    pub local: Option<Vec<crate::theme_files::LocalTheme>>,
+    pub drawn: u64,
+    pub focused: bool,
+}
+
 /// A place in the app, for back / forward.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct NavEntry {
@@ -178,6 +203,9 @@ pub struct RustCord {
     pub theme_status: String,
     pub theme_input: String,
     pub quick_css_input: String,
+    /// What a theme brings beyond its own file: its `@import`s, its
+    /// wallpaper, and the themes folder's list.
+    pub theme_extra: ThemeExtra,
     /// Settings → Rencord Plugins: its search and filter.
     pub plugin_search: crate::ui::plugin_search::PluginSearch,
 
@@ -361,10 +389,6 @@ pub struct RustCord {
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
     pub retired_login_view: Option<(crate::login_view::LoginView, Instant)>,
-    /// Member list on the right (server channels).
-    pub show_members: bool,
-    /// Member list on the right in group DMs (Discord keeps the two apart).
-    pub show_group_members: bool,
     /// The "Invite to Group DM" / "Add Friends to DM" dialog.
     pub group_invite: Option<crate::ui::group_dm::GroupInvite>,
     /// The "Leave '<group>'" confirmation dialog.
@@ -441,8 +465,6 @@ pub struct RustCord {
     pub search_input: String,
     /// The list of filters under the search box.
     pub search_suggest: crate::ui::search::SearchSuggest,
-    /// Profile panel on the right of 1:1 DMs.
-    pub show_dm_profile: bool,
     /// Back / forward navigation history (title bar arrows).
     pub nav_back: Vec<NavEntry>,
     pub nav_forward: Vec<NavEntry>,
@@ -452,6 +474,8 @@ pub struct RustCord {
     pub inbox_opened_frame: u64,
     /// Bookmarks and reminders (see saved.rs).
     pub saved: crate::saved::Saved,
+    /// The Translate plugin's translations, made on this PC (see translate.rs).
+    pub translator: crate::translate::Translator,
     /// Discord refused a save over its limit: the dialog (true: reminders).
     pub saved_limit: Option<bool>,
     /// Favorites was full: the limit it hit (`ui::favorites`).
@@ -677,8 +701,8 @@ pub struct RustCord {
     pub native_frame: bool,
     /// The start-up look at where the graphics driver draws the window.
     frame_check: Option<crate::window_frame::Check>,
-    /// The graphics driver: "renderer, OpenGL version".
-    gpu: String,
+    /// Identifies the frame check and graphics driver for the saved result.
+    frame_check_key: String,
     pub apps_requested: HashSet<Id>,
     /// Channel the pointer is resting on, and since when (message prefetch).
     pub hover_prefetch: Option<(Id, Instant)>,
@@ -830,7 +854,9 @@ impl RustCord {
         }
         // As main.rs made the window.
         let native_frame = cfg!(windows) && prefs.windows_title_bar == Some(true);
-        let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != gpu;
+        // Recheck drivers previously cleared by PrintWindow alone (#440).
+        let frame_check_key = format!("screen: {gpu}");
+        let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != frame_check_key;
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
         let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
@@ -848,6 +874,7 @@ impl RustCord {
             theme_status: String::new(),
             theme_input: rencord.theme.source.clone().unwrap_or_default(),
             quick_css_input: rencord.theme.quick_css.clone(),
+            theme_extra: ThemeExtra::default(),
             plugin_search: Default::default(),
             rencord,
             current_guild: None,
@@ -939,8 +966,6 @@ impl RustCord {
             captcha: None,
             login_opened_at: None,
             retired_login_view: None,
-            show_members: true,
-            show_group_members: true,
             group_invite: None,
             group_leave: None,
             group_admin: None,
@@ -978,13 +1003,13 @@ impl RustCord {
             search_sent: None,
             search_sort: Default::default(),
             search_filters: None,
-            show_dm_profile: true,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_current: None,
             inbox: None,
             inbox_opened_frame: 0,
             saved: Default::default(),
+            translator: Default::default(),
             saved_limit: None,
             favorites_limit: None,
             favorites_menu: None,
@@ -1118,7 +1143,7 @@ impl RustCord {
             see_through: false,
             native_frame,
             frame_check,
-            gpu,
+            frame_check_key,
             apps_requested: HashSet::new(),
             search: None,
             profiles: HashMap::new(),
@@ -1211,6 +1236,9 @@ impl RustCord {
     /// once as it was last time, from its snapshot, while the gateway connects.
     fn start_session(&mut self, account: Option<Id>, token: String) {
         self.session += 1;
+        // Command::Login ends the backend's registry loop, so READY starts it
+        // again, also when it's the same account logging in once more.
+        self.registry_for = None;
         self.account = account;
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
@@ -1406,7 +1434,7 @@ impl RustCord {
         match (outcome, self.native_frame) {
             (Outcome::InPlace, false) => {
                 log::info!("window: the graphics driver draws the window in place");
-                self.prefs.frame_checked = self.gpu.clone();
+                self.prefs.frame_checked = self.frame_check_key.clone();
                 self.save_prefs();
             }
             (Outcome::OutOfPlace(x, y), false) => {
@@ -2288,14 +2316,21 @@ impl RustCord {
                 }
             }
             Event::TextPreview { url, result } => self.text_preview_finished(url, result),
+            // (A theme switched away from while it loaded is dropped.)
+            Event::Theme { source, .. } if self.rencord.theme.source.as_deref() != Some(source.as_str()) => {}
             Event::Theme { source, result } => match result {
                 Ok(css) => {
+                    // (A link's imports come with it.)
+                    self.theme_extra.generation += 1;
+                    self.theme_extra.imports.clear();
                     self.theme_css = css;
                     self.theme_status = crate::i18n::trf("Loaded {source}", &[("source", &source)]);
                     self.apply_theme();
                 }
                 Err(e) => self.theme_status = crate::i18n::trf("Couldn't load {source}: {e}", &[("source", &source), ("e", &e)]),
             },
+            Event::ThemeImports { quick, generation, css } => self.theme_imports_fetched(quick, generation, css),
+            Event::Wallpaper { url, result } => self.wallpaper_fetched(url, result),
             Event::DetectablesSaved(result) => {
                 if let Ok(games) = result {
                     log::info!("games: Discord's list has {games} games for this system");
@@ -2316,6 +2351,10 @@ impl RustCord {
             Event::Registry(answer) => {
                 let at = Instant::now();
                 for (user, row) in answer.users {
+                    // A slow, older answer doesn't undo a newer one.
+                    if self.registry.get(&user).is_some_and(|(_, then, _)| *then > answer.now) {
+                        continue;
+                    }
                     self.registry.insert(user, (row, answer.now, at));
                 }
             }
@@ -3136,7 +3175,7 @@ impl RustCord {
                     return;
                 }
                 let found = channel.and_then(|c| {
-                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || discord::model::channel_kind::is_forum(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
+                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || discord::model::channel_kind::is_forum(ch.kind) || discord::model::channel_kind::is_voice(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
                 });
                 if let Some(id) = found {
                     self.select_channel(Some(id));
@@ -3586,7 +3625,7 @@ impl RustCord {
             return;
         }
         self.registry_for = Some(me);
-        let (share, invisible) = (self.prefs.share_rustcord, self.store.my_status == "invisible");
+        let (share, invisible) = (self.prefs.share_rustcord, self.registry_invisible());
         // Off, the registry is contacted only once: when you switch it off
         // (to take your badge down), never at start-up.
         let switched_off = restart && self.registry_sent.0 && !share;
@@ -3599,9 +3638,15 @@ impl RustCord {
     /// Going Invisible (or coming back) restarts the registry loop: while
     /// Invisible it says nothing, so the badge doesn't show you online.
     pub fn registry_tick(&mut self) {
-        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.store.my_status == "invisible") {
+        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.registry_invisible()) {
             self.start_registry(true);
         }
+    }
+
+    /// Invisible for the badge's "on RustCord now": the status picked in
+    /// settings counts too, as READY's session status can still say online.
+    fn registry_invisible(&self) -> bool {
+        self.store.my_status == "invisible" || self.store.chosen_status == "invisible"
     }
 
     /// Whether `user` is a RustCord user: since when, and whether they're on
@@ -3965,7 +4010,8 @@ impl RustCord {
     /// does while you're looking at it, and a thread open beside it the same
     /// way. Throttled; skipped after "Mark Unread".
     fn auto_ack(&mut self, ctx: &egui::Context) {
-        if self.screen != Screen::Main || !ctx.input(|i| i.focused) {
+        // (Not while onboarding hides the chat.)
+        if self.screen != Screen::Main || !ctx.input(|i| i.focused) || self.onboarding_covers_chat() {
             return;
         }
         for ch in [self.current_channel, self.split_thread()].into_iter().flatten() {
@@ -4428,6 +4474,13 @@ impl RustCord {
         match outcome {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            rencord::ActionOutcome::Translate { from, to, below } => {
+                if let Some(m) = self.store.message(channel, msg) {
+                    let text = m.content.clone();
+                    let context = self.store.messages.get(&channel).map(|c| crate::translate::context(&c.list, msg)).unwrap_or_default();
+                    self.translator.translate(&self.ctx, msg, &text, context, from.as_deref(), to.as_deref(), below);
+                }
+            }
             _ => {}
         }
     }
@@ -4448,10 +4501,11 @@ impl RustCord {
             Some(src) => self.load_theme_file(&src),
             None => self.apply_theme(),
         }
+        self.fetch_quick_imports();
     }
 
     pub fn load_theme_source(&mut self, src: String) {
-        let src = src.trim().to_string();
+        let src = crate::theme_files::normalize_source(&src);
         if src.is_empty() {
             return;
         }
@@ -4459,6 +4513,7 @@ impl RustCord {
             self.theme_status = THEME_HTTPS_ONLY.into();
             return;
         }
+        self.theme_input = src.clone();
         self.rencord.theme.source = Some(src.clone());
         self.rencord.save();
         if src.starts_with("https://") {
@@ -4469,13 +4524,47 @@ impl RustCord {
         }
     }
 
+    /// A theme file on this PC; its `@import`s are fetched after it.
     fn load_theme_file(&mut self, path: &str) {
-        match std::fs::read_to_string(path) {
-            Ok(css) => {
-                self.theme_css = css;
-                self.theme_status = crate::i18n::trf("Loaded {path}", &[("path", &path)]);
+        self.theme_extra.generation += 1;
+        self.theme_extra.imports.clear();
+        match std::fs::metadata(path).map(|m| m.len()) {
+            Ok(size) if size > crate::theme_files::MAX_BYTES => {
+                self.theme_status = crate::i18n::trf("The file is over {mb} MB, too big for a theme.", &[("mb", &(crate::theme_files::MAX_BYTES / (1024 * 1024)))]);
             }
-            Err(e) => self.theme_status = crate::i18n::trf("Couldn't read {path}: {e}", &[("path", &path), ("e", &e)]),
+            _ => match std::fs::read(path) {
+                Ok(bytes) => {
+                    self.theme_css = String::from_utf8_lossy(&bytes).into_owned();
+                    self.theme_status = crate::i18n::trf("Loaded {path}", &[("path", &path)]);
+                    if !rencord::theme::extract_imports(&self.theme_css).is_empty() {
+                        self.backend.send(Command::FetchThemeImports { quick: false, generation: self.theme_extra.generation, css: self.theme_css.clone() });
+                    }
+                }
+                Err(e) => self.theme_status = crate::i18n::trf("Couldn't read {path}: {e}", &[("path", &path), ("e", &e)]),
+            },
+        }
+        self.apply_theme();
+    }
+
+    /// QuickCSS's `@import`s, fetched again (it was just changed, or RustCord started).
+    fn fetch_quick_imports(&mut self) {
+        self.theme_extra.quick_generation += 1;
+        self.theme_extra.quick_imports.clear();
+        if !rencord::theme::extract_imports(&self.rencord.theme.quick_css).is_empty() {
+            self.backend.send(Command::FetchThemeImports { quick: true, generation: self.theme_extra.quick_generation, css: self.rencord.theme.quick_css.clone() });
+        }
+    }
+
+    /// The `@import`s fetched for a theme file or QuickCSS: used if that is
+    /// still the one loaded.
+    pub(crate) fn theme_imports_fetched(&mut self, quick: bool, generation: u64, css: String) {
+        let extra = &mut self.theme_extra;
+        if quick && generation == extra.quick_generation {
+            extra.quick_imports = css;
+        } else if !quick && generation == extra.generation {
+            extra.imports = css;
+        } else {
+            return;
         }
         self.apply_theme();
     }
@@ -4484,6 +4573,8 @@ impl RustCord {
         self.rencord.theme.source = None;
         self.rencord.save();
         self.theme_css.clear();
+        self.theme_extra.generation += 1;
+        self.theme_extra.imports.clear();
         self.theme_input.clear();
         self.theme_status = crate::i18n::tr("Using the default theme.").into();
         self.apply_theme();
@@ -4492,12 +4583,58 @@ impl RustCord {
     pub fn save_quick_css(&mut self) {
         self.rencord.theme.quick_css = self.quick_css_input.clone();
         self.rencord.save();
+        self.fetch_quick_imports();
         self.apply_theme();
+    }
+
+    /// Settings → Themes: a theme file picked or dropped onto the page is
+    /// copied into the themes folder and switched on.
+    pub fn add_theme_file(&mut self, path: &std::path::Path) {
+        match crate::theme_files::add(path) {
+            Ok(copied) => {
+                self.theme_extra.local = None;
+                self.load_theme_source(copied.to_string_lossy().into_owned());
+            }
+            Err(e) => self.theme_status = crate::i18n::trf("Couldn't add {file}: {e}", &[("file", &path.display()), ("e", &e)]),
+        }
+    }
+
+    /// The theme's wallpaper: fetched when the theme names a new one, gone
+    /// with a theme that names none.
+    fn sync_wallpaper(&mut self, wanted: Option<String>) {
+        let extra = &mut self.theme_extra;
+        if extra.wallpaper == wanted {
+            return;
+        }
+        extra.wallpaper_texture = None;
+        extra.wallpaper_error = None;
+        if let Some(url) = &wanted {
+            self.backend.send(Command::FetchWallpaper(url.clone()));
+        }
+        self.theme_extra.wallpaper = wanted;
+    }
+
+    pub(crate) fn wallpaper_fetched(&mut self, url: String, result: Result<egui::ColorImage, String>) {
+        if self.theme_extra.wallpaper.as_deref() != Some(url.as_str()) {
+            return;
+        }
+        match result {
+            Ok(picture) => {
+                log::info!("theme: wallpaper {}×{}", picture.size[0], picture.size[1]);
+                self.theme_extra.wallpaper_texture = Some(self.ctx.load_texture("theme-wallpaper", picture, egui::TextureOptions::LINEAR));
+                self.apply_theme();
+            }
+            Err(e) => {
+                log::info!("theme: wallpaper not shown: {e}");
+                self.theme_extra.wallpaper_error = Some(e);
+            }
+        }
     }
 
     pub fn apply_theme(&mut self) {
         let base = if self.rencord.theme.base.is_empty() { "dark".to_string() } else { self.rencord.theme.base.clone() };
-        let css = format!("{}\n{}", self.theme_css, self.rencord.theme.quick_css);
+        let extra = &self.theme_extra;
+        let css = [extra.imports.as_str(), &self.theme_css, &extra.quick_imports, &self.rencord.theme.quick_css].join("\n");
         if css.trim().is_empty() {
             self.theme = Theme::preset(&base);
             self.theme_report = None;
@@ -4521,15 +4658,18 @@ impl RustCord {
                 self.theme = self.theme.clone().with_client_theme(&colors, self.client_theme.angle, self.client_theme.base_mix.unwrap_or(85.0));
             }
         } else {
-            let report = rencord::theme::translate(&css);
+            let report = rencord::theme::translate_for(&css, &base);
             self.theme = Theme::from_palette(&base, &report.palette);
             self.theme_report = Some(report);
         }
+        self.sync_wallpaper(self.theme_report.as_ref().and_then(|r| r.wallpaper.clone()));
         if self.prefs.saturation < 0.995 {
             self.theme = self.theme.clone().saturated(self.prefs.saturation);
         }
         crate::ui::ui_theme::set_current(self.prefs.ui_theme);
-        self.theme.glass = self.see_through;
+        // (Over a theme's wallpaper the panels are see-through, as over the
+        // see-through window's backdrop.)
+        self.theme.glass = self.see_through || self.theme_extra.wallpaper_texture.is_some();
         self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
@@ -4624,7 +4764,7 @@ impl RustCord {
         if muted || blocked || self.store.my_status == "dnd" {
             return;
         }
-        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused);
+        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && self.prefs.sounds_allowed() {
             self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
@@ -4814,15 +4954,19 @@ impl RustCord {
             let proxy = move |request, wanted, reply| {
                 let _ = commands.send(Command::PageRequest { request, wanted, reply });
             };
+            let started = Instant::now();
             match crate::login_view::LoginView::open(frame, &self.ctx, rect, ppp, self.theme.bg_tertiary, proxy) {
                 Ok(v) => {
-                    log::info!("login: login page opened");
+                    log::info!("login: login page opened ({} ms)", started.elapsed().as_millis());
                     self.login_view = Some(v);
                     self.login_opened_at = Some(Instant::now());
                 }
                 Err(e) => {
-                    log::warn!("login: {e}");
+                    self.login.no_runtime = crate::login_view::runtime_missing();
+                    log::warn!("login: {e} (after {} ms{})", started.elapsed().as_millis(), if self.login.no_runtime { ", no WebView2 Runtime on this PC" } else { "" });
                     self.login.open_error = Some(e);
+                    // (This frame is drawn already: the next one says so.)
+                    self.ctx.request_repaint();
                 }
             }
             return;
@@ -4848,6 +4992,12 @@ impl RustCord {
             self.retire_login_view();
             self.login_handed_at = Some(Instant::now());
             self.login_with_token(token);
+        } else if v.failed() {
+            // (After the login: one that came before the page went still counts.)
+            self.retire_login_view();
+            self.login.no_runtime = false;
+            self.login.open_error = Some(crate::i18n::tr("WebView2, which shows Discord's login page, stopped working.").to_string());
+            self.ctx.request_repaint();
         } else {
             v.deliver_answers();
         }
@@ -5317,6 +5467,12 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         ("copy", _) => raw.events.push(egui::Event::Copy),
         // `paste`: the clipboard's files or picture attached to the open channel.
         ("paste", _) => dev_action(DevAction::Paste),
+        // `pastetext 5000`: that many characters of text pasted (Ctrl + V).
+        ("pastetext", _) => {
+            let n: usize = rest.trim().parse().unwrap_or(0);
+            let line = "The quick brown fox jumps over the lazy dog.\n";
+            raw.events.push(egui::Event::Paste(line.chars().cycle().take(n).collect()));
+        }
         // `send <text>`: send that (with any attached files) to the open channel.
         ("send", _) => dev_action(DevAction::Send(rest.to_string())),
         // `drop C:\shots\pic.png`: that file dropped onto the window.
@@ -5493,10 +5649,13 @@ impl eframe::App for RustCord {
     /// window is see-through (every panel then draws its own share), else
     /// eframe's usual dark grey.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // Opaque unless the window is to be see-through: a driver that hands
+        // the picture's alpha to Windows anyway (some present OpenGL through
+        // a DXGI swap chain) would otherwise show the desktop through it.
         if self.see_through {
             [0.0; 4]
         } else {
-            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+            egui::Color32::from_rgb(12, 12, 12).to_normalized_gamma_f32()
         }
     }
 
@@ -5578,6 +5737,7 @@ impl eframe::App for RustCord {
         self.close_to_tray(ctx);
         self.handle_shortcuts(ctx);
         self.pump_events();
+        self.translator.poll();
         self.invites_tick(ctx);
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
             match action {
@@ -5621,7 +5781,10 @@ impl eframe::App for RustCord {
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
         }
         if self.theme.glass {
-            crate::ui::ui_theme::dev_wallpaper(ctx);
+            match &self.theme_extra.wallpaper_texture {
+                Some(picture) => crate::ui::paint_wallpaper(ctx, picture),
+                None => crate::ui::ui_theme::dev_wallpaper(ctx),
+            }
         }
         self.autoscroll.before_ui(ctx);
         self.store.frame = ctx.cumulative_pass_nr() + 1;

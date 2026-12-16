@@ -403,10 +403,12 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) 
     let drawn = super::dock::Dock::current(ui.ctx()).map_or(tile, |d| d.icon(tile));
     super::press::target(resp.id, drawn);
     let fill = if on || resp.hovered() { t.accent } else { crate::style::rgba(151, 151, 159, 31) };
+    // (Made at the size the Dock shows it, so it's sharp there too.)
+    let made = vec2(20.0, 20.0) * super::dock::sharp_step(drawn.width() / tile.width());
     super::dock::scaled(ui, tile, drawn, |ui| {
         super::fill_squircle(ui.painter(), tile, fill);
         // (Discord keeps the icon's colour on hover; only the tile changes.)
-        egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
+        egui::Image::new(super::add_server::tinted_svg(key, svg, t.text_normal)).fit_to_exact_size(made).paint_at(ui, Rect::from_center_size(tile.center(), vec2(20.0, 20.0)));
     });
     rail_pill(ui, t, rect.left(), drawn, if on { 40.0 } else if resp.hovered() { 20.0 } else { 0.0 });
     resp

@@ -1848,6 +1848,8 @@ pub mod icon {
     pub const LIST_VIEW: &str = "\u{F104B}";
     pub const X_SMALL_BOLD: &str = "\u{F104C}";
     pub const X_SMALL: &str = "\u{F104D}";
+    /// LanguageIcon (Translate).
+    pub const LANGUAGE: &str = "\u{F104E}";
     /// CircleInformationIcon, ArrowSmallLeft/Right, EyeSlashIcon.
     pub const CIRCLE_INFO: &str = "\u{F101D}";
     pub const ARROW_LEFT: &str = "\u{F101E}";

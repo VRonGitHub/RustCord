@@ -229,16 +229,16 @@ pub fn show(page: Page) -> (i32, Vec<bool>) {
 }
 
 pub fn info(heading: &str, text: &str) {
-    show(Page::new(Icon::Done, heading, text).button(1, "Close"));
+    show(Page::new(Icon::Done, heading, text).button(1, crate::tr("Close")));
 }
 
 pub fn error(heading: &str, text: &str) {
-    show(Page::new(Icon::Error, heading, text).button(1, "Close"));
+    show(Page::new(Icon::Error, heading, text).button(1, crate::tr("Close")));
 }
 
 /// Retry / Cancel.
 pub fn retry(heading: &str, text: &str) -> bool {
-    show(Page::new(Icon::Warning, heading, text).button(1, "Retry").button(CANCEL, "Cancel")).0 == 1
+    show(Page::new(Icon::Warning, heading, text).button(1, crate::tr("Retry")).button(CANCEL, crate::tr("Cancel"))).0 == 1
 }
 
 // ---------------------------------------------------------------------------
@@ -831,7 +831,7 @@ impl Resources {
         };
         // SAFETY: plain DirectWrite calls.
         let format = unsafe {
-            self.dwrite.CreateTextFormat(&HSTRING::from(family), collection, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us")).ok()?
+            self.dwrite.CreateTextFormat(&HSTRING::from(family), collection, DWRITE_FONT_WEIGHT(weight as i32), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, &HSTRING::from(crate::i18n::language())).ok()?
         };
         self.formats.borrow_mut().insert(key, format.clone());
         Some(format)
@@ -1254,11 +1254,17 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
     p.alpha = fade;
     y += (1.0 - fade) * 12.0;
     let page = &view.page;
+    // A heading too long for one line (some languages' are) gets a little
+    // smaller before it wraps.
+    let mut heading_size: f32 = 25.0;
+    while heading_size > 20.0 && p.res.measure(&page.heading, heading_size, BOLD, 10_000.0, false).0 > content_w {
+        heading_size -= 1.0;
+    }
 
     // A page that only says how things went sits in the middle, centred.
     let result = page.icon != Icon::App && page.folder.is_none() && page.toggles.is_empty() && !page.progress;
     if result {
-        let mut height = 56.0 + 20.0 + p.res.measure(&page.heading, 25.0, BOLD, content_w, true).1;
+        let mut height = 56.0 + 20.0 + p.res.measure(&page.heading, heading_size, BOLD, content_w, true).1;
         if !page.text.is_empty() {
             height += 8.0 + p.res.measure(&page.text, 14.5, REGULAR, content_w, true).1;
         }
@@ -1294,7 +1300,7 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
         y += 56.0 + 20.0;
     }
 
-    y += p.text(&page.heading, MARGIN, y, content_w, 25.0, BOLD, TEXT, 1.0, true) + 8.0;
+    y += p.text(&page.heading, MARGIN, y, content_w, heading_size, BOLD, TEXT, 1.0, true) + 8.0;
     if !page.text.is_empty() {
         y += p.text(&page.text, MARGIN, y, content_w, 14.5, REGULAR, TEXT_SOFT, 1.0, true);
     }
@@ -1302,7 +1308,7 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
     y += 24.0;
 
     if let Some(folder) = &page.folder {
-        p.text("INSTALL LOCATION", MARGIN, y, content_w, 12.0, BOLD, TEXT_MUTED, 1.0, false);
+        p.text(crate::tr("INSTALL LOCATION"), MARGIN, y, content_w, 12.0, BOLD, TEXT_MUTED, 1.0, false);
         y += 22.0;
         let field = Rect::new(MARGIN, y, content_w, 48.0);
         let hover = h(Hit::Folder).min(1.0);
@@ -1313,7 +1319,7 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
         p.fill(Rect::new(fx, fy, 8.0, 5.0), 1.5, ORANGE, 1.0);
         p.fill(Rect::new(fx, fy + 2.5, 18.0, 13.0), 2.5, ORANGE, 1.0);
         p.fill(Rect::new(fx + 1.5, fy + 6.0, 15.0, 1.2), 0.0, 0xffffff, 0.35);
-        let change = "Change";
+        let change = crate::tr("Change");
         let (cw, _) = p.res.measure(change, 14.0, SEMIBOLD, 200.0, false);
         let path_x = field.x + 46.0;
         let path_w = field.w - 46.0 - cw - 32.0;
@@ -1329,18 +1335,22 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
     }
 
     for (i, toggle) in page.toggles.iter().enumerate() {
-        let row = Rect::new(MARGIN - 12.0, y, content_w + 24.0, 60.0);
+        let text_w = content_w - 64.0;
+        // A long translation wraps, and its row grows to fit.
+        let label_extra = (p.res.measure(&toggle.label, 15.0, MEDIUM, text_w, true).1 - p.res.measure("A", 15.0, MEDIUM, text_w, false).1).max(0.0);
+        let detail_h = p.res.measure(&toggle.detail, 13.0, REGULAR, text_w, true).1;
+        let row_h = (32.0 + label_extra + detail_h + 10.0).max(60.0);
+        let row = Rect::new(MARGIN - 12.0, y, content_w + 24.0, row_h);
         let hover = h(Hit::Toggle(i)).min(1.0);
         p.fill(row, 10.0, 0xffffff, 0.035 * hover);
         if i > 0 {
             p.fill(Rect::new(MARGIN, y, content_w, 1.0), 0.0, 0xffffff, 0.06);
         }
-        let text_w = content_w - 64.0;
-        p.text(&toggle.label, MARGIN, y + 11.0, text_w, 15.0, MEDIUM, TEXT, 1.0, false);
-        p.text(&toggle.detail, MARGIN, y + 32.0, text_w, 13.0, REGULAR, TEXT_MUTED, 1.0, false);
+        p.text(&toggle.label, MARGIN, y + 11.0, text_w, 15.0, MEDIUM, TEXT, 1.0, true);
+        p.text(&toggle.detail, MARGIN, y + 32.0 + label_extra, text_w, 13.0, REGULAR, TEXT_MUTED, 1.0, true);
         // The switch: grey with a cross when off, orange with a tick when on.
         let on = view.switches.get(i).copied().unwrap_or(0.0);
-        let s = Rect::new(MARGIN + content_w - 42.0, y + 18.0, 42.0, 24.0);
+        let s = Rect::new(MARGIN + content_w - 42.0, y + (row_h - 24.0) / 2.0, 42.0, 24.0);
         p.fill(s, 12.0, mix(SWITCH_OFF, ORANGE, on), 1.0);
         let knob_x = s.x + 12.0 + (s.w - 24.0) * ease_out(on);
         p.circle(knob_x, s.y + 12.0, 9.0, 0xffffff, 1.0);
@@ -1354,14 +1364,14 @@ fn draw(p: &mut Painter, view: &mut View) -> bool {
             p.line(pt(kx + 3.0, ky - 3.0), pt(kx - 3.0, ky + 3.0), mark, 1.0, 1.8);
         }
         targets.push((Hit::Toggle(i), row));
-        y += 60.0;
+        y += row_h;
     }
 
     if page.progress {
         let percent = format!("{}%", (view.progress_shown * 100.0).round() as u32);
         let (pw, _) = p.res.measure(&percent, 14.0, SEMIBOLD, 100.0, false);
         p.text(&percent, MARGIN + content_w - pw, y, pw + 2.0, 14.0, SEMIBOLD, TEXT, 1.0, false);
-        p.text("Progress", MARGIN, y, 200.0, 14.0, MEDIUM, TEXT_MUTED, 1.0, false);
+        p.text(crate::tr("Progress"), MARGIN, y, content_w - pw - 16.0, 14.0, MEDIUM, TEXT_MUTED, 1.0, false);
         y += 28.0;
         let track = Rect::new(MARGIN, y, content_w, 10.0);
         p.fill(track, 5.0, LINE, 1.0);

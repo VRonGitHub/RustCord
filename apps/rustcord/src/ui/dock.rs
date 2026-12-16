@@ -136,26 +136,70 @@ impl Dock {
     }
 }
 
-/// Paints what `paint` draws for an icon at `rest` grown onto `drawn`
-/// (glyphs, letters and small pictures are scaled as drawn, so no new font
-/// size or picture size is made for every step of the magnification). The
-/// clip stays the list's own.
+/// The size an icon grown `scale` times has its glyphs, letters and
+/// pictures made at: the next quarter step up (1, 1.25 or 1.5). Made at
+/// about the size they're shown, they stay sharp, and there are only a few
+/// sizes of each (not one for every step of the magnification).
+pub fn sharp_step(scale: f32) -> f32 {
+    (scale.max(1.0) * 4.0).ceil() / 4.0
+}
+
+/// Paints what `paint` draws for an icon at `rest` grown onto `drawn`. Its
+/// shapes are moved and grown as drawn; text (glyphs and a server's
+/// letters) is laid out again at [`sharp_step`] times its size and shrunk
+/// to fit, so it isn't blown up from small pixels. A picture in it should
+/// be loaded at `sharp_step` times its size for the same reason. The list's
+/// clip stays as it is; a tighter clip of the icon's own (a server's letters
+/// are cut off at its tile) grows and moves with it, inside the list's.
 pub fn scaled<R>(ui: &mut Ui, rest: Rect, drawn: Rect, paint: impl FnOnce(&mut Ui) -> R) -> R {
     if drawn == rest {
         return paint(ui);
     }
     let s = drawn.width() / rest.width().max(1.0);
     let transform = TSTransform::new(drawn.center().to_vec2() - rest.center().to_vec2() * s, s);
+    let step = sharp_step(s);
+    // (A handle of their own: laying text out takes the fonts' lock, not the context's.)
+    let fonts = ui.fonts(|f| f.clone());
     let layer = ui.layer_id();
+    let list_clip = ui.clip_rect();
     let start = ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0));
     let out = paint(ui);
     ui.ctx().graphics_mut(|g| {
         let list = g.entry(layer);
         for i in start..list.next_idx().0 {
-            list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.transform(transform));
+            list.mutate_shape(egui::layers::ShapeIdx(i), |clipped| {
+                match &mut clipped.shape {
+                    egui::Shape::Text(text) if step > 1.0 => {
+                        text.galley = fonts.layout_job(bigger(&text.galley.job, step));
+                        // Where `transform` puts it, at `step` times the size already.
+                        let shrink = s / step;
+                        let at = transform * text.pos;
+                        let pos = text.pos;
+                        clipped.shape.transform(TSTransform::new(at.to_vec2() - pos.to_vec2() * shrink, shrink));
+                    }
+                    shape => shape.transform(transform),
+                }
+                if clipped.clip_rect != list_clip {
+                    clipped.clip_rect = (transform * clipped.clip_rect).intersect(list_clip);
+                }
+            });
         }
     });
     out
+}
+
+/// `job` laid out `step` times as big.
+fn bigger(job: &egui::text::LayoutJob, step: f32) -> egui::text::LayoutJob {
+    let mut job = job.clone();
+    for section in &mut job.sections {
+        section.leading_space *= step;
+        section.format.font_id.size *= step;
+        section.format.extra_letter_spacing *= step;
+        section.format.line_height = section.format.line_height.map(|h| h * step);
+    }
+    job.wrap.max_width *= step;
+    job.first_row_min_height *= step;
+    job
 }
 
 #[cfg(test)]
@@ -210,5 +254,12 @@ mod tests {
     fn at_rest_nothing_moves() {
         let d = Dock::new(120.0, 0.0, 0.0);
         assert_eq!(d.icon(icon(3)), icon(3));
+    }
+
+    #[test]
+    fn grown_icons_are_made_at_a_few_sizes_at_least_as_big() {
+        for (scale, step) in [(1.0, 1.0), (1.01, 1.25), (1.25, 1.25), (1.3, 1.5), (MAX, MAX)] {
+            assert_eq!(sharp_step(scale), step, "{scale}");
+        }
     }
 }

@@ -1015,6 +1015,8 @@ pub struct Guild {
     pub unavailable: bool,
     /// Banner hash (shown at the top of the channel list).
     pub banner: Option<String>,
+    /// Invite splash hash (behind onboarding and its blocked page).
+    pub splash: Option<String>,
     /// Boost level 0-3.
     pub premium_tier: Option<u8>,
     pub premium_subscription_count: Option<u32>,
@@ -1053,6 +1055,9 @@ impl Guild {
     pub fn apply_extras(&mut self, v: &Value) {
         if v.get("banner").is_some() {
             self.banner = v["banner"].as_str().map(String::from);
+        }
+        if v.get("splash").is_some() {
+            self.splash = v["splash"].as_str().map(String::from);
         }
         if let Some(n) = v["premium_tier"].as_u64() {
             self.premium_tier = Some(n as u8);

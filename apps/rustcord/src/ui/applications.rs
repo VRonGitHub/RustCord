@@ -22,7 +22,7 @@ const FETCH: &str = "applications:guilds";
 const CARD_MAX: f32 = 400.0;
 const PAD: f32 = 24.0;
 /// Discord's --primary-800, the shade over a server's splash.
-const PRIMARY_800: Color32 = Color32::from_rgb(18, 18, 20);
+pub(super) const PRIMARY_800: Color32 = Color32::from_rgb(18, 18, 20);
 /// Discord's --red-400 behind the rail's "denied" mark.
 pub(super) const RED_400: Color32 = Color32::from_rgb(218, 55, 60);
 
@@ -366,7 +366,7 @@ fn corner_mask(p: &egui::Painter, corner: Pos2, radius: f32, color: Color32) {
 }
 
 /// A top-to-bottom gradient over `rect`.
-fn vertical(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+pub(super) fn vertical(p: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
     mesh.colored_vertex(rect.right_top(), top);

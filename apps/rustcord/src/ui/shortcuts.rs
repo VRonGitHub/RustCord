@@ -676,6 +676,7 @@ impl RustCord {
             && self.switcher.is_none()
             && !self.settings_open
             && self.context_menu.is_none()
+            && !self.onboarding_covers_chat()
             && !ctx.memory(|m| m.any_popup_open())
             && !other_dialog_up(ctx);
         let mut close_combos = false;
