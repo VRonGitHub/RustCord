@@ -1276,6 +1276,14 @@ pub struct PartialMember {
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
+pub struct GuildMember {
+    pub user: User,
+    pub nick: Option<String>,
+    pub roles: Vec<Id>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Attachment {
     pub id: Id,
     pub filename: String,

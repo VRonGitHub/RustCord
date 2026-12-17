@@ -3,20 +3,20 @@
 //! `GET /users/@me/billing/subscriptions` (only the fields it shows).
 
 use crate::model::Id;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 const CDN: &str = "https://cdn.discordapp.com";
 
 // ---- Quests -------------------------------------------------------------------
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestList {
     pub quests: Vec<Quest>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Quest {
     pub id: Id,
@@ -26,7 +26,7 @@ pub struct Quest {
     pub traffic_metadata_sealed: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestConfig {
     pub starts_at: String,
@@ -39,7 +39,7 @@ pub struct QuestConfig {
     pub cta_config: Option<QuestCta>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestApp {
     pub id: Id,
@@ -47,7 +47,7 @@ pub struct QuestApp {
     pub link: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestAssets {
     pub hero: Option<String>,
@@ -55,7 +55,7 @@ pub struct QuestAssets {
     pub game_tile_dark: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestMessages {
     pub quest_name: String,
@@ -63,14 +63,14 @@ pub struct QuestMessages {
     pub game_publisher: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestTasks {
     pub tasks: HashMap<String, QuestTask>,
     pub join_operator: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestTask {
     #[serde(rename = "type")]
@@ -81,14 +81,14 @@ pub struct QuestTask {
     pub assets: Option<QuestTaskAssets>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestTaskAssets {
     pub video: Option<QuestVideoAsset>,
     pub video_low_res: Option<QuestVideoAsset>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestVideoAsset {
     /// Path on Discord's CDN (`quests/…/…_720.mp4`).
@@ -97,14 +97,14 @@ pub struct QuestVideoAsset {
     pub height: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestRewards {
     pub rewards: Vec<QuestReward>,
     pub rewards_expire_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestReward {
     /// 1 in-game item, 3 avatar decoration, 4 Orbs.
@@ -117,21 +117,21 @@ pub struct QuestReward {
     pub premium_orb_quantity: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestRewardMessages {
     pub name: String,
     pub name_with_article: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestCta {
     pub link: Option<String>,
     pub button_label: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestUserStatus {
     pub enrolled_at: Option<String>,
@@ -140,7 +140,7 @@ pub struct QuestUserStatus {
     pub progress: HashMap<String, QuestProgress>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuestProgress {
     pub value: f64,
