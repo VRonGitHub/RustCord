@@ -1703,9 +1703,21 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     // (All at once, Discord answered "too many requests" to the later ones.)
+                    // Back to back as well: this route has a limit its headers don't show
+                    // (about one request a second: 429s 1.2 s apart, each asking to wait
+                    // ~0.7 s). So every bulk ack, from this Mark as Read or another one
+                    // clicked meanwhile (several servers in a row), takes its turn here
+                    // and goes a second after the last one was answered.
+                    static LAST_ACK: std::sync::OnceLock<tokio::sync::Mutex<Option<tokio::time::Instant>>> = std::sync::OnceLock::new();
                     for read_states in lists {
+                        let mut last = LAST_ACK.get_or_init(Default::default).lock().await;
+                        if let Some(at) = *last {
+                            tokio::time::sleep_until(at + std::time::Duration::from_secs(1)).await;
+                        }
                         let body = serde_json::json!({ "read_states": read_states });
                         let result = http.request(reqwest::Method::POST, "/read-states/ack-bulk", Some(body)).await.map_err(|e| format!("{e:#}"));
+                        *last = Some(tokio::time::Instant::now());
+                        drop(last);
                         let failed = result.is_err();
                         em.emit(Event::Api { tag: "gm:ack".into(), result });
                         if failed {
