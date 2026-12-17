@@ -747,6 +747,7 @@ impl RustCord {
     /// Settings RustCord follows itself (animated emoji…).
     pub fn apply_discord_settings(&mut self) {
         super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true), std::sync::atomic::Ordering::Relaxed);
+        super::GIF_AUTO_PLAY.store(self.discord_setting("gif_auto_play", true), std::sync::atomic::Ordering::Relaxed);
         // Sticker animations: kept for the next launch too (see LocalPrefs).
         if let Some(n) = self.sticker_animation() {
             let n = n.min(2) as u8;

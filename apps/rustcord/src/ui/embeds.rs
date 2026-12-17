@@ -396,12 +396,16 @@ impl RustCord {
             // providers (Tenor, Giphy) also give as the thumbnail is megabytes
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
+            let hover_id = ui.id().with(("gifv_hover", m.id.0, idx));
+            let hovered = super::gif_was_hovered(ui, hover_id);
+            let play = super::chat_gif_play(hovered);
             let video = e.video_url();
             let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
+                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, play).unwrap_or_else(|| still.clone()),
+                _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h), play),
             };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
+            super::note_gif_hover(ui, hover_id, r.rect, hovered);
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             let (rect, id) = (r.rect, r.id);
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -415,17 +419,18 @@ impl RustCord {
         if parts.video.is_some() {
             self.embed_video(ui, m, idx, e, parts, max_w, max_h, 8.0, actions);
         } else if let Some(img) = parts.image {
-            self.embed_image(ui, img, max_w, max_h, 8.0, actions);
+            self.embed_image(ui, (m.id.0, idx), img, max_w, max_h, 8.0, actions);
         }
     }
 
     /// One picture, fitted; a click opens the viewer.
-    fn embed_image(&self, ui: &mut Ui, img: &EmbedMedia, max_w: f32, max_h: f32, rounding: f32, actions: &mut Vec<UiAction>) {
+    #[allow(clippy::too_many_arguments)]
+    fn embed_image(&self, ui: &mut Ui, id_salt: (u64, usize), img: &EmbedMedia, max_w: f32, max_h: f32, rounding: f32, actions: &mut Vec<UiAction>) {
         let (dw, dh) = dims(img, (400.0, 300.0));
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
         let url = media_url(img);
         let shown = media_sized(ui, img, w, h);
-        let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
+        let r = super::chat_media_image(ui, ("embed_img", id_salt), shown, vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -823,7 +828,7 @@ impl RustCord {
                             }
                             let url = media_url(th);
                             let shown = media_sized(ui, th, w, h);
-                            let r = super::media_image(ui, super::anim(&shown), vec2(w, h), 4.0, th.placeholder.as_deref());
+                            let r = super::chat_media_image(ui, ("embed_thumb", m.id.0, idx), shown, vec2(w, h), 4.0, th.placeholder.as_deref());
                             super::note_media(ui, &r, &url, &th.url);
                             let rect = r.rect;
                             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -854,7 +859,7 @@ impl RustCord {
                         let (w, h) = fit(dw, dh, max_mw.min(inner_w).min(ui.available_width()), max_mh);
                         self.covered_box(ui, vec2(w, h), 4.0, &sens, true, actions);
                     } else {
-                        let r = ui.scope(|ui| self.embed_image(ui, img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
+                        let r = ui.scope(|ui| self.embed_image(ui, (m.id.0, idx), img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
                         self.sensitive_eye(ui, r, &sens, actions);
                     }
                 }
@@ -1080,7 +1085,7 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::anim(&shown), rounding);
+            super::paint_cover(ui, r, &super::chat_gif(&shown, ui.rect_contains_pointer(r)), rounding);
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
             let id = resp.id;
@@ -1210,7 +1215,14 @@ impl RustCord {
                         return;
                     }
                     let url = media.best_url();
-                    let r = ui.add(egui::Image::new(super::anim(&url)).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    let gif = super::is_gif_url(&url);
+                    let hover_id = ui.id().with(("comp_thumb_hover", m.id.0, &url));
+                    let hovered = gif && super::gif_was_hovered(ui, hover_id);
+                    let drawn = if gif { super::chat_gif(&url, hovered) } else { url.clone() };
+                    let r = ui.add(egui::Image::new(drawn).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    if gif {
+                        super::note_gif_hover(ui, hover_id, r.rect, hovered);
+                    }
                     super::note_media(ui, &r, &url, &media.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1239,7 +1251,7 @@ impl RustCord {
                     }
                     let url = media_url(img);
                     let shown = media_sized(ui, img, iw, ih);
-                    let r = super::media_image(ui, super::anim(&shown), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    let r = super::chat_media_image(ui, ("comp_media", m.id.0, &img.url), shown, vec2(iw, ih), 8.0, img.placeholder.as_deref());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {

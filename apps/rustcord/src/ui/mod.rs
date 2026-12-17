@@ -914,6 +914,10 @@ pub fn animating() -> bool {
 pub static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Settings → Chat → "Play animated emoji" (Discord's animate_emoji).
 pub static ANIMATE_EMOJI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Settings → Chat → "Play GIFs when RustCord is focused" (Discord's
+/// `gif_auto_play`): GIFs in chat play on their own only while it's on; when
+/// it's off they play while the pointer is on them, as in Discord.
+pub static GIF_AUTO_PLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Discord's "Play sticker animations": 0 always, 1 on hover, 2 never.
 pub static STICKER_ANIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -979,8 +983,56 @@ pub fn chat_text() -> f32 {
 /// Anything that isn't a GIF comes back as it is. (A GIF's bare address
 /// shows its first frame too; nothing but the player plays GIFs.)
 pub fn anim(url: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    if !path.ends_with(".gif") {
+    anim_play(url, animating())
+}
+
+/// A GIF in chat: the frame the shared player is on while [`chat_gif_play`]
+/// holds, else its first frame. Anything that isn't a GIF (or a local
+/// `bytes://` preview) comes back as it is.
+pub fn chat_gif(url: &str, hovered: bool) -> String {
+    anim_play(url, chat_gif_play(hovered))
+}
+
+/// Whether `url` is a remote GIF that goes through the shared animation player
+/// (local `bytes://` previews stay untouched so egui's `BytesLoader` finds them).
+pub fn is_gif_url(url: &str) -> bool {
+    !url.starts_with("bytes://") && url.split(['?', '#']).next().unwrap_or(url).ends_with(".gif")
+}
+
+fn should_play_chat_gif(animating: bool, auto_play: bool, hovered: bool) -> bool {
+    animating && (auto_play || hovered)
+}
+
+/// Whether a GIF in chat should play right now: RustCord is animating
+/// (focused and Reduced Motion off), and either "Play GIFs when RustCord is
+/// focused" is on or the pointer is on it.
+pub fn chat_gif_play(hovered: bool) -> bool {
+    should_play_chat_gif(animating(), GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed), hovered)
+}
+
+/// Last frame's pointer hover state for a chat GIF whose rect is only known
+/// once drawn (skipped while auto-play is on).
+pub fn gif_was_hovered(ui: &Ui, id: egui::Id) -> bool {
+    !GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed)
+        && ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false))
+}
+
+/// Updates the remembered pointer hover state for a chat GIF and wakes a
+/// repaint on change. Uses `rect_contains_pointer` so overlays on the GIF
+/// (favourite star, ALT tag, sensitive eye) don't pause it.
+pub fn note_gif_hover(ui: &Ui, id: egui::Id, rect: Rect, was: bool) {
+    if GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let now = ui.rect_contains_pointer(rect);
+    if now != was {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint();
+    }
+}
+
+fn anim_play(url: &str, play: bool) -> String {
+    if !is_gif_url(url) {
         return url.to_string();
     }
     let base = url.split('#').next().unwrap_or(url);
@@ -999,7 +1051,7 @@ pub fn anim(url: &str) -> String {
         // (The same file the player fetches: one download for both.)
         format!("{base}#still")
     };
-    if !animating() {
+    if !play {
         return still;
     }
     // Playing: through the shared animation player (bounded memory, one clock).
@@ -1262,10 +1314,10 @@ pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
 }
 
 /// An image that should play if it's a GIF: shows `still` until (or unless)
-/// the animated version loads.
-pub fn animated_or_still(ui: &Ui, animated: Option<&str>, still: &str, size: egui::Vec2) -> String {
-    if let Some(a) = animated {
-        let uri = anim(a);
+/// the animated version loads. `play`: whether it should play at all.
+pub fn animated_or_still(ui: &Ui, animated: Option<&str>, still: &str, size: egui::Vec2, play: bool) -> String {
+    if let Some(a) = animated.filter(|_| play) {
+        let uri = anim_play(a, true);
         match egui::Image::new(uri.clone()).load_for_size(ui.ctx(), size) {
             Ok(egui::load::TexturePoll::Ready { .. }) => return uri,
             Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
@@ -1714,6 +1766,19 @@ pub fn menu_link(ctx: &egui::Context) -> Option<String> {
 /// The open message menu's picture: (file, link).
 pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
     ctx.data(|d| d.get_temp(egui::Id::new(MENU_MEDIA)))
+}
+
+/// Like [`media_image`], but a GIF plays per "Play GIFs when RustCord is
+/// focused" or on hover while that's off.
+pub fn chat_media_image(ui: &mut Ui, id_salt: impl std::hash::Hash, url: String, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
+    if !is_gif_url(&url) {
+        return media_image(ui, url, size, rounding, placeholder);
+    }
+    let id = ui.id().with(("gif_hover", id_salt));
+    let hovered = gif_was_hovered(ui, id);
+    let r = media_image(ui, chat_gif(&url, hovered), size, rounding, placeholder);
+    note_gif_hover(ui, id, r.rect, hovered);
+    r
 }
 
 /// A clickable picture of `size`. While it loads, Discord's blurred preview of it
@@ -3380,5 +3445,45 @@ mod group_dm_icon_tests {
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), "bytes://group-dm-3.png", "an empty hash is no picture");
         group.icon = Some("abc".into());
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), format!("https://cdn.discordapp.com/channel-icons/{}/abc.png?size=64", 3u64 << 22));
+    }
+}
+
+#[cfg(test)]
+mod gif_auto_play_tests {
+    use super::{anim_play, is_gif_url, should_play_chat_gif};
+
+    #[test]
+    fn chat_gif_respects_focus_toggle_and_hover() {
+        // Unfocused or Reduced Motion on: never plays, even on hover.
+        assert!(!should_play_chat_gif(false, true, false));
+        assert!(!should_play_chat_gif(false, true, true));
+        assert!(!should_play_chat_gif(false, false, false));
+        assert!(!should_play_chat_gif(false, false, true));
+        // Focused with auto-play on: plays regardless of hover.
+        assert!(should_play_chat_gif(true, true, false));
+        assert!(should_play_chat_gif(true, true, true));
+        // Focused with auto-play off: plays only while hovered.
+        assert!(!should_play_chat_gif(true, false, false));
+        assert!(should_play_chat_gif(true, false, true));
+    }
+
+    #[test]
+    fn gif_url_and_paused_still_uri() {
+        assert!(is_gif_url("https://cdn.discordapp.com/attachments/1/2/cat.gif"));
+        assert!(is_gif_url("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1&is=2"));
+        assert!(!is_gif_url("https://cdn.discordapp.com/attachments/1/2/cat.png"));
+        assert!(!is_gif_url("bytes://upload/1/cat.gif"));
+
+        // Paused remote GIFs resolve to their still URI; local bytes:// and non-GIFs stay untouched.
+        assert_eq!(
+            anim_play("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false),
+            "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still"
+        );
+        assert_eq!(
+            anim_play("https://cdn.discordapp.com/avatars/1/a_abc.gif?size=128", false),
+            "https://cdn.discordapp.com/avatars/1/a_abc.png?size=128"
+        );
+        assert_eq!(anim_play("bytes://upload/1/cat.gif", false), "bytes://upload/1/cat.gif");
+        assert_eq!(anim_play("https://example.com/pic.webp", false), "https://example.com/pic.webp");
     }
 }
