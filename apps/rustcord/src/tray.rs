@@ -11,6 +11,7 @@
 //! channel and wake it. On Linux it is a StatusNotifierItem on the session bus
 //! (`ksni`), which is what KDE, XFCE and Cinnamon panels show.
 
+use discord::model::Id;
 #[cfg(not(any(windows, target_os = "linux")))]
 use std::sync::mpsc::Receiver;
 
@@ -31,8 +32,9 @@ pub enum TrayAction {
     Reset,
     Restart,
     Quit,
-    /// A RustCord notification was clicked.
-    Notification,
+    /// A RustCord notification was clicked: where it goes (None: nowhere,
+    /// just the window).
+    Notification(Option<NotificationTarget>),
     /// Linux: the desktop started showing status notifier items again.
     #[cfg(target_os = "linux")]
     TrayUp,
@@ -42,8 +44,37 @@ pub enum TrayAction {
     TrayDown,
 }
 
+/// Where clicking a notification goes: the message's channel (a DM, a
+/// thread) and its server, for the account that was running when it came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotificationTarget {
+    pub account: Option<Id>,
+    pub guild: Option<Id>,
+    pub channel: Id,
+}
+
+impl NotificationTarget {
+    /// What a click opens while `account` runs: the server and channel, or
+    /// nothing when the notification was another account's or the channel
+    /// is gone (`has_channel` says whether the running account has it).
+    pub fn open_in(self, account: Option<Id>, has_channel: impl Fn(Id) -> bool) -> Option<(Option<Id>, Id)> {
+        (self.account == account && has_channel(self.channel)).then_some((self.guild, self.channel))
+    }
+}
+
+/// A notification to show: its title and text, the picture for it (the
+/// sender's avatar, at an address RustCord loads pictures from; RustCord's
+/// logo without one) and where clicking it goes.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Notification {
+    pub title: String,
+    pub text: String,
+    pub avatar: Option<String>,
+    pub target: Option<NotificationTarget>,
+}
+
 #[cfg(windows)]
-pub use win::{ask_other_to_show, ask_others_to_quit, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, notify_with_avatar, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
+pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, start};
 
@@ -74,9 +105,9 @@ pub fn set_quitting() {}
 #[cfg(not(windows))]
 pub fn set_window_icons(_: isize) {}
 #[cfg(not(windows))]
-pub fn notify(_: &str, _: &str) {}
+pub fn notify(_: Notification) {}
 #[cfg(not(windows))]
-pub fn notify_with_avatar(_: String, _: String, _: String) {}
+pub fn clear_notifications() {}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
 #[cfg(not(windows))]
@@ -347,8 +378,8 @@ impl TrayState {
 
 #[cfg(windows)]
 mod win {
-    use super::TrayAction;
-    use std::sync::atomic::{AtomicIsize, Ordering};
+    use super::{Notification, NotificationTarget, TrayAction};
+    use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -486,54 +517,122 @@ mod win {
         }
     }
 
-    /// A Windows notification from the tray icon (silent: RustCord plays its
-    /// own sound). Clicking it sends [`TrayAction::Notification`].
-    pub fn notify(title: &str, text: &str) {
-        show_notification(title, text, None);
+    /// Taken by every notification asked for and by every clear: one shows
+    /// only while its number is still the latest. Windows shows one at a
+    /// time, so one that a newer one replaced isn't shown first, and nothing
+    /// asked for before a logout or account switch shows after it.
+    static LATEST: AtomicU64 = AtomicU64::new(0);
+    /// The notification on screen. Held while one goes up or comes down, so
+    /// a clear ([`clear_notifications`]) never crosses one going up.
+    static NOTICES: Mutex<Notices> = Mutex::new(Notices { icon: 0, up: false });
+    /// Where clicking the notification on screen goes. Kept apart from
+    /// [`NOTICES`]: the tray window's thread reads it, and must never wait
+    /// while Windows is being asked to show something.
+    static CLICK: Mutex<Option<NotificationTarget>> = Mutex::new(None);
+
+    /// The number of a notification just asked for (see [`LATEST`]).
+    fn ask() -> u64 {
+        LATEST.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    /// A message's notification: [`notify`] with its sender's avatar (at the
-    /// address `avatar`) in place of RustCord's logo, as Discord's show it
-    /// (#431). One thread loads the avatars and shows the notifications, so
-    /// they keep their order and nothing is decoded on the UI thread.
-    pub fn notify_with_avatar(title: String, text: String, avatar: String) {
-        type Alert = (String, String, String);
-        static ALERTS: OnceLock<Option<Mutex<Sender<Alert>>>> = OnceLock::new();
-        let alerts = ALERTS.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Alert>();
-            let show = move || {
-                for (title, text, avatar) in rx {
-                    show_notification(&title, &text, avatar_canvas(&avatar).as_ref());
-                }
-            };
-            std::thread::Builder::new().name("rustcord-notify".into()).spawn(show).ok()?;
-            Some(Mutex::new(tx))
-        });
-        let alert = (title, text, avatar);
-        let unsent = match alerts.as_ref().and_then(|a| a.lock().ok()) {
-            Some(tx) => tx.send(alert).err().map(|e| e.0),
-            None => Some(alert),
-        };
-        if let Some((title, text, _)) = unsent {
-            notify(&title, &text);
+    /// Whether notification `number` may still show (see [`LATEST`]).
+    fn is_latest(number: u64) -> bool {
+        LATEST.load(Ordering::Acquire) == number
+    }
+
+    /// See [`NOTICES`].
+    struct Notices {
+        /// Its picture (the sender's avatar), kept while Windows may still
+        /// draw it: freed when the next one replaces it, or by a clear.
+        icon: isize,
+        /// A notification went up since the last clear.
+        up: bool,
+    }
+
+    impl Notices {
+        /// A notification went up with `icon` (0: RustCord's logo). The
+        /// picture of the one it replaced, to free.
+        fn went_up(&mut self, icon: isize) -> isize {
+            self.up = true;
+            std::mem::replace(&mut self.icon, icon)
+        }
+
+        /// The account logged out or switched. Whether a notification may
+        /// still be on screen, and its picture, to free.
+        fn clear(&mut self) -> (bool, isize) {
+            (std::mem::take(&mut self.up), std::mem::take(&mut self.icon))
         }
     }
 
-    /// The picture at `url` as a notification shows it, from the pictures
-    /// RustCord keeps or downloaded. None if it can't be had within
-    /// [`AVATAR_WAIT`]: the message matters more than its picture.
-    fn avatar_canvas(url: &str) -> Option<Canvas> {
-        use eframe::egui::load::BytesPoll;
-        const AVATAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-        let ctx = CTX.get()?;
-        let asked = std::time::Instant::now();
-        let bytes = loop {
-            match ctx.try_load_bytes(url) {
-                Ok(BytesPoll::Ready { bytes, .. }) => break bytes,
-                Ok(BytesPoll::Pending { .. }) if asked.elapsed() < AVATAR_WAIT => std::thread::sleep(std::time::Duration::from_millis(20)),
-                _ => return None,
-            }
+    /// A Windows notification from the tray icon (silent: RustCord plays its
+    /// own sound), with the sender's avatar in place of RustCord's logo, as
+    /// Discord's show it (#431). Clicking it sends
+    /// [`TrayAction::Notification`] with where it goes. One thread loads the
+    /// avatars and shows the notifications, in order, so nothing is fetched,
+    /// decoded or waited for on the UI thread.
+    pub fn notify(n: Notification) {
+        static QUEUE: OnceLock<Option<Sender<(u64, Notification)>>> = OnceLock::new();
+        let number = ask();
+        let queue = QUEUE.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<(u64, Notification)>();
+            let work = move || {
+                while let Ok(next) = rx.recv() {
+                    // Of those waiting only the newest can show.
+                    let (number, n) = rx.try_iter().last().unwrap_or(next);
+                    if !is_latest(number) {
+                        continue;
+                    }
+                    let picture = n.avatar.as_deref().and_then(avatar_canvas);
+                    show(number, &n, picture.as_ref());
+                }
+            };
+            std::thread::Builder::new().name("rustcord-notify".into()).spawn(work).ok()?;
+            Some(tx)
+        });
+        let unsent = match queue {
+            Some(tx) => tx.send((number, n)).err().map(|e| e.0),
+            None => Some((number, n)),
         };
+        // (No thread to load the avatar: shown at once, with the logo.)
+        if let Some((number, n)) = unsent {
+            show(number, &n, None);
+        }
+    }
+
+    /// The account logged out or switched to another: its notification
+    /// leaves the screen and its picture memory, those still on their way
+    /// never show, and clicking one no longer opens anything.
+    pub fn clear_notifications() {
+        let Ok(mut notices) = NOTICES.lock() else { return };
+        // (Taken while NOTICES is held: a notification going up checks its
+        // number under the same lock.)
+        ask();
+        let (up, icon) = notices.clear();
+        if let Ok(mut click) = CLICK.lock() {
+            *click = None;
+        }
+        let h = TRAY_HWND.load(Ordering::Acquire);
+        // SAFETY: the tray icon's own window, and the icon NOTICES kept.
+        unsafe {
+            if up && h != 0 {
+                // An empty text takes the notification down.
+                let mut nid = icon_data(h as HWND);
+                nid.uFlags = NIF_INFO;
+                Shell_NotifyIconW(NIM_MODIFY, &nid);
+            }
+            if icon != 0 {
+                DestroyIcon(icon as HICON);
+            }
+        }
+    }
+
+    /// The avatar at `url` as a notification shows it. It is fetched for this
+    /// alone and kept nowhere (see `net_images::fetch_uncached`). None if it
+    /// can't be had within [`AVATAR_WAIT`]: the message matters more than its
+    /// picture.
+    fn avatar_canvas(url: &str) -> Option<Canvas> {
+        const AVATAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+        let bytes = crate::net_images::fetch_uncached(url, AVATAR_WAIT)?;
         let picture = crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(&bytes).map_err(|e| e.to_string())).ok()?;
         // Windows takes a large icon or bigger (32 px at 100 %) and shows it
         // at 48: twice the large icon stays sharp.
@@ -555,39 +654,60 @@ mod win {
         cv
     }
 
-    /// Show a notification, with `picture` or else the tray icon's own.
-    fn show_notification(title: &str, text: &str, picture: Option<&Canvas>) {
-        /// The last notification's picture: Windows may still be drawing it,
-        /// so it goes when the next one is up.
-        static PICTURE: AtomicIsize = AtomicIsize::new(0);
+    /// Put notification `number` up, with `picture` or else the tray icon's
+    /// own, unless a newer one or a clear took its place meanwhile. Its click
+    /// target is set once it's up.
+    fn show(number: u64, n: &Notification, picture: Option<&Canvas>) {
+        let Ok(mut notices) = NOTICES.lock() else { return };
         let h = TRAY_HWND.load(Ordering::Acquire);
-        if h == 0 {
+        if h == 0 || !is_latest(number) {
             return;
         }
+        // SAFETY: the tray icon's own window; the icon made here is either
+        // kept in NOTICES or destroyed.
         unsafe {
-            let mut nid = icon_data(h as HWND);
-            nid.uFlags = NIF_INFO;
-            nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
-            let icon = picture.map_or(std::ptr::null_mut(), |p| p.icon());
-            if !icon.is_null() {
-                nid.hBalloonIcon = icon;
-                nid.dwInfoFlags |= NIIF_LARGE_ICON;
+            let mut icon = picture.map_or(std::ptr::null_mut(), |p| p.icon());
+            let mut up = balloon(h as HWND, &n.title, &n.text, icon);
+            // A Windows that won't take the picture still shows the
+            // notification, with the logo.
+            if !up && !icon.is_null() {
+                DestroyIcon(icon);
+                icon = std::ptr::null_mut();
+                up = balloon(h as HWND, &n.title, &n.text, icon);
             }
-            let put = |text: &str, out: &mut [u16]| {
-                let max = out.len() - 1;
-                for (i, c) in text.encode_utf16().take(max).enumerate() {
-                    out[i] = c;
-                }
-            };
-            put(title, &mut nid.szInfoTitle);
-            // An empty text would remove the notification instead of showing it.
-            put(if text.is_empty() { " " } else { text }, &mut nid.szInfo);
-            Shell_NotifyIconW(NIM_MODIFY, &nid);
-            let last = PICTURE.swap(icon as isize, Ordering::AcqRel);
-            if last != 0 {
-                DestroyIcon(last as HICON);
+            if !up {
+                return;
+            }
+            let replaced = notices.went_up(icon as isize);
+            if replaced != 0 {
+                DestroyIcon(replaced as HICON);
             }
         }
+        if let Ok(mut click) = CLICK.lock() {
+            *click = n.target;
+        }
+    }
+
+    /// Ask Windows to show a notification from the tray icon, with `icon` as
+    /// its picture (null: the tray icon's own). Whether it took it.
+    unsafe fn balloon(h: HWND, title: &str, text: &str, icon: HICON) -> bool {
+        let mut nid = icon_data(h);
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_USER | NIIF_NOSOUND;
+        if !icon.is_null() {
+            nid.hBalloonIcon = icon;
+            nid.dwInfoFlags |= NIIF_LARGE_ICON;
+        }
+        let put = |text: &str, out: &mut [u16]| {
+            let max = out.len() - 1;
+            for (i, c) in text.encode_utf16().take(max).enumerate() {
+                out[i] = c;
+            }
+        };
+        put(title, &mut nid.szInfoTitle);
+        // An empty text would remove the notification instead of showing it.
+        put(if text.is_empty() { " " } else { text }, &mut nid.szInfo);
+        Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
     }
 
     /// Windows' "Animation effects" (Settings → Accessibility → Visual effects).
@@ -1217,8 +1337,10 @@ mod win {
                 match (lparam & 0xffff) as u32 {
                     WM_LBUTTONUP => send(TrayAction::Open),
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                    // NIN_BALLOONUSERCLICK: RustCord's notification was clicked.
-                    0x0405 => send(TrayAction::Notification),
+                    // NIN_BALLOONUSERCLICK: RustCord's notification was
+                    // clicked. Windows doesn't say which one: the one on
+                    // screen, the latest.
+                    0x0405 => send(TrayAction::Notification(CLICK.lock().ok().and_then(|mut t| t.take()))),
                     _ => {}
                 }
                 0
@@ -1379,6 +1501,37 @@ mod win {
         }
 
         #[test]
+        fn a_replaced_avatar_and_the_last_one_on_a_logout_are_freed() {
+            let mut notices = super::Notices { icon: 0, up: false };
+            // One up with an avatar, a second one replacing it: the first's
+            // picture is handed back to be freed.
+            assert_eq!(notices.went_up(41), 0);
+            assert_eq!(notices.went_up(42), 41);
+            // The account leaves: the one on screen comes down, its picture goes.
+            assert_eq!(notices.clear(), (true, 42), "the notification on screen and its avatar stay after a logout");
+            // Nothing is left to take down or free.
+            assert_eq!(notices.clear(), (false, 0));
+        }
+
+        /// (The one test on the shared notification state: tests run at the
+        /// same time, and a second would take numbers in between.)
+        #[test]
+        fn waiting_notifications_show_only_while_newest_and_never_after_a_logout() {
+            use crate::tray::NotificationTarget;
+            use discord::model::Id;
+            let first = super::ask();
+            let second = super::ask();
+            assert!(!super::is_latest(first), "a notification replaced while it waited would show after all");
+            assert!(super::is_latest(second));
+            // The second one is on its way (its avatar loading) and the one
+            // before is on screen when the account logs out or switches.
+            *super::CLICK.lock().unwrap() = Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(2) });
+            super::clear_notifications();
+            assert!(!super::is_latest(second), "a notification of the account that left would still show");
+            assert_eq!(*super::CLICK.lock().unwrap(), None, "a click after a logout would open the old account's channel");
+        }
+
+        #[test]
         fn badge_numbers_are_inked_inside_the_circle() {
             for n in [16usize, 24, 32] {
                 for text in ["1", "3", "8", "9+"] {
@@ -1398,7 +1551,24 @@ mod win {
 
 #[cfg(test)]
 mod tests {
-    use super::{CallState, TrayIcon, TrayState};
+    use super::{CallState, NotificationTarget, TrayIcon, TrayState};
+    use discord::model::Id;
+
+    #[test]
+    fn a_notification_opens_its_own_channel_for_its_own_account_only() {
+        let thread = NotificationTarget { account: Some(Id(1)), guild: Some(Id(10)), channel: Id(100) };
+        let known = |c: Id| c == Id(100);
+        // The thread itself, not its parent channel.
+        assert_eq!(thread.open_in(Some(Id(1)), known), Some((Some(Id(10)), Id(100))));
+        // Switched to another account, or logged out: nothing opens there.
+        assert_eq!(thread.open_in(Some(Id(2)), known), None);
+        assert_eq!(thread.open_in(None, known), None);
+        // The channel is gone (left, deleted).
+        assert_eq!(thread.open_in(Some(Id(1)), |_| false), None);
+        // A DM in the demo (which has no account).
+        let dm = NotificationTarget { account: None, guild: None, channel: Id(5) };
+        assert_eq!(dm.open_in(None, |c| c == Id(5)), Some((None, Id(5))));
+    }
 
     #[test]
     fn the_tray_icon_follows_discords_order() {

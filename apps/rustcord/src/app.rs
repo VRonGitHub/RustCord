@@ -660,8 +660,6 @@ pub struct RustCord {
     anything_unread: bool,
     /// What the tray icon and its menu show.
     tray_state: crate::tray::TrayState,
-    /// Where the last Windows notification came from (clicking it goes there).
-    pub(crate) notified: Option<(Option<Id>, Id)>,
     /// Windows' light / dark mode, looked at every few seconds while followed.
     device_theme_at: Option<Instant>,
     /// The RGB colour choice's place on the hue wheel (see `rgb.rs`).
@@ -1121,7 +1119,6 @@ impl RustCord {
             badge_button: false,
             anything_unread: false,
             tray_state: Default::default(),
-            notified: None,
             device_theme_at: None,
             rgb: Default::default(),
             tray,
@@ -1293,6 +1290,9 @@ impl RustCord {
         // waiting for Discord would be sent as the next account.
         self.uploads.clear();
         self.compose = Default::default();
+        // Its notification (with its sender's avatar) goes too, those on
+        // their way never show, and clicking one opens nothing.
+        crate::tray::clear_notifications();
         self.ctx.forget_all_images();
         crate::diagnostics::release_unused_memory();
         let nav = crate::features::load_nav(crate::features::nav_file(next).as_deref());
@@ -1493,9 +1493,11 @@ impl RustCord {
                     self.settings_tab = SettingsTab::VoiceVideo;
                     self.settings_open = true;
                 }
-                TrayAction::Notification => {
+                TrayAction::Notification(target) => {
                     self.show_window(ctx);
-                    if let Some((guild, channel)) = self.notified.take().filter(|(_, c)| self.store.channels.contains_key(c)) {
+                    // Exactly the clicked notification's channel, and only
+                    // for the account it came to.
+                    if let Some((guild, channel)) = target.and_then(|t| t.open_in(self.account, |c| self.store.channels.contains_key(&c))) {
                         self.settings_open = false;
                         self.select_guild(guild);
                         self.select_channel(Some(channel));
@@ -4758,6 +4760,8 @@ impl RustCord {
 
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
+    /// `avatar` is the sender's, still and 128 px, as Discord web's
+    /// notifications ask for it.
     fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String) {
         let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
@@ -4778,8 +4782,8 @@ impl RustCord {
         };
         let body = self.readable_mentions(guild, channel, text);
         let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
-        self.notified = Some((guild, channel));
-        crate::tray::notify_with_avatar(title, body, avatar);
+        let target = crate::tray::NotificationTarget { account: self.account, guild, channel };
+        crate::tray::notify(crate::tray::Notification { title, text: body, avatar: Some(avatar), target: Some(target) });
         // Discord flashes the taskbar button along with the notification
         // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
         if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {

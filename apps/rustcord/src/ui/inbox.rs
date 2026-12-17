@@ -535,8 +535,8 @@ impl RustCord {
             let who = self.store.name_in(guild, Some(s.channel_id), &m.author);
             let text = self.readable_mentions(guild, s.channel_id, &m.content);
             let body = if text.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { format!("{who}: {text}") };
-            self.notified = Some((guild, s.channel_id));
-            crate::tray::notify(crate::i18n::tr("⏰ Reminder Due"), &body);
+            let target = crate::tray::NotificationTarget { account: self.account, guild, channel: s.channel_id };
+            crate::tray::notify(crate::tray::Notification { title: crate::i18n::tr("⏰ Reminder Due").to_string(), text: body, avatar: None, target: Some(target) });
         }
         if let Some(w) = wait {
             self.ctx.request_repaint_after(w.min(std::time::Duration::from_secs(3600)) + std::time::Duration::from_millis(50));

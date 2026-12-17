@@ -1853,7 +1853,7 @@ impl RustCord {
             self.prefs.desktop_notifications = v;
             self.save_prefs();
             if v {
-                crate::tray::notify("RustCord", crate::i18n::tr("Notifications are on."));
+                crate::tray::notify(crate::tray::Notification { title: "RustCord".into(), text: crate::i18n::tr("Notifications are on.").into(), avatar: None, target: None });
             }
         }
         // (Discord's desktop app offers it on Windows only.)

@@ -669,6 +669,63 @@ fn keep_on_disk(url: &str) -> bool {
 /// The downloaded-files cache, for the two functions below.
 static FILES: std::sync::OnceLock<Arc<Mutex<HashMap<String, Entry>>>> = std::sync::OnceLock::new();
 
+/// What [`fetch_uncached`] works with: the loader's client, its runtime and
+/// its disk cache folder.
+static FETCHER: std::sync::OnceLock<(reqwest::Client, tokio::runtime::Handle, Option<Arc<std::path::Path>>)> = std::sync::OnceLock::new();
+
+/// A picture for use outside egui that must not be kept anywhere (a
+/// notification's avatar): the bytes RustCord already holds for it, in memory
+/// or in the disk cache, or else a download that is neither cached nor written
+/// to disk, so nothing of it outlives its use. None if it isn't there within
+/// `wait`. It blocks: never call it on the UI thread.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fetch_uncached(url: &str, wait: Duration) -> Option<Arc<[u8]>> {
+    let url = without_fragment(url);
+    // (Never plain http, as for every picture.)
+    if !url.starts_with("https://") {
+        return None;
+    }
+    let held = FILES.get().and_then(|c| match c.lock().ok()?.get(url) {
+        Some(Entry::Ready(bytes, _, _)) => Some(bytes.clone()),
+        _ => None,
+    });
+    if held.is_some() {
+        return held;
+    }
+    let (client, runtime, disk) = FETCHER.get()?;
+    let file = disk.as_ref().filter(|_| keep_on_disk(url)).map(|d| d.join(disk_name(url)));
+    if let Some(bytes) = file.and_then(|f| read_file(&f)).filter(|b| !b.is_empty()) {
+        return Some(bytes);
+    }
+    let sent = Instant::now();
+    let download = async {
+        let mut resp = client.get(url).send().await.map_err(Fetch::Net)?.error_for_status().map_err(Fetch::Net)?;
+        if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
+            return Err(Fetch::TooBig);
+        }
+        read_body(&mut resp).await
+    };
+    match runtime.block_on(tokio::time::timeout(wait, download)) {
+        Ok(Ok(bytes)) => {
+            discord::reqlog::record_media("GET", url, sent, Some(200), bytes.len() as u64, None);
+            Some(bytes)
+        }
+        Ok(Err(Fetch::TooBig)) => {
+            discord::reqlog::record_media("GET", url, sent, Some(200), 0, Some("too big; not loaded".into()));
+            None
+        }
+        Ok(Err(Fetch::Net(e))) => {
+            let why = if e.status().is_some() { None } else { Some("couldn't connect".to_string()) };
+            discord::reqlog::record_media("GET", url, sent, e.status().map(|s| s.as_u16()), 0, why);
+            None
+        }
+        Err(_) => {
+            discord::reqlog::record_media("GET", url, sent, None, 0, Some("timed out".into()));
+            None
+        }
+    }
+}
+
 /// Drop downloaded files nobody has asked for lately. The cache used to be
 /// swept only when another image was requested, so an idle window kept
 /// tens of MB of already-decoded files for as long as it stayed idle.
@@ -785,12 +842,14 @@ impl NetImages {
         }
         let cache: Arc<Mutex<HashMap<String, Entry>>> = Default::default();
         let _ = FILES.set(cache.clone());
+        let disk: Option<Arc<std::path::Path>> = disk.map(Arc::from);
+        let _ = FETCHER.set((client.clone(), runtime.handle().clone(), disk.clone()));
         ctx.add_bytes_loader(Arc::new(Self {
             client,
             runtime,
             permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT)),
             cache,
-            disk: disk.map(Arc::from),
+            disk,
             last_sweep: Mutex::new(Instant::now()),
         }));
     }
