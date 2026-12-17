@@ -811,7 +811,7 @@ fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
     if base.starts_with("bytes://") {
         base.clone()
     } else if is_gif_attachment(a) {
-        super::anim(&a.url)
+        a.url.clone()
     } else {
         let sep = if base.contains('?') { '&' } else { '?' };
         format!("{base}{sep}width={}&height={}", w as u32, h as u32)
@@ -4012,7 +4012,7 @@ impl RustCord {
         } else if a.is_image() {
             let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
             let (url, size) = attachment_picture(a, max_w);
-            let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
+            let r = super::chat_media_image(ui, a.id, url, size, 8.0, a.placeholder.as_deref());
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
             if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -4091,7 +4091,8 @@ impl RustCord {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-                super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
+                let url = super::chat_gif(&picture_url(a, cw, ch), ui.rect_contains_pointer(rect));
+                super::paint_cover(ui, rect, &url, rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
