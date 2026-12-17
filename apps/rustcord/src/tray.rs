@@ -379,9 +379,11 @@ impl TrayState {
 #[cfg(windows)]
 mod win {
     use super::{Notification, NotificationTarget, TrayAction};
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
     use std::sync::mpsc::{Receiver, Sender};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
@@ -517,51 +519,145 @@ mod win {
         }
     }
 
-    /// Taken by every notification asked for and by every clear: one shows
-    /// only while its number is still the latest. Windows shows one at a
-    /// time, so one that a newer one replaced isn't shown first, and nothing
-    /// asked for before a logout or account switch shows after it.
-    static LATEST: AtomicU64 = AtomicU64::new(0);
-    /// The notification on screen. Held while one goes up or comes down, so
-    /// a clear ([`clear_notifications`]) never crosses one going up.
-    static NOTICES: Mutex<Notices> = Mutex::new(Notices { icon: 0, up: false });
-    /// Where clicking the notification on screen goes. Kept apart from
-    /// [`NOTICES`]: the tray window's thread reads it, and must never wait
-    /// while Windows is being asked to show something.
-    static CLICK: Mutex<Option<NotificationTarget>> = Mutex::new(None);
+    /// Moves on with every logout or account switch: work asked for under an
+    /// older number is an account's that left, and is dropped.
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    /// What the notification thread has to do, and the bell that wakes it.
+    static JOBS: Mutex<Jobs> = Mutex::new(Jobs { waiting: VecDeque::new(), take_down: false });
+    static JOBS_READY: Condvar = Condvar::new();
+    /// Whether the notification thread runs (it starts with the first one).
+    static WORKER: OnceLock<bool> = OnceLock::new();
+    /// The picture of RustCord's notification on screen (its sender's
+    /// avatar; 0: the logo), kept while Windows may still draw it. Freed when
+    /// the next one replaces it, when it's taken down, or with the tray.
+    static PICTURE: AtomicIsize = AtomicIsize::new(0);
+    /// RustCord's notifications handed to Windows, for a click.
+    static BALLOONS: Mutex<Balloons> = Mutex::new(Balloons { sent: VecDeque::new(), clickable: None, next: 0 });
 
-    /// The number of a notification just asked for (see [`LATEST`]).
-    fn ask() -> u64 {
-        LATEST.fetch_add(1, Ordering::AcqRel) + 1
+    /// How long a notification waits for its avatar, loading and drawing
+    /// included, counted from when it was asked for: the message matters
+    /// more than its picture.
+    const AVATAR_WAIT: Duration = Duration::from_secs(2);
+
+    /// A notification asked for and not shown yet.
+    struct Waiting {
+        /// The account generation it was asked under (see [`GENERATION`]).
+        generation: u64,
+        asked: Instant,
+        n: Notification,
     }
 
-    /// Whether notification `number` may still show (see [`LATEST`]).
-    fn is_latest(number: u64) -> bool {
-        LATEST.load(Ordering::Acquire) == number
+    /// See [`JOBS`].
+    struct Jobs {
+        /// Every notification asked for, in order: each one shows (Windows
+        /// lists the last few), none is skipped for a newer one.
+        waiting: VecDeque<Waiting>,
+        /// A logout asked for the notification on screen to come down. It
+        /// comes before all of `waiting`, which were asked for after it.
+        take_down: bool,
     }
 
-    /// See [`NOTICES`].
-    struct Notices {
-        /// Its picture (the sender's avatar), kept while Windows may still
-        /// draw it: freed when the next one replaces it, or by a clear.
-        icon: isize,
-        /// A notification went up since the last clear.
-        up: bool,
+    enum Job {
+        TakeDown,
+        Show(Waiting),
     }
 
-    impl Notices {
-        /// A notification went up with `icon` (0: RustCord's logo). The
-        /// picture of the one it replaced, to free.
-        fn went_up(&mut self, icon: isize) -> isize {
-            self.up = true;
-            std::mem::replace(&mut self.icon, icon)
+    impl Jobs {
+        fn next(&mut self) -> Option<Job> {
+            if std::mem::take(&mut self.take_down) {
+                return Some(Job::TakeDown);
+            }
+            self.waiting.pop_front().map(Job::Show)
         }
 
-        /// The account logged out or switched. Whether a notification may
-        /// still be on screen, and its picture, to free.
-        fn clear(&mut self) -> (bool, isize) {
-            (std::mem::take(&mut self.up), std::mem::take(&mut self.icon))
+        /// The account logged out or switched: what was waiting, to be
+        /// dropped, and the notification on screen is to come down.
+        fn clear(&mut self) -> VecDeque<Waiting> {
+            self.take_down = true;
+            std::mem::take(&mut self.waiting)
         }
+    }
+
+    /// A notification handed to Windows (see [`Balloons`]).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct Balloon {
+        number: u64,
+        generation: u64,
+        target: Option<NotificationTarget>,
+        sent: Instant,
+    }
+
+    /// Where clicking a notification goes. Windows says only that "the"
+    /// notification was clicked, and that one went on screen
+    /// (NIN_BALLOONSHOW), so the ones handed to it wait here in order until
+    /// it shows them.
+    struct Balloons {
+        /// Handed to Windows and not on screen yet, oldest first.
+        sent: VecDeque<Balloon>,
+        /// The newest one on screen that goes somewhere. One that goes
+        /// nowhere (Settings' test) leaves it, as before notifications had
+        /// avatars; so does one leaving the screen, as Windows keeps it in its
+        /// list, where it can still be clicked.
+        clickable: Option<Balloon>,
+        next: u64,
+    }
+
+    impl Balloons {
+        /// The most kept waiting for Windows.
+        const MAX_SENT: usize = 8;
+        /// How long Windows may take to show one before it's taken for one
+        /// it never showed. (It shows them the moment it's handed them.)
+        const SHOW_WAIT: Duration = Duration::from_secs(3);
+
+        /// One is being handed to Windows. Its number, to withdraw it if
+        /// Windows refuses it.
+        fn send(&mut self, generation: u64, target: Option<NotificationTarget>, now: Instant) -> u64 {
+            self.next += 1;
+            if self.sent.len() >= Self::MAX_SENT {
+                self.sent.pop_front();
+            }
+            self.sent.push_back(Balloon { number: self.next, generation, target, sent: now });
+            self.next
+        }
+
+        fn withdraw(&mut self, number: u64) {
+            self.sent.retain(|b| b.number != number);
+        }
+
+        /// Windows put one on screen: the oldest handed to it, past any of
+        /// an account that left and any it never showed.
+        fn shown(&mut self, generation: u64, now: Instant) {
+            self.sent.retain(|b| b.generation == generation);
+            while self.sent.len() > 1 && self.sent.front().is_some_and(|b| now.duration_since(b.sent) > Self::SHOW_WAIT) {
+                self.sent.pop_front();
+            }
+            if let Some(b) = self.sent.pop_front().filter(|b| b.target.is_some()) {
+                self.clickable = Some(b);
+            }
+        }
+
+        /// A notification was clicked: where it goes, once. With none on
+        /// screen (Windows never said), the newest handed to it, as before.
+        fn clicked(&mut self, generation: u64) -> Option<NotificationTarget> {
+            let b = self.clickable.take().or_else(|| {
+                let newest = self.sent.iter().rposition(|b| b.target.is_some())?;
+                self.sent.remove(newest)
+            })?;
+            b.target.filter(|_| b.generation == generation)
+        }
+
+        fn clear(&mut self) {
+            self.sent.clear();
+            self.clickable = None;
+        }
+    }
+
+    fn balloons() -> MutexGuard<'static, Balloons> {
+        BALLOONS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn generation() -> u64 {
+        GENERATION.load(Ordering::Acquire)
     }
 
     /// A Windows notification from the tray icon (silent: RustCord plays its
@@ -571,69 +667,85 @@ mod win {
     /// avatars and shows the notifications, in order, so nothing is fetched,
     /// decoded or waited for on the UI thread.
     pub fn notify(n: Notification) {
-        static QUEUE: OnceLock<Option<Sender<(u64, Notification)>>> = OnceLock::new();
-        let number = ask();
-        let queue = QUEUE.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<(u64, Notification)>();
-            let work = move || {
-                while let Ok(next) = rx.recv() {
-                    // Of those waiting only the newest can show.
-                    let (number, n) = rx.try_iter().last().unwrap_or(next);
-                    if !is_latest(number) {
-                        continue;
+        let waiting = Waiting { generation: generation(), asked: Instant::now(), n };
+        let worker = *WORKER.get_or_init(|| std::thread::Builder::new().name("rustcord-notify".into()).spawn(work).is_ok());
+        if worker {
+            JOBS.lock().unwrap_or_else(PoisonError::into_inner).waiting.push_back(waiting);
+            JOBS_READY.notify_one();
+        } else {
+            // (No thread to load the avatar: shown at once, with the logo.)
+            put_up(&waiting.n, waiting.generation, None);
+        }
+    }
+
+    /// The account logged out or switched to another: notifications still
+    /// waiting are dropped, with their text and avatar address, the one
+    /// being made ready is dropped as soon as its thread sees this (also in
+    /// the middle of loading its avatar), and the one on screen comes down.
+    /// A click no longer opens anything. Windows itself isn't asked here:
+    /// the notification thread does that, so the UI never waits for it.
+    pub fn clear_notifications() {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+        balloons().clear();
+        let dropped = JOBS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        JOBS_READY.notify_one();
+        // (Freed here, outside the lock.)
+        drop(dropped);
+    }
+
+    /// The notification thread: shows them one after another, each once
+    /// its avatar is had (or its time for one is up), and takes the one on
+    /// screen down for a logout.
+    fn work() {
+        // Whether one of RustCord's may be on screen.
+        let mut up = false;
+        loop {
+            let job = {
+                let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(job) = jobs.next() {
+                        break job;
                     }
-                    let picture = n.avatar.as_deref().and_then(avatar_canvas);
-                    show(number, &n, picture.as_ref());
+                    jobs = JOBS_READY.wait(jobs).unwrap_or_else(PoisonError::into_inner);
                 }
             };
-            std::thread::Builder::new().name("rustcord-notify".into()).spawn(work).ok()?;
-            Some(tx)
-        });
-        let unsent = match queue {
-            Some(tx) => tx.send((number, n)).err().map(|e| e.0),
-            None => Some((number, n)),
-        };
-        // (No thread to load the avatar: shown at once, with the logo.)
-        if let Some((number, n)) = unsent {
-            show(number, &n, None);
-        }
-    }
-
-    /// The account logged out or switched to another: its notification
-    /// leaves the screen and its picture memory, those still on their way
-    /// never show, and clicking one no longer opens anything.
-    pub fn clear_notifications() {
-        let Ok(mut notices) = NOTICES.lock() else { return };
-        // (Taken while NOTICES is held: a notification going up checks its
-        // number under the same lock.)
-        ask();
-        let (up, icon) = notices.clear();
-        if let Ok(mut click) = CLICK.lock() {
-            *click = None;
-        }
-        let h = TRAY_HWND.load(Ordering::Acquire);
-        // SAFETY: the tray icon's own window, and the icon NOTICES kept.
-        unsafe {
-            if up && h != 0 {
-                // An empty text takes the notification down.
-                let mut nid = icon_data(h as HWND);
-                nid.uFlags = NIF_INFO;
-                Shell_NotifyIconW(NIM_MODIFY, &nid);
-            }
-            if icon != 0 {
-                DestroyIcon(icon as HICON);
+            match job {
+                Job::TakeDown => up = up && !take_down(),
+                Job::Show(waiting) => {
+                    let under = waiting.generation;
+                    let stale = || generation() != under;
+                    if let Some((n, picture)) = prepare(waiting, &stale, crate::net_images::fetch_uncached) {
+                        up |= !stale() && put_up(&n, under, picture.as_ref());
+                    }
+                }
             }
         }
     }
 
-    /// The avatar at `url` as a notification shows it. It is fetched for this
-    /// alone and kept nowhere (see `net_images::fetch_uncached`). None if it
-    /// can't be had within [`AVATAR_WAIT`]: the message matters more than its
-    /// picture.
-    fn avatar_canvas(url: &str) -> Option<Canvas> {
-        const AVATAR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-        let bytes = crate::net_images::fetch_uncached(url, AVATAR_WAIT)?;
-        let picture = crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(&bytes).map_err(|e| e.to_string())).ok()?;
+    /// `waiting` made ready to show: its avatar loaded (by `fetch`) and
+    /// drawn, or None for the logo. None at all once the account it came for
+    /// left (`stale`): it's dropped on the spot, with whatever of its avatar
+    /// was had.
+    fn prepare(waiting: Waiting, stale: &dyn Fn() -> bool, fetch: impl FnOnce(&str, Instant, &dyn Fn() -> bool) -> Option<Arc<[u8]>>) -> Option<(Notification, Option<Canvas>)> {
+        if stale() {
+            return None;
+        }
+        let deadline = waiting.asked + AVATAR_WAIT;
+        let bytes = waiting.n.avatar.as_deref().and_then(|url| fetch(url, deadline, stale));
+        if stale() {
+            return None;
+        }
+        let picture = bytes.filter(|_| Instant::now() < deadline).and_then(|b| avatar_canvas(&b));
+        if stale() {
+            return None;
+        }
+        Some((waiting.n, picture))
+    }
+
+    /// An avatar as a notification shows it. It's fetched for this alone and
+    /// kept nowhere (see `net_images::fetch_uncached`).
+    fn avatar_canvas(bytes: &[u8]) -> Option<Canvas> {
+        let picture = crate::net_images::survive_panic("notification avatar", || crate::net_images::decode_limited(bytes).map_err(|e| e.to_string())).ok()?;
         // Windows takes a large icon or bigger (32 px at 100 %) and shows it
         // at 48: twice the large icon stays sharp.
         // SAFETY: a plain system metric.
@@ -654,38 +766,66 @@ mod win {
         cv
     }
 
-    /// Put notification `number` up, with `picture` or else the tray icon's
-    /// own, unless a newer one or a clear took its place meanwhile. Its click
-    /// target is set once it's up.
-    fn show(number: u64, n: &Notification, picture: Option<&Canvas>) {
-        let Ok(mut notices) = NOTICES.lock() else { return };
+    /// Put `n` on screen with `picture`, or with the logo when Windows won't
+    /// take the picture. Whether it went up.
+    fn put_up(n: &Notification, generation: u64, picture: Option<&Canvas>) -> bool {
         let h = TRAY_HWND.load(Ordering::Acquire);
-        if h == 0 || !is_latest(number) {
-            return;
+        if h == 0 {
+            return false;
         }
         // SAFETY: the tray icon's own window; the icon made here is either
-        // kept in NOTICES or destroyed.
+        // kept in PICTURE or destroyed.
         unsafe {
             let mut icon = picture.map_or(std::ptr::null_mut(), |p| p.icon());
-            let mut up = balloon(h as HWND, &n.title, &n.text, icon);
-            // A Windows that won't take the picture still shows the
-            // notification, with the logo.
+            let mut up = hand_over(h as HWND, n, generation, icon);
             if !up && !icon.is_null() {
                 DestroyIcon(icon);
                 icon = std::ptr::null_mut();
-                up = balloon(h as HWND, &n.title, &n.text, icon);
+                up = hand_over(h as HWND, n, generation, icon);
             }
-            if !up {
-                return;
+            if up {
+                let replaced = PICTURE.swap(icon as isize, Ordering::AcqRel);
+                if replaced != 0 {
+                    DestroyIcon(replaced as HICON);
+                }
             }
-            let replaced = notices.went_up(icon as isize);
-            if replaced != 0 {
-                DestroyIcon(replaced as HICON);
+            up
+        }
+    }
+
+    /// [`balloon`], noted in [`BALLOONS`] first (Windows says it's on screen
+    /// before the call returns) and withdrawn if Windows refuses it.
+    unsafe fn hand_over(h: HWND, n: &Notification, generation: u64, icon: HICON) -> bool {
+        let number = balloons().send(generation, n.target, Instant::now());
+        let up = balloon(h, &n.title, &n.text, icon);
+        if !up {
+            balloons().withdraw(number);
+        }
+        up
+    }
+
+    /// Take RustCord's notification off the screen (an empty text does that)
+    /// and free its picture. Whether that's done: when Windows refuses, the
+    /// picture is kept, as Windows may still be drawing it.
+    fn take_down() -> bool {
+        let h = TRAY_HWND.load(Ordering::Acquire);
+        // (The tray is gone, and its notification with it.)
+        if h == 0 {
+            return true;
+        }
+        // SAFETY: the tray icon's own window, and the icon PICTURE kept.
+        unsafe {
+            let mut nid = icon_data(h as HWND);
+            nid.uFlags = NIF_INFO;
+            if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
+                return false;
+            }
+            let picture = PICTURE.swap(0, Ordering::AcqRel);
+            if picture != 0 {
+                DestroyIcon(picture as HICON);
             }
         }
-        if let Ok(mut click) = CLICK.lock() {
-            *click = n.target;
-        }
+        true
     }
 
     /// Ask Windows to show a notification from the tray icon, with `icon` as
@@ -1337,10 +1477,18 @@ mod win {
                 match (lparam & 0xffff) as u32 {
                     WM_LBUTTONUP => send(TrayAction::Open),
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                    // NIN_BALLOONUSERCLICK: RustCord's notification was
-                    // clicked. Windows doesn't say which one: the one on
-                    // screen, the latest.
-                    0x0405 => send(TrayAction::Notification(CLICK.lock().ok().and_then(|mut t| t.take()))),
+                    // NIN_BALLOONSHOW: one of RustCord's notifications went
+                    // on screen.
+                    0x0402 => balloons().shown(generation(), Instant::now()),
+                    // NIN_BALLOONUSERCLICK: one was clicked. Windows doesn't
+                    // say which: the newest on screen that goes somewhere.
+                    0x0405 => {
+                        let target = balloons().clicked(generation());
+                        send(TrayAction::Notification(target));
+                    }
+                    // (NIN_BALLOONHIDE and NIN_BALLOONTIMEOUT, it left the
+                    // screen: Windows keeps it in its list, where a click
+                    // still comes here, so where that goes stays.)
                     _ => {}
                 }
                 0
@@ -1369,6 +1517,11 @@ mod win {
             WM_CLOSE => {
                 let nid = icon_data(hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &nid);
+                // (Its notification went with it: so does its picture.)
+                let picture = PICTURE.swap(0, Ordering::AcqRel);
+                if picture != 0 {
+                    DestroyIcon(picture as HICON);
+                }
                 DestroyWindow(hwnd);
                 0
             }
@@ -1500,35 +1653,164 @@ mod win {
             }
         }
 
+        fn note(text: &str, channel: Option<u64>) -> crate::tray::Notification {
+            use crate::tray::NotificationTarget;
+            use discord::model::Id;
+            let target = channel.map(|c| NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(c) });
+            crate::tray::Notification { title: "RustCord".into(), text: text.into(), avatar: Some("https://cdn.discordapp.com/embed/avatars/0.png".into()), target }
+        }
+
+        fn waiting(generation: u64, n: crate::tray::Notification) -> super::Waiting {
+            super::Waiting { generation, asked: std::time::Instant::now(), n }
+        }
+
+        fn texts(jobs: &mut super::Jobs) -> Vec<String> {
+            std::iter::from_fn(|| jobs.next())
+                .map(|job| match job {
+                    super::Job::TakeDown => "(take down)".to_string(),
+                    super::Job::Show(w) => w.n.text,
+                })
+                .collect()
+        }
+
         #[test]
-        fn a_replaced_avatar_and_the_last_one_on_a_logout_are_freed() {
-            let mut notices = super::Notices { icon: 0, up: false };
-            // One up with an avatar, a second one replacing it: the first's
-            // picture is handed back to be freed.
-            assert_eq!(notices.went_up(41), 0);
-            assert_eq!(notices.went_up(42), 41);
-            // The account leaves: the one on screen comes down, its picture goes.
-            assert_eq!(notices.clear(), (true, 42), "the notification on screen and its avatar stay after a logout");
-            // Nothing is left to take down or free.
-            assert_eq!(notices.clear(), (false, 0));
+        fn every_notification_shows_in_order_and_a_logout_drops_those_waiting() {
+            let mut jobs = super::Jobs { waiting: Default::default(), take_down: false };
+            // Two messages and a reminder, quicker than their avatars load.
+            for text in ["first", "second", "reminder"] {
+                jobs.waiting.push_back(waiting(0, note(text, Some(2))));
+            }
+            assert_eq!(texts(&mut jobs), ["first", "second", "reminder"], "a notification was skipped for a newer one");
+
+            // A logout with two still waiting: they're handed back to be
+            // freed, and the one on screen comes down before the next
+            // account's first.
+            jobs.waiting.push_back(waiting(0, note("old account", Some(2))));
+            jobs.waiting.push_back(waiting(0, note("old account too", Some(2))));
+            let dropped = jobs.clear();
+            assert_eq!(dropped.len(), 2);
+            assert!(jobs.waiting.is_empty(), "the old account's notifications are still kept");
+            jobs.waiting.push_back(waiting(1, note("new account", Some(3))));
+            assert_eq!(texts(&mut jobs), ["(take down)", "new account"]);
+        }
+
+        #[test]
+        fn a_click_opens_the_notification_windows_showed_not_the_newest_handed_over() {
+            use crate::tray::NotificationTarget;
+            use discord::model::Id;
+            use std::time::{Duration, Instant};
+            let at = |c: u64| Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(c) });
+            let mut b = super::Balloons { sent: Default::default(), clickable: None, next: 0 };
+            let now = Instant::now();
+
+            // Two handed over before Windows shows the first: the first opens.
+            b.send(0, at(10), now);
+            b.send(0, at(20), now);
+            b.shown(0, now);
+            assert_eq!(b.clicked(0), at(10), "a click opened a notification that wasn't on screen yet");
+            b.shown(0, now);
+            assert_eq!(b.clicked(0), at(20));
+            assert_eq!(b.clicked(0), None, "one click opened twice");
+
+            // Settings' test notification doesn't take a message's place.
+            b.send(0, at(30), now);
+            b.shown(0, now);
+            b.send(0, None, now);
+            b.shown(0, now);
+            assert_eq!(b.clicked(0), at(30));
+
+            // One Windows refused never counts.
+            let refused = b.send(0, at(40), now);
+            b.withdraw(refused);
+            b.send(0, at(50), now);
+            b.shown(0, now);
+            assert_eq!(b.clicked(0), at(50));
+
+            // One Windows never showed is passed over by the next.
+            b.send(0, at(60), now);
+            b.send(0, at(70), now + Duration::from_secs(10));
+            b.shown(0, now + Duration::from_secs(10));
+            assert_eq!(b.clicked(0), at(70));
+
+            // Windows never said it showed it: the newest, as before.
+            b.send(0, at(80), now);
+            assert_eq!(b.clicked(0), at(80));
+
+            // The account left: neither one on screen nor one on its way
+            // opens anything.
+            b.send(0, at(90), now);
+            b.shown(0, now);
+            assert_eq!(b.clicked(1), None, "a click after a logout opened the old account's channel");
+            b.send(0, at(100), now);
+            b.shown(1, now);
+            assert_eq!(b.clicked(1), None);
+            b.send(1, at(110), now);
+            b.clear();
+            assert_eq!((b.sent.len(), b.clickable), (0, None), "a logout kept where notifications go");
+        }
+
+        /// A small picture, as the CDN sends one.
+        fn png() -> std::sync::Arc<[u8]> {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 30, 30, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner().into()
+        }
+
+        #[test]
+        fn a_notification_whose_account_left_while_its_avatar_loaded_is_dropped() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::time::Instant;
+            let left = AtomicBool::new(false);
+            let stale = || left.load(Ordering::Relaxed);
+
+            // In time, and the account stays: shown with the avatar.
+            let ready = super::prepare(waiting(0, note("hi", Some(2))), &stale, |url: &str, deadline: Instant, _: &dyn Fn() -> bool| {
+                assert_eq!(url, "https://cdn.discordapp.com/embed/avatars/0.png");
+                assert!(deadline > Instant::now() && deadline <= Instant::now() + super::AVATAR_WAIT);
+                Some(png())
+            });
+            let (n, picture) = ready.expect("the notification was dropped");
+            assert_eq!(n.text, "hi");
+            assert!(picture.is_some(), "the avatar wasn't drawn");
+
+            // Its time ran out while it loaded: shown with the logo.
+            let mut late = waiting(0, note("late", Some(2)));
+            late.asked -= super::AVATAR_WAIT;
+            let (_, picture) = super::prepare(late, &stale, |_: &str, _: Instant, _: &dyn Fn() -> bool| Some(png())).expect("dropped");
+            assert!(picture.is_none(), "the avatar held the notification up past its time");
+
+            // The account logs out while the avatar loads: the load is
+            // called off and the notification goes, avatar and all.
+            let gone = super::prepare(waiting(0, note("secret", Some(2))), &stale, |_: &str, _: Instant, cancelled: &dyn Fn() -> bool| {
+                assert!(!cancelled());
+                left.store(true, Ordering::Relaxed);
+                assert!(cancelled(), "the avatar's load isn't called off by a logout");
+                Some(png())
+            });
+            assert!(gone.is_none(), "a notification of an account that left would still show");
+            // And one waiting is dropped before anything is loaded.
+            let never = super::prepare(waiting(0, note("secret", Some(2))), &stale, |_: &str, _: Instant, _: &dyn Fn() -> bool| unreachable!("loaded for an account that left"));
+            assert!(never.is_none());
         }
 
         /// (The one test on the shared notification state: tests run at the
-        /// same time, and a second would take numbers in between.)
+        /// same time.)
         #[test]
-        fn waiting_notifications_show_only_while_newest_and_never_after_a_logout() {
+        fn a_logout_empties_the_queue_and_where_clicks_go_without_asking_windows() {
             use crate::tray::NotificationTarget;
             use discord::model::Id;
-            let first = super::ask();
-            let second = super::ask();
-            assert!(!super::is_latest(first), "a notification replaced while it waited would show after all");
-            assert!(super::is_latest(second));
-            // The second one is on its way (its avatar loading) and the one
-            // before is on screen when the account logs out or switches.
-            *super::CLICK.lock().unwrap() = Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(2) });
+            let before = super::generation();
+            super::JOBS.lock().unwrap().waiting.push_back(waiting(before, note("old account", Some(2))));
+            super::balloons().send(before, Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(2) }), std::time::Instant::now());
+            super::balloons().shown(before, std::time::Instant::now());
             super::clear_notifications();
-            assert!(!super::is_latest(second), "a notification of the account that left would still show");
-            assert_eq!(*super::CLICK.lock().unwrap(), None, "a click after a logout would open the old account's channel");
+            assert_ne!(super::generation(), before, "work under way for the old account isn't called off");
+            let mut jobs = super::JOBS.lock().unwrap();
+            assert!(jobs.waiting.is_empty(), "the old account's notifications are still queued");
+            assert!(jobs.take_down, "the notification on screen isn't taken down");
+            jobs.take_down = false;
+            drop(jobs);
+            assert_eq!(super::balloons().clicked(super::generation()), None, "a click after a logout would open the old account's channel");
         }
 
         #[test]
