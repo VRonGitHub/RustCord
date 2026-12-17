@@ -527,12 +527,11 @@ mod win {
     static JOBS_READY: Condvar = Condvar::new();
     /// Whether the notification thread runs (it starts with the first one).
     static WORKER: OnceLock<bool> = OnceLock::new();
-    /// The picture of RustCord's notification on screen (its sender's
-    /// avatar; 0: the logo), kept while Windows may still draw it. Freed when
-    /// the next one replaces it, when it's taken down, or with the tray.
-    static PICTURE: AtomicIsize = AtomicIsize::new(0);
+    /// The pictures of RustCord's notifications (their senders' avatars).
+    /// Never held while Windows is asked anything.
+    static PICTURES: Mutex<Pictures> = Mutex::new(Pictures { shown: 0, handing: 0 });
     /// RustCord's notifications handed to Windows, for a click.
-    static BALLOONS: Mutex<Balloons> = Mutex::new(Balloons { sent: VecDeque::new(), clickable: None, next: 0 });
+    static BALLOONS: Mutex<Balloons> = Mutex::new(Balloons { sent: VecDeque::new(), shown: None, reports: false, next: 0 });
 
     /// How long a notification waits for its avatar, loading and drawing
     /// included, counted from when it was asked for: the message matters
@@ -578,45 +577,97 @@ mod win {
         }
     }
 
+    /// See [`PICTURES`]. Each is freed once: when the next one replaces it,
+    /// when it's taken down, or with the tray.
+    struct Pictures {
+        /// The picture of the notification on screen (0: the logo), kept
+        /// while Windows may still draw it.
+        shown: isize,
+        /// One being handed to Windows right now, kept here before Windows
+        /// is asked, so the tray going away meanwhile frees it too.
+        handing: isize,
+    }
+
+    impl Pictures {
+        /// Windows took `icon` (`took`) or refused it. The picture to free:
+        /// the one it replaced, or itself when refused. None (0) when the
+        /// tray went away meanwhile: it freed it.
+        fn handed(&mut self, icon: isize, took: bool) -> isize {
+            if self.handing != icon {
+                return 0;
+            }
+            self.handing = 0;
+            if took {
+                std::mem::replace(&mut self.shown, icon)
+            } else {
+                icon
+            }
+        }
+
+        /// The notification came down: its picture, to free.
+        fn taken_down(&mut self) -> isize {
+            std::mem::take(&mut self.shown)
+        }
+
+        /// The tray goes: every picture, to free.
+        fn all(&mut self) -> [isize; 2] {
+            [std::mem::take(&mut self.shown), std::mem::take(&mut self.handing)]
+        }
+    }
+
+    fn pictures() -> MutexGuard<'static, Pictures> {
+        PICTURES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Free a notification's picture (0: none).
+    fn free(picture: isize) {
+        if picture != 0 {
+            // SAFETY: an icon RustCord made, taken out of PICTURES, so freed once.
+            unsafe { DestroyIcon(picture as HICON) };
+        }
+    }
+
     /// A notification handed to Windows (see [`Balloons`]).
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct Balloon {
         number: u64,
         generation: u64,
         target: Option<NotificationTarget>,
-        sent: Instant,
     }
 
     /// Where clicking a notification goes. Windows says only that "the"
     /// notification was clicked, and that one went on screen
-    /// (NIN_BALLOONSHOW), so the ones handed to it wait here in order until
-    /// it shows them.
+    /// (NIN_BALLOONSHOW), with no word of which: the ones handed to it wait
+    /// here in order, and each report takes the oldest.
     struct Balloons {
-        /// Handed to Windows and not on screen yet, oldest first.
+        /// Handed to Windows and not reported on screen yet, oldest first.
         sent: VecDeque<Balloon>,
-        /// The newest one on screen that goes somewhere. One that goes
-        /// nowhere (Settings' test) leaves it, as before notifications had
-        /// avatars; so does one leaving the screen, as Windows keeps it in its
-        /// list, where it can still be clicked.
-        clickable: Option<Balloon>,
+        /// The one Windows last reported on screen, until it's clicked.
+        /// One leaving the screen stays: Windows keeps it in its list, where
+        /// it can still be clicked.
+        shown: Option<Balloon>,
+        /// Windows has reported one on screen since RustCord started. Until
+        /// it does, a click goes by the newest handed over, as before.
+        reports: bool,
         next: u64,
     }
 
     impl Balloons {
-        /// The most kept waiting for Windows.
-        const MAX_SENT: usize = 8;
-        /// How long Windows may take to show one before it's taken for one
-        /// it never showed. (It shows them the moment it's handed them.)
-        const SHOW_WAIT: Duration = Duration::from_secs(3);
+        /// The most kept waiting for a report: only a bound, as Windows
+        /// reports each one the moment it's handed over.
+        const MAX_SENT: usize = 32;
 
         /// One is being handed to Windows. Its number, to withdraw it if
         /// Windows refuses it.
-        fn send(&mut self, generation: u64, target: Option<NotificationTarget>, now: Instant) -> u64 {
+        fn send(&mut self, generation: u64, target: Option<NotificationTarget>) -> u64 {
             self.next += 1;
             if self.sent.len() >= Self::MAX_SENT {
                 self.sent.pop_front();
+                if self.reports {
+                    log::warn!("notifications: Windows didn't report the last {} on screen; the oldest is forgotten", Self::MAX_SENT);
+                }
             }
-            self.sent.push_back(Balloon { number: self.next, generation, target, sent: now });
+            self.sent.push_back(Balloon { number: self.next, generation, target });
             self.next
         }
 
@@ -624,31 +675,22 @@ mod win {
             self.sent.retain(|b| b.number != number);
         }
 
-        /// Windows put one on screen: the oldest handed to it, past any of
-        /// an account that left and any it never showed.
-        fn shown(&mut self, generation: u64, now: Instant) {
-            self.sent.retain(|b| b.generation == generation);
-            while self.sent.len() > 1 && self.sent.front().is_some_and(|b| now.duration_since(b.sent) > Self::SHOW_WAIT) {
-                self.sent.pop_front();
-            }
-            if let Some(b) = self.sent.pop_front().filter(|b| b.target.is_some()) {
-                self.clickable = Some(b);
-            }
+        /// Windows put one on screen: the oldest handed to it. One that
+        /// goes nowhere (Settings' test) takes the place of the one before.
+        fn shown(&mut self) {
+            self.reports = true;
+            self.shown = self.sent.pop_front();
         }
 
-        /// A notification was clicked: where it goes, once. With none on
-        /// screen (Windows never said), the newest handed to it, as before.
+        /// A notification was clicked: where it goes, once, if anywhere.
         fn clicked(&mut self, generation: u64) -> Option<NotificationTarget> {
-            let b = self.clickable.take().or_else(|| {
-                let newest = self.sent.iter().rposition(|b| b.target.is_some())?;
-                self.sent.remove(newest)
-            })?;
+            let b = if self.reports { self.shown.take() } else { std::mem::take(&mut self.sent).pop_back() }?;
             b.target.filter(|_| b.generation == generation)
         }
 
         fn clear(&mut self) {
             self.sent.clear();
-            self.clickable = None;
+            self.shown = None;
         }
     }
 
@@ -710,12 +752,14 @@ mod win {
                 }
             };
             match job {
-                Job::TakeDown => up = up && !take_down(),
+                Job::TakeDown => up = up && !take_down_now(),
                 Job::Show(waiting) => {
                     let under = waiting.generation;
                     let stale = || generation() != under;
                     if let Some((n, picture)) = prepare(waiting, &stale, crate::net_images::fetch_uncached) {
-                        up |= !stale() && put_up(&n, under, picture.as_ref());
+                        if let Some(now) = put_up(&n, under, picture.as_ref()) {
+                            up = now;
+                        }
                     }
                 }
             }
@@ -767,65 +811,105 @@ mod win {
     }
 
     /// Put `n` on screen with `picture`, or with the logo when Windows won't
-    /// take the picture. Whether it went up.
-    fn put_up(n: &Notification, generation: u64, picture: Option<&Canvas>) -> bool {
+    /// take the picture, unless the account it came for left. Whether one of
+    /// RustCord's notifications may be on screen now; None: as before.
+    fn put_up(n: &Notification, generation: u64, picture: Option<&Canvas>) -> Option<bool> {
         let h = TRAY_HWND.load(Ordering::Acquire);
         if h == 0 {
-            return false;
+            return None;
         }
-        // SAFETY: the tray icon's own window; the icon made here is either
-        // kept in PICTURE or destroyed.
-        unsafe {
-            let mut icon = picture.map_or(std::ptr::null_mut(), |p| p.icon());
-            let mut up = hand_over(h as HWND, n, generation, icon);
-            if !up && !icon.is_null() {
-                DestroyIcon(icon);
-                icon = std::ptr::null_mut();
-                up = hand_over(h as HWND, n, generation, icon);
-            }
-            if up {
-                let replaced = PICTURE.swap(icon as isize, Ordering::AcqRel);
-                if replaced != 0 {
-                    DestroyIcon(replaced as HICON);
-                }
-            }
-            up
+        let stale = || self::generation() != generation;
+        let attempt = |icon: HICON| {
+            // SAFETY: the tray icon's own window; the icon is kept in PICTURES.
+            let show = || unsafe { balloon(h as HWND, &n.title, &n.text, icon) };
+            hand_over(n, generation, icon as isize, &stale, show, take_down_now)
+        };
+        // SAFETY: a drawing made here; the icon goes to PICTURES at once.
+        let icon = picture.map_or(std::ptr::null_mut(), |p| unsafe { p.icon() });
+        match attempt(icon) {
+            Handed::Refused if !icon.is_null() => match attempt(std::ptr::null_mut()) {
+                Handed::Done { up } => Some(up),
+                _ => None,
+            },
+            Handed::Done { up } => Some(up),
+            _ => None,
         }
     }
 
-    /// [`balloon`], noted in [`BALLOONS`] first (Windows says it's on screen
-    /// before the call returns) and withdrawn if Windows refuses it.
-    unsafe fn hand_over(h: HWND, n: &Notification, generation: u64, icon: HICON) -> bool {
-        let number = balloons().send(generation, n.target, Instant::now());
-        let up = balloon(h, &n.title, &n.text, icon);
-        if !up {
+    /// What became of a notification handed to Windows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Handed {
+        /// Windows took it. If the account left meanwhile it was taken down
+        /// again at once: whether it may still be on screen.
+        Done { up: bool },
+        /// Windows refused it.
+        Refused,
+        /// The account it came for left: it wasn't handed over, or was
+        /// refused anyway.
+        CalledOff,
+    }
+
+    /// Hand `n` to Windows with `icon` (0: the logo) by `show`, noted in
+    /// [`BALLOONS`] (Windows reports it on screen before the call returns)
+    /// and [`PICTURES`] first. The account (`stale`) is checked as late as
+    /// can be before the call and again right after: if it left in between,
+    /// the notification comes down again at once (`take_down`). A refused
+    /// one is withdrawn, its picture freed.
+    fn hand_over(n: &Notification, generation: u64, icon: isize, stale: &dyn Fn() -> bool, show: impl FnOnce() -> bool, take_down: impl FnOnce() -> bool) -> Handed {
+        let number = balloons().send(generation, n.target);
+        pictures().handing = icon;
+        let took = !stale() && show();
+        free(pictures().handed(icon, took));
+        if !took {
             balloons().withdraw(number);
+            return if stale() { Handed::CalledOff } else { Handed::Refused };
         }
-        up
+        if stale() {
+            return Handed::Done { up: !take_down() };
+        }
+        Handed::Done { up: true }
     }
 
-    /// Take RustCord's notification off the screen (an empty text does that)
-    /// and free its picture. Whether that's done: when Windows refuses, the
-    /// picture is kept, as Windows may still be drawing it.
+    /// The waits between tries at taking a notification down: three tries
+    /// in about 2 s.
+    const TAKE_DOWN_WAITS: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
+
+    /// `attempt` until it works, waiting (by `wait`) each of `waits` before
+    /// trying again. Whether it worked.
+    fn retry(waits: &[Duration], mut attempt: impl FnMut() -> bool, mut wait: impl FnMut(Duration)) -> bool {
+        attempt()
+            || waits.iter().any(|&w| {
+                wait(w);
+                attempt()
+            })
+    }
+
+    /// Take RustCord's notification down (the account left), trying again
+    /// a little later when Windows refuses, and free its picture in any
+    /// case. Whether it came down.
+    fn take_down_now() -> bool {
+        let done = retry(&TAKE_DOWN_WAITS, take_down, std::thread::sleep);
+        if !done {
+            log::warn!("notifications: Windows wouldn't take RustCord's notification down");
+        }
+        free(pictures().taken_down());
+        done
+    }
+
+    /// Ask Windows to take RustCord's notification off the screen (an empty
+    /// text does that). Whether it did.
     fn take_down() -> bool {
         let h = TRAY_HWND.load(Ordering::Acquire);
         // (The tray is gone, and its notification with it.)
         if h == 0 {
             return true;
         }
-        // SAFETY: the tray icon's own window, and the icon PICTURE kept.
+        // SAFETY: the tray icon's own window.
         unsafe {
             let mut nid = icon_data(h as HWND);
             nid.uFlags = NIF_INFO;
-            if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
-                return false;
-            }
-            let picture = PICTURE.swap(0, Ordering::AcqRel);
-            if picture != 0 {
-                DestroyIcon(picture as HICON);
-            }
+            Shell_NotifyIconW(NIM_MODIFY, &nid) != 0
         }
-        true
     }
 
     /// Ask Windows to show a notification from the tray icon, with `icon` as
@@ -1479,9 +1563,9 @@ mod win {
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                     // NIN_BALLOONSHOW: one of RustCord's notifications went
                     // on screen.
-                    0x0402 => balloons().shown(generation(), Instant::now()),
+                    0x0402 => balloons().shown(),
                     // NIN_BALLOONUSERCLICK: one was clicked. Windows doesn't
-                    // say which: the newest on screen that goes somewhere.
+                    // say which: the one it last reported on screen.
                     0x0405 => {
                         let target = balloons().clicked(generation());
                         send(TrayAction::Notification(target));
@@ -1517,11 +1601,10 @@ mod win {
             WM_CLOSE => {
                 let nid = icon_data(hwnd);
                 Shell_NotifyIconW(NIM_DELETE, &nid);
-                // (Its notification went with it: so does its picture.)
-                let picture = PICTURE.swap(0, Ordering::AcqRel);
-                if picture != 0 {
-                    DestroyIcon(picture as HICON);
-                }
+                // (Its notification went with it: so do the pictures, also
+                // one being handed to Windows right now.)
+                let pictures = pictures().all();
+                pictures.into_iter().for_each(free);
                 DestroyWindow(hwnd);
                 0
             }
@@ -1695,58 +1778,132 @@ mod win {
         }
 
         #[test]
-        fn a_click_opens_the_notification_windows_showed_not_the_newest_handed_over() {
+        fn a_click_opens_the_notification_windows_reported_on_screen() {
             use crate::tray::NotificationTarget;
             use discord::model::Id;
-            use std::time::{Duration, Instant};
             let at = |c: u64| Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(c) });
-            let mut b = super::Balloons { sent: Default::default(), clickable: None, next: 0 };
-            let now = Instant::now();
+            let mut b = super::Balloons { sent: Default::default(), shown: None, reports: false, next: 0 };
 
-            // Two handed over before Windows shows the first: the first opens.
-            b.send(0, at(10), now);
-            b.send(0, at(20), now);
-            b.shown(0, now);
+            // Windows never reported one on screen: the newest handed over, once.
+            b.send(0, at(1));
+            b.send(0, at(2));
+            assert_eq!(b.clicked(0), at(2));
+            assert_eq!(b.clicked(0), None, "one click opened twice");
+
+            // Two handed over before Windows reports the first, however late
+            // that is: the first opens, then the second.
+            b.send(0, at(10));
+            b.send(0, at(20));
+            b.shown();
             assert_eq!(b.clicked(0), at(10), "a click opened a notification that wasn't on screen yet");
-            b.shown(0, now);
+            b.shown();
             assert_eq!(b.clicked(0), at(20));
             assert_eq!(b.clicked(0), None, "one click opened twice");
 
-            // Settings' test notification doesn't take a message's place.
-            b.send(0, at(30), now);
-            b.shown(0, now);
-            b.send(0, None, now);
-            b.shown(0, now);
+            // One not reported on screen yet isn't opened.
+            b.send(0, at(30));
+            assert_eq!(b.clicked(0), None, "a click opened a notification Windows hadn't shown");
+            b.shown();
             assert_eq!(b.clicked(0), at(30));
 
+            // One that goes nowhere (Settings' test) opens nothing, not the
+            // message before it.
+            b.send(0, at(40));
+            b.shown();
+            b.send(0, None);
+            b.shown();
+            assert_eq!(b.clicked(0), None, "a click on a notification that goes nowhere opened an older one");
+
             // One Windows refused never counts.
-            let refused = b.send(0, at(40), now);
+            let refused = b.send(0, at(50));
             b.withdraw(refused);
-            b.send(0, at(50), now);
-            b.shown(0, now);
-            assert_eq!(b.clicked(0), at(50));
+            b.send(0, at(60));
+            b.shown();
+            assert_eq!(b.clicked(0), at(60));
 
-            // One Windows never showed is passed over by the next.
-            b.send(0, at(60), now);
-            b.send(0, at(70), now + Duration::from_secs(10));
-            b.shown(0, now + Duration::from_secs(10));
-            assert_eq!(b.clicked(0), at(70));
+            // Past the bound the oldest are forgotten.
+            for c in 0..super::Balloons::MAX_SENT as u64 + 2 {
+                b.send(0, at(100 + c));
+            }
+            b.shown();
+            assert_eq!(b.clicked(0), at(102));
 
-            // Windows never said it showed it: the newest, as before.
-            b.send(0, at(80), now);
-            assert_eq!(b.clicked(0), at(80));
-
-            // The account left: neither one on screen nor one on its way
+            // The account left: neither the one on screen nor one on its way
             // opens anything.
-            b.send(0, at(90), now);
-            b.shown(0, now);
-            assert_eq!(b.clicked(1), None, "a click after a logout opened the old account's channel");
-            b.send(0, at(100), now);
-            b.shown(1, now);
-            assert_eq!(b.clicked(1), None);
-            b.send(1, at(110), now);
             b.clear();
-            assert_eq!((b.sent.len(), b.clickable), (0, None), "a logout kept where notifications go");
+            b.send(0, at(70));
+            b.shown();
+            assert_eq!(b.clicked(1), None, "a click after a logout opened the old account's channel");
+            b.send(1, at(80));
+            b.clear();
+            assert_eq!((b.sent.len(), b.shown), (0, None), "a logout kept where notifications go");
+        }
+
+        #[test]
+        fn a_notification_handed_over_as_the_account_leaves_comes_down_at_once() {
+            use super::Handed;
+            use std::cell::Cell;
+            let left = Cell::new(false);
+            let stale = || left.get();
+            let n = note("hi", Some(2));
+            let hand_over = |show: &dyn Fn() -> bool, take_down: &dyn Fn() -> bool| super::hand_over(&n, 0, 0, &stale, show, take_down);
+            let never = || -> bool { unreachable!("Windows was asked") };
+
+            // On screen.
+            assert_eq!(hand_over(&|| true, &never), Handed::Done { up: true });
+            // The account left just before: Windows isn't asked.
+            left.set(true);
+            assert_eq!(hand_over(&never, &never), Handed::CalledOff);
+            // It leaves while Windows is asked: taken down again at once.
+            left.set(false);
+            let downs = Cell::new(0);
+            let took = hand_over(&|| { left.set(true); true }, &|| { downs.set(downs.get() + 1); true });
+            assert_eq!((took, downs.get()), (Handed::Done { up: false }, 1), "a notification of an account that left stayed on screen");
+            // Windows won't take it down: still counted as up, so the
+            // logout's own take-down tries again.
+            left.set(false);
+            assert_eq!(hand_over(&|| { left.set(true); true }, &|| false), Handed::Done { up: true });
+            // Refused: the logo may be tried, but not once the account left.
+            left.set(false);
+            assert_eq!(hand_over(&|| false, &never), Handed::Refused);
+            assert_eq!(hand_over(&|| { left.set(true); false }, &never), Handed::CalledOff);
+        }
+
+        #[test]
+        fn a_take_down_windows_refuses_is_tried_again_then_given_up() {
+            use std::time::Duration;
+            let (mut tries, mut waited) = (0, Vec::new());
+            assert!(super::retry(&super::TAKE_DOWN_WAITS, || { tries += 1; tries == 3 }, |w| waited.push(w)));
+            assert_eq!(tries, 3);
+            assert_eq!(waited.iter().sum::<Duration>(), Duration::from_secs(2));
+            let (mut tries, mut waits) = (0, 0);
+            assert!(!super::retry(&super::TAKE_DOWN_WAITS, || { tries += 1; false }, |_| waits += 1));
+            assert_eq!((tries, waits), (3, 2), "a refused take-down wasn't tried again, or never given up");
+            assert!(super::retry(&super::TAKE_DOWN_WAITS, || true, |_| panic!("waited after it worked")));
+        }
+
+        #[test]
+        fn every_picture_is_freed_once_also_when_the_tray_goes_mid_hand_over() {
+            let mut p = super::Pictures { shown: 0, handing: 0 };
+            // The next one replaces it: the first's picture is freed.
+            p.handing = 11;
+            assert_eq!(p.handed(11, true), 0);
+            p.handing = 12;
+            assert_eq!(p.handed(12, true), 11);
+            // Refused: freed itself, the one on screen stays.
+            p.handing = 13;
+            assert_eq!(p.handed(13, false), 13);
+            // The tray goes while one is being handed over: both are freed
+            // then, and not again when the hand-over ends.
+            p.handing = 14;
+            assert_eq!(p.all(), [12, 14], "a picture outlived the tray");
+            assert_eq!(p.handed(14, true), 0, "a picture was freed twice");
+            assert_eq!(p.all(), [0, 0]);
+            // Taken down for a logout.
+            p.handing = 15;
+            p.handed(15, true);
+            assert_eq!(p.taken_down(), 15);
+            assert_eq!(p.taken_down(), 0);
         }
 
         /// A small picture, as the CDN sends one.
@@ -1801,8 +1958,8 @@ mod win {
             use discord::model::Id;
             let before = super::generation();
             super::JOBS.lock().unwrap().waiting.push_back(waiting(before, note("old account", Some(2))));
-            super::balloons().send(before, Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(2) }), std::time::Instant::now());
-            super::balloons().shown(before, std::time::Instant::now());
+            super::balloons().send(before, Some(NotificationTarget { account: Some(Id(1)), guild: None, channel: Id(2) }));
+            super::balloons().shown();
             super::clear_notifications();
             assert_ne!(super::generation(), before, "work under way for the old account isn't called off");
             let mut jobs = super::JOBS.lock().unwrap();
