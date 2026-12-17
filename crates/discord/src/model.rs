@@ -369,6 +369,8 @@ pub struct GuildProfile {
     pub badge_hash: Option<String>,
     pub custom_banner_hash: Option<String>,
     pub traits: Vec<GuildTrait>,
+    /// The games the server plays (Server Profile → Games, at most 20).
+    pub game_application_ids: Vec<Id>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

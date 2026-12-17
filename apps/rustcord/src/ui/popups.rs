@@ -304,109 +304,8 @@ impl RustCord {
                                 return;
                             }
                         };
-                        // Banner: the server's splash, else its brand colour.
-                        let (banner, _) = ui.allocate_exact_size(vec2(W, 96.0), Sense::hover());
-                        let top = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
-                        let brand = p.brand_color().map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).unwrap_or(t.accent);
-                        // Like Discord: the brand colour fading lighter downwards.
-                        let light = brand.lerp_to_gamma(Color32::WHITE, 0.35);
-                        ui.painter().rect_filled(banner, top, brand);
-                        let mut mesh = egui::Mesh::default();
-                        for (y, c) in [(banner.top() + 12.0, brand), (banner.bottom(), light)] {
-                            mesh.colored_vertex(pos2(banner.left(), y), c);
-                            mesh.colored_vertex(pos2(banner.right(), y), c);
-                        }
-                        mesh.add_triangle(0, 1, 2);
-                        mesh.add_triangle(1, 2, 3);
-                        ui.painter().add(egui::Shape::mesh(mesh));
-                        if let Some(url) = p.banner_url() {
-                            super::paint_cover(ui, banner, &url, top);
-                        }
-                        // Icon: rounded square with a ring, over the banner's edge.
-                        let icon = Rect::from_min_size(pos2(banner.left() + 16.0, banner.bottom() - 36.0), vec2(64.0, 64.0));
-                        ui.painter().rect_filled(icon.expand(4.0), 20.0, t.bg_floating);
-                        match p.icon_url() {
-                            Some(u) => {
-                                egui::Image::new(super::anim(&u)).rounding(16.0).paint_at(ui, icon);
-                            }
-                            None => {
-                                ui.painter().rect_filled(icon, 16.0, t.accent);
-                                ui.painter().with_clip_rect(icon).text(icon.center(), Align2::CENTER_CENTER, super::acronym(&p.name), FontId::proportional(20.0), Color32::WHITE);
-                            }
-                        }
-                        ui.add_space(36.0);
-                        Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
-                            ui.set_width(W - 32.0);
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                ui.label(bold(&p.name).size(16.0).color(t.header_primary));
-                                if let Some(tag) = p.tag.as_deref() {
-                                    self.tag_chip(ui, tag, p.badge_url());
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                let dot = |ui: &mut Ui, c: Color32| {
-                                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                                    ui.painter().circle_filled(r.center(), 4.0, c);
-                                };
-                                dot(ui, Color32::from_rgb(0x23, 0xa5, 0x59));
-                                ui.label(RichText::new(crate::i18n::trf("{n} Online", &[("n", &group_digits(p.online_count))])).size(13.0).color(t.text_muted));
-                                ui.add_space(6.0);
-                                dot(ui, t.text_muted);
-                                ui.label(RichText::new(crate::i18n::trf("{n} Members", &[("n", &group_digits(p.member_count))])).size(13.0).color(t.text_muted));
-                            });
-                            let est = chrono::DateTime::from_timestamp_millis(p.id.timestamp_ms() as i64)
-                                .map(|d| crate::i18n::trf("Est. {date}", &[("date", &crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::ShortMonthYear))]))
-                                .unwrap_or_default();
-                            ui.label(RichText::new(est).size(13.0).color(t.text_muted));
-                            if !p.description.is_empty() {
-                                ui.label(RichText::new(&p.description).size(14.0).color(t.text_normal));
-                            }
-                            // Traits: three, then "+ N more" (hover shows the rest as chips).
-                            if !p.traits.is_empty() {
-                                let trait_chip = |ui: &mut Ui, tr: &discord::model::GuildTrait| {
-                                    Frame::none().stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(14.0).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            if let Some(u) = super::emoji_image(tr.emoji_id, tr.emoji_name.as_deref(), tr.emoji_animated) {
-                                                ui.add(egui::Image::new(u).fit_to_exact_size(vec2(16.0, 16.0)));
-                                            }
-                                            ui.add(Label::new(RichText::new(&tr.label).size(13.0).color(t.text_normal)).extend());
-                                        });
-                                    });
-                                };
-                                // Chip width up front, so a chip that won't fit starts a new row.
-                                let chip_w = |ui: &Ui, label: &str, emoji: bool| {
-                                    let text = ui.fonts(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), Color32::WHITE).size().x);
-                                    text + 22.0 + if emoji { 21.0 } else { 0.0 }
-                                };
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                    for tr in p.traits.iter().take(3) {
-                                        if ui.available_size_before_wrap().x < chip_w(ui, &tr.label, true) {
-                                            ui.end_row();
-                                        }
-                                        trait_chip(ui, tr);
-                                    }
-                                    if p.traits.len() > 3 && ui.available_size_before_wrap().x < chip_w(ui, "+ 2 more", false) {
-                                        ui.end_row();
-                                    }
-                                    if p.traits.len() > 3 {
-                                        let more = Frame::none().stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(14.0).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
-                                            ui.add(Label::new(RichText::new(crate::i18n::trf("+ {n} more", &[("n", &(p.traits.len() - 3))])).size(13.0).color(t.text_normal)).extend());
-                                        });
-                                        let rest = &p.traits[3..];
-                                        more.response.on_hover_ui(|ui| {
-                                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                                            for tr in rest {
-                                                trait_chip(ui, tr);
-                                            }
-                                        });
-                                    }
-                                });
-                            }
+                        let icon = p.icon_url().map(|u| egui::ImageSource::from(super::anim(&u)));
+                        self.guild_card(ui, &t, &p, W, icon, 3, |ui| {
                             if member {
                                 ui.add_space(4.0);
                                 go = super::button::Button::new(super::button::Look::Positive, "Go to Server").width(ui.available_width()).show(ui, &t).clicked();
@@ -420,6 +319,142 @@ impl RustCord {
         } else if (area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1) || ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.tag_popout = None;
         }
+    }
+
+    /// A server's card (Discord's guild profile popout and the Server
+    /// Profile preview): banner, icon, name and tag, counts, description,
+    /// games and traits (`max_traits` of them, then "+ N more"); `footer`
+    /// adds what goes under them.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn guild_card(&self, ui: &mut Ui, t: &crate::style::Theme, p: &discord::model::GuildProfile, w: f32, icon_src: Option<egui::ImageSource<'static>>, max_traits: usize, footer: impl FnOnce(&mut Ui)) {
+        // Banner: the server's splash, else its brand colour.
+        let (banner, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
+        let top = egui::Rounding { nw: 12.0, ne: 12.0, sw: 0.0, se: 0.0 };
+        let brand = p.brand_color().map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)).unwrap_or(t.accent);
+        // Like Discord: the brand colour fading lighter downwards.
+        let light = brand.lerp_to_gamma(Color32::WHITE, 0.35);
+        ui.painter().rect_filled(banner, top, brand);
+        let mut mesh = egui::Mesh::default();
+        for (y, c) in [(banner.top() + 12.0, brand), (banner.bottom(), light)] {
+            mesh.colored_vertex(pos2(banner.left(), y), c);
+            mesh.colored_vertex(pos2(banner.right(), y), c);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        ui.painter().add(egui::Shape::mesh(mesh));
+        if let Some(url) = p.banner_url() {
+            super::paint_cover(ui, banner, &url, top);
+        }
+        // Icon: rounded square with a ring, over the banner's edge.
+        let icon = Rect::from_min_size(pos2(banner.left() + 16.0, banner.bottom() - 36.0), vec2(64.0, 64.0));
+        ui.painter().rect_filled(icon.expand(4.0), 20.0, t.bg_floating);
+        match icon_src {
+            Some(src) => {
+                egui::Image::new(src).rounding(16.0).paint_at(ui, icon);
+            }
+            None => {
+                ui.painter().rect_filled(icon, 16.0, t.accent);
+                ui.painter().with_clip_rect(icon).text(icon.center(), Align2::CENTER_CENTER, super::acronym(&p.name), FontId::proportional(20.0), Color32::WHITE);
+            }
+        }
+        ui.add_space(36.0);
+        Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 0.0, bottom: 16.0 }).show(ui, |ui| {
+            ui.set_width(w - 32.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(bold(&p.name).size(16.0).color(t.header_primary));
+                if let Some(tag) = p.tag.as_deref() {
+                    self.tag_chip(ui, tag, p.badge_url());
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let dot = |ui: &mut Ui, c: Color32| {
+                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.0, c);
+                };
+                dot(ui, Color32::from_rgb(0x23, 0xa5, 0x59));
+                ui.label(RichText::new(crate::i18n::trf("{n} Online", &[("n", &group_digits(p.online_count))])).size(13.0).color(t.text_muted));
+                ui.add_space(6.0);
+                dot(ui, t.text_muted);
+                ui.label(RichText::new(crate::i18n::trf("{n} Members", &[("n", &group_digits(p.member_count))])).size(13.0).color(t.text_muted));
+            });
+            let est = chrono::DateTime::from_timestamp_millis(p.id.timestamp_ms() as i64)
+                .map(|d| crate::i18n::trf("Est. {date}", &[("date", &crate::dates::format(&d.with_timezone(&chrono::Local), crate::dates::Format::ShortMonthYear))]))
+                .unwrap_or_default();
+            ui.label(RichText::new(est).size(13.0).color(t.text_muted));
+            if !p.description.is_empty() {
+                ui.label(RichText::new(&p.description).size(14.0).color(t.text_normal));
+            }
+            // The games it plays: their icons in a row.
+        if !p.game_application_ids.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for id in p.game_application_ids.iter().take(20) {
+                    let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    match self.apps.get(id) {
+                        Some(app) => {
+                            if let Some(u) = app.icon_url() {
+                                egui::Image::new(u).rounding(6.0).paint_at(ui, r);
+                            } else {
+                                ui.painter().rect_filled(r, 6.0, crate::style::overlay(0.16));
+                            }
+                            resp.on_hover_text(&app.name);
+                        }
+                        None => {
+                            self.apps_wanted.borrow_mut().insert(*id);
+                            ui.painter().rect_filled(r, 6.0, crate::style::overlay(0.16));
+                        }
+                    }
+                }
+            });
+        }
+        // Traits: `max_traits`, then "+ N more" (hover shows the rest as chips).
+            if !p.traits.is_empty() {
+                let trait_chip = |ui: &mut Ui, tr: &discord::model::GuildTrait| {
+                    Frame::none().stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(14.0).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if let Some(u) = super::emoji_image(tr.emoji_id, tr.emoji_name.as_deref(), tr.emoji_animated) {
+                                ui.add(egui::Image::new(u).fit_to_exact_size(vec2(16.0, 16.0)));
+                            }
+                            ui.add(Label::new(RichText::new(&tr.label).size(13.0).color(t.text_normal)).extend());
+                        });
+                    });
+                };
+                // Chip width up front, so a chip that won't fit starts a new row.
+                let chip_w = |ui: &Ui, label: &str, emoji: bool| {
+                    let text = ui.fonts(|f| f.layout_no_wrap(label.to_string(), FontId::proportional(13.0), Color32::WHITE).size().x);
+                    text + 22.0 + if emoji { 21.0 } else { 0.0 }
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for tr in p.traits.iter().take(max_traits) {
+                        if ui.available_size_before_wrap().x < chip_w(ui, &tr.label, true) {
+                            ui.end_row();
+                        }
+                        trait_chip(ui, tr);
+                    }
+                    if p.traits.len() > max_traits && ui.available_size_before_wrap().x < chip_w(ui, "+ 2 more", false) {
+                        ui.end_row();
+                    }
+                    if p.traits.len() > max_traits {
+                        let more = Frame::none().stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(14.0).inner_margin(Margin::symmetric(10.0, 4.0)).show(ui, |ui| {
+                            ui.add(Label::new(RichText::new(crate::i18n::trf("+ {n} more", &[("n", &(p.traits.len() - max_traits))])).size(13.0).color(t.text_normal)).extend());
+                        });
+                        let rest = &p.traits[max_traits..];
+                        more.response.on_hover_ui(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            for tr in rest {
+                                trait_chip(ui, tr);
+                            }
+                        });
+                    }
+                });
+            }
+            footer(ui);
+        });
     }
 }
 

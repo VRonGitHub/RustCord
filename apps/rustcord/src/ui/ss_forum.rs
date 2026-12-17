@@ -625,5 +625,23 @@ pub(super) fn take_emoji(ctx: &egui::Context, st: &mut Ss) {
                 insert_at_caret(ctx, &mut e.cur.topic, &picked_text(&pick), 4096);
             }
         }
+        EmojiSlot::Trait(i) => {
+            let guild = match st.target {
+                Target::Server(g) => g,
+                Target::Channel(_) => return,
+            };
+            if let (Some(e), PickedEmoji::Unicode(u)) = (st.profile.as_mut(), pick) {
+                let new = i >= e.cur.traits.len();
+                super::profile_page::set_trait_emoji(&mut e.cur, i, crate::emoji::qualified(&u).into_owned());
+                // An emoji for the "Add a trait" box: the words typed there go with it.
+                if new {
+                    let id = super::profile_page::new_trait_id(guild);
+                    let typed: String = ctx.data_mut(|d| d.remove_temp(id)).unwrap_or_default();
+                    if let Some(t) = e.cur.traits.get_mut(i) {
+                        t.label = typed.trim().to_string();
+                    }
+                }
+            }
+        }
     }
 }

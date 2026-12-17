@@ -4626,5 +4626,21 @@
   "’s poll ": "ha chiuso il sondaggio ",
   "• enter to": "• invio per",
   "⏰ Reminder Due": "⏰ Promemoria",
-  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega un'autorizzazione, / la lascia alle impostazioni dei ruoli del server, ✓ la consente."
+  "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.": "✗ nega un'autorizzazione, / la lascia alle impostazioni dei ruoli del server, ✓ la consente.",
+  "Customise how your server appears in invite links and, if enabled, in Server Discovery and Announcement Channel messages.": "Personalizza come appare il tuo server nei link d'invito e, se attivo, in Esplora server e nei messaggi dei canali annunci.",
+  "We recommend an image of at least 512x512.": "Consigliamo un'immagine di almeno 512x512.",
+  "Change Server Icon": "Cambia icona del server",
+  "Banner": "Banner",
+  "Traits": "Caratteristiche",
+  "Add up to 5 traits to show off your server's interests and personality.": "Aggiungi fino a 5 caratteristiche per mostrare gli interessi e la personalità del tuo server.",
+  "How did your server get started? Why should people join?": "Com'è nato il tuo server? Perché le persone dovrebbero unirsi?",
+  "What games does your server play?": "A quali giochi si gioca nel tuo server?",
+  "Search for a game…": "Cerca un gioco…",
+  "No games found": "Nessun gioco trovato",
+  "You can pick up to {n} games.": "Puoi scegliere fino a {n} giochi.",
+  "Your Members Play": "I tuoi membri giocano a",
+  "Add a trait": "Aggiungi una caratteristica",
+  "Couldn't save the Server Profile": "Impossibile salvare il profilo del server",
+  "Descriptions can be up to 300 characters long.": "Le descrizioni possono avere al massimo 300 caratteri.",
+  "Traits can only have a standard emoji.": "Le caratteristiche possono avere solo un'emoji standard."
 }

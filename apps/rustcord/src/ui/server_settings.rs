@@ -40,6 +40,8 @@ mod community_pages;
 mod roles_page;
 #[path = "ss_forum.rs"]
 mod forum_settings;
+#[path = "ss_profile.rs"]
+mod profile_page;
 // Mod View (beside the chat; it shares the permission list and the audit log's sentences).
 #[path = "mod_view.rs"]
 mod mod_view_page;
@@ -48,6 +50,7 @@ pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
 pub(super) use community_pages::{nag_save_bar, save_bar as page_save_bar};
 use forum_settings::TagForm;
 use roles_page::{tag_role_members, AddMembers};
+use profile_page::ProfileDraft;
 use tag_page::{TagDraft, TagUi};
 
 /// The role editor's tabs.
@@ -567,6 +570,8 @@ enum Modal {
 #[derive(Clone)]
 enum Pending {
     SaveGuild,
+    /// Server Profile's banner, traits, description and games.
+    SaveProfile,
     SaveTag,
     SaveRole,
     CreateRole,
@@ -596,6 +601,7 @@ impl Pending {
     fn failure(&self) -> &'static str {
         match self {
             Pending::SaveGuild => "Couldn't save the server settings",
+            Pending::SaveProfile => "Couldn't save the Server Profile",
             Pending::SaveTag => "Couldn't save the Server Tag",
             Pending::SaveRole => "Couldn't save the role",
             Pending::CreateRole => "Couldn't create a role",
@@ -622,7 +628,7 @@ impl Pending {
     }
 
     fn is_save(&self) -> bool {
-        matches!(self, Pending::SaveGuild | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(_))
+        matches!(self, Pending::SaveGuild | Pending::SaveProfile | Pending::SaveTag | Pending::SaveRole | Pending::SaveChannel | Pending::SaveOverwrite(_))
     }
 }
 
@@ -642,6 +648,9 @@ struct Ss {
     // Server → Overview
     guild: Option<Edit<GuildDraft>>,
     icon: IconEdit,
+    /// Server Profile: what `/guilds/{id}/profile` holds, and the game search's words.
+    profile: Option<Edit<ProfileDraft>>,
+    game_query: String,
     // Server → Server Tag
     tag: Option<Edit<TagDraft>>,
     tag_ui: TagUi,
@@ -677,6 +686,8 @@ impl Ss {
             pending: Vec::new(),
             guild: None,
             icon: IconEdit::Keep,
+            profile: None,
+            game_query: String::new(),
             tag: None,
             tag_ui: TagUi::default(),
             role_sel: None,
@@ -697,9 +708,10 @@ impl Ss {
     /// Unsaved changes on the page that's showing.
     fn dirty(&self) -> bool {
         match self.page {
-            Page::Overview | Page::Engagement | Page::BoostPerks => {
-                self.guild.as_ref().is_some_and(Edit::dirty) || !matches!(self.icon, IconEdit::Keep)
+            Page::Overview => {
+                self.guild.as_ref().is_some_and(Edit::dirty) || !matches!(self.icon, IconEdit::Keep) || self.profile.as_ref().is_some_and(Edit::dirty)
             }
+            Page::Engagement | Page::BoostPerks => self.guild.as_ref().is_some_and(Edit::dirty) || !matches!(self.icon, IconEdit::Keep),
             Page::Tag => self.tag.as_ref().is_some_and(Edit::dirty),
             Page::Roles => self.role_sel.is_some() && self.role.as_ref().is_some_and(Edit::dirty),
             Page::ChOverview => self.chan.as_ref().is_some_and(Edit::dirty),
@@ -712,6 +724,9 @@ impl Ss {
         match self.page {
             Page::Overview | Page::Engagement | Page::BoostPerks => {
                 if let Some(e) = self.guild.as_mut() {
+                    e.reset();
+                }
+                if let Some(e) = self.profile.as_mut().filter(|_| self.page == Page::Overview) {
                     e.reset();
                 }
                 self.icon = IconEdit::Keep;
@@ -1011,6 +1026,9 @@ impl RustCord {
                 st.modal = None;
             } else if st.tag_ui.colors_open {
                 st.tag_ui.colors_open = false;
+            } else if !st.game_query.is_empty() {
+                // Server Profile's game search: Esc closes its results.
+                st.game_query.clear();
             } else if st.emoji_edit.is_some() {
                 st.emoji_edit = None;
             } else {
@@ -1241,7 +1259,21 @@ impl RustCord {
                     }
                     gs.guild.icon = v["icon"].as_str().map(String::from);
                 }
+                // The server's card shows the new name and icon too.
+                if let Some(Ok(p)) = self.guild_profiles.get_mut(&g) {
+                    p.name = vstr(&v, "name").to_string();
+                    p.icon_hash = v["icon"].as_str().map(String::from);
+                }
                 self.api_results.insert(tag_guild(g), Ok(v));
+            }
+            Pending::SaveProfile => {
+                let Some(g) = guild else { return };
+                st.profile = Some(Edit::new(ProfileDraft::from_value(&v)));
+                // The tag card and the tag picker show the same profile.
+                if let Ok(profile) = discord::model::GuildProfile::deserialize(&v) {
+                    self.guild_profiles.insert(g, Ok(profile));
+                }
+                self.api_results.insert(tag_profile(g), Ok(v));
             }
             Pending::SaveTag => {
                 let Some(g) = guild else { return };
@@ -1389,6 +1421,26 @@ impl RustCord {
                     if st.guild.is_none() {
                         if let Some(Ok(v)) = self.api_result(&tag) {
                             st.guild = Some(Edit::new(GuildDraft::from_value(v)));
+                        }
+                    }
+                    if st.page == Page::Overview {
+                        let tag = tag_profile(g);
+                        self.api_get_once(&tag, format!("/guilds/{g}/profile"));
+                        if st.profile.is_none() {
+                            if let Some(Ok(v)) = self.api_result(&tag) {
+                                st.profile = Some(Edit::new(ProfileDraft::from_value(v)));
+                            }
+                        }
+                        // Games: Discord's search, asked as its web app asks.
+                        if !st.game_query.trim().is_empty() {
+                            let (ask, waiting) = self.compose.games.tick(&st.game_query, std::time::Instant::now());
+                            if let Some(words) = ask {
+                                let tag = format!("{}{words}", super::game_mentions::TAG);
+                                self.api(&tag, Method::GET, super::game_mentions::path(&words), None);
+                            }
+                            if waiting {
+                                self.ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                            }
                         }
                     }
                 }
@@ -1681,6 +1733,7 @@ impl RustCord {
                 if c.name != o.name {
                     b.insert("name".into(), json!(name));
                 }
+                // (On Server Profile the description goes with the profile.)
                 if c.description != o.description {
                     let d = c.description.trim();
                     b.insert("description".into(), if d.is_empty() { Value::Null } else { json!(d) });
@@ -1712,11 +1765,25 @@ impl RustCord {
                         b.insert("icon".into(), json!(&**data_uri));
                     }
                 }
-                if b.is_empty() {
+                // Server Profile: the rest goes to the server's profile, only what changed.
+                let profile = match (&st.profile, st.page) {
+                    (Some(e), Page::Overview) => e.cur.body(&e.orig),
+                    _ => Map::new(),
+                };
+                if profile.get("description").and_then(Value::as_str).is_some_and(|d| d.chars().count() > profile_page::DESCRIPTION_MAX) {
+                    self.toast(tr("Descriptions can be up to 300 characters long."), true);
+                    return;
+                }
+                if b.is_empty() && profile.is_empty() {
                     st.reset();
                     return;
                 }
-                self.ss_send(st, Pending::SaveGuild, Method::PATCH, format!("/guilds/{g}"), Some(Value::Object(b)));
+                if !b.is_empty() {
+                    self.ss_send(st, Pending::SaveGuild, Method::PATCH, format!("/guilds/{g}"), Some(Value::Object(b)));
+                }
+                if !profile.is_empty() {
+                    self.ss_send(st, Pending::SaveProfile, Method::PATCH, format!("/guilds/{g}/profile"), Some(Value::Object(profile)));
+                }
             }
             (Target::Server(g), Page::Tag) => {
                 let Some(e) = &st.tag else { return };
@@ -2061,72 +2128,6 @@ impl RustCord {
             .collect();
         v.sort_by_key(|(k, _)| *k);
         v.into_iter().map(|(_, o)| o).collect()
-    }
-
-    // ---- Server → Overview ----------------------------------------------------------
-
-    fn ss_overview(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, g: Id) {
-        title(ui, t, "Server Profile");
-        let Some(gs) = self.store.guilds.get(&g) else { return };
-        let Ss { guild, icon: icon_edit, .. } = st;
-        let Some(edit) = guild.as_mut() else {
-            self.ss_loaded(ui, t, &tag_guild(g), &format!("/guilds/{g}"), acts);
-            return;
-        };
-        let d = &mut edit.cur;
-
-        ui.horizontal_top(|ui| {
-            let (r, resp) = ui.allocate_exact_size(vec2(100.0, 100.0), Sense::click());
-            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-            match &*icon_edit {
-                IconEdit::New { uri, preview, .. } => egui::Image::from_bytes(uri.clone(), preview.clone()).rounding(50.0).paint_at(ui, r),
-                IconEdit::Remove => paint_acronym(ui, t, r, &d.name),
-                IconEdit::Keep => match gs.guild.icon_url(256) {
-                    Some(url) => egui::Image::new(url).rounding(50.0).paint_at(ui, r),
-                    None => paint_acronym(ui, t, r, &d.name),
-                },
-            }
-            if resp.hovered() {
-                ui.painter().circle_filled(r.center(), 50.0, Color32::from_black_alpha(150));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("CHANGE\nICON"), bold_font(11.0), Color32::WHITE);
-            }
-            if resp.clicked() {
-                acts.push(Act::PickIcon);
-            }
-            ui.add_space(12.0);
-            ui.vertical(|ui| {
-                ui.set_width(180.0);
-                ui.label(RichText::new(tr("We recommend an image of at least 512x512 for the server.")).size(13.0).color(t.text_muted));
-                ui.add_space(10.0);
-                if btn(ui, t, Btn::Secondary, "Upload Image", true).clicked() {
-                    acts.push(Act::PickIcon);
-                }
-                let has_icon = match &*icon_edit {
-                    IconEdit::Keep => gs.guild.icon.is_some(),
-                    IconEdit::New { .. } => true,
-                    IconEdit::Remove => false,
-                };
-                if has_icon {
-                    ui.add_space(2.0);
-                    if link(ui, "Remove", t.text_muted).clicked() {
-                        *icon_edit = IconEdit::Remove;
-                    }
-                }
-            });
-            ui.add_space(20.0);
-            ui.vertical(|ui| {
-                section(ui, t, "SERVER NAME");
-                let w = ui.available_width();
-                input(ui, t, egui::Id::new("ss_guild_name"), &mut d.name, "", 1, 100, w);
-            });
-        });
-
-        divider(ui, t);
-        section(ui, t, "SERVER DESCRIPTION");
-        help(ui, t, "How did your server get started? Why should people join? Shown in server invites and, for Community servers, in Server Discovery.");
-        ui.add_space(8.0);
-        let w = ui.available_width();
-        input(ui, t, egui::Id::new("ss_guild_description"), &mut d.description, "Tell people what your server is about", 3, 120, w);
     }
 
     // ---- Server → Engagement ------------------------------------------------------------
@@ -3725,11 +3726,6 @@ pub(super) fn paint_check(ui: &Ui, r: Rect, color: u32) {
     let light = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32 > 160.0;
     let size = (r.height() * 0.55).clamp(9.0, 18.0);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(size), if light { Color32::BLACK } else { Color32::WHITE });
-}
-
-fn paint_acronym(ui: &Ui, t: &Theme, r: Rect, name: &str) {
-    ui.painter().circle_filled(r.center(), r.width() / 2.0, overlay(0.16));
-    ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, super::acronym(name), bold_font(r.width() * 0.3), t.header_primary);
 }
 
 /// Discord's select.
