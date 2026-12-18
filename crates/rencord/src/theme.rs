@@ -599,7 +599,9 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
 /// one of Discord's own that isn't in the theme, so the colour it would make
 /// is Discord's, which the base theme already has.
 fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget: &mut u32) -> bool {
-    value.match_indices("var(").any(|(at, _)| {
+    // (`Var(` is one too, and ASCII lower-casing keeps every index.)
+    let lower = value.to_ascii_lowercase();
+    lower.match_indices("var(").any(|(at, _)| {
         if depth > 12 || *budget == 0 {
             return false;
         }
@@ -609,7 +611,8 @@ fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget:
         let (name, fallback) = inner.split_once(',').map_or((inner, None), |(n, f)| (n, Some(f)));
         match vars.get(name.trim()) {
             Some(v) => undefined_var(v, vars, depth + 1, budget),
-            None => fallback.is_none(),
+            // `var(--a, var(--b))` is as undefined as its fallback.
+            None => fallback.map_or(true, |f| undefined_var(f, vars, depth + 1, budget)),
         }
     })
 }
@@ -617,7 +620,7 @@ fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget:
 /// Whether an unreadable colour is no failure: the page would show Discord's
 /// own there, which the base theme already has.
 fn keeps_discords(raw: &str, resolved: &str, vars: &HashMap<String, String>) -> bool {
-    no_colour(resolved) || undefined_var(raw, vars, 0, &mut MAX_SUBSTITUTIONS.clone())
+    no_colour(resolved) || not_css(resolved) || not_css(raw) || undefined_var(raw, vars, 0, &mut MAX_SUBSTITUTIONS.clone())
 }
 
 /// Values that name no colour: a browser drops the declaration and shows
@@ -627,12 +630,72 @@ fn no_colour(resolved: &str) -> bool {
     // Channel numbers meant for `rgb()`, used on their own.
     let bare = value.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
     matches!(value.as_str(), "" | "none" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "currentcolor")
-        || (bare.len() >= 3 && bare.iter().all(|w| w.parse::<f64>().is_ok()))
+        || value.contains("currentcolor")
+        || (!bare.is_empty() && bare.iter().all(|w| w.parse::<f64>().is_ok()))
         || value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == "default")
         // A picture (the slot is a `background` shorthand), or a relative colour
         // whose origin is no colour: invalid in a browser too.
         || value.contains("url(")
         || (value.contains("(from ") && parse_color(&value).is_none())
+}
+
+/// Text no browser reads as a colour either (a typo, another tool's
+/// placeholder, a system colour), so the declaration is dropped and Discord's
+/// own colour shows: `transperent`, `@bg1`, `$surface`, `--name` without
+/// `var()`, `#` or `##fff`, `rgba(#abc)`, `hsl(hueAmount ...)`, `calc(` with a
+/// comma, unbalanced brackets, `var--x`, `Highlight`.
+fn not_css(value: &str) -> bool {
+    const FUNCS: [&str; 4] = ["rgb(", "rgba(", "hsl(", "hsla("];
+    const WORDS: [&str; 22] = ["none", "from", "calc", "deg", "turn", "rad", "grad", "var", "min", "max", "clamp", "e", "pi", "infinity", "nan", "in", "srgb", "hsl", "rgb", "hwb", "lab", "lch"];
+    let v = value.trim();
+    let first = v.chars().next();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    if matches!(first, Some('@' | '$')) || v.starts_with("--") || v.contains("var--") || v.to_ascii_lowercase().contains("key(") {
+        return true;
+    }
+    if v.starts_with('#') && !(v.len() >= 4 && v[1..].chars().take_while(|c| c.is_ascii_hexdigit()).count() == v.len() - 1 && matches!(v.len() - 1, 3 | 4 | 6 | 8)) && !v.contains(char::is_whitespace) {
+        return true;
+    }
+    if !v.is_empty() && v.chars().all(word) && v.chars().any(|c| c.is_ascii_alphabetic()) && !v.starts_with(char::is_numeric) && parse_color(v).is_none() {
+        // One word that is no colour (a typo, a system colour...).
+        return true;
+    }
+    if v.matches('(').count() != v.matches(')').count() {
+        return true;
+    }
+    if let Some(i) = v.find("calc(") {
+        let mut depth = 0;
+        for c in v[i + 4..].chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                ',' if depth == 1 => return true,
+                _ => {}
+            }
+        }
+    }
+    for f in FUNCS {
+        let mut rest = v;
+        while let Some(i) = rest.find(f) {
+            let inner = rest[i + f.len()..].trim_start();
+            if inner.starts_with('#') || FUNCS.iter().any(|g| inner.starts_with(g)) || inner.starts_with("color(") {
+                return true;
+            }
+            // Placeholders such as `hueAmount` where a number belongs.
+            let end = matching_paren(rest, i + f.len()).unwrap_or(rest.len());
+            let args = &rest[i + f.len()..end.min(rest.len())];
+            if args.split(|c: char| !(c.is_ascii_alphabetic())).any(|w| w.len() > 1 && !w.is_empty() && !WORDS.contains(&w)) {
+                return true;
+            }
+            rest = &rest[i + f.len()..];
+        }
+    }
+    false
 }
 
 /// A theme's own settings for sizes (`--app-margin: 24px`,
@@ -720,9 +783,23 @@ fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
 /// [`declarations`], each with whether it is `!important`.
 fn declarations_flagged(body: &str) -> impl Iterator<Item = (&str, &str, bool)> {
     body.split(';').filter_map(|decl| decl.split_once(':')).map(|(name, value)| {
-        let value = value.trim();
-        (name.trim(), value.trim_end_matches("!important").trim(), value.ends_with("!important"))
+        let (value, important) = split_important(value.trim());
+        (name.trim(), value, important)
     })
+}
+
+/// `value` without its `!important` (`! important` and a lone `!` count: a
+/// browser reads the first, and a theme's placeholder leaves the second).
+fn split_important(value: &str) -> (&str, bool) {
+    let value = value.trim_end();
+    let lower = value.to_ascii_lowercase();
+    if let Some(at) = lower.strip_suffix("important").and_then(|r| r.trim_end().strip_suffix('!')).map(str::len) {
+        return (value[..at].trim_end(), true);
+    }
+    match value.strip_suffix('!') {
+        Some(v) => (v.trim_end(), false),
+        None => (value, false),
+    }
 }
 
 /// The class Discord's web client gives the page for a RustCord base theme
@@ -911,7 +988,11 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
             }
             None => fallback.map(|f| resolve_in(f, vars, depth + 1, stack, budget)).unwrap_or_default(),
         };
-        out.replace_range(pos..=end, &replacement);
+        // The tokens stay apart, as in a browser: `var(--a)100%` is two.
+        let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '%' || c == '.' || c == '#');
+        let before = if glued(out[..pos].chars().next_back()) { " " } else { "" };
+        let after = if glued(out[end + 1..].chars().next()) { " " } else { "" };
+        out.replace_range(pos..=end, &format!("{before}{replacement}{after}"));
     }
     out
 }
@@ -944,7 +1025,11 @@ fn eval_calcs(s: &str) -> String {
             Some((v, unit)) => format!("{v}{unit}"),
             None => inner,
         };
-        out.replace_range(pos..=end, &replacement);
+        // The tokens stay apart, as in a browser: `var(--a)100%` is two.
+        let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '%' || c == '.' || c == '#');
+        let before = if glued(out[..pos].chars().next_back()) { " " } else { "" };
+        let after = if glued(out[end + 1..].chars().next()) { " " } else { "" };
+        out.replace_range(pos..=end, &format!("{before}{replacement}{after}"));
     }
     out
 }
@@ -1666,6 +1751,19 @@ mod tests {
     }
 
     #[test]
+    fn what_a_browser_drops_is_no_warning() {
+        let t = translate(
+            ":root { --accentcolor_v: var(--accentcolor_s, var(--accentcolor)); --brand-500: rgb(var(--accentcolor_v)); --background-primary: transparent ! important; --background-secondary: transperent; --background-tertiary: @bg3; --background-floating: $overlay; --text-link: ##ffffea; --background-secondary-alt: #09090f !; --background-modifier-hover: rgba(var(--alt), .2); --alt: 1, 2, 3 !important; --interactive-active: Highlight; --bg-brand: hsl(hueAmount saturationAmount 50%); --background-modifier-selected: rgba(#b3020211); --background-mentioned: 0 0; }",
+        );
+        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+        assert_eq!(t.palette.0.get("bg_primary"), Some(&[0, 0, 0, 0]));
+        assert_eq!(t.palette.0.get("bg_secondary_alt"), Some(&[9, 9, 15, 255]));
+        assert_eq!(t.palette.0.get("bg_hover"), Some(&[1, 2, 3, 51]));
+        // ... but a colour a browser would read still warns.
+        assert!(!translate(":root { --background-primary: color(nope 1 2 3) }").warnings.is_empty());
+    }
+
+    #[test]
     fn rules_for_the_panels_shape_their_cards() {
         use super::Region::*;
         let t = translate(
@@ -1737,7 +1835,7 @@ mod tests {
         is("color(srgb 1 0 0 / 50%)", [255, 0, 0, 128]);
         is("color(display-p3 calc(1 * 1.35) calc(1 * 1.35) calc(1 * 1.35))", [255, 255, 255, 255]);
         is("color(display-p3 1 0 0)", [255, 0, 0, 255]);
-        assert_eq!(resolve("Var(--a)50% 50%/cover", &HashMap::from([("--a".to_string(), "url(x)".to_string())]), 0), "url(x)50% 50%/cover");
+        assert_eq!(resolve("Var(--a)50% 50%/cover", &HashMap::from([("--a".to_string(), "url(x)".to_string())]), 0), "url(x) 50% 50%/cover");
         is("rebeccapurple", [102, 51, 153, 255]);
         is("oklch(0.628 0.2577 29.23)", [255, 0, 0, 255]);
         is("oklch(62.8% 0.2577 29.23 / 50%)", [255, 0, 0, 128]);
