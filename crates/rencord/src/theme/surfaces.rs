@@ -155,8 +155,8 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
         let vars = local.as_ref().unwrap_or(vars);
         for alt in split_top(selector, |c| c == ',').into_iter().map(str::trim) {
             let by_class = || {
-                let Some(parts) = compounds(alt) else { return None };
-                let Some((last, outer)) = parts.split_last() else { return None };
+                let parts = compounds(alt)?;
+                let (last, outer) = parts.split_last()?;
                 let c = compound(last);
                 if !for_theme(alt, theme) || !outer.iter().all(|p| is_page(&compound(p))) || c.hover || c.before || c.other || c.name.is_some() || c.id.is_some() {
                     return None;

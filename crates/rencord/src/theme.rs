@@ -612,7 +612,7 @@ fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget:
         match vars.get(name.trim()) {
             Some(v) => undefined_var(v, vars, depth + 1, budget),
             // `var(--a, var(--b))` is as undefined as its fallback.
-            None => fallback.map_or(true, |f| undefined_var(f, vars, depth + 1, budget)),
+            None => fallback.is_none_or(|f| undefined_var(f, vars, depth + 1, budget)),
         }
     })
 }
