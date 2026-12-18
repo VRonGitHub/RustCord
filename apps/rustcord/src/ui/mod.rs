@@ -376,7 +376,7 @@ impl RustCord {
         let (round_guilds, round_sidebar, round_chat) = (t.layout.radius(Region::Guilds, 0.0), t.layout.radius(Region::Sidebar, 0.0), t.layout.radius(Region::Chat, 0.0));
         // Whether the cards stand apart from each other (a gap, a margin or
         // rounded corners) instead of sharing one outline.
-        let framed = gap > 0.0 || Region::ALL.iter().any(|r| t.layout.boxes[*r as usize] != Default::default());
+        let framed = gap > 0.0 || Region::ALL.iter().filter(|r| !r.radius_only()).any(|r| t.layout.boxes[*r as usize] != Default::default());
         let rail_width = t.layout.guild_bar_width;
         let rail_total = if horizontal { rail_width } else { rail_width + m_guilds.left + m_guilds.right + t.layout.padding(Region::Guilds)[1] + t.layout.padding(Region::Guilds)[3] };
         let gap_fill = t.page(t.bg_secondary_alt);

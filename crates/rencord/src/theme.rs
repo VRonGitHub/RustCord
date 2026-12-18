@@ -111,10 +111,19 @@ pub enum Region {
     Chat,
     UserPanel,
     Composer,
+    /// Buttons and inputs drawn by the toolkit (`border-radius` only).
+    Button,
+    /// Menus, pop-ups and tooltips (`border-radius` only).
+    Menu,
 }
 
 impl Region {
-    pub const ALL: [Region; 5] = [Region::Guilds, Region::Sidebar, Region::Chat, Region::UserPanel, Region::Composer];
+    pub const ALL: [Region; 7] = [Region::Guilds, Region::Sidebar, Region::Chat, Region::UserPanel, Region::Composer, Region::Button, Region::Menu];
+
+    /// Whether only the corner radius of the region is translated.
+    pub fn radius_only(self) -> bool {
+        matches!(self, Region::Button | Region::Menu)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -123,6 +132,8 @@ impl Region {
             Region::Chat => "Chat",
             Region::UserPanel => "User panel",
             Region::Composer => "Message box",
+            Region::Button => "Buttons",
+            Region::Menu => "Menus and pop-ups",
         }
     }
 }
@@ -175,7 +186,7 @@ pub struct Layout {
     /// `--dms-icon-svg-size`: logo size inside the Home tile.
     pub dms_icon_size: IconSize,
     /// What the theme's own rules for each [`Region`] set.
-    pub boxes: [Box4; 5],
+    pub boxes: [Box4; 7],
     /// Translated measurements, in display order.
     pub applied: Vec<LayoutToken>,
 }
@@ -194,7 +205,7 @@ impl Default for Layout {
             window_button_width: 46.0,
             window_controls_padding: 0.0,
             dms_icon_size: IconSize::Factor(0.6),
-            boxes: [Box4::default(); 5],
+            boxes: [Box4::default(); 7],
             applied: Vec::new(),
         }
     }
@@ -1673,6 +1684,10 @@ mod tests {
         assert_eq!(l.padding(Composer), [4.0, 8.0, 4.0, 8.0]);
         assert_eq!(l.padding(Chat), [0.0; 4]);
         assert_eq!(l.radius(Guilds, 0.0), 0.0, "a :hover rule is not the card");
+        let t = translate(".button_dd4f85 { border-radius: 14px; margin: 3px } .menu_pog62O { border-radius: 2px }");
+        assert_eq!(t.layout.radius(Button, 0.0), 14.0);
+        assert_eq!(t.layout.radius(Menu, 8.0), 2.0);
+        assert_eq!(t.layout.margin(Button), [0.0; 4], "only the radius counts");
         assert_eq!(Layout::default().margin(Guilds), [0.0, 0.0, 0.0, 0.0]);
         assert!(l.applied.iter().any(|a| a.label == "Channel list" && a.variable == "margin" && a.value == "0 px / 12 px / 12 px / 12 px"), "{:?}", l.applied);
     }

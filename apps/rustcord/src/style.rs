@@ -867,8 +867,9 @@ impl Theme {
         v.window_stroke = Stroke::new(1.0_f32, self.border_subtle);
         // (Softer under a pill UI theme, like the rest of its shapes.)
         let corner = if crate::ui::ui_theme::current().pills() { 12.0 } else { 8.0 };
-        v.window_rounding = Rounding::same(corner);
-        v.menu_rounding = Rounding::same(corner);
+        let menu = self.layout.radius(rencord::theme::Region::Menu, corner);
+        v.window_rounding = Rounding::same(menu);
+        v.menu_rounding = Rounding::same(menu);
         v.popup_shadow = egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) };
         v.extreme_bg_color = self.bg_tertiary;
         v.faint_bg_color = self.bg_secondary_alt;
@@ -894,6 +895,11 @@ impl Theme {
         v.widgets.active.fg_stroke = Stroke::new(1.5_f32,self.header_primary);
 
         v.widgets.open.weak_bg_fill = self.bg_secondary_alt;
+        if let Some(r) = self.layout.boxes[rencord::theme::Region::Button as usize].radius {
+            for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
+                w.rounding = Rounding::same(r);
+            }
+        }
         // No spinner over pictures while they load (avatars, emoji, attachments): Discord
         // shows a blurred preview or nothing, never a circle.
         v.image_loading_spinners = false;

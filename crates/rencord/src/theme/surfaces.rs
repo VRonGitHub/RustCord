@@ -137,7 +137,12 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
             _ => None,
         }
     };
-    let mut found = [Box4::default(); 5];
+    let mut found = [Box4::default(); 7];
+    // Elements that are no card: their class alone picks the region.
+    const BY_CLASS: [(Region, &[Class]); 2] = [
+        (Region::Button, &[class("button"), class("lookFilled"), class("lookOutlined"), class("lookBlank")]),
+        (Region::Menu, &[class("menu"), class("popout"), class("tooltip"), class("tooltipPrimary"), class("contextMenu")]),
+    ];
     each_rule(css, |selector, body| {
         if !["border-radius", "margin", "padding"].iter().any(|p| body.contains(p)) {
             return;
@@ -149,10 +154,24 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
         });
         let vars = local.as_ref().unwrap_or(vars);
         for alt in split_top(selector, |c| c == ',').into_iter().map(str::trim) {
-            let Some(r) = targets(alt, theme, modules).into_iter().find_map(|t| match t {
-                Target::Surface(i, 0, false) => region(SURFACES[i].0),
-                _ => None,
-            }) else {
+            let by_class = || {
+                let Some(parts) = compounds(alt) else { return None };
+                let Some((last, outer)) = parts.split_last() else { return None };
+                let c = compound(last);
+                if !for_theme(alt, theme) || !outer.iter().all(|p| is_page(&compound(p))) || c.hover || c.before || c.other || c.name.is_some() || c.id.is_some() {
+                    return None;
+                }
+                let [token] = c.classes.as_slice() else { return None };
+                BY_CLASS.iter().find(|(_, ks)| ks.iter().any(|k| k.is(token, modules))).map(|(r, _)| *r)
+            };
+            let Some(r) = targets(alt, theme, modules)
+                .into_iter()
+                .find_map(|t| match t {
+                    Target::Surface(i, 0, false) => region(SURFACES[i].0),
+                    _ => None,
+                })
+                .or_else(by_class)
+            else {
                 continue;
             };
             let b = &mut found[r as usize];
@@ -164,6 +183,9 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
                             b.radius = Some(top_left.clamp(0.0, 32.0));
                         }
                     }
+                    "margin" if r.radius_only() => {}
+                    "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if r.radius_only() => {}
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if r.radius_only() => {}
                     "margin" => {
                         if let Some(m) = sides(&resolved) {
                             b.margin = Some(m.map(|v| v.clamp(0.0, 48.0)));
