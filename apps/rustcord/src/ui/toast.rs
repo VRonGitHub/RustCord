@@ -236,7 +236,7 @@ impl RustCord {
             return;
         }
         let t = &self.theme;
-        let top = below.unwrap_or_else(|| ctx.screen_rect().top() + super::TITLE_BAR) + OFFSET;
+        let top = below.unwrap_or_else(|| ctx.screen_rect().top() + t.layout.title_bar_height) + OFFSET;
         let slide = !super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
         let ppp = ctx.pixels_per_point();
         let mut animating = false;

@@ -83,7 +83,7 @@ impl RustCord {
     pub(super) fn voice_message_button(&mut self, ui: &mut Ui, ch: Id) {
         let t = self.theme.clone();
         ui.add_space(8.0 + GAP);
-        let (r, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+        let (r, b) = ui.allocate_exact_size(vec2(32.0, t.layout.composer_height), Sense::click());
         let hold = self.voice_messages.hold.as_ref().filter(|h| h.channel == ch);
         let icon_rect = Rect::from_center_size(r.center(), vec2(20.0, 20.0));
         match hold.map(|h| h.gesture.cancelling) {
@@ -117,7 +117,7 @@ impl RustCord {
     }
 
     /// The recording strip over the message box's text (`area`: where the text and its
-    /// margins are, 56 px tall for one line).
+    /// margins are, as tall as the composer for one line).
     pub(super) fn voice_message_strip(&mut self, ui: &Ui, area: Rect) {
         let t = self.theme.clone();
         let Some(hold) = self.voice_messages.hold.as_mut() else { return };
@@ -127,7 +127,7 @@ impl RustCord {
         let (_, loudness) = hold.recorder.loudness();
         let scroll = hold.strip.advance(now, f32::from(loudness) / 255.0);
         let cancelling = hold.gesture.cancelling;
-        let row = Rect::from_center_size(area.center(), vec2(area.width(), 56.0));
+        let row = Rect::from_center_size(area.center(), vec2(area.width(), t.layout.composer_height));
         let p = ui.painter().with_clip_rect(area.intersect(ui.clip_rect()));
         let mid = row.center().y;
 

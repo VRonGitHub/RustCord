@@ -6003,6 +6003,8 @@ impl RustCord {
 
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
+        let input_h = t.layout.composer_height;
+        let text_pad = ((input_h - 22.0) / 2.0).max(8.0);
         super::ui_theme::keep_as_is(ui);
         // Where the composer's stack starts (the reply / command / schedule
         // bars sit on top of the box): "… is typing…" goes above all of it.
@@ -6256,7 +6258,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     // "+" upload button: a plain 20 px plus in a 32 px button, 12 px in.
                     ui.add_space(11.0);
-                    let (row, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                    let (row, b) = ui.allocate_exact_size(vec2(32.0, input_h), Sense::click());
                     let r = Rect::from_center_size(row.center(), vec2(32.0, 32.0));
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -6311,7 +6313,7 @@ impl RustCord {
                         .desired_width(w)
                         .font(FontId::proportional(text_px()))
                         .text_color(t.text_normal)
-                        .margin(vec2(4.0, 17.0))
+                        .margin(vec2(4.0, text_pad))
                         .layouter(&mut layouter)
                         .lock_focus(true)
                         .show(ui);
@@ -6409,7 +6411,7 @@ impl RustCord {
                         if !first {
                             ui.add_space(8.0);
                         }
-                        let (r, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                        let (r, b) = ui.allocate_exact_size(vec2(32.0, input_h), Sense::click());
                         (r, b.on_hover_cursor(egui::CursorIcon::PointingHand))
                     };
 
@@ -6470,7 +6472,7 @@ impl RustCord {
                         // The strip takes the text's place (with its margins, the row's full
                         // height) and the buttons up to here, which stay hidden, as on mobile.
                         ui.set_clip_rect(clip);
-                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, 17.0)).with_max_x(r.right()));
+                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, text_pad)).with_max_x(r.right()));
                     }
                     if mic {
                         self.voice_message_button(ui, ch);

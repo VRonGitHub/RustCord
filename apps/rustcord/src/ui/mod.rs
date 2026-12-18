@@ -116,8 +116,8 @@ use eframe::egui::{
     Order, Rect, Response, Sense, SidePanel, Stroke, TopBottomPanel, Ui, ViewportCommand,
 };
 
-/// Layout sizes from Discord's own CSS (visual refresh).
-pub const TITLE_BAR: f32 = 32.0;
+/// Layout sizes from Discord's own CSS (visual refresh). The title bar's
+/// height is themed (`Theme::layout`), so it has no constant here.
 pub const GUILD_BAR: f32 = 72.0;
 /// Server list + channel list together (Discord's --custom-guild-sidebar-width):
 /// 375 by default, resizable between 264 and 432 by dragging its edge.
@@ -165,8 +165,10 @@ impl RustCord {
             },
         };
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let bar_height = t.layout.title_bar_height;
+        let control_size = t.layout.window_control_size;
         TopBottomPanel::top("title_bar")
-            .exact_height(TITLE_BAR)
+            .exact_height(bar_height)
             .show_separator_line(false)
             .frame(Frame::none().fill(t.page(t.bg_tertiary)))
             .show(ctx, |ui| {
@@ -174,17 +176,18 @@ impl RustCord {
                 paint_theme_surface(ctx, ui.painter(), bar, 0.0, surface::FRAME, &t);
                 // Window buttons. macOS has the window's own traffic lights,
                 // at the left end instead; Windows' own title bar has its own.
-                let mut x = bar.right();
                 let own_buttons = if cfg!(target_os = "macos") || self.native_frame { 0 } else { 3 };
+                let button_width = t.layout.window_button_width;
+                let mut x = if own_buttons > 0 { bar.right() - t.layout.window_controls_padding } else { bar.right() };
                 for (tip, cmd) in [("Close", 0), (if maximized { "Restore" } else { "Maximize" }, 1), ("Minimize", 2)].into_iter().take(own_buttons) {
-                    let r = Rect::from_min_max(pos2(x - 46.0, bar.top()), pos2(x, bar.bottom()));
-                    x -= 46.0;
+                    let r = Rect::from_min_max(pos2(x - button_width, bar.top()), pos2(x, bar.bottom()));
+                    x -= button_width;
                     let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if b.hovered() {
                         ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
                     }
                     let c = if b.hovered() && cmd == 0 { Color32::WHITE } else { t.interactive_normal };
-                    paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c);
+                    paint_caption_glyph(ui.painter(), ui.painter().round_pos_to_pixels(r.center()), cmd, maximized, c, control_size);
                     if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                         match cmd {
                             0 => ctx.send_viewport_cmd(ViewportCommand::Close),
@@ -364,19 +367,30 @@ impl RustCord {
         // The Horizontal UI theme: the server list runs along the top, over
         // the channel list and the chat.
         let horizontal = ui_theme::current().horizontal();
-        let rail_frame = Frame::none().fill(fill(t.bg_tertiary));
+        let gap = t.layout.panel_gap;
+        let rail_width = t.layout.guild_bar_width;
+        let rail_total = if horizontal { rail_width } else { rail_width + gap * 2.0 };
+        let gap_fill = t.page(t.bg_secondary_alt);
         let guild_bar = |ui: &mut Ui| {
-            paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::FRAME, &t);
+            let full = ui.max_rect();
+            if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t) {
+                ui.painter().rect_filled(full, 0.0, t.page(t.bg_tertiary));
+            }
             self.guild_bar(ui)
         };
         if horizontal {
-            TopBottomPanel::top("guild_row").exact_height(GUILD_BAR).show_separator_line(false).frame(rail_frame).show(ctx, guild_bar);
+            TopBottomPanel::top("guild_row")
+                .exact_height(rail_width)
+                .show_separator_line(false)
+                .frame(Frame::none().fill(fill(t.bg_tertiary)))
+                .show(ctx, guild_bar);
         } else {
+            let rail_gap = Margin { left: gap, right: gap, top: 0.0, bottom: gap };
             SidePanel::left("guild_bar")
-                .exact_width(GUILD_BAR)
+                .exact_width(rail_total)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(rail_frame)
+                .frame(Frame::none().fill(gap_fill).inner_margin(rail_gap))
                 .show(ctx, guild_bar);
         }
         self.perf.add("servers", start);
@@ -396,7 +410,7 @@ impl RustCord {
                     f.id.is_some_and(|id| self.expanded_folders.contains(&id))
                         && f.guild_ids.iter().any(|g| self.store.guilds.contains_key(g))
                 });
-                let target = if open { GUILD_BAR } else { 0.0 };
+                let target = if open { rail_width } else { 0.0 };
                 // The slide costs egui a second pass per frame while it runs:
                 // the chat re-wraps at each width, and `ui::chat` asks for a
                 // discard to stay pinned to the bottom (see `chat height
@@ -440,8 +454,9 @@ impl RustCord {
         // sidebar 264–432 wide); the width is remembered. (Under the
         // Horizontal UI theme the channel list alone is at least 264 wide,
         // so the user panel under it keeps room for its buttons.)
-        let least = if horizontal { SIDEBAR_MIN } else { SIDEBAR_MIN - GUILD_BAR };
-        let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - GUILD_BAR).max(least);
+        let least = if horizontal { SIDEBAR_MIN } else { (SIDEBAR_MIN - rail_total).max(120.0) };
+        let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - rail_total).max(least);
+        let sidebar_gap = Margin { left: 0.0, right: gap, top: 0.0, bottom: gap };
         // The saved width is the truth: egui keeps the panel's last rect and
         // shrinks it for good whenever the window is momentarily smaller
         // (minimised, hidden to the tray, the first frames of a start), so
@@ -464,13 +479,15 @@ impl RustCord {
         } else {
             let sidebar = SidePanel::left(panel_id)
                 .default_width(saved)
-                .width_range(least..=(SIDEBAR_MAX - GUILD_BAR))
+                .width_range(least..=(SIDEBAR_MAX - rail_total).max(least))
                 .resizable(true)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(fill(t.bg_secondary)))
+                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t);
+                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t) {
+                        ui.painter().rect_filled(full, 0.0, t.page(t.bg_secondary));
+                    }
                     // Contents in a child that can't widen the panel: a resizable
                     // panel keeps any overflow and would grow every frame.
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
@@ -480,7 +497,7 @@ impl RustCord {
                 });
             // Only a drag of the edge changes the width; saved when it's let go.
             if dragging {
-                self.prefs.sidebar_width = (sidebar.response.rect.width() + GUILD_BAR).round();
+                self.prefs.sidebar_width = (sidebar.response.rect.width() + rail_total).round();
             }
             if dropped {
                 crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
@@ -498,17 +515,31 @@ impl RustCord {
             // split thread of a server whose onboarding holds it back.)
         } else if self.search.is_some() {
             SidePanel::right("search_panel")
-                .exact_width(420.0)
+                .exact_width(420.0 + gap)
                 .resizable(false)
-                .frame(Frame::none().fill(t.bg_primary))
-                .show(ctx, |ui| self.search_panel(ui));
+                .show_separator_line(false)
+                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .show(ctx, |ui| {
+                    let full = ui.max_rect();
+                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                        ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
+                    }
+                    self.search_panel(ui);
+                });
             self.search_filters_ui(ctx);
         } else if self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
             SidePanel::right("new_thread")
-                .exact_width(420.0)
+                .exact_width(420.0 + gap)
                 .resizable(false)
-                .frame(Frame::none().fill(t.bg_primary))
-                .show(ctx, |ui| self.new_thread_panel(ui));
+                .show_separator_line(false)
+                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .show(ctx, |ui| {
+                    let full = ui.max_rect();
+                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                        ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
+                    }
+                    self.new_thread_panel(ui);
+                });
         } else if let Some(th) = self.split_thread().filter(|_| !guild_page) {
             // "Open threads in split view": the thread beside its channel, as
             // in Discord: 450 px at least, leaving the channel 315.
@@ -518,9 +549,12 @@ impl RustCord {
                 .width_range(450.0..=most)
                 .resizable(true)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(t.bg_primary))
+                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
                 .show(ctx, |ui| {
                     let r = ui.max_rect();
+                    if !paint_theme_surface(ctx, ui.painter(), r, 0.0, surface::CHAT, &t) {
+                        ui.painter().rect_filled(r, 0.0, t.page(t.bg_primary));
+                    }
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     if self.voice_chat_panel(ui, th) {
                         self.thread_panel = None;
@@ -530,9 +564,12 @@ impl RustCord {
         self.perf.add("right panel", start);
         let start = std::time::Instant::now();
         CentralPanel::default()
-            .frame(Frame::none().fill(fill(t.bg_primary)))
+            .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
             .show(ctx, |ui| {
-                paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, &t);
+                let full = ui.max_rect();
+                if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                    ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
+                }
                 if let Some(g) = onboarding {
                     self.onboarding_page_ui(ui, g)
                 } else if let Some(g) = application {
@@ -552,28 +589,35 @@ impl RustCord {
         self.perf.add("chat", start);
 
         // The refreshed layout's content panel: hairline border with a rounded
-        // top-left corner around the channel list + chat.
-        let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
-        // (Stopping above the floating user panel: this layer can end up over that
-        // card, and its left edge then ran down between your avatar and your name.)
-        let above_panel = if onboarding.is_some() { ctx.screen_rect() } else { ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - 8.0 - self.user_panel_height()) };
-        let frame = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("content_frame"))).with_clip_rect(above_panel);
-        let border = Stroke::new(1.0_f32, t.border_subtle);
-        if notice {
-            // Under a notice (Discord): square corners, and the line under the
-            // notice runs along the channel list only.
-            let (l, top) = (content.left() + 0.5, content.top() + 0.5);
-            if !horizontal {
-                frame.line_segment([pos2(l, content.top()), pos2(l, content.bottom())], border);
+        // top-left corner around the channel list + chat. Separate cards (a
+        // theme's --gap) don't share that outer corner, so no border is drawn.
+        if gap <= 0.0 {
+            let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
+            // (Stopping above the floating user panel: this layer can end up over that
+            // card, and its left edge then ran down between your avatar and your name.)
+            let above_panel = if onboarding.is_some() {
+                ctx.screen_rect()
+            } else {
+                ctx.screen_rect().with_max_y(ctx.screen_rect().bottom() - t.layout.panel_inset() - self.user_panel_height())
+            };
+            let frame = ctx.layer_painter(egui::LayerId::new(Order::Middle, egui::Id::new("content_frame"))).with_clip_rect(above_panel);
+            let border = Stroke::new(1.0_f32, t.border_subtle);
+            if notice {
+                // Under a notice (Discord): square corners, and the line under the
+                // notice runs along the channel list only.
+                let (l, top) = (content.left() + 0.5, content.top() + 0.5);
+                if !horizontal {
+                    frame.line_segment([pos2(l, content.top()), pos2(l, content.bottom())], border);
+                }
+                frame.line_segment([pos2(content.left(), top), pos2(sidebar_rect.right(), top)], border);
+            } else if horizontal {
+                // (Under the Horizontal UI theme's server list: the content meets
+                // the window's left edge, so only its top has a line.)
+                let top = content.top() + 0.5;
+                frame.line_segment([pos2(content.left(), top), pos2(content.right(), top)], border);
+            } else {
+                frame.rect_stroke(content, egui::Rounding { nw: 8.0, ..Default::default() }, border);
             }
-            frame.line_segment([pos2(content.left(), top), pos2(sidebar_rect.right(), top)], border);
-        } else if horizontal {
-            // (Under the Horizontal UI theme's server list: the content meets
-            // the window's left edge, so only its top has a line.)
-            let top = content.top() + 0.5;
-            frame.line_segment([pos2(content.left(), top), pos2(content.right(), top)], border);
-        } else {
-            frame.rect_stroke(content, egui::Rounding { nw: 8.0, ..Default::default() }, border);
         }
 
         // (Over an application's page: as wide as over the channel list.)
@@ -778,7 +822,7 @@ impl RustCord {
     /// card lets the window show through, not the rows under it.
     pub fn lists_bottom_gap(&self) -> f32 {
         let under = if self.theme.glass { 0.0 } else { 16.0 };
-        self.user_panel_height() + 8.0 - under
+        self.user_panel_height() + self.theme.layout.panel_inset() - under
     }
 
     fn floating_user_panel(&mut self, ctx: &egui::Context, sidebar_right: f32) {
@@ -787,8 +831,10 @@ impl RustCord {
         // In a call, Discord's "Voice Connected" box sits on top of it.
         let in_voice = self.voice.is_some();
         let h = self.user_panel_height();
-        // 8 px in from the window's left edge and the sidebar's right edge.
-        let rect = Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 8.0 - h), vec2((sidebar_right - screen.left() - 16.0).max(200.0), h));
+        // 8 px in from the window's left edge and the sidebar's right edge,
+        // or the theme's --gap when it asks for wider separation.
+        let inset = t.layout.panel_inset();
+        let rect = Rect::from_min_size(pos2(screen.left() + inset, screen.bottom() - inset - h), vec2((sidebar_right - screen.left() - 2.0 * inset).max(200.0), h));
         egui::Area::new(egui::Id::new("floating_user_panel"))
             .order(Order::Middle)
             .fixed_pos(rect.min)
@@ -858,41 +904,44 @@ fn slid_in<R>(ui: &mut Ui, dx: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 /// A title bar button's glyph (`cmd` 0 close, 1 maximize or restore, 2
-/// minimize), centred on `m`. Painted rather than typed on every platform:
-/// Segoe's caption glyphs exist only on Windows. The shapes are Segoe Fluent
-/// Icons' at 10 px: a 10 px box, lines one pixel thick, slightly rounded
-/// corners, minimize one row above the middle.
-fn paint_caption_glyph(p: &egui::Painter, m: egui::Pos2, cmd: u8, maximized: bool, c: Color32) {
+/// minimize), centred on `m`, `size` points across. Painted rather than typed
+/// on every platform: Segoe's caption glyphs exist only on Windows. The shapes
+/// are Segoe Fluent Icons' at 10 px: a 10 px box, lines one pixel thick,
+/// slightly rounded corners, minimize one row above the middle. A CSS theme's
+/// `--window-control-size` scales the box; the lines stay a crisp pixel.
+fn paint_caption_glyph(p: &egui::Painter, m: egui::Pos2, cmd: u8, maximized: bool, c: Color32, size: f32) {
     let stroke = Stroke::new(1.0_f32, c);
+    let k = (size / 10.0).max(0.1);
+    let v = |x: f32, y: f32| vec2(x * k, y * k);
     // (A path, not `rect_stroke`: that rounds the corners to whole pixels,
     // which puts a one pixel line across two.)
     let window = |rect: Rect| {
         let mut points = Vec::new();
-        egui::epaint::tessellator::path::rounded_rectangle(&mut points, rect, egui::Rounding::same(1.0));
+        egui::epaint::tessellator::path::rounded_rectangle(&mut points, rect, egui::Rounding::same(k));
         egui::Shape::closed_line(points, stroke)
     };
     match cmd {
         0 => {
-            p.line_segment([m + vec2(-5.0, -5.0), m + vec2(5.0, 5.0)], stroke);
-            p.line_segment([m + vec2(-5.0, 5.0), m + vec2(5.0, -5.0)], stroke);
+            p.line_segment([m + v(-5.0, -5.0), m + v(5.0, 5.0)], stroke);
+            p.line_segment([m + v(-5.0, 5.0), m + v(5.0, -5.0)], stroke);
         }
         1 if maximized => {
             // The window in front, lower left...
-            p.add(window(Rect::from_min_max(m + vec2(-4.5, -2.5), m + vec2(2.5, 4.5))));
+            p.add(window(Rect::from_min_max(m + v(-4.5, -2.5), m + v(2.5, 4.5))));
             // ...and the top and right edges of the one behind it.
-            let corner = m + vec2(3.0, -3.0);
+            let corner = m + v(3.0, -3.0);
             let arc = (0..=4).map(|i| {
                 let a = i as f32 * std::f32::consts::FRAC_PI_8;
-                corner + 1.5 * vec2(a.sin(), -a.cos())
+                corner + 1.5 * k * vec2(a.sin(), -a.cos())
             });
-            let points = std::iter::once(m + vec2(-2.5, -4.5)).chain(arc).chain([m + vec2(4.5, 2.5)]).collect();
+            let points = std::iter::once(m + v(-2.5, -4.5)).chain(arc).chain([m + v(4.5, 2.5)]).collect();
             p.add(egui::Shape::line(points, stroke));
         }
         1 => {
-            p.add(window(Rect::from_center_size(m, vec2(9.0, 9.0))));
+            p.add(window(Rect::from_center_size(m, vec2(9.0 * k, 9.0 * k))));
         }
         _ => {
-            p.rect_filled(Rect::from_min_max(m + vec2(-5.0, -1.0), m + vec2(5.0, 0.0)), 0.0, c);
+            p.rect_filled(Rect::from_min_max(m + v(-5.0, -1.0), m + v(5.0, 0.0)), 0.0, c);
         }
     }
 }

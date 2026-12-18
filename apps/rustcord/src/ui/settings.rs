@@ -3254,7 +3254,8 @@ impl RustCord {
         ui.label(
             RichText::new(crate::i18n::tr(
                 "RustCord uses a Vencord or BetterDiscord theme's colours (--background-primary, --text-normal, --brand-experiment, …), \
-                 the font it names if it's installed on this PC, and its wallpaper. A theme's layout can't be copied: RustCord draws its own.",
+                 the font it names if it's installed on this PC, its wallpaper, and the sizes it gives for panels, the title bar, \
+                 the server rail, the message box and window controls. Discord's class rules can't be copied: RustCord draws its own layout.",
             ))
             .color(t.text_muted),
         );
@@ -3299,6 +3300,18 @@ impl RustCord {
                     ui.end_row();
                 }
             });
+            if !report.layout.applied.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(crate::i18n::tr("Layout from the theme")).color(t.header_secondary));
+                Grid::new("theme_layout").striped(true).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+                    for item in &report.layout.applied {
+                        ui.label(crate::i18n::tr(item.label));
+                        ui.label(RichText::new(item.variable).monospace().color(t.text_muted));
+                        ui.label(RichText::new(&item.value).color(t.text_normal));
+                        ui.end_row();
+                    }
+                });
+            }
             // The font it names, once looked up (#45).
             if let Some(status) = crate::style::theme_font_status() {
                 ui.label(RichText::new(status).size(12.0).color(t.text_muted));

@@ -63,6 +63,9 @@ pub struct Theme {
     pub controls: Controls,
     /// Toast colours (Discord's design system toast).
     pub toast: ToastColors,
+    /// Sizes a CSS theme maps onto RustCord's layout (title bar, panel gap,
+    /// server rail, composer, window controls and the Home tile).
+    pub layout: rencord::theme::Layout,
 }
 
 /// What a toast is painted with ([`crate::ui::toast`]): Discord's
@@ -566,6 +569,7 @@ impl Theme {
                     egui::epaint::Shadow { offset: egui::vec2(0.0, 12.0), blur: 24.0, spread: 0.0, color: Color32::from_black_alpha(61) }
                 },
             },
+            layout: rencord::theme::Layout::default(),
         }
     }
 

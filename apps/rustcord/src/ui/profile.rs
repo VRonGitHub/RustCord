@@ -3367,7 +3367,7 @@ impl RustCord {
         let modal = Rect::from_center_size(screen.center(), size);
         let corner = if narrow || short { 0.0 } else { 16.0 };
         let pad = if vw >= 1025.0 { 48.0 } else { 32.0 };
-        let bar = if short { super::TITLE_BAR } else { 0.0 };
+        let bar = if short { t.layout.title_bar_height } else { 0.0 };
         let profile_w = (if narrow { 0.455 * vw } else { 0.455 * vw - 43.68 }).clamp(300.0, 400.0);
         let profile = self.profiles.get(&(user.id, guild)).and_then(|r| r.as_ref().ok()).cloned();
         let bg = self.popout_background(user.id, guild);

@@ -9,9 +9,10 @@
 //! (`--background-image`, or a picture on the page's root), which the app
 //! lays behind see-through panels. What a theme paints on Discord's own
 //! elements through their class names is read too (see `surfaces`).
-//! Layout rules (sizes, positions) can't be translated.
+//! The layout sizes with a native RustCord equivalent (bars, panel gap, server
+//! rail, window controls, DMs icon) are read too; other layout rules still warn.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod surfaces;
 
@@ -75,6 +76,8 @@ pub struct Translation {
     pub variables_found: usize,
     pub warnings: Vec<String>,
     pub fonts: Fonts,
+    /// Sizes the theme asks for that RustCord maps onto its own layout.
+    pub layout: Layout,
     /// The picture the theme lays behind everything (an https:// link).
     pub wallpaper: Option<String>,
     /// The theme puts its wallpaper on the page's root and lays its own
@@ -87,6 +90,296 @@ pub struct Translation {
     /// What the theme's `backdrop-filter` does to the wallpaper behind its
     /// panels.
     pub backdrop: Backdrop,
+}
+
+/// A size a theme gives for an icon or background: a percentage of its tile
+/// (`Factor`, 0.9 = 90%) or CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IconSize {
+    Factor(f32),
+    Px(f32),
+}
+
+/// CSS `background-size` for the Home / Direct Messages tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BackgroundFit {
+    Cover,
+    Contain,
+    Auto,
+    Size(IconSize),
+}
+
+/// One layout measurement translated from a theme, shown in the Settings
+/// theme report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutToken {
+    pub label: &'static str,
+    pub variable: &'static str,
+    pub value: String,
+}
+
+/// Native measurements a CSS theme can change. Defaults are RustCord's own
+/// layout (Discord's visual refresh), so a theme that sets none changes
+/// nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// `--custom-app-top-bar-height` / `--top-bar-height`.
+    pub title_bar_height: f32,
+    /// `--custom-channel-textarea-text-area-height` / `--chatbar-height`.
+    pub composer_height: f32,
+    /// `--gap`: space between panels and inset of the floating user panel.
+    pub panel_gap: f32,
+    /// `--custom-guild-list-width`.
+    pub guild_bar_width: f32,
+    /// `--custom-guild-list-padding` (top and bottom of the server rail).
+    pub guild_list_padding: f32,
+    /// `--window-control-size`: the caption glyph's box.
+    pub window_control_size: f32,
+    /// Width of each title-bar window button.
+    pub window_button_width: f32,
+    /// `--window-controls-padding`: inset from the window's right edge.
+    pub window_controls_padding: f32,
+    /// `--dms-icon-svg-size`: logo size inside the Home tile.
+    pub dms_icon_size: IconSize,
+    /// `--dms-background-image-size`.
+    pub dms_background_size: BackgroundFit,
+    /// Translated measurements, in display order.
+    pub applied: Vec<LayoutToken>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            title_bar_height: 32.0,
+            composer_height: 56.0,
+            panel_gap: 0.0,
+            guild_bar_width: 72.0,
+            guild_list_padding: 0.0,
+            window_control_size: 10.0,
+            window_button_width: 46.0,
+            window_controls_padding: 0.0,
+            dms_icon_size: IconSize::Factor(0.6),
+            dms_background_size: BackgroundFit::Cover,
+            applied: Vec::new(),
+        }
+    }
+}
+
+impl Layout {
+    /// Inset of the floating user panel from the window's bottom and left/right
+    /// edges (RustCord's usual 8 px; a theme's `--gap` if larger).
+    pub fn panel_inset(&self) -> f32 {
+        if self.panel_gap > 0.0 { self.panel_gap.max(8.0) } else { 8.0 }
+    }
+
+    /// The Home tile logo's size in points for a tile `tile` points wide.
+    pub fn dms_icon_size(&self, tile: f32) -> f32 {
+        match self.dms_icon_size {
+            IconSize::Factor(f) => tile * f,
+            IconSize::Px(px) => px,
+        }
+        .clamp(8.0, tile)
+    }
+
+    /// Read the supported layout variables from `vars` and return the
+    /// measurements plus the variable names that were consumed (so they are
+    /// not also reported as untranslatable layout).
+    fn from_vars(vars: &HashMap<String, String>) -> (Self, Vec<&'static str>) {
+        let mut layout = Layout::default();
+        let mut consumed: Vec<&'static str> = Vec::new();
+        let present = |name: &str| vars.contains_key(name);
+        let resolved = |name: &str| vars.get(name).map(|raw| resolve(raw, vars, 0).trim().to_string());
+        let mark = |consumed: &mut Vec<&'static str>, name: &'static str| {
+            if !consumed.contains(&name) {
+                consumed.push(name);
+            }
+        };
+
+        // Title bar height: derived variable first, then its source.
+        let title_vars = ["--custom-app-top-bar-height", "--top-bar-height"];
+        let mut title = None;
+        for name in title_vars {
+            if title.is_none() && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    title = Some((name, v.clamp(24.0, 48.0)));
+                }
+            }
+        }
+        if let Some((var, v)) = title {
+            for name in title_vars {
+                if present(name) {
+                    mark(&mut consumed, name);
+                }
+            }
+            layout.title_bar_height = v;
+            layout.applied.push(LayoutToken { label: "Title bar height", variable: var, value: fmt_px(v) });
+        }
+
+        // Composer row height: derived variable first, then its source.
+        let composer_vars = ["--custom-channel-textarea-text-area-height", "--chatbar-height"];
+        let mut composer = None;
+        for name in composer_vars {
+            if composer.is_none() && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    composer = Some((name, v.clamp(40.0, 96.0)));
+                }
+            }
+        }
+        if let Some((var, v)) = composer {
+            for name in composer_vars {
+                if present(name) {
+                    mark(&mut consumed, name);
+                }
+            }
+            layout.composer_height = v;
+            layout.applied.push(LayoutToken { label: "Composer height", variable: var, value: fmt_px(v) });
+        }
+
+        if present("--gap") {
+            if let Some(v) = resolved("--gap").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 24.0);
+                layout.panel_gap = v;
+                mark(&mut consumed, "--gap");
+                layout.applied.push(LayoutToken { label: "Space between panels", variable: "--gap", value: fmt_px(v) });
+            }
+        }
+
+        if present("--custom-guild-list-width") {
+            mark(&mut consumed, "--custom-guild-list-width");
+            let parsed = resolved("--custom-guild-list-width").as_deref().and_then(parse_px);
+            let (v, value) = match parsed {
+                Some(v) => {
+                    let v = v.clamp(56.0, 96.0);
+                    (v, fmt_px(v))
+                }
+                // midnight/system24 refer to Discord's --guildbar-avatar-size,
+                // which themes don't ship, so their calc() is incomplete here.
+                None => (72.0, "72 px (fallback)".to_string()),
+            };
+            layout.guild_bar_width = v;
+            layout.applied.push(LayoutToken { label: "Server rail width", variable: "--custom-guild-list-width", value });
+        }
+
+        if present("--custom-guild-list-padding") {
+            if let Some(v) = resolved("--custom-guild-list-padding").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 32.0);
+                layout.guild_list_padding = v;
+                mark(&mut consumed, "--custom-guild-list-padding");
+                layout.applied.push(LayoutToken { label: "Server rail padding", variable: "--custom-guild-list-padding", value: fmt_px(v) });
+            }
+        }
+
+        if present("--window-control-size") {
+            if let Some(v) = resolved("--window-control-size").as_deref().and_then(parse_px) {
+                let size = v.clamp(8.0, 18.0);
+                layout.window_control_size = size;
+                layout.window_button_width = (size * 2.0).clamp(24.0, 46.0);
+                mark(&mut consumed, "--window-control-size");
+                layout.applied.push(LayoutToken { label: "Window control size", variable: "--window-control-size", value: fmt_px(size) });
+            }
+        }
+
+        if present("--window-controls-padding") {
+            if let Some(v) = resolved("--window-controls-padding").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 16.0);
+                layout.window_controls_padding = v;
+                mark(&mut consumed, "--window-controls-padding");
+                layout.applied.push(LayoutToken { label: "Window controls padding", variable: "--window-controls-padding", value: fmt_px(v) });
+            }
+        }
+
+        if present("--dms-icon-svg-size") {
+            if let Some(v) = resolved("--dms-icon-svg-size").as_deref().and_then(parse_icon_size) {
+                layout.dms_icon_size = v;
+                mark(&mut consumed, "--dms-icon-svg-size");
+                layout.applied.push(LayoutToken { label: "Direct Messages icon size", variable: "--dms-icon-svg-size", value: fmt_icon_size(v) });
+            }
+        }
+
+        if present("--dms-background-image-size") {
+            if let Some(v) = resolved("--dms-background-image-size").as_deref().and_then(parse_background_fit) {
+                layout.dms_background_size = v;
+                mark(&mut consumed, "--dms-background-image-size");
+                layout.applied.push(LayoutToken { label: "Direct Messages background size", variable: "--dms-background-image-size", value: fmt_background_fit(v) });
+            }
+        }
+
+        (layout, consumed)
+    }
+}
+
+fn parse_px(value: &str) -> Option<f32> {
+    let mut s = value.trim().to_ascii_lowercase();
+    if s.is_empty() || s.len() > 256 {
+        return None;
+    }
+    if s.contains("calc(") {
+        s = eval_calcs(&s);
+    }
+    let s = s.trim();
+    let number = if let Some(px) = s.strip_suffix("px") {
+        px.trim()
+    } else if s.ends_with('%') || s.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    } else {
+        s
+    };
+    let v: f64 = number.parse().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    Some(v as f32)
+}
+
+fn parse_icon_size(value: &str) -> Option<IconSize> {
+    let mut s = value.trim().to_ascii_lowercase();
+    if s.contains("calc(") {
+        s = eval_calcs(&s);
+    }
+    let s = s.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        Some(IconSize::Factor(((v / 100.0) as f32).clamp(0.35, 1.0)))
+    } else {
+        Some(IconSize::Px(parse_px(s)?.clamp(8.0, 48.0)))
+    }
+}
+
+fn parse_background_fit(value: &str) -> Option<BackgroundFit> {
+    let s = value.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "cover" => Some(BackgroundFit::Cover),
+        "contain" => Some(BackgroundFit::Contain),
+        "auto" => Some(BackgroundFit::Auto),
+        _ => parse_icon_size(&s).map(BackgroundFit::Size),
+    }
+}
+
+fn fmt_px(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 {
+        format!("{} px", v.round() as i32)
+    } else {
+        format!("{v:.2} px")
+    }
+}
+
+fn fmt_icon_size(v: IconSize) -> String {
+    match v {
+        IconSize::Factor(f) => format!("{}%", (f * 100.0).round() as i32),
+        IconSize::Px(px) => fmt_px(px),
+    }
+}
+
+fn fmt_background_fit(v: BackgroundFit) -> String {
+    match v {
+        BackgroundFit::Cover => "cover".into(),
+        BackgroundFit::Contain => "contain".into(),
+        BackgroundFit::Auto => "auto".into(),
+        BackgroundFit::Size(s) => fmt_icon_size(s),
+    }
 }
 
 /// A `backdrop-filter`'s share RustCord can copy: the wallpaper behind the
@@ -208,7 +501,8 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
     // Discord's own `:root` sets it (Accessibility → Saturation), and themes
     // scale their colours' saturation by it without a fallback.
     vars.entry("--saturation-factor".into()).or_insert_with(|| "1".into());
-    let mut t = Translation { variables_found, fonts: collect_fonts(&css, &vars), wallpaper: wallpaper(&vars), ..Default::default() };
+    let (layout, consumed) = Layout::from_vars(&vars);
+    let mut t = Translation { variables_found, fonts: collect_fonts(&css, &vars), wallpaper: wallpaper(&vars), layout, ..Default::default() };
 
     for (slot, label, candidates) in SLOTS {
         for var in *candidates {
@@ -225,18 +519,21 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
         }
     }
     surfaces::translate(&css, class, &vars, &mut t);
-    layout_warnings(&vars, &mut t.warnings);
+    layout_warnings(&vars, &consumed, &mut t.warnings);
     t
 }
 
 /// A theme's own settings for sizes (`--app-margin: 24px`,
-/// `--message-radius: 18px`): listed with what couldn't be translated, as
-/// RustCord draws its own layout.
-fn layout_warnings(vars: &HashMap<String, String>, warnings: &mut Vec<String>) {
+/// `--message-radius: 18px`) that RustCord has no native equivalent for:
+/// listed with what couldn't be translated. Variables consumed by [`Layout`]
+/// are left out.
+fn layout_warnings(vars: &HashMap<String, String>, consumed: &[&'static str], warnings: &mut Vec<String>) {
     const WORDS: [&str; 5] = ["margin", "radius", "padding", "spacing", "gap"];
     const ENDS: [&str; 3] = ["-width", "-height", "-size"];
+    let consumed: HashSet<&str> = consumed.iter().copied().collect();
     let mut found: Vec<(&String, String)> = vars
         .iter()
+        .filter(|(name, _)| !consumed.contains(name.as_str()))
         .filter(|(name, _)| WORDS.iter().any(|w| name.contains(w)) || ENDS.iter().any(|e| name.ends_with(e)))
         .map(|(name, value)| (name, resolve(value, vars, 0)))
         .filter(|(_, value)| !value.trim().is_empty() && parse_color(value).is_none())
@@ -1159,6 +1456,80 @@ mod tests {
         // An unclosed comment stops at the byte limit, mid-character or not.
         let long = format!("/**\n * @name {}", "é".repeat(10_000));
         assert_eq!(meta(&long).name.map(|n| n.chars().count()), Some(META_VALUE_CHARS));
+    }
+
+    #[test]
+    fn translates_layout_sizes() {
+        // system24 over midnight: the variables that used to end up as layout
+        // warnings, including a derived size whose source variable is missing.
+        let css = r#"
+            :root {
+              --gap: 12px;
+              --top-bar-height: var(--gap);
+              --custom-app-top-bar-height: var(--top-bar-height);
+              --chatbar-height: 56px !important;
+              --custom-channel-textarea-text-area-height: var(--chatbar-height);
+              --custom-guild-list-padding: 12px;
+              --custom-guild-list-width: calc(var(--guildbar-avatar-size) + var(--custom-guild-list-padding) * 2 + 2px * 2);
+              --window-control-size: 14px;
+              --window-controls-padding: calc(var(--gap) - (var(--window-control-size) / 2) + 1px);
+              --dms-icon-svg-size: 90%;
+              --dms-background-image-size: cover;
+              --app-margin: 24px;
+            }
+        "#;
+        let t = translate(css);
+        let l = &t.layout;
+        assert_eq!(l.title_bar_height, 24.0, "12 px is clamped to a usable title bar");
+        assert_eq!(l.composer_height, 56.0);
+        assert_eq!(l.panel_gap, 12.0);
+        assert_eq!(l.guild_bar_width, 72.0, "incomplete calc() falls back to the default rail");
+        assert_eq!(l.guild_list_padding, 12.0);
+        assert_eq!(l.window_control_size, 14.0);
+        assert_eq!(l.window_button_width, 28.0);
+        assert_eq!(l.window_controls_padding, 6.0);
+        assert_eq!(l.dms_icon_size, IconSize::Factor(0.9));
+        assert_eq!(l.dms_background_size, BackgroundFit::Cover);
+        assert_eq!(l.applied.len(), 9, "{:?}", l.applied);
+        assert!(l.applied.iter().any(|a| a.variable == "--custom-app-top-bar-height" && a.value == "24 px"));
+        assert!(l.applied.iter().any(|a| a.variable == "--custom-guild-list-width" && a.value == "72 px (fallback)"));
+        // Supported variables are no longer warned about; an unsupported one is.
+        assert!(!t.warnings.iter().any(|w| w.contains("--gap:") || w.contains("--dms-icon-svg-size:")), "{:?}", t.warnings);
+        assert!(t.warnings.iter().any(|w| w.starts_with("--app-margin:")), "{:?}", t.warnings);
+        assert_eq!(translate(":root { --app-margin: 24px }").layout, Layout::default());
+    }
+
+    #[test]
+    fn layout_sizes_are_clamped() {
+        let l = translate(
+            r#":root {
+                --custom-app-top-bar-height: 8px;
+                --chatbar-height: 300px;
+                --gap: 100px;
+                --custom-guild-list-width: 20px;
+                --custom-guild-list-padding: 80px;
+                --window-control-size: 3px;
+                --window-controls-padding: 50px;
+                --dms-icon-svg-size: 600%;
+                --dms-background-image-size: contain;
+            }"#,
+        )
+        .layout;
+        assert_eq!(l.title_bar_height, 24.0);
+        assert_eq!(l.composer_height, 96.0);
+        assert_eq!(l.panel_gap, 24.0);
+        assert_eq!(l.guild_bar_width, 56.0);
+        assert_eq!(l.guild_list_padding, 32.0);
+        assert_eq!(l.window_control_size, 8.0);
+        assert_eq!(l.window_button_width, 24.0);
+        assert_eq!(l.window_controls_padding, 16.0);
+        assert_eq!(l.dms_icon_size, IconSize::Factor(1.0));
+        assert_eq!(l.dms_background_size, BackgroundFit::Contain);
+
+        let px = translate(":root { --dms-icon-svg-size: 33px; --dms-background-image-size: auto }").layout;
+        assert_eq!(px.dms_icon_size, IconSize::Px(33.0));
+        assert_eq!(px.dms_background_size, BackgroundFit::Auto);
+        assert_eq!(translate(":root { --dms-icon-svg-size: 10% }").layout.dms_icon_size, IconSize::Factor(0.35));
     }
 
     #[test]

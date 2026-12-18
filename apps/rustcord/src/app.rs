@@ -3479,7 +3479,10 @@ impl RustCord {
                 let Some(ch) = self.current_channel else { return };
                 let screen = self.ctx.screen_rect();
                 let frame = self.ctx.cumulative_pass_nr() + 5;
-                let plus = egui::Rect::from_min_size(Pos2::new(crate::ui::GUILD_BAR + crate::ui::SIDEBAR + 20.0, screen.bottom() - 74.0), egui::vec2(44.0, 44.0));
+                let plus = egui::Rect::from_min_size(
+                    Pos2::new(self.theme.layout.guild_bar_width + self.theme.layout.panel_gap * 2.0 + crate::ui::SIDEBAR + 20.0, screen.bottom() - 74.0),
+                    egui::vec2(44.0, 44.0),
+                );
                 let right = Pos2::new(screen.right() - crate::ui::MEMBERS - 60.0, screen.bottom() - 74.0);
                 use crate::features::*;
                 match dev.as_str() {
@@ -4731,6 +4734,7 @@ impl RustCord {
         } else {
             let report = rencord::theme::translate_for(&css, &base);
             self.theme = Theme::from_palette(&base, &report.palette);
+            self.theme.layout = report.layout.clone();
             // (A theme whose panels let its wallpaper through, once the
             // picture is here.)
             if let Some(under) = self.theme_extra.wallpaper_average.filter(|_| report.see_through) {
