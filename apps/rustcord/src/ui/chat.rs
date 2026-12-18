@@ -6004,6 +6004,7 @@ impl RustCord {
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
         let input_h = t.layout.composer_height;
+        let composer_round = t.layout.radius(rencord::theme::Region::Composer, 8.0);
         let text_pad = ((input_h - 22.0) / 2.0).max(8.0);
         super::ui_theme::keep_as_is(ui);
         // Where the composer's stack starts (the reply / command / schedule
@@ -6223,7 +6224,7 @@ impl RustCord {
         let resp = Frame::none()
             .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .rounding(if replying { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
+            .rounding(if replying { Rounding { nw: 0.0, ne: 0.0, sw: composer_round, se: composer_round } } else { Rounding::same(composer_round) })
             .inner_margin(Margin { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 })
             .show(ui, |ui| {
                 // Pending uploads tray.
@@ -6509,7 +6510,7 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         self.composer_menu(ui.ctx(), ch, id, &mut draft);
-        if let Some(shapes) = super::theme_surface_shapes(ui.ctx(), composer_frame, 8.0, super::surface::INPUT, &t) {
+        if let Some(shapes) = super::theme_surface_shapes(ui.ctx(), composer_frame, composer_round, super::surface::INPUT, &t) {
             ui.painter().set(bg_slot, egui::Shape::Vec(shapes));
         }
         if apps {

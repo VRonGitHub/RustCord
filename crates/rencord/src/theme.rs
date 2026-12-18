@@ -103,6 +103,39 @@ pub enum IconSize {
     Px(f32),
 }
 
+/// The panels of RustCord a theme's rules can shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Guilds,
+    Sidebar,
+    Chat,
+    UserPanel,
+    Composer,
+}
+
+impl Region {
+    pub const ALL: [Region; 5] = [Region::Guilds, Region::Sidebar, Region::Chat, Region::UserPanel, Region::Composer];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Region::Guilds => "Server list",
+            Region::Sidebar => "Channel list",
+            Region::Chat => "Chat",
+            Region::UserPanel => "User panel",
+            Region::Composer => "Message box",
+        }
+    }
+}
+
+/// What a theme's rules for one region set: the corner radius (CSS
+/// `border-radius`, top-left value) and the margin around it as `[top, right,
+/// bottom, left]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Box4 {
+    pub radius: Option<f32>,
+    pub margin: Option<[f32; 4]>,
+}
+
 /// One layout measurement translated from a theme, shown in the Settings
 /// theme report.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +172,8 @@ pub struct Layout {
     pub window_controls_padding: f32,
     /// `--dms-icon-svg-size`: logo size inside the Home tile.
     pub dms_icon_size: IconSize,
+    /// What the theme's own rules for each [`Region`] set.
+    pub boxes: [Box4; 5],
     /// Translated measurements, in display order.
     pub applied: Vec<LayoutToken>,
 }
@@ -157,6 +192,7 @@ impl Default for Layout {
             window_button_width: 46.0,
             window_controls_padding: 0.0,
             dms_icon_size: IconSize::Factor(0.6),
+            boxes: [Box4::default(); 5],
             applied: Vec::new(),
         }
     }
@@ -168,6 +204,22 @@ impl Layout {
     /// moves in from the window.
     pub fn panel_inset(&self) -> f32 {
         self.panel_gap + 8.0
+    }
+
+    /// The corner radius of a region's card: the theme's, else `fallback`.
+    pub fn radius(&self, r: Region, fallback: f32) -> f32 {
+        self.boxes[r as usize].radius.unwrap_or(fallback)
+    }
+
+    /// The margin around a region as `[top, right, bottom, left]`: the
+    /// theme's own rule, else what `--gap` gives it (the server list and the
+    /// panels beside it each leave a gap right and below).
+    pub fn margin(&self, r: Region) -> [f32; 4] {
+        let g = self.panel_gap;
+        self.boxes[r as usize].margin.unwrap_or(match r {
+            Region::Guilds => [0.0, g, g, g],
+            _ => [0.0, g, g, 0.0],
+        })
     }
 
     /// The Home tile logo's size in points for a tile `tile` points wide.
@@ -1592,6 +1644,27 @@ mod tests {
         assert!(!t.warnings.iter().any(|w| w.contains("--gap:") || w.contains("--dms-icon-svg-size:")), "{:?}", t.warnings);
         assert!(t.unused_sizes.iter().any(|w| w.starts_with("--app-margin:")), "{:?}", t.unused_sizes);
         assert_eq!(translate(":root { --app-margin: 24px }").layout, Layout::default());
+    }
+
+    #[test]
+    fn rules_for_the_panels_shape_their_cards() {
+        use super::Region::*;
+        let t = translate(
+            r#":root { --r: 16px; --gap: 12px }
+            .sidebar_pog62O { margin: 0 var(--gap) var(--gap) var(--gap); border-radius: var(--r) }
+            .chat_f75fb0 { border-radius: 8px 0 0 8px / 4px; margin-left: 5px }
+            .channelTextArea_f75fb0 { border-radius: 99px }
+            .guilds_pog62O:hover { border-radius: 3px }"#,
+        );
+        let l = &t.layout;
+        assert_eq!(l.radius(Sidebar, 0.0), 16.0);
+        assert_eq!(l.margin(Sidebar), [0.0, 12.0, 12.0, 12.0]);
+        assert_eq!(l.radius(Chat, 0.0), 8.0, "top-left corner");
+        assert_eq!(l.margin(Chat), [0.0, 12.0, 12.0, 5.0], "one side over what --gap gives");
+        assert_eq!(l.radius(Composer, 8.0), 32.0, "clamped");
+        assert_eq!(l.radius(Guilds, 0.0), 0.0, "a :hover rule is not the card");
+        assert_eq!(Layout::default().margin(Guilds), [0.0, 0.0, 0.0, 0.0]);
+        assert!(l.applied.iter().any(|a| a.label == "Channel list" && a.variable == "margin" && a.value == "0 px / 12 px / 12 px / 12 px"), "{:?}", l.applied);
     }
 
     #[test]

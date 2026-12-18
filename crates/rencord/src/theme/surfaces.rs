@@ -114,10 +114,91 @@ struct Root<'a> {
     filter: Option<Decided<Backdrop>>,
 }
 
+/// `border-radius` and `margin` of the rules for the panels RustCord draws as
+/// cards (see [`Region`]): a theme's own, over what `--gap` gives them.
+fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Translation, modules: &Modules) {
+    use super::{Box4, Region};
+    let region = |slot: &str| match slot {
+        "bg_tertiary" => Some(Region::Guilds),
+        "bg_secondary" => Some(Region::Sidebar),
+        "bg_primary" => Some(Region::Chat),
+        "bg_secondary_alt" => Some(Region::UserPanel),
+        "input_bg" => Some(Region::Composer),
+        _ => None,
+    };
+    // `1px 2px` / `0 12px 12px` ... as top, right, bottom, left.
+    let sides = |value: &str| -> Option<[f32; 4]> {
+        let words: Vec<f32> = super::eval_calcs(value).split_whitespace().map(super::parse_px).collect::<Option<_>>()?;
+        match words.as_slice() {
+            [a] => Some([*a; 4]),
+            [v, h] => Some([*v, *h, *v, *h]),
+            [t, h, b] => Some([*t, *h, *b, *h]),
+            [t, r, b, l] => Some([*t, *r, *b, *l]),
+            _ => None,
+        }
+    };
+    let mut found = [Box4::default(); 5];
+    each_rule(css, |selector, body| {
+        if !["border-radius", "margin"].iter().any(|p| body.contains(p)) {
+            return;
+        }
+        let local = declarations(body).any(|(name, _)| name.starts_with("--")).then(|| {
+            let mut local = vars.clone();
+            local.extend(declarations(body).filter(|(name, _)| name.starts_with("--")).map(|(name, value)| (name.to_string(), value.to_string())));
+            local
+        });
+        let vars = local.as_ref().unwrap_or(vars);
+        for alt in split_top(selector, |c| c == ',').into_iter().map(str::trim) {
+            let Some(r) = targets(alt, theme, modules).into_iter().find_map(|t| match t {
+                Target::Surface(i, 0, false) => region(SURFACES[i].0),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let b = &mut found[r as usize];
+            for (name, value) in declarations(body) {
+                let resolved = resolve(value, vars, 0);
+                match name.to_ascii_lowercase().as_str() {
+                    "border-radius" => {
+                        if let Some(top_left) = resolved.split('/').next().and_then(|v| v.split_whitespace().next()).and_then(super::parse_px) {
+                            b.radius = Some(top_left.clamp(0.0, 32.0));
+                        }
+                    }
+                    "margin" => {
+                        if let Some(m) = sides(&resolved) {
+                            b.margin = Some(m.map(|v| v.clamp(0.0, 48.0)));
+                        }
+                    }
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+                        let i = ["margin-top", "margin-right", "margin-bottom", "margin-left"].iter().position(|n| *n == name.to_ascii_lowercase()).unwrap_or(0);
+                        if let Some(v) = super::parse_px(resolved.trim()) {
+                            let mut m = b.margin.unwrap_or(t.layout.margin(r));
+                            m[i] = v.clamp(0.0, 48.0);
+                            b.margin = Some(m);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    for r in Region::ALL {
+        let b = found[r as usize];
+        t.layout.boxes[r as usize] = b;
+        if let Some(v) = b.radius {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "border-radius", value: super::fmt_px(v) });
+        }
+        if let Some(m) = b.margin {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "margin", value: m.map(super::fmt_px).join(" / ") });
+        }
+    }
+}
+
 /// Read what `css` paints on Discord's elements into `t`. `theme`: the base
 /// theme's class (`theme-darker`, …); `vars`: the theme's variables.
 pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Translation) {
     let modules = modules(css);
+    boxes(css, theme, vars, t, &modules);
     let mut roots: Vec<Root> = Vec::new();
     // Each surface's layers: their own colour and their `::before`'s.
     let mut surfaces: Vec<Vec<[Option<Decided<Rgba>>; 2]>> = SURFACES.iter().map(|(_, layers, _)| layers.iter().map(|_| [None, None]).collect()).collect();

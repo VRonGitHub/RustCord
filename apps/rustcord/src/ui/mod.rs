@@ -364,25 +364,37 @@ impl RustCord {
         // The Horizontal UI theme: the server list runs along the top, over
         // the channel list and the chat.
         let horizontal = ui_theme::current().horizontal();
+        use rencord::theme::Region;
         let gap = t.layout.panel_gap;
+        // Each card's margin and corner radius: the theme's own rules for it,
+        // else what its `--gap` gives (see `Layout::margin`).
+        let edges = |r: Region| {
+            let m = t.layout.margin(r);
+            Margin { top: m[0], right: m[1], bottom: m[2], left: m[3] }
+        };
+        let (m_guilds, m_chat) = (edges(Region::Guilds), edges(Region::Chat));
+        let (round_guilds, round_sidebar, round_chat) = (t.layout.radius(Region::Guilds, 0.0), t.layout.radius(Region::Sidebar, 0.0), t.layout.radius(Region::Chat, 0.0));
+        // Whether the cards stand apart from each other (a gap, a margin or
+        // rounded corners) instead of sharing one outline.
+        let framed = gap > 0.0 || Region::ALL.iter().any(|r| t.layout.boxes[*r as usize] != Default::default());
         let rail_width = t.layout.guild_bar_width;
-        let rail_total = if horizontal { rail_width } else { rail_width + gap * 2.0 };
+        let rail_total = if horizontal { rail_width } else { rail_width + m_guilds.left + m_guilds.right };
         let gap_fill = t.page(t.bg_secondary_alt);
         let guild_bar = |ui: &mut Ui| {
             let full = ui.max_rect();
-            if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t) {
-                ui.painter().rect_filled(full, 0.0, t.page(t.bg_tertiary));
+            if !paint_theme_surface(ctx, ui.painter(), full, round_guilds, surface::FRAME, &t) {
+                ui.painter().rect_filled(full, round_guilds, t.page(t.bg_tertiary));
             }
             self.guild_bar(ui)
         };
         if horizontal {
             TopBottomPanel::top("guild_row")
-                .exact_height(rail_width + gap)
+                .exact_height(rail_width + m_guilds.bottom)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(Margin { left: gap, right: gap, top: 0.0, bottom: gap }))
+                .frame(Frame::none().fill(gap_fill).inner_margin(m_guilds))
                 .show(ctx, guild_bar);
         } else {
-            let rail_gap = Margin { left: gap, right: gap, top: 0.0, bottom: gap };
+            let rail_gap = m_guilds;
             SidePanel::left("guild_bar")
                 .exact_width(rail_total)
                 .resizable(false)
@@ -453,8 +465,9 @@ impl RustCord {
         // so the user panel under it keeps room for its buttons.)
         let least = if horizontal { SIDEBAR_MIN } else { (SIDEBAR_MIN - rail_total).max(120.0) };
         let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - rail_total).max(least);
-        let sidebar_gap = Margin { left: 0.0, right: gap, top: 0.0, bottom: gap };
-        let edge_gap = Margin { left: if horizontal { gap } else { 0.0 }, ..sidebar_gap };
+        let sidebar_gap = edges(Region::Sidebar);
+        let chat_gap = m_chat;
+        let edge_gap = Margin { left: if horizontal { gap.max(sidebar_gap.left) } else { sidebar_gap.left }, ..sidebar_gap };
         // The saved width is the truth: egui keeps the panel's last rect and
         // shrinks it for good whenever the window is momentarily smaller
         // (minimised, hidden to the tray, the first frames of a start), so
@@ -483,8 +496,8 @@ impl RustCord {
                 .frame(Frame::none().fill(gap_fill).inner_margin(edge_gap))
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t) {
-                        ui.painter().rect_filled(full, 0.0, t.page(t.bg_secondary));
+                    if !paint_theme_surface(ctx, ui.painter(), full, round_sidebar, surface::SIDEBAR, &t) {
+                        ui.painter().rect_filled(full, round_sidebar, t.page(t.bg_secondary));
                     }
                     // Contents in a child that can't widen the panel: a resizable
                     // panel keeps any overflow and would grow every frame.
@@ -507,7 +520,7 @@ impl RustCord {
         // Members / Server Boosts / Server Shop replace the chat.
         let guild_page = self.guild_page_active() && !full_page;
         // Right-hand panels: opaque as ever, or a card of their own with a gap.
-        let side_frame = if gap > 0.0 { Frame::none().fill(gap_fill).inner_margin(sidebar_gap) } else { Frame::none().fill(t.bg_primary) };
+        let side_frame = if framed { Frame::none().fill(gap_fill).inner_margin(chat_gap) } else { Frame::none().fill(t.bg_primary) };
         // (The member list and the DM profile sit under the chat header, as in
         // Discord: see `chat_side_panel`.)
         if full_page || self.onboarding_blocked().is_some() {
@@ -515,13 +528,13 @@ impl RustCord {
             // split thread of a server whose onboarding holds it back.)
         } else if self.search.is_some() {
             SidePanel::right("search_panel")
-                .exact_width(420.0 + gap)
+                .exact_width(420.0 + chat_gap.left + chat_gap.right)
                 .resizable(false)
-                .show_separator_line(gap <= 0.0)
+                .show_separator_line(!framed)
                 .frame(side_frame)
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                    if framed && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
                     }
                     self.search_panel(ui);
@@ -529,13 +542,13 @@ impl RustCord {
             self.search_filters_ui(ctx);
         } else if self.compose.new_thread.as_ref().is_some_and(|d| Some(d.channel) == self.current_channel) {
             SidePanel::right("new_thread")
-                .exact_width(420.0 + gap)
+                .exact_width(420.0 + chat_gap.left + chat_gap.right)
                 .resizable(false)
-                .show_separator_line(gap <= 0.0)
+                .show_separator_line(!framed)
                 .frame(side_frame)
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                    if framed && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
                     }
                     self.new_thread_panel(ui);
@@ -552,7 +565,7 @@ impl RustCord {
                 .frame(side_frame)
                 .show(ctx, |ui| {
                     let r = ui.max_rect();
-                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), r, 0.0, surface::CHAT, &t) {
+                    if framed && !paint_theme_surface(ctx, ui.painter(), r, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(r, 0.0, t.page(t.bg_primary));
                     }
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
@@ -564,11 +577,11 @@ impl RustCord {
         self.perf.add("right panel", start);
         let start = std::time::Instant::now();
         CentralPanel::default()
-            .frame(Frame::none().fill(gap_fill).inner_margin(if full_page { edge_gap } else { sidebar_gap }))
+            .frame(Frame::none().fill(gap_fill).inner_margin(if full_page { edge_gap } else { chat_gap }))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
-                if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
-                    ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
+                if !paint_theme_surface(ctx, ui.painter(), full, round_chat, surface::CHAT, &t) {
+                    ui.painter().rect_filled(full, round_chat, t.page(t.bg_primary));
                 }
                 if let Some(g) = onboarding {
                     self.onboarding_page_ui(ui, g)
@@ -591,7 +604,7 @@ impl RustCord {
         // The refreshed layout's content panel: hairline border with a rounded
         // top-left corner around the channel list + chat. Separate cards (a
         // theme's --gap) don't share that outer corner, so no border is drawn.
-        if gap <= 0.0 {
+        if !framed {
             let content = Rect::from_min_max(sidebar_rect.min, ctx.screen_rect().max + vec2(2.0, 2.0));
             // (Stopping above the floating user panel: this layer can end up over that
             // card, and its left edge then ran down between your avatar and your name.)
@@ -846,7 +859,7 @@ impl RustCord {
                 // Discord: --background-gradient-highest (the theme gradient with
                 // a 0.497 black overlay), else --background-base-low.
                 // (Softer corners under a pill UI theme.)
-                let round = if ui_theme::current().pills() { 12.0 } else { 8.0 };
+                let round = t.layout.radius(rencord::theme::Region::UserPanel, if ui_theme::current().pills() { 12.0 } else { 8.0 });
                 if !paint_theme_surface(ctx, ui.painter(), rect, round, surface::PANEL, &t) {
                     ui.painter().rect_filled(rect, round, t.bg_secondary_alt);
                 }
