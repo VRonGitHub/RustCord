@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod color;
 mod surfaces;
 
 pub type Rgba = [u8; 4];
@@ -75,6 +76,8 @@ pub struct Translation {
     pub mapped: Vec<Mapped>,
     pub variables_found: usize,
     pub warnings: Vec<String>,
+    /// Sizes that only Discord's page rules use: not applied, and no failure.
+    pub unused_sizes: Vec<String>,
     pub fonts: Fonts,
     /// Sizes the theme asks for that RustCord maps onto its own layout.
     pub layout: Layout,
@@ -476,34 +479,70 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
                     t.mapped.push(Mapped { slot, label, variable: var.to_string(), color });
                     break;
                 }
+                None if keeps_discords(raw, &resolved, &vars) => {}
                 None => t.warnings.push(format!("{var}: couldn't read \"{}\" as a color", raw.trim())),
             }
         }
     }
     surfaces::translate(&css, class, &vars, &mut t);
-    layout_warnings(&vars, &consumed, &mut t.warnings);
+    t.unused_sizes = unused_sizes(&vars, &consumed);
     t
 }
 
+/// Whether `value` uses a variable nothing defines (and gives no fallback):
+/// one of Discord's own that isn't in the theme, so the colour it would make
+/// is Discord's, which the base theme already has.
+fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget: &mut u32) -> bool {
+    value.match_indices("var(").any(|(at, _)| {
+        if depth > 12 || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(end) = matching_paren(value, at + 4) else { return false };
+        let inner = &value[at + 4..end];
+        let (name, fallback) = inner.split_once(',').map_or((inner, None), |(n, f)| (n, Some(f)));
+        match vars.get(name.trim()) {
+            Some(v) => undefined_var(v, vars, depth + 1, budget),
+            None => fallback.is_none(),
+        }
+    })
+}
+
+/// Whether an unreadable colour is no failure: the page would show Discord's
+/// own there, which the base theme already has.
+fn keeps_discords(raw: &str, resolved: &str, vars: &HashMap<String, String>) -> bool {
+    no_colour(resolved) || undefined_var(raw, vars, 0, &mut MAX_SUBSTITUTIONS.clone())
+}
+
+/// Values that name no colour: a browser drops the declaration and shows
+/// Discord's own.
+fn no_colour(resolved: &str) -> bool {
+    let value = resolved.trim().to_ascii_lowercase();
+    // Channel numbers meant for `rgb()`, used on their own.
+    let bare = value.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    matches!(value.as_str(), "" | "none" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "currentcolor")
+        || (bare.len() >= 3 && bare.iter().all(|w| w.parse::<f64>().is_ok()))
+        || value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == "default")
+}
+
 /// A theme's own settings for sizes (`--app-margin: 24px`,
-/// `--message-radius: 18px`) that RustCord has no native equivalent for:
-/// listed with what couldn't be translated. Variables consumed by [`Layout`]
+/// `--message-radius: 18px`) that RustCord has no native equivalent for: they
+/// feed the theme's rules for Discord's page. Variables consumed by [`Layout`]
 /// are left out.
-fn layout_warnings(vars: &HashMap<String, String>, consumed: &[&'static str], warnings: &mut Vec<String>) {
+fn unused_sizes(vars: &HashMap<String, String>, consumed: &[&'static str]) -> Vec<String> {
     const WORDS: [&str; 5] = ["margin", "radius", "padding", "spacing", "gap"];
     const ENDS: [&str; 3] = ["-width", "-height", "-size"];
     let consumed: HashSet<&str> = consumed.iter().copied().collect();
-    let mut found: Vec<(&String, String)> = vars
+    let mut found: Vec<String> = vars
         .iter()
         .filter(|(name, _)| !consumed.contains(name.as_str()))
         .filter(|(name, _)| WORDS.iter().any(|w| name.contains(w)) || ENDS.iter().any(|e| name.ends_with(e)))
         .map(|(name, value)| (name, resolve(value, vars, 0)))
-        .filter(|(_, value)| !value.trim().is_empty() && parse_color(value).is_none())
+        .filter(|(_, value)| !no_colour(value) && parse_color(value).is_none())
+        .map(|(name, value)| format!("{name}: {}", value.trim()))
         .collect();
     found.sort();
-    for (name, value) in found {
-        warnings.push(format!("{name}: \"{}\" is layout, which RustCord draws its own way", value.trim()));
-    }
+    found
 }
 
 fn strip_comments(css: &str) -> String {
@@ -838,6 +877,10 @@ impl<'a> Calc<'a> {
 
     fn factor(&mut self) -> Option<(f64, &'static str)> {
         self.ws();
+        // `calc()` inside `calc()` is only parentheses.
+        if self.s[self.i..].starts_with(b"calc(") {
+            self.i += 4;
+        }
         if self.s.get(self.i) == Some(&b'(') {
             // No real theme nests this far; a hostile one mustn't run the
             // stack out.
@@ -890,6 +933,16 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
         return None;
     }
     let lower = input.trim().to_ascii_lowercase();
+    // These take whole colours as arguments, which `calc()` has no part in.
+    if let Some((func, rest)) = lower.split_once('(') {
+        let args = rest.strip_suffix(')');
+        if func == "color-mix" {
+            return color::mix(args?, depth);
+        }
+        if func.ends_with("-gradient") {
+            return color::gradient(args?, depth);
+        }
+    }
     if let Some(relative) = relative_color(&lower, depth) {
         return relative;
     }
@@ -899,14 +952,11 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if s == "transparent" {
+        return Some([0, 0, 0, 0]);
     }
+    let Some(open) = s.find('(') else { return color::named(s) };
 
-    let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
     let args: Vec<&str> = s[open + 1..close]
@@ -941,7 +991,7 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
             let (r, g, b) = hsl_to_rgb(h, pct(args[1])?, pct(args[2])?);
             Some([r, g, b, alpha])
         }
-        _ => None,
+        _ => color::function(func, &args, alpha),
     }
 }
 
@@ -952,7 +1002,7 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
 fn relative_color(s: &str, depth: u8) -> Option<Option<Rgba>> {
     let open = s.find('(')?;
     let func = s[..open].trim();
-    if !matches!(func, "hsl" | "hsla" | "rgb" | "rgba") {
+    if !matches!(func, "hsl" | "hsla" | "rgb" | "rgba" | "lab" | "lch" | "oklab" | "oklch") {
         return None;
     }
     let close = matching_paren(s, open + 1)?;
@@ -972,8 +1022,12 @@ fn relative_color(s: &str, depth: u8) -> Option<Option<Rgba>> {
         let channels: [(&str, f64); 4] = if func.starts_with("hsl") {
             let (h, sat, l) = rgb_to_hsl(r, g, b);
             [("h", h), ("s", sat * 100.0), ("l", l * 100.0), ("alpha", alpha)]
-        } else {
+        } else if func.starts_with("rgb") {
             [("r", r as f64), ("g", g as f64), ("b", b as f64), ("alpha", alpha)]
+        } else {
+            let [x, y, z] = color::Space::named(func)?.channels([r, g, b, a]);
+            let names = if func.ends_with("lab") { ["l", "a", "b"] } else { ["l", "c", "h"] };
+            [(names[0], x), (names[1], y), (names[2], z), ("alpha", alpha)]
         };
         let mut filled = fill_channels(&rest[origin_end..], &channels);
         // (Without its own alpha, the colour keeps the one it started from.)
@@ -995,7 +1049,7 @@ fn fill_channels(s: &str, channels: &[(&str, f64)]) -> String {
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len());
             let word = &rest[..end];
             match channels.iter().find(|(name, _)| *name == word) {
-                Some((_, v)) => out.push_str(&format!("{}", (v * 1000.0).round() / 1000.0)),
+                Some((_, v)) => out.push_str(&format!("{}", (v * 100000.0).round() / 100000.0)),
                 None => out.push_str(word),
             }
             rest = &rest[end..];
@@ -1349,7 +1403,7 @@ mod tests {
         let sidebar = t.mapped.iter().find(|m| m.slot == "bg_secondary").map(|m| m.variable.as_str());
         assert_eq!(sidebar, Some(".sidebar_pog62O"));
         // Its sizes are listed as layout; nothing is left unreadable.
-        assert!(t.warnings.iter().any(|w| w.starts_with("--app-margin: \"24px\"")), "{:?}", t.warnings);
+        assert!(t.unused_sizes.iter().any(|w| w == "--app-margin: 24px"), "{:?}", t.warnings);
         assert!(!t.warnings.iter().any(|w| w.contains("as a color")), "{:?}", t.warnings);
     }
 
@@ -1390,7 +1444,7 @@ mod tests {
         assert_eq!(t.palette.get("input_bg"), Some([0, 0, 0, 153]));
         assert_eq!(t.palette.get("accent"), Some([67, 181, 129, 255]));
         assert!(t.backdrop.is_plain(), "only the user panel is blurred");
-        assert!(t.warnings.iter().any(|w| w.starts_with("--server-listing-width:")));
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--server-listing-width:")));
     }
 
     #[test]
@@ -1452,7 +1506,7 @@ mod tests {
         assert_eq!(l.window_controls_padding, 6.0);
         assert_eq!(l.dms_icon_size, IconSize::Factor(0.9));
         // Nothing in RustCord draws a background on the Home tile: still warned.
-        assert!(t.warnings.iter().any(|w| w.starts_with("--dms-background-image-size:")), "{:?}", t.warnings);
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--dms-background-image-size:")), "{:?}", t.unused_sizes);
         // The user panel stays 8 px inside the cards, level with the message box.
         assert_eq!(l.panel_inset(), 20.0);
         assert_eq!(Layout::default().panel_inset(), 8.0);
@@ -1461,7 +1515,7 @@ mod tests {
         assert!(l.applied.iter().any(|a| a.variable == "--custom-guild-list-width" && a.value == "72 px (fallback)"));
         // Supported variables are no longer warned about; an unsupported one is.
         assert!(!t.warnings.iter().any(|w| w.contains("--gap:") || w.contains("--dms-icon-svg-size:")), "{:?}", t.warnings);
-        assert!(t.warnings.iter().any(|w| w.starts_with("--app-margin:")), "{:?}", t.warnings);
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--app-margin:")), "{:?}", t.unused_sizes);
         assert_eq!(translate(":root { --app-margin: 24px }").layout, Layout::default());
     }
 
@@ -1496,8 +1550,60 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_font_a_theme_names() {
-        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fn modern_css_colours() {
+        let is = |css: &str, want: [u8; 4]| {
+            let got = parse_color(css).unwrap_or_else(|| panic!("{css}"));
+            assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1), "{css}: {got:?}, not {want:?}");
+        };
+        is("red", [255, 0, 0, 255]);
+        is("rebeccapurple", [102, 51, 153, 255]);
+        is("oklch(0.628 0.2577 29.23)", [255, 0, 0, 255]);
+        is("oklch(62.8% 0.2577 29.23 / 50%)", [255, 0, 0, 128]);
+        is("oklab(0.628 0.2249 0.1258)", [255, 0, 0, 255]);
+        is("lab(54.29% 80.8 69.89)", [255, 0, 0, 255]);
+        is("lch(54.29% 106.84 40.85)", [255, 0, 0, 255]);
+        is("hwb(0 0% 0%)", [255, 0, 0, 255]);
+        is("color-mix(in srgb, red, blue)", [128, 0, 128, 255]);
+        is("color-mix(in srgb, white 25%, black)", [64, 64, 64, 255]);
+        is("color-mix(in srgb, red, transparent 97%)", [255, 0, 0, 8]);
+        is("color-mix(in oklab, #ff0000 100%, #000 0%)", [255, 0, 0, 255]);
+        is("color-mix( in oklch,  red 40%, red )", [255, 0, 0, 255]);
+        is("color-mix(in lch, white, white 25%)", [255, 255, 255, 255]);
+        is("oklch(from red l c h)", [255, 0, 0, 255]);
+        // Discord Dark+ nests them.
+        is("hsla(320, calc(calc(1 * 1) * 50%), calc(1 * 2.5%), calc(0.8 * 100%))", [10, 3, 8, 204]);
+        is("linear-gradient(180deg, rgba(0,0,0,.5) 10%, rgba(255,255,255,1) 65%)", [128, 128, 128, 192]);
+        assert_eq!(parse_color("color-mix(in srgb, , red)"), None);
+    }
+
+    #[test]
+    fn values_a_browser_ignores_are_not_warnings() {
+        // FVUI sets `none`, Synthesis `inherit`, Spotify mixes a Discord token
+        // no theme file defines: the browser shows Discord's colour, so does RustCord.
+        let t = translate(
+            r#":root {
+                --background-primary: none;
+                --text-muted: inherit;
+                --text-normal: color-mix(in oklab, var(--neutral-9) 100%, var(--x, #000) var(--y, 0%));
+                --background-secondary: var(--primary-630);
+            }"#,
+        );
+        assert_eq!(t.warnings, Vec::<String>::new());
+        assert!(t.mapped.is_empty(), "{:?}", t.mapped);
+        // Synthesis paints bare channel numbers, Shine mixes `default`: no
+        // browser reads either.
+        assert!(translate(":root { --c: 20 6 36; --text-normal: var(--c) }").warnings.is_empty());
+        assert!(translate(":root { --text-normal: color-mix(in oklab, default, white 85%) }").warnings.is_empty());
+        // A value that is really wrong still warns.
+        assert_eq!(translate(":root { --text-normal: 12px }").warnings.len(), 1);
+        // Sizes for Discord's page are listed apart, not as failures.
+        let t = translate(":root { --app-margin: 24px }");
+        assert!(t.warnings.is_empty());
+        assert_eq!(t.unused_sizes, vec!["--app-margin: 24px".to_string()]);
+    }
+
+    #[test]
+    fn reads_the_font_a_theme_names() {        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // The QuickCSS of issue #45.
         let t = translate(r#"* { font-family: "FreeSerif", Helvetica, Arial, sans-serif; }"#);
         assert_eq!(t.fonts.text, list(&["FreeSerif", "Helvetica", "Arial", "sans-serif"]));

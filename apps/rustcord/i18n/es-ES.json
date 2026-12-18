@@ -4524,6 +4524,7 @@
   "{name} needs a whole number.": "{name} necesita un número entero.",
   "{name}'s Shop": "Tienda de {name}",
   "{name}:": "{name}:",
+  "{n} sizes only used by Discord's own page": "{n} tamaños que solo usa la página de Discord",
   "{n} Boosts": {"plural": "n", "one": "{n} mejora", "other": "{n} mejoras"},
   "{n} Events": {"plural": "n", "one": "{n} evento", "other": "{n} eventos"},
   "{n} GB": "{n} GB",

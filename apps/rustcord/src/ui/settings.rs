@@ -3316,6 +3316,13 @@ impl RustCord {
             if let Some(status) = crate::style::theme_font_status() {
                 ui.label(RichText::new(status).size(12.0).color(t.text_muted));
             }
+            if !report.unused_sizes.is_empty() {
+                CollapsingHeader::new(crate::i18n::trf("{n} sizes only used by Discord's own page", &[("n", &report.unused_sizes.len())])).id_salt("theme_unused_sizes").show(ui, |ui| {
+                    for s in &report.unused_sizes {
+                        ui.label(RichText::new(s).size(12.0).color(t.text_muted));
+                    }
+                });
+            }
             if !report.warnings.is_empty() {
                 CollapsingHeader::new(crate::i18n::trf("{n} variables couldn't be translated", &[("n", &report.warnings.len())])).id_salt("theme_warnings").show(ui, |ui| {
                     for w in &report.warnings {

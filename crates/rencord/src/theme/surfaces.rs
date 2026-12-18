@@ -148,7 +148,7 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
             let (colour, picture) = (prop == "background" || prop == "background-color", prop == "background" || prop == "background-image");
             let paint = colour.then(|| if picture { shorthand_color(&resolved) } else { plain_color(&resolved) });
             for (alt, targets) in &matched {
-                if paint == Some(None) && targets.iter().any(|t| !matches!(t, Target::Backdrop(_))) {
+                if paint == Some(None) && !super::keeps_discords(value, &resolved, vars) && targets.iter().any(|t| !matches!(t, Target::Backdrop(_))) {
                     warnings.push(format!("{alt}: couldn't read \"{value}\" as a color"));
                 }
                 for target in targets {
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(shorthand_color("url(https://a.example/b.png) center / cover no-repeat"), Some(CLEAR));
         assert_eq!(shorthand_color("rgba(255,255,255, 0.125)"), Some([255, 255, 255, 32]));
         assert_eq!(shorthand_color("linear-gradient(red, blue), #102030 url(x.png)"), Some([0x10, 0x20, 0x30, 255]));
-        assert_eq!(shorthand_color("color-mix(in srgb, red, blue)"), None);
+        assert_eq!(shorthand_color("color-mix(in srgb, red, blue)"), Some([128, 0, 128, 255]));
         assert_eq!(plain_color("initial"), Some(CLEAR));
         assert_eq!(plain_color("inherit"), None);
         let b = backdrop("blur(6px) saturate(150%) brightness(1.1)");
