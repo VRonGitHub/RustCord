@@ -313,7 +313,8 @@ impl Layout {
         // Discord's header: its own variable first. Built from a Discord size the
         // theme doesn't ship (midnight's `calc(var(--guildbar-avatar-size) + …)`),
         // it is Discord's own 48 px.
-        for name in ["--custom-channel-header-height"] {
+        {
+            let name = "--custom-channel-header-height";
             if present(name) {
                 mark(&mut consumed, name);
                 if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
