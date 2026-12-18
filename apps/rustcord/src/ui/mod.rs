@@ -378,10 +378,19 @@ impl RustCord {
         // rounded corners) instead of sharing one outline.
         let framed = gap > 0.0 || Region::ALL.iter().any(|r| t.layout.boxes[*r as usize] != Default::default());
         let rail_width = t.layout.guild_bar_width;
-        let rail_total = if horizontal { rail_width } else { rail_width + m_guilds.left + m_guilds.right };
+        let rail_total = if horizontal { rail_width } else { rail_width + m_guilds.left + m_guilds.right + t.layout.padding(Region::Guilds)[1] + t.layout.padding(Region::Guilds)[3] };
         let gap_fill = t.page(t.bg_secondary_alt);
+        // A card's padding: room kept inside it, so its frame takes the margin
+        // and the card is painted over the margin again.
+        let pad = |r: Region| {
+            let p = t.layout.padding(r);
+            Margin { top: p[0], right: p[1], bottom: p[2], left: p[3] }
+        };
+        let add = |a: Margin, b: Margin| Margin { top: a.top + b.top, right: a.right + b.right, bottom: a.bottom + b.bottom, left: a.left + b.left };
+        let card = |inner: Rect, p: Margin| Rect::from_min_max(inner.min - vec2(p.left, p.top), inner.max + vec2(p.right, p.bottom));
+        let (pad_guilds, pad_sidebar, pad_chat) = (pad(Region::Guilds), pad(Region::Sidebar), pad(Region::Chat));
         let guild_bar = |ui: &mut Ui| {
-            let full = ui.max_rect();
+            let full = card(ui.max_rect(), pad_guilds);
             if !paint_theme_surface(ctx, ui.painter(), full, round_guilds, surface::FRAME, &t) {
                 ui.painter().rect_filled(full, round_guilds, t.page(t.bg_tertiary));
             }
@@ -389,12 +398,12 @@ impl RustCord {
         };
         if horizontal {
             TopBottomPanel::top("guild_row")
-                .exact_height(rail_width + m_guilds.bottom)
+                .exact_height(rail_width + m_guilds.bottom + t.layout.padding(Region::Guilds)[0] + t.layout.padding(Region::Guilds)[2])
                 .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(m_guilds))
+                .frame(Frame::none().fill(gap_fill).inner_margin(add(m_guilds, pad_guilds)))
                 .show(ctx, guild_bar);
         } else {
-            let rail_gap = m_guilds;
+            let rail_gap = add(m_guilds, pad_guilds);
             SidePanel::left("guild_bar")
                 .exact_width(rail_total)
                 .resizable(false)
@@ -493,18 +502,19 @@ impl RustCord {
                 .width_range(least..=(SIDEBAR_MAX - rail_total).max(least))
                 .resizable(true)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(edge_gap))
+                .frame(Frame::none().fill(gap_fill).inner_margin(add(edge_gap, pad_sidebar)))
                 .show(ctx, |ui| {
-                    let full = ui.max_rect();
+                    let full = card(ui.max_rect(), pad_sidebar);
                     if !paint_theme_surface(ctx, ui.painter(), full, round_sidebar, surface::SIDEBAR, &t) {
                         ui.painter().rect_filled(full, round_sidebar, t.page(t.bg_secondary));
                     }
                     // Contents in a child that can't widen the panel: a resizable
                     // panel keeps any overflow and would grow every frame.
-                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
-                    inner.set_clip_rect(full.intersect(ui.clip_rect()));
+                    let room = ui.max_rect();
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(*ui.layout()));
+                    inner.set_clip_rect(room.intersect(ui.clip_rect()));
                     self.channel_sidebar(&mut inner);
-                    ui.advance_cursor_after_rect(full);
+                    ui.advance_cursor_after_rect(room);
                 });
             // Only a drag of the edge changes the width; saved when it's let go.
             if dragging {
@@ -577,9 +587,9 @@ impl RustCord {
         self.perf.add("right panel", start);
         let start = std::time::Instant::now();
         CentralPanel::default()
-            .frame(Frame::none().fill(gap_fill).inner_margin(if full_page { edge_gap } else { chat_gap }))
+            .frame(Frame::none().fill(gap_fill).inner_margin(add(if full_page { edge_gap } else { chat_gap }, pad_chat)))
             .show(ctx, |ui| {
-                let full = ui.max_rect();
+                let full = card(ui.max_rect(), pad_chat);
                 if !paint_theme_surface(ctx, ui.painter(), full, round_chat, surface::CHAT, &t) {
                     ui.painter().rect_filled(full, round_chat, t.page(t.bg_primary));
                 }

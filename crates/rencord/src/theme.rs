@@ -134,6 +134,8 @@ impl Region {
 pub struct Box4 {
     pub radius: Option<f32>,
     pub margin: Option<[f32; 4]>,
+    /// CSS `padding`, `[top, right, bottom, left]`: room kept inside the card.
+    pub padding: Option<[f32; 4]>,
 }
 
 /// One layout measurement translated from a theme, shown in the Settings
@@ -220,6 +222,11 @@ impl Layout {
             Region::Guilds => [0.0, g, g, g],
             _ => [0.0, g, g, 0.0],
         })
+    }
+
+    /// The padding inside a region's card as `[top, right, bottom, left]`.
+    pub fn padding(&self, r: Region) -> [f32; 4] {
+        self.boxes[r as usize].padding.unwrap_or([0.0; 4])
     }
 
     /// The Home tile logo's size in points for a tile `tile` points wide.
@@ -1654,7 +1661,7 @@ mod tests {
             r#":root { --r: 16px; --gap: 12px }
             .sidebar_pog62O { margin: 0 var(--gap) var(--gap) var(--gap); border-radius: var(--r) }
             .chat_f75fb0 { border-radius: 8px 0 0 8px / 4px; margin-left: 5px }
-            .channelTextArea_f75fb0 { border-radius: 99px }
+            .channelTextArea_f75fb0 { border-radius: 99px; padding: 4px 8px }
             .guilds_pog62O:hover { border-radius: 3px }"#,
         );
         let l = &t.layout;
@@ -1663,6 +1670,8 @@ mod tests {
         assert_eq!(l.radius(Chat, 0.0), 8.0, "top-left corner");
         assert_eq!(l.margin(Chat), [0.0, 12.0, 12.0, 5.0], "one side over what --gap gives");
         assert_eq!(l.radius(Composer, 8.0), 32.0, "clamped");
+        assert_eq!(l.padding(Composer), [4.0, 8.0, 4.0, 8.0]);
+        assert_eq!(l.padding(Chat), [0.0; 4]);
         assert_eq!(l.radius(Guilds, 0.0), 0.0, "a :hover rule is not the card");
         assert_eq!(Layout::default().margin(Guilds), [0.0, 0.0, 0.0, 0.0]);
         assert!(l.applied.iter().any(|a| a.label == "Channel list" && a.variable == "margin" && a.value == "0 px / 12 px / 12 px / 12 px"), "{:?}", l.applied);

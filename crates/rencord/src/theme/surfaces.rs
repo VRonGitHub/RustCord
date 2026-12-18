@@ -139,7 +139,7 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
     };
     let mut found = [Box4::default(); 5];
     each_rule(css, |selector, body| {
-        if !["border-radius", "margin"].iter().any(|p| body.contains(p)) {
+        if !["border-radius", "margin", "padding"].iter().any(|p| body.contains(p)) {
             return;
         }
         let local = declarations(body).any(|(name, _)| name.starts_with("--")).then(|| {
@@ -169,6 +169,20 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
                             b.margin = Some(m.map(|v| v.clamp(0.0, 48.0)));
                         }
                     }
+                    "padding" => {
+                        if let Some(p) = sides(&resolved) {
+                            b.padding = Some(p.map(|v| v.clamp(0.0, 48.0)));
+                        }
+                    }
+                    "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                        let lower = name.to_ascii_lowercase();
+                        let i = ["padding-top", "padding-right", "padding-bottom", "padding-left"].iter().position(|n| *n == lower).unwrap_or(0);
+                        if let Some(v) = super::parse_px(resolved.trim()) {
+                            let mut p = b.padding.unwrap_or([0.0; 4]);
+                            p[i] = v.clamp(0.0, 48.0);
+                            b.padding = Some(p);
+                        }
+                    }
                     "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
                         let i = ["margin-top", "margin-right", "margin-bottom", "margin-left"].iter().position(|n| *n == name.to_ascii_lowercase()).unwrap_or(0);
                         if let Some(v) = super::parse_px(resolved.trim()) {
@@ -190,6 +204,9 @@ fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Transla
         }
         if let Some(m) = b.margin {
             t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "margin", value: m.map(super::fmt_px).join(" / ") });
+        }
+        if let Some(p) = b.padding {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "padding", value: p.map(super::fmt_px).join(" / ") });
         }
     }
 }
