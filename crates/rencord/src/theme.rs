@@ -100,15 +100,6 @@ pub enum IconSize {
     Px(f32),
 }
 
-/// CSS `background-size` for the Home / Direct Messages tile.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum BackgroundFit {
-    Cover,
-    Contain,
-    Auto,
-    Size(IconSize),
-}
-
 /// One layout measurement translated from a theme, shown in the Settings
 /// theme report.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,8 +132,6 @@ pub struct Layout {
     pub window_controls_padding: f32,
     /// `--dms-icon-svg-size`: logo size inside the Home tile.
     pub dms_icon_size: IconSize,
-    /// `--dms-background-image-size`.
-    pub dms_background_size: BackgroundFit,
     /// Translated measurements, in display order.
     pub applied: Vec<LayoutToken>,
 }
@@ -159,7 +148,6 @@ impl Default for Layout {
             window_button_width: 46.0,
             window_controls_padding: 0.0,
             dms_icon_size: IconSize::Factor(0.6),
-            dms_background_size: BackgroundFit::Cover,
             applied: Vec::new(),
         }
     }
@@ -167,9 +155,10 @@ impl Default for Layout {
 
 impl Layout {
     /// Inset of the floating user panel from the window's bottom and left/right
-    /// edges (RustCord's usual 8 px; a theme's `--gap` if larger).
+    /// edges: RustCord's usual 8 px inside the cards, which a theme's `--gap`
+    /// moves in from the window.
     pub fn panel_inset(&self) -> f32 {
-        if self.panel_gap > 0.0 { self.panel_gap.max(8.0) } else { 8.0 }
+        self.panel_gap + 8.0
     }
 
     /// The Home tile logo's size in points for a tile `tile` points wide.
@@ -296,14 +285,6 @@ impl Layout {
             }
         }
 
-        if present("--dms-background-image-size") {
-            if let Some(v) = resolved("--dms-background-image-size").as_deref().and_then(parse_background_fit) {
-                layout.dms_background_size = v;
-                mark(&mut consumed, "--dms-background-image-size");
-                layout.applied.push(LayoutToken { label: "Direct Messages background size", variable: "--dms-background-image-size", value: fmt_background_fit(v) });
-            }
-        }
-
         (layout, consumed)
     }
 }
@@ -348,16 +329,6 @@ fn parse_icon_size(value: &str) -> Option<IconSize> {
     }
 }
 
-fn parse_background_fit(value: &str) -> Option<BackgroundFit> {
-    let s = value.trim().to_ascii_lowercase();
-    match s.as_str() {
-        "cover" => Some(BackgroundFit::Cover),
-        "contain" => Some(BackgroundFit::Contain),
-        "auto" => Some(BackgroundFit::Auto),
-        _ => parse_icon_size(&s).map(BackgroundFit::Size),
-    }
-}
-
 fn fmt_px(v: f32) -> String {
     if (v - v.round()).abs() < 0.05 {
         format!("{} px", v.round() as i32)
@@ -370,15 +341,6 @@ fn fmt_icon_size(v: IconSize) -> String {
     match v {
         IconSize::Factor(f) => format!("{}%", (f * 100.0).round() as i32),
         IconSize::Px(px) => fmt_px(px),
-    }
-}
-
-fn fmt_background_fit(v: BackgroundFit) -> String {
-    match v {
-        BackgroundFit::Cover => "cover".into(),
-        BackgroundFit::Contain => "contain".into(),
-        BackgroundFit::Auto => "auto".into(),
-        BackgroundFit::Size(s) => fmt_icon_size(s),
     }
 }
 
@@ -1489,8 +1451,12 @@ mod tests {
         assert_eq!(l.window_button_width, 28.0);
         assert_eq!(l.window_controls_padding, 6.0);
         assert_eq!(l.dms_icon_size, IconSize::Factor(0.9));
-        assert_eq!(l.dms_background_size, BackgroundFit::Cover);
-        assert_eq!(l.applied.len(), 9, "{:?}", l.applied);
+        // Nothing in RustCord draws a background on the Home tile: still warned.
+        assert!(t.warnings.iter().any(|w| w.starts_with("--dms-background-image-size:")), "{:?}", t.warnings);
+        // The user panel stays 8 px inside the cards, level with the message box.
+        assert_eq!(l.panel_inset(), 20.0);
+        assert_eq!(Layout::default().panel_inset(), 8.0);
+        assert_eq!(l.applied.len(), 8, "{:?}", l.applied);
         assert!(l.applied.iter().any(|a| a.variable == "--custom-app-top-bar-height" && a.value == "24 px"));
         assert!(l.applied.iter().any(|a| a.variable == "--custom-guild-list-width" && a.value == "72 px (fallback)"));
         // Supported variables are no longer warned about; an unsupported one is.
@@ -1511,7 +1477,6 @@ mod tests {
                 --window-control-size: 3px;
                 --window-controls-padding: 50px;
                 --dms-icon-svg-size: 600%;
-                --dms-background-image-size: contain;
             }"#,
         )
         .layout;
@@ -1524,11 +1489,9 @@ mod tests {
         assert_eq!(l.window_button_width, 24.0);
         assert_eq!(l.window_controls_padding, 16.0);
         assert_eq!(l.dms_icon_size, IconSize::Factor(1.0));
-        assert_eq!(l.dms_background_size, BackgroundFit::Contain);
 
-        let px = translate(":root { --dms-icon-svg-size: 33px; --dms-background-image-size: auto }").layout;
+        let px = translate(":root { --dms-icon-svg-size: 33px }").layout;
         assert_eq!(px.dms_icon_size, IconSize::Px(33.0));
-        assert_eq!(px.dms_background_size, BackgroundFit::Auto);
         assert_eq!(translate(":root { --dms-icon-svg-size: 10% }").layout.dms_icon_size, IconSize::Factor(0.35));
     }
 

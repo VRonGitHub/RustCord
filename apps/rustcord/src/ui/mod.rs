@@ -358,7 +358,6 @@ impl RustCord {
     pub fn main_ui(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
         let start = std::time::Instant::now();
-        let fill = |c: Color32| t.page(c);
         if self.folders_last_guild != self.current_guild {
             self.better_folders_switched();
         }
@@ -380,9 +379,9 @@ impl RustCord {
         };
         if horizontal {
             TopBottomPanel::top("guild_row")
-                .exact_height(rail_width)
+                .exact_height(rail_width + gap)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(fill(t.bg_tertiary)))
+                .frame(Frame::none().fill(gap_fill).inner_margin(Margin { left: gap, right: gap, top: 0.0, bottom: gap }))
                 .show(ctx, guild_bar);
         } else {
             let rail_gap = Margin { left: gap, right: gap, top: 0.0, bottom: gap };
@@ -426,10 +425,10 @@ impl RustCord {
                 if width >= 1.0 {
                     let start = std::time::Instant::now();
                     SidePanel::left("better_folders")
-                        .exact_width(width)
+                        .exact_width(width + gap)
                         .resizable(false)
                         .show_separator_line(false)
-                        .frame(Frame::none().fill(fill(t.bg_tertiary)))
+                        .frame(Frame::none().fill(gap_fill).inner_margin(Margin { left: 0.0, right: gap, top: 0.0, bottom: gap }))
                         .show(ctx, |ui| {
                             let full = ui.max_rect();
                             paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::FRAME, &t);
@@ -457,6 +456,7 @@ impl RustCord {
         let least = if horizontal { SIDEBAR_MIN } else { (SIDEBAR_MIN - rail_total).max(120.0) };
         let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - rail_total).max(least);
         let sidebar_gap = Margin { left: 0.0, right: gap, top: 0.0, bottom: gap };
+        let edge_gap = Margin { left: if horizontal { gap } else { 0.0 }, ..sidebar_gap };
         // The saved width is the truth: egui keeps the panel's last rect and
         // shrinks it for good whenever the window is momentarily smaller
         // (minimised, hidden to the tray, the first frames of a start), so
@@ -482,7 +482,7 @@ impl RustCord {
                 .width_range(least..=(SIDEBAR_MAX - rail_total).max(least))
                 .resizable(true)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .frame(Frame::none().fill(gap_fill).inner_margin(edge_gap))
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
                     if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t) {
@@ -508,6 +508,8 @@ impl RustCord {
         let start = std::time::Instant::now();
         // Members / Server Boosts / Server Shop replace the chat.
         let guild_page = self.guild_page_active() && !full_page;
+        // Right-hand panels: opaque as ever, or a card of their own with a gap.
+        let side_frame = if gap > 0.0 { Frame::none().fill(gap_fill).inner_margin(sidebar_gap) } else { Frame::none().fill(t.bg_primary) };
         // (The member list and the DM profile sit under the chat header, as in
         // Discord: see `chat_side_panel`.)
         if full_page || self.onboarding_blocked().is_some() {
@@ -517,11 +519,11 @@ impl RustCord {
             SidePanel::right("search_panel")
                 .exact_width(420.0 + gap)
                 .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .show_separator_line(gap <= 0.0)
+                .frame(side_frame)
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
                     }
                     self.search_panel(ui);
@@ -531,11 +533,11 @@ impl RustCord {
             SidePanel::right("new_thread")
                 .exact_width(420.0 + gap)
                 .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .show_separator_line(gap <= 0.0)
+                .frame(side_frame)
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
-                    if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
+                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(full, 0.0, t.page(t.bg_primary));
                     }
                     self.new_thread_panel(ui);
@@ -549,10 +551,10 @@ impl RustCord {
                 .width_range(450.0..=most)
                 .resizable(true)
                 .show_separator_line(false)
-                .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+                .frame(side_frame)
                 .show(ctx, |ui| {
                     let r = ui.max_rect();
-                    if !paint_theme_surface(ctx, ui.painter(), r, 0.0, surface::CHAT, &t) {
+                    if gap > 0.0 && !paint_theme_surface(ctx, ui.painter(), r, 0.0, surface::CHAT, &t) {
                         ui.painter().rect_filled(r, 0.0, t.page(t.bg_primary));
                     }
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
@@ -564,7 +566,7 @@ impl RustCord {
         self.perf.add("right panel", start);
         let start = std::time::Instant::now();
         CentralPanel::default()
-            .frame(Frame::none().fill(gap_fill).inner_margin(sidebar_gap))
+            .frame(Frame::none().fill(gap_fill).inner_margin(if full_page { edge_gap } else { sidebar_gap }))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
                 if !paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::CHAT, &t) {
@@ -822,7 +824,7 @@ impl RustCord {
     /// card lets the window show through, not the rows under it.
     pub fn lists_bottom_gap(&self) -> f32 {
         let under = if self.theme.glass { 0.0 } else { 16.0 };
-        self.user_panel_height() + self.theme.layout.panel_inset() - under
+        self.user_panel_height() + 8.0 - under
     }
 
     fn floating_user_panel(&mut self, ctx: &egui::Context, sidebar_right: f32) {

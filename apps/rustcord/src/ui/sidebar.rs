@@ -956,7 +956,7 @@ impl RustCord {
         let scroll = axis.scroll_area(ui, list_h)
             .show(ui, |ui| {
                 if axis.horizontal {
-                    axis.gap(ui, 8.0);
+                    axis.gap(ui, 8.0 + t.layout.guild_list_padding);
                 } else {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     // Discord's --custom-guild-list-padding: room above Home
@@ -1246,9 +1246,9 @@ impl RustCord {
                 let x = if top { view.top() + 36.0 } else { view.bottom() - 36.0 };
                 Rect::from_center_size(pos2(x, view.center().x), vec2(56.0, 24.0))
             } else if top {
-                Rect::from_min_size(pos2(view.left() + 8.0, view.top() + 8.0), vec2(56.0, 24.0))
+                Rect::from_min_size(pos2(view.center().x - 28.0, view.top() + 8.0), vec2(56.0, 24.0))
             } else {
-                Rect::from_min_size(pos2(view.left() + 8.0, view.bottom() - 24.0 - 24.0), vec2(56.0, 24.0))
+                Rect::from_min_size(pos2(view.center().x - 28.0, view.bottom() - 24.0 - 24.0), vec2(56.0, 24.0))
             };
             let resp = ui.interact(pill, egui::Id::new(("rail_new_pill", top)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let p = ui.painter();
