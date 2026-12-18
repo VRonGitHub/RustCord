@@ -523,6 +523,10 @@ fn no_colour(resolved: &str) -> bool {
     matches!(value.as_str(), "" | "none" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "currentcolor")
         || (bare.len() >= 3 && bare.iter().all(|w| w.parse::<f64>().is_ok()))
         || value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == "default")
+        // A picture (the slot is a `background` shorthand), or a relative colour
+        // whose origin is no colour: invalid in a browser too.
+        || value.contains("url(")
+        || (value.contains("(from ") && parse_color(&value).is_none())
 }
 
 /// A theme's own settings for sizes (`--app-margin: 24px`,
@@ -761,7 +765,8 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
         return String::new();
     }
     let mut out = value.to_string();
-    while let Some(pos) = out.find("var(") {
+    // (CSS function names don't care about case: `Var(--x)`.)
+    while let Some(pos) = out.to_ascii_lowercase().find("var(") {
         if out.len() > MAX_RESOLVED || *budget == 0 {
             return String::new();
         }
@@ -805,6 +810,24 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
 /// Evaluate every `calc(...)` in `s` to a plain number (keeping `%`/`deg`).
 fn eval_calcs(s: &str) -> String {
     let mut out = s.to_string();
+    // `clamp(min, value, max)`, `min()` and `max()` of plain numbers.
+    for func in ["clamp(", "min(", "max("] {
+        while let Some(pos) = out.find(func) {
+            let Some(end) = matching_paren(&out, pos + func.len()) else { break };
+            let args: Vec<(f64, &str)> = out[pos + func.len()..end].split(',').filter_map(|a| Calc::new(a.trim()).eval()).collect();
+            let want = if func == "clamp(" { 3 } else { 2 };
+            let picked = (args.len() == want).then(|| match func {
+                "clamp(" => (args[1].0.max(args[0].0).min(args[2].0), args[1].1),
+                "min(" => args.iter().fold((f64::INFINITY, args[0].1), |a, b| if b.0 < a.0 { *b } else { a }),
+                _ => args.iter().fold((f64::NEG_INFINITY, args[0].1), |a, b| if b.0 > a.0 { *b } else { a }),
+            });
+            let replacement = match picked {
+                Some((v, unit)) => format!("{v}{unit}"),
+                None => break,
+            };
+            out.replace_range(pos..=end, &replacement);
+        }
+    }
     while let Some(pos) = out.find("calc(") {
         let Some(end) = matching_paren(&out, pos + 5) else { break };
         let inner = out[pos + 5..end].to_string();
@@ -933,9 +956,15 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
         return None;
     }
     let lower = input.trim().to_ascii_lowercase();
+    if let Some(layered) = color::layers(&lower, depth) {
+        return Some(layered);
+    }
     // These take whole colours as arguments, which `calc()` has no part in.
     if let Some((func, rest)) = lower.split_once('(') {
         let args = rest.strip_suffix(')');
+        if func == "color" {
+            return color::color(args?);
+        }
         if func == "color-mix" {
             return color::mix(args?, depth);
         }
@@ -1556,6 +1585,15 @@ mod tests {
             assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1), "{css}: {got:?}, not {want:?}");
         };
         is("red", [255, 0, 0, 255]);
+        is("linear-gradient(rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.06)), #110d12", [31, 27, 32, 255]);
+        is("rgb(24 24 37 / clamp(0, 1 - 2.54 * 0.2, 1))", [24, 24, 37, 125]);
+        is("rgb(1 2 3 / min(2, 0.5))", [1, 2, 3, 128]);
+        // Flashbang writes whites brighter than white, in display-p3.
+        is("color(display-p3 1.35 1.35 1.35)", [255, 255, 255, 255]);
+        is("color(srgb 1 0 0 / 50%)", [255, 0, 0, 128]);
+        is("color(display-p3 calc(1 * 1.35) calc(1 * 1.35) calc(1 * 1.35))", [255, 255, 255, 255]);
+        is("color(display-p3 1 0 0)", [255, 0, 0, 255]);
+        assert_eq!(resolve("Var(--a)50% 50%/cover", &HashMap::from([("--a".to_string(), "url(x)".to_string())]), 0), "url(x)50% 50%/cover");
         is("rebeccapurple", [102, 51, 153, 255]);
         is("oklch(0.628 0.2577 29.23)", [255, 0, 0, 255]);
         is("oklch(62.8% 0.2577 29.23 / 50%)", [255, 0, 0, 128]);
@@ -1594,6 +1632,8 @@ mod tests {
         // browser reads either.
         assert!(translate(":root { --c: 20 6 36; --text-normal: var(--c) }").warnings.is_empty());
         assert!(translate(":root { --text-normal: color-mix(in oklab, default, white 85%) }").warnings.is_empty());
+        assert!(translate(":root { --background-floating: linear-gradient(red, blue), url(https://a.example/b.png) 50% 50%/cover }").warnings.is_empty());
+        assert!(translate(":root { --o: 100%; --background-primary: hsl(from var(--o) h s l) }").warnings.is_empty());
         // A value that is really wrong still warns.
         assert_eq!(translate(":root { --text-normal: 12px }").warnings.len(), 1);
         // Sizes for Discord's page are listed apart, not as failures.

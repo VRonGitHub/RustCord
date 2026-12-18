@@ -277,6 +277,60 @@ pub(super) fn mix(args: &str, depth: u8) -> Option<Rgba> {
     Some(space.rgba([channel(0), channel(1), channel(2)], alpha * (sum / 100.0).min(1.0)))
 }
 
+/// `color(<space> r g b / alpha)`. Display-P3 colours outside sRGB are clipped.
+pub(super) fn color(args: &str) -> Option<Rgba> {
+    let (body, alpha) = match args.split_once('/') {
+        Some((b, a)) => (b, super::parse_alpha(a.trim())?),
+        None => (args, 255),
+    };
+    let body = super::eval_calcs(body);
+    let words: Vec<&str> = body.split_whitespace().collect();
+    let [space, r, g, b] = words.as_slice() else { return None };
+    let value = |a: &&str| -> Option<f64> {
+        match a.strip_suffix('%') {
+            Some(p) => Some(p.parse::<f64>().ok()? / 100.0),
+            None => super::eval_calcs(a).parse().ok(),
+        }
+    };
+    let c = [value(r)?, value(g)?, value(b)?];
+    let alpha = alpha as f64 / 255.0;
+    let linear_rgb = match *space {
+        "srgb" => return Some(Space::Srgb.rgba(c, alpha)),
+        "srgb-linear" => c,
+        "display-p3" => mul([[1.2249401, -0.2249404, 0.0], [-0.0420569, 1.0420571, 0.0], [-0.0196376, -0.0786361, 1.0982735]], c.map(linear)),
+        _ => return None,
+    };
+    Some(Space::Srgb.rgba(linear_rgb.map(gamma), alpha))
+}
+
+/// A `background` of several layers (`linear-gradient(a, a), #110d12`): each
+/// layer over the ones below it.
+pub(super) fn layers(s: &str, depth: u8) -> Option<Rgba> {
+    let layers = parts(s);
+    if layers.len() < 2 {
+        return None;
+    }
+    let mut result: Option<Rgba> = None;
+    for layer in layers.iter().rev() {
+        let end = match layer.find('(') {
+            Some(open) if !layer.starts_with('#') => matching_paren(layer, open + 1)? + 1,
+            _ => layer.find(char::is_whitespace).unwrap_or(layer.len()),
+        };
+        let top = parse_color_in(&layer[..end], depth + 1)?;
+        result = Some(match result {
+            None => top,
+            Some(under) => {
+                let a = top[3] as f64 / 255.0;
+                let u = under[3] as f64 / 255.0;
+                let out = a + u * (1.0 - a);
+                let mix = |i: usize| if out > 0.0 { ((top[i] as f64 * a + under[i] as f64 * u * (1.0 - a)) / out).round() as u8 } else { 0 };
+                [mix(0), mix(1), mix(2), (out * 255.0).round() as u8]
+            }
+        });
+    }
+    result
+}
+
 /// A gradient shown as one flat colour: the average of its stops.
 pub(super) fn gradient(args: &str, depth: u8) -> Option<Rgba> {
     let colours: Vec<Rgba> = parts(args)
