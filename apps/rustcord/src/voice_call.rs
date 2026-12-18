@@ -959,9 +959,12 @@ impl RustCord {
         }
         let Some(user) = self.store.me_id() else { return };
         self.spotify_at = Some(Instant::now());
-        let share = self.sharing_activity();
+        // Not "Share my activity": as in Discord's client, that hides games
+        // but not Spotify, which only the connection's "Display Spotify as
+        // your status" hides (the poll checks it). So GameActivityToggle can
+        // hide the game and keep the music showing (#466).
         let fresh = std::mem::take(&mut self.spotify_fresh);
-        self.backend.send(Command::SpotifyPoll { share, user, fresh });
+        self.backend.send(Command::SpotifyPoll { user, fresh });
     }
 
     /// Discord's "Share my activity" is on, as far as is known: not until the
