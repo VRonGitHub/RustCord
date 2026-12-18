@@ -703,7 +703,7 @@ fn field_label(ui: &mut Ui, t: &Theme, text: &str, required: bool) {
 /// The 48px page header: icon, title, bottom border.
 pub(super) fn page_header(ui: &mut Ui, t: &Theme, id: &str, title: &str, glyph: Option<&str>, right: impl FnOnce(&mut Ui)) {
     TopBottomPanel::top(egui::Id::new(id))
-        .exact_height(super::HEADER)
+        .exact_height(t.layout.header_height)
         .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(16.0, 0.0)))
         .show_inside(ui, |ui| {
             let full = ui.max_rect().expand2(vec2(16.0, 0.0));
@@ -782,7 +782,7 @@ pub(super) fn paint_header_shadow(painter: &egui::Painter, header: Rect, opacity
         return;
     }
     let center = pos2(header.center().x, header.top() + 4.0);
-    let (rx, ry, blur) = (header.width() * 0.75, super::HEADER + 1.0, 10.0);
+    let (rx, ry, blur) = (header.width() * 0.75, header.height() + 1.0, 10.0);
     let core = Color32::from_black_alpha((0.52 * opacity * 255.0) as u8);
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center, core);
@@ -1554,7 +1554,7 @@ impl RustCord {
             // The banner itself is painted behind the header and the list
             // (`paint_sidebar_banner`); here Discord's spacer keeps the first
             // rows below it: the boost bar 19 px under the banner.
-            let banner_bottom = ui.max_rect().top() - super::HEADER + BANNER_H;
+            let banner_bottom = ui.max_rect().top() - self.theme.layout.header_height + BANNER_H;
             let need = banner_bottom + if bar { 19.0 } else { 8.0 } - ui.cursor().top();
             if need > 0.0 {
                 ui.add_space(need);

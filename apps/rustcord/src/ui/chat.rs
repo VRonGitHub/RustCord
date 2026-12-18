@@ -1406,7 +1406,7 @@ impl RustCord {
             None => channel.recipients.first().filter(|_| is_dm).map_or_else(|| name.clone(), |u| u.username.clone()),
         };
         let header = TopBottomPanel::top("chat_header")
-            .exact_height(super::HEADER)
+            .exact_height(self.theme.layout.header_height)
             // Discord: 15 px in on the left, 8 px on the right.
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 15.0, right: 8.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
@@ -1865,7 +1865,7 @@ impl RustCord {
         let mut close = false;
         ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg_primary);
         let header = TopBottomPanel::top("vc_chat_header")
-            .exact_height(if post { super::HEADER } else { 44.0 })
+            .exact_height(if post { self.theme.layout.header_height } else { 44.0 })
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: if post { 16.0 } else { 14.0 }, right: 14.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {

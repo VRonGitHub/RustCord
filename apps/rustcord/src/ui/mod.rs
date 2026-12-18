@@ -126,12 +126,10 @@ pub const SIDEBAR_MIN: f32 = 264.0;
 pub const SIDEBAR_MAX: f32 = 432.0;
 /// The channel list's default width.
 pub const SIDEBAR: f32 = SIDEBAR_DEFAULT - GUILD_BAR;
-pub const MEMBERS: f32 = 264.0;
 /// The member list's slide in, started as it's opened.
 pub fn members_slide() -> egui::Id {
     egui::Id::new("members_slide")
 }
-pub const HEADER: f32 = 48.0;
 /// Space kept free under the server and channel lists for the floating user panel.
 pub const USER_PANEL_SPACE: f32 = 72.0;
 
@@ -721,7 +719,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         // Opened from the header, the list slides in from the window's right
         // edge (Phoenix); the chat makes room for it at once.
-        let slide = MEMBERS * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
+        let slide = t.layout.members_width * (1.0 - motion::progress(&ctx, members_slide(), motion::Spring::SLIDE));
         if in_guild_text && self.mod_view_shown() {
             // Mod View takes the member list's place while it's open.
             SidePanel::right("mod_view")
@@ -737,7 +735,7 @@ impl RustCord {
                 });
         } else if let Some(ch) = group.filter(|_| self.prefs.show_group_members) {
             SidePanel::right("group_members")
-                .exact_width(MEMBERS)
+                .exact_width(t.layout.members_width)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))
@@ -753,7 +751,7 @@ impl RustCord {
             if self.is_thread(ch) { self.thread_roster_open(ch) } else { self.prefs.show_members }
         }) {
             SidePanel::right("member_list")
-                .exact_width(MEMBERS)
+                .exact_width(t.layout.members_width)
                 .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)))

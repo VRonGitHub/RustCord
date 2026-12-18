@@ -125,6 +125,10 @@ pub struct Layout {
     pub panel_gap: f32,
     /// `--custom-guild-list-width`.
     pub guild_bar_width: f32,
+    /// `--custom-channel-header-height`: the chat's header bar.
+    pub header_height: f32,
+    /// `--custom-member-list-width` / `--members-width`: the member list.
+    pub members_width: f32,
     /// `--custom-guild-list-padding` (top and bottom of the server rail).
     pub guild_list_padding: f32,
     /// `--window-control-size`: the caption glyph's box.
@@ -146,6 +150,8 @@ impl Default for Layout {
             composer_height: 56.0,
             panel_gap: 0.0,
             guild_bar_width: 72.0,
+            header_height: 48.0,
+            members_width: 264.0,
             guild_list_padding: 0.0,
             window_control_size: 10.0,
             window_button_width: 46.0,
@@ -250,6 +256,35 @@ impl Layout {
             };
             layout.guild_bar_width = v;
             layout.applied.push(LayoutToken { label: "Server rail width", variable: "--custom-guild-list-width", value });
+        }
+
+        // Discord's header: its own variable first. Built from a Discord size the
+        // theme doesn't ship (midnight's `calc(var(--guildbar-avatar-size) + …)`),
+        // it is Discord's own 48 px.
+        for name in ["--custom-channel-header-height"] {
+            if present(name) {
+                mark(&mut consumed, name);
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    layout.header_height = v.clamp(36.0, 72.0);
+                    layout.applied.push(LayoutToken { label: "Chat header height", variable: name, value: fmt_px(layout.header_height) });
+                } else if undefined_var(vars.get(name).map_or("", String::as_str), vars, 0, &mut MAX_SUBSTITUTIONS.clone()) {
+                    layout.applied.push(LayoutToken { label: "Chat header height", variable: name, value: "48 px (Discord's own)".to_string() });
+                }
+            }
+        }
+
+        for name in ["--custom-member-list-width", "--members-width"] {
+            if layout.members_width == 264.0 && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    layout.members_width = v.clamp(200.0, 400.0);
+                    layout.applied.push(LayoutToken { label: "Member list width", variable: name, value: fmt_px(layout.members_width) });
+                    for n in ["--custom-member-list-width", "--members-width"] {
+                        if present(n) {
+                            mark(&mut consumed, n);
+                        }
+                    }
+                }
+            }
         }
 
         if present("--custom-guild-list-padding") {
@@ -543,6 +578,9 @@ fn unused_sizes(vars: &HashMap<String, String>, consumed: &[&'static str]) -> Ve
         .filter(|(name, _)| WORDS.iter().any(|w| name.contains(w)) || ENDS.iter().any(|e| name.ends_with(e)))
         .map(|(name, value)| (name, resolve(value, vars, 0)))
         .filter(|(_, value)| !no_colour(value) && parse_color(value).is_none())
+        // (A size built from a Discord variable the theme doesn't define is
+        // Discord's own size: nothing to apply, nothing to list.)
+        .filter(|(name, _)| !undefined_var(&vars[name.as_str()], vars, 0, &mut MAX_SUBSTITUTIONS.clone()))
         .map(|(name, value)| format!("{name}: {}", value.trim()))
         .collect();
     found.sort();
@@ -1529,6 +1567,14 @@ mod tests {
         assert_eq!(l.composer_height, 56.0);
         assert_eq!(l.panel_gap, 12.0);
         assert_eq!(l.guild_bar_width, 72.0, "incomplete calc() falls back to the default rail");
+        assert_eq!(l.header_height, 48.0);
+        // midnight's header is built from a Discord size the theme doesn't ship.
+        let m = translate(":root { --custom-channel-header-height: calc(var(--guildbar-avatar-size) + 12px) }");
+        assert_eq!(m.layout.header_height, 48.0);
+        assert!(m.unused_sizes.is_empty() && m.warnings.is_empty(), "{:?}", m.unused_sizes);
+        let own = translate(":root { --custom-channel-header-height: 56px; --members-width: 300px }");
+        assert_eq!((own.layout.header_height, own.layout.members_width), (56.0, 300.0));
+        assert!(own.unused_sizes.is_empty() && own.warnings.is_empty());
         assert_eq!(l.guild_list_padding, 12.0);
         assert_eq!(l.window_control_size, 14.0);
         assert_eq!(l.window_button_width, 28.0);

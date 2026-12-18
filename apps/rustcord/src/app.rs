@@ -3483,7 +3483,7 @@ impl RustCord {
                     Pos2::new(self.theme.layout.guild_bar_width + self.theme.layout.panel_gap * 2.0 + crate::ui::SIDEBAR + 20.0, screen.bottom() - 74.0),
                     egui::vec2(44.0, 44.0),
                 );
-                let right = Pos2::new(screen.right() - crate::ui::MEMBERS - 60.0, screen.bottom() - 74.0);
+                let right = Pos2::new(screen.right() - self.theme.layout.members_width - 60.0, screen.bottom() - 74.0);
                 use crate::features::*;
                 match dev.as_str() {
                     "plus-menu" | "plus-schedule" => {

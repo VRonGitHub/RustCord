@@ -1100,7 +1100,7 @@ impl RustCord {
         let mut scroll = self.guild_pages.boosts.levels_scroll;
 
         // Header: the gem and "Server Boosts".
-        TopBottomPanel::top(egui::Id::new("gp_boosts_header")).exact_height(super::HEADER).frame(Frame::none()).show_inside(ui, |ui| {
+        TopBottomPanel::top(egui::Id::new("gp_boosts_header")).exact_height(self.theme.layout.header_height).frame(Frame::none()).show_inside(ui, |ui| {
             let r = ui.max_rect();
             surface(ui, &t, r, 0.0, t.bg_primary, depth(&t, Depth::Lower));
             ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
