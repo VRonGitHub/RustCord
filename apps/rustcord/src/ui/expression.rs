@@ -18,7 +18,7 @@ use crate::emoji_data::CATEGORIES;
 use crate::features::{EmojiAccess, EmojiPicker, EmojiRules, ExpressionPicker, ExpressionTab, GifPage, PickedEmoji, PickerTarget};
 use crate::style::{bold_font, icon, icon_font, overlay, rgba, POPOUT_SHADOW, Theme};
 use discord::model::{emoji_url, Gif, Guild, Id, Sticker};
-use discord::settings_proto::{decode_frecency, encode_favorite_gif_patch, FavoriteGif, Frecency};
+use discord::settings_proto::{decode_frecency, FavoriteGif, Frecency};
 use eframe::egui::{
     self,
     load::{BytesPoll, ImageLoadResult, ImageLoader, ImagePoll, LoadError, SizeHint},
@@ -47,19 +47,25 @@ const PAD: f32 = 16.0;
 const RAIL: f32 = 48.0;
 const FOOTER: f32 = 48.0;
 const SECTION_HEADER: f32 = 33.0;
+/// Discord's "Your server is waiting for you to upload some stickers!" row.
+const EMPTY_UPSELL: f32 = 54.0;
 /// A grid cell (an emoji with 4 px around it).
 const CELL: f32 = 48.0;
 /// Segoe Fluent Icons.
 const GLYPH_RECENT: &str = "\u{E823}";
+/// The tag Discord's sticker packs are kept under.
+const STICKER_PACKS: &str = "sticker-packs";
 const GLYPH_STAR: &str = "\u{E734}";
 const GLYPH_STAR_FILLED: &str = "\u{E735}";
 const GOLD: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
-const FREQUENT_STICKERS: usize = 16;
-const FRECENCY_PATH: &str = "/users/@me/settings-proto/2";
+/// Discord keeps 20 Frequently Used stickers (its sticker frecency store).
+const FREQUENT_STICKERS: usize = 20;
+pub(super) const FRECENCY_PATH: &str = "/users/@me/settings-proto/2";
 
-/// The darker fill of the search box, server rail and footer.
+/// The darker fill of the server rail and footer (Discord web's
+/// background-base-lower, under a background-surface-high picker).
 fn sunken(t: &Theme) -> Color32 {
-    t.bg_secondary.lerp_to_gamma(Color32::BLACK, 0.3)
+    t.bg_primary
 }
 
 fn signature(parts: impl Hash) -> u64 {
@@ -144,6 +150,24 @@ fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<Expre
     out
 }
 
+/// Discord's Super Reaction switch in the reaction picker: its icon, white
+/// on the brand colour while on; the tooltip says what it does.
+fn super_reaction_toggle(ui: &mut Ui, t: &Theme, rect: Rect, on: &mut bool, nitro: bool) {
+    let resp = ui.interact(rect, egui::Id::new("super_reaction_toggle"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if *on {
+        ui.painter().rect_filled(rect, 8.0, t.accent);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 8.0, t.bg_hover);
+    }
+    let tint = if *on { Color32::WHITE } else if resp.hovered() { t.interactive_hover } else { t.interactive_normal };
+    egui::Image::new(super::super_reactions::icon()).tint(tint).paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+    let tip = if *on && nitro { "Super Reactions enabled" } else { "Enable Super Reactions" };
+    super::a11y(&resp, egui::WidgetType::Checkbox, crate::i18n::tr(tip));
+    if resp.on_hover_text(crate::i18n::tr(tip)).clicked() {
+        *on = !*on;
+    }
+}
+
 /// Discord's picker search box: magnifier, hint, clear button, accent ring
 /// while typing. It keeps the cursor while the picker is open. Returns
 /// whether the text changed (typed or cleared) and whether Enter was pressed
@@ -152,7 +176,8 @@ fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &st
     let rect = ui.max_rect();
     let id = egui::Id::new(("expr_search", salt));
     let focused = ui.memory(|m| m.has_focus(id));
-    ui.painter().rect(rect, 8.0, sunken(t), Stroke::new(1.0_f32, if focused { t.accent } else { t.border_subtle }));
+    // (Discord's: black at 12 % over the picker, and a grey line at 20 %.)
+    ui.painter().rect(rect, 8.0, rgba(0, 0, 0, 31), Stroke::new(1.0_f32, if focused { t.accent } else { rgba(151, 151, 159, 51) }));
     ui.painter().text(pos2(rect.left() + 16.0, rect.center().y), Align2::CENTER_CENTER, icon::SEARCH, icon_font(14.0), t.text_muted);
     let clear_w = if text.is_empty() { 0.0 } else { 28.0 };
     let edit_rect = Rect::from_min_max(pos2(rect.left() + 28.0, rect.top()), pos2(rect.right() - 8.0 - clear_w, rect.bottom()));
@@ -205,6 +230,8 @@ enum Badge {
     /// Nothing: a section with no header and no rail button (a search's
     /// results, as Discord shows them).
     None,
+    /// One of Discord's sticker packs: its cover sticker (ID, format).
+    Sticker(Id, u8),
 }
 
 fn guild_badge(g: &Guild) -> Badge {
@@ -225,13 +252,14 @@ fn paint_badge(ui: &Ui, t: &Theme, r: Rect, b: &Badge, color: Color32) {
         Badge::Icon(u) => egui::Image::new(u.as_str()).rounding(r.width() * 0.3).show_loading_spinner(false).paint_at(ui, r),
         Badge::Initials(s) => {
             ui.painter().rect_filled(r, r.width() * 0.3, overlay(0.16));
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
+            ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
         }
         Badge::Emoji(u) => egui::Image::new(u.as_str()).show_loading_spinner(false).paint_at(ui, r),
         Badge::Nitro => {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::NITRO, icon_font(r.height() * 0.72), color);
         }
         Badge::None => {}
+        Badge::Sticker(id, format) => paint_sticker(ui, r, *id, *format, false, None),
     }
 }
 
@@ -303,7 +331,7 @@ fn grid_layout<T>(sections: &[Section<T>], width: f32, cols: usize, collapsed: &
         tops.push(y);
         y += header_height(s);
         if !collapsed.contains(&s.key) {
-            y += s.items.len().div_ceil(cols) as f32 * cell;
+            y += if s.items.is_empty() { EMPTY_UPSELL } else { s.items.len().div_ceil(cols) as f32 * cell };
         }
         y += 6.0;
     }
@@ -312,7 +340,8 @@ fn grid_layout<T>(sections: &[Section<T>], width: f32, cols: usize, collapsed: &
 
 /// A virtualised grid of sections: only headers and rows in view are laid
 /// out. `cell(ui, rect, section, item)` draws one item. `jump` scrolls a
-/// section to the top. Returns (the section at the top, a header clicked).
+/// section to the top. Returns (the section at the top, a header clicked,
+/// the row an empty section shows in view, for its caller to fill).
 fn section_grid<T>(
     ui: &mut Ui,
     t: &Theme,
@@ -322,12 +351,12 @@ fn section_grid<T>(
     collapsed: &HashSet<u64>,
     jump: Option<usize>,
     mut cell: impl FnMut(&mut Ui, Rect, usize, usize),
-) -> (usize, Option<u64>) {
+) -> (usize, Option<u64>, Option<(usize, Rect)>) {
     let mut area = ScrollArea::vertical().id_salt(id).auto_shrink([false, false]);
     if let Some(top) = jump.and_then(|j| g.tops.get(j)) {
         area = area.vertical_scroll_offset(*top);
     }
-    let (mut active, mut toggled) = (0, None);
+    let (mut active, mut toggled, mut empty) = (0, None, None);
     area.show_viewport(ui, |ui, vp| {
         ui.set_height(g.total);
         let origin = ui.max_rect().min;
@@ -361,6 +390,10 @@ fn section_grid<T>(
             if shut {
                 continue;
             }
+            if s.items.is_empty() {
+                empty = Some((si, Rect::from_min_size(origin + vec2(0.0, grid_top), vec2(width, EMPTY_UPSELL))));
+                continue;
+            }
             let rows = s.items.len().div_ceil(g.cols);
             let first = (((vp.min.y - grid_top) / g.cell).floor().max(0.0) as usize).min(rows);
             let last = (((vp.max.y - grid_top) / g.cell).ceil().max(0.0) as usize).min(rows);
@@ -376,7 +409,7 @@ fn section_grid<T>(
             }
         }
     });
-    (active, toggled)
+    (active, toggled, empty)
 }
 
 /// The column of section buttons on the left (Frequently Used, servers,
@@ -703,12 +736,23 @@ impl ImageLoader for Posters {
 
 // ---- items ------------------------------------------------------------------
 
+/// A sticker the ":" list offers: its server's or pack's name, and the
+/// text it matched when that isn't its name ("Similar to: …").
+pub(super) struct StickerHit {
+    pub id: Id,
+    pub name: String,
+    pub format: u8,
+    pub from: String,
+    pub similar: Option<String>,
+}
+
 #[derive(Clone)]
 struct StickerItem {
     id: Id,
     name: String,
     format: u8,
-    guild: Id,
+    /// Its server; None for one of Discord's own packs.
+    guild: Option<Id>,
 }
 
 #[derive(Clone)]
@@ -748,6 +792,15 @@ impl EmojiItem {
 
     fn label(&self) -> String {
         format!(":{}:", self.name())
+    }
+
+    /// What its right-click menu edits and copies.
+    fn favorite_target(&self) -> super::expression_favorites::FavTarget {
+        use super::expression_favorites::FavTarget;
+        match self {
+            Self::Unicode { emoji, name } => FavTarget::Emoji { key: name.to_string(), unicode: Some(emoji.to_string()), custom: None },
+            Self::Custom { id, name, animated, .. } => FavTarget::Emoji { key: id.to_string(), unicode: None, custom: Some((*id, name.clone(), *animated)) },
+        }
     }
 
     fn picked(&self) -> PickedEmoji {
@@ -1073,10 +1126,15 @@ impl RustCord {
 
     // ---- Discord's frecency settings (favourite GIFs, sticker use) -------
 
-    /// Fetch settings-proto 2 unless it's fresh or on its way.
+    /// Fetch settings-proto 2 unless it's fresh or on its way. (The demo
+    /// has no account: its favourites start empty and stay on this PC.)
     pub fn want_frecency(&mut self) {
+        if self.demo {
+            self.compose.frecency.get_or_insert_with(Frecency::default);
+            return;
+        }
         let fresh = self.compose.frecency_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
-        if self.demo || fresh || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
+        if fresh || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
             return;
         }
         self.compose.frecency_at = Some(Instant::now());
@@ -1085,6 +1143,7 @@ impl RustCord {
 
     fn frecency_tick(&mut self) {
         self.emoji_sync_tick();
+        self.replay_waiting_gif();
         if let Some(r) = self.api_take("expr:frecency") {
             match r.map(|v| v["settings"].as_str().map(decode_frecency)) {
                 Ok(Some(Ok(f))) => {
@@ -1093,6 +1152,10 @@ impl RustCord {
                 }
                 Ok(_) => log::warn!("frecency settings: couldn't decode"),
                 Err(e) => log::warn!("frecency settings: {e}"),
+            }
+            // (A star clicked meanwhile waits no longer if they didn't come.)
+            if self.compose.frecency.is_none() {
+                self.compose.gif_waiting = None;
             }
         }
         let Some(r) = self.api_take("expr:fav") else { return };
@@ -1103,10 +1166,10 @@ impl RustCord {
                 let out_of_date = v["out_of_date"].as_bool() == Some(true);
                 match (fresh, out_of_date, pending) {
                     // Changed elsewhere meanwhile: apply RustCord's on top, once.
-                    (Some(f), true, Some((gif, add, false))) => {
+                    (Some(f), true, Some((edit, false))) => {
                         self.compose.frecency = Some(f);
                         self.replay_pending_emoji();
-                        self.send_favorite(gif, add, true);
+                        self.edit_favorites(edit, true);
                     }
                     (Some(f), false, _) => {
                         self.compose.frecency = Some(f);
@@ -1119,10 +1182,34 @@ impl RustCord {
                 }
             }
             Err(e) => {
-                self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
+                let what = match pending {
+                    Some((super::expression_favorites::FavEdit::Gif(..), _)) | None => "Couldn't update your favourite GIFs: {error}",
+                    Some(_) => "Couldn't update your favourites: {error}",
+                };
+                self.toast(crate::i18n::trf(what, &[("error", &e)]), true);
                 self.compose.frecency_at = None;
                 self.want_frecency();
             }
+        }
+    }
+
+    /// A GIF's star in a message was clicked: `add` it (it wasn't a
+    /// favourite then), or take it out. Made once the favourites are in and
+    /// no other change is being saved.
+    pub(super) fn favorite_gif(&mut self, gif: FavoriteGif, add: bool) {
+        self.compose.gif_waiting = Some((gif, add));
+        if self.compose.frecency.is_none() {
+            self.want_frecency();
+        }
+        self.replay_waiting_gif();
+    }
+
+    fn replay_waiting_gif(&mut self) {
+        if self.compose.gif_waiting.is_none() || self.compose.frecency.is_none() || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
+            return;
+        }
+        if let Some((gif, add)) = self.compose.gif_waiting.take() {
+            self.edit_favorites(super::expression_favorites::FavEdit::Gif(gif, add), false);
         }
     }
 
@@ -1133,24 +1220,9 @@ impl RustCord {
         }
         let Some(f) = self.compose.frecency.as_ref() else { return };
         let add = !f.is_favorite_gif(&gif.url);
-        self.send_favorite(gif, add, false);
-    }
-
-    /// PATCH settings-proto 2 with just the favourite GIFs field (every
-    /// other favourite and unknown field copied byte for byte), shown at once.
-    fn send_favorite(&mut self, gif: FavoriteGif, add: bool, retried: bool) {
-        let Some(f) = self.compose.frecency.as_mut() else { return };
-        let patch = match encode_favorite_gif_patch(f, &gif, add) {
-            Ok(p) => p,
-            Err(e) => {
-                self.toast(crate::i18n::trf("Couldn't update your favourite GIFs: {error}", &[("error", &e)]), true);
-                return;
-            }
-        };
-        let version = f.version;
-        f.set_favorite_gif(&gif, add);
-        self.compose.frecency_patch = Some((gif, add, retried));
-        self.api("expr:fav", Method::PATCH, FRECENCY_PATH, Some(json!({ "settings": patch, "required_data_version": version })));
+        // (Just the favourite GIFs field: every other favourite and unknown
+        // field is copied byte for byte.)
+        self.edit_favorites(super::expression_favorites::FavEdit::Gif(gif, add), false);
     }
 
     // ---- the popup --------------------------------------------------------
@@ -1192,7 +1264,7 @@ impl RustCord {
             .fixed_pos(pos)
             .constrain(true)
             .show(ctx, |ui| {
-                Frame::none().fill(t.bg_secondary).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(POPOUT_SHADOW).show(ui, |ui| {
+                Frame::none().fill(t.surface_high).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(POPOUT_SHADOW).show(ui, |ui| {
                     ui.set_width(w);
                     ui.set_height(h);
                     let full = Rect::from_min_size(ui.max_rect().min, vec2(w, h));
@@ -1212,10 +1284,12 @@ impl RustCord {
         // A press outside closes it; the composer's own buttons toggle it.
         let panel = area.response.rect;
         let buttons = self.compose.expression_buttons;
+        let menu = super::expression_favorites::menu_open(ctx);
         let pressed_outside = frame > opened + 1
+            && !menu
             && ctx.input(|i| i.pointer.any_pressed())
             && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.contains(p) && !buttons.is_some_and(|b| b.contains(p)));
-        if pressed_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if pressed_outside || (!menu && ctx.input(|i| i.key_pressed(Key::Escape))) {
             self.close_expression();
         }
     }
@@ -1278,7 +1352,7 @@ impl RustCord {
             if page == GifPage::Favourites {
                 search_field(&mut sui, t, &mut p.favourites_search, "Search Favourites", "gif_favourites", focus);
             } else {
-                let (_, changed) = search_field(&mut sui, t, &mut g.search, "Search Tenor", "gifs", focus);
+                let (changed, _) = search_field(&mut sui, t, &mut g.search, "Search Tenor", "gifs", focus);
                 if changed {
                     g.edited = Some(Instant::now());
                 }
@@ -1373,17 +1447,108 @@ impl RustCord {
 
     // ---- stickers ---------------------------------------------------------
 
+    /// Ask for Discord's own sticker packs (once, in your language, as its
+    /// web app asks).
+    pub(super) fn ask_sticker_packs(&mut self) {
+        self.api_get_once(STICKER_PACKS, format!("/sticker-packs?locale={}", crate::i18n::locale()));
+    }
+
+    /// Discord's own sticker packs, once they've come: free to everyone.
+    pub(super) fn sticker_packs(&self) -> &[serde_json::Value] {
+        match self.api_result(STICKER_PACKS) {
+            Some(Ok(v)) => v["sticker_packs"].as_array().map_or(&[], |a| a.as_slice()),
+            _ => &[],
+        }
+    }
+
+    /// The stickers ":query" finds (Discord's queryStickers): ones you can
+    /// send in `channel`, best first. Each place a sticker can match counts
+    /// for so much (its name 11, its server's or pack's name 8, its tags 1),
+    /// times 10 when it is the text, 7 when it starts with it, and 5 when a
+    /// name only has it inside.
+    pub(super) fn sticker_matches(&self, channel: Id, query: &str) -> Vec<StickerHit> {
+        let q = query.to_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        // The best place it matched (the first of equals), and what that was.
+        fn best<'a>(q: &str, fields: &[(&'a str, u32, bool)]) -> (u32, &'a str) {
+            let mut top = (0, "");
+            for &(value, weight, inside) in fields {
+                let v = value.to_lowercase();
+                let s = if value == q {
+                    10 * weight
+                } else if v.starts_with(q) {
+                    7 * weight
+                } else if inside && v.contains(q) {
+                    5 * weight
+                } else {
+                    0
+                };
+                if s > top.0 {
+                    top = (s, value);
+                }
+            }
+            top
+        }
+        let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+        // Discord's getStickerSendability: this server's; another's with
+        // Nitro where Use External Stickers allows it (always in DMs).
+        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2);
+        let external = nitro && self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_STICKERS != 0);
+        let mut hits: Vec<(u32, StickerHit)> = Vec::new();
+        let mut seen = HashSet::new();
+        for gid in self.store.guild_order.iter().chain(self.store.guilds.keys()).filter(|g| seen.insert(**g)) {
+            let Some(g) = self.store.guilds.get(gid) else { continue };
+            if Some(*gid) != here && !external {
+                continue;
+            }
+            let guild = g.guild.name.trim().to_lowercase();
+            for s in g.guild.stickers.iter().filter(|s| s.available != Some(false)) {
+                let name = s.name.trim().to_lowercase();
+                let tags = s.tags.trim().to_lowercase();
+                let (top, at) = best(&q, &[(&name, 11, true), (&tags, 1, false), (&guild, 8, true)]);
+                if top > 0 {
+                    let similar = (at != s.name.to_lowercase()).then(|| at.to_string());
+                    hits.push((top, StickerHit { id: s.id, name: s.name.clone(), format: s.format_type, from: g.guild.name.clone(), similar }));
+                }
+            }
+        }
+        for pack in self.sticker_packs() {
+            let title = pack["name"].as_str().unwrap_or_default();
+            for s in pack["stickers"].as_array().into_iter().flatten() {
+                let (Some(id), Some(raw)) = (s["id"].as_str().and_then(|s| s.parse::<u64>().ok()), s["name"].as_str()) else { continue };
+                let name = raw.trim().to_lowercase();
+                // (A pack's name is matched as Discord keeps it, not lowered.)
+                let (top, at) = best(&q, &[(&name, 11, true), (title, 8, true)]);
+                if top > 0 {
+                    let similar = (at != raw.to_lowercase()).then(|| at.to_string());
+                    hits.push((top, StickerHit { id: Id(id), name: raw.to_string(), format: s["format_type"].as_u64().unwrap_or(1) as u8, from: title.to_string(), similar }));
+                }
+            }
+        }
+        // (A stable sort: server order, then the pack's, among equals.)
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+        hits.into_iter().map(|(_, h)| h).collect()
+    }
+
     /// Every server's stickers you can see (this server first, then in your
-    /// server list's order), with Frequently Used on top: Discord's ranking
-    /// plus stickers sent from RustCord.
+    /// server list's order), then Discord's own packs, with Frequently Used
+    /// on top: Discord's ranking plus stickers sent from RustCord.
     /// `all`: unavailable ones too (FakeNitro's sticker bypass).
     fn sticker_sections(&self, channel: Id, query: &str, all: bool) -> Sections<StickerItem> {
         let q = query.trim().to_lowercase();
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let total: usize = self.store.guilds.values().map(|g| g.guild.stickers.len()).sum();
-        let frecency = self.compose.frecency.as_ref().map(|f| (f.version, f.stickers.len()));
+        let frecency = self.compose.frecency.as_ref().map(|f| (f.version, f.stickers.len(), &f.favorite_stickers));
         let recent: &[Id] = self.compose.recent_stickers.as_deref().unwrap_or(&[]);
-        let sig = signature((&q, here, self.store.guilds.len(), self.store.guild_order.len(), total, frecency, recent, all));
+        let packs = self.sticker_packs();
+        // Discord's: an empty server you manage the stickers of says it's
+        // waiting for some; without Use External Emojis in the channel only
+        // this server's are listed.
+        let manage = here.is_some_and(|g| self.store.guild_perms(g) & discord::model::permissions::MANAGE_GUILD_EXPRESSIONS != 0);
+        let external = all || self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_EMOJIS != 0);
+        let sig = signature((&q, here, self.store.guilds.len(), self.store.guild_order.len(), total, frecency, recent, all, packs.len(), manage, external));
         cached(&self.ctx, "stickers", sig, || {
             let mut order: Vec<Id> = Vec::with_capacity(self.store.guilds.len());
             order.extend(here);
@@ -1397,16 +1562,44 @@ impl RustCord {
             let mut sections = Vec::new();
             for gid in order {
                 let Some(g) = self.store.guilds.get(&gid) else { continue };
+                if !external && Some(gid) != here {
+                    // (Their stickers still count for Frequently Used.)
+                    for s in g.guild.stickers.iter().filter(|s| s.available != Some(false)) {
+                        by_id.insert(s.id, StickerItem { id: s.id, name: s.name.clone(), format: s.format_type, guild: Some(gid) });
+                    }
+                    continue;
+                }
                 let mut items = Vec::new();
                 for s in g.guild.stickers.iter().filter(|s| all || s.available != Some(false)) {
-                    let item = StickerItem { id: s.id, name: s.name.clone(), format: s.format_type, guild: gid };
+                    let item = StickerItem { id: s.id, name: s.name.clone(), format: s.format_type, guild: Some(gid) };
                     if q.is_empty() || s.name.to_lowercase().contains(&q) || s.tags.to_lowercase().contains(&q) {
                         items.push(item.clone());
                     }
                     by_id.insert(s.id, item);
                 }
-                if !items.is_empty() {
+                // (The empty one is only offered while not searching.)
+                if !items.is_empty() || (q.is_empty() && manage && Some(gid) == here && g.guild.stickers.is_empty()) {
                     sections.push(Section { key: gid.0, title: g.guild.name.clone(), badge: guild_badge(&g.guild), guild: Some(gid), locked: false, items });
+                }
+            }
+            // Discord's packs, after the servers (a search matches a sticker's
+            // name or its pack's, as Discord's does).
+            for pack in packs {
+                let (Some(key), Some(title)) = (pack["id"].as_str().and_then(|s| s.parse::<u64>().ok()), pack["name"].as_str()) else { continue };
+                let hit = q.is_empty() || title.to_lowercase().contains(&q);
+                let mut items = Vec::new();
+                for s in pack["stickers"].as_array().into_iter().flatten() {
+                    let (Some(id), Some(name)) = (s["id"].as_str().and_then(|s| s.parse::<u64>().ok()), s["name"].as_str()) else { continue };
+                    let item = StickerItem { id: Id(id), name: name.to_string(), format: s["format_type"].as_u64().unwrap_or(1) as u8, guild: None };
+                    if hit || name.to_lowercase().contains(&q) {
+                        items.push(item.clone());
+                    }
+                    by_id.insert(item.id, item);
+                }
+                let cover = pack["cover_sticker_id"].as_str().and_then(|s| s.parse::<u64>().ok()).map(Id);
+                let badge = cover.and_then(|c| by_id.get(&c)).or_else(|| items.first()).map_or(Badge::Initials(acronym(title)), |s| Badge::Sticker(s.id, s.format));
+                if !items.is_empty() {
+                    sections.push(Section { key, title: title.to_string(), badge, guild: None, locked: false, items });
                 }
             }
             if q.is_empty() {
@@ -1422,12 +1615,18 @@ impl RustCord {
                 if !items.is_empty() {
                     sections.insert(0, Section { key: 0, title: crate::i18n::tr("Frequently Used").into(), badge: Badge::Recent, guild: None, locked: false, items });
                 }
+                // Discord's Favourites, above everything.
+                let favs: Vec<StickerItem> = self.compose.frecency.as_ref().map_or(&[][..], |f| f.favorite_stickers.as_slice()).iter().filter_map(|id| by_id.get(id).cloned()).collect();
+                if !favs.is_empty() {
+                    sections.insert(0, Section { key: 1 << 62, title: crate::i18n::tr("Favourites").into(), badge: Badge::Favourite, guild: None, locked: false, items: favs });
+                }
             }
             sections
         })
     }
 
     fn sticker_tab(&mut self, ui: &mut Ui, t: &Theme, r: &PanelRects, focus: bool) {
+        self.ask_sticker_packs();
         let Some(p) = self.compose.expression.as_mut() else { return };
         let channel = p.channel;
         let mut search = std::mem::take(&mut p.sticker_search);
@@ -1439,11 +1638,12 @@ impl RustCord {
         let sections = self.sticker_sections(channel, &search, fake);
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let nitro = self.store.me.as_ref().and_then(|m| m.premium_type).unwrap_or(0) > 0;
-        // (FakeNitro sends the ones you can't use as links.)
-        let locked = |s: &StickerItem| !fake && !nitro && Some(s.guild) != here;
+        // (FakeNitro sends the ones you can't use as links; Discord's own
+        // packs are free.)
+        let locked = |s: &StickerItem| !fake && !nitro && s.guild.is_some_and(|g| Some(g) != here);
         // Discord's "Sticker animation" setting: 2 = never.
         let animate = super::sticker_animation() != 2;
-        let (mut send, mut hovered) = (None, None);
+        let (mut send, mut hovered, mut manage) = (None, None, None);
         if sections.is_empty() {
             let msg = if search.trim().is_empty() { crate::i18n::tr("No stickers here yet") } else { crate::i18n::tr("No stickers match that search") };
             centred_note(ui, t, r.body, msg);
@@ -1457,10 +1657,11 @@ impl RustCord {
             let jump = rail(&mut rui, t, mem.with("rail"), &sections, active);
             let layout = grid_layout(&sections, grid_r.width(), 4, &collapsed);
             let mut gui = ui.new_child(UiBuilder::new().max_rect(grid_r));
-            let (active, toggled) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
+            let (active, toggled, empty) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
                 let s = &sections[si].items[i];
                 let lock = locked(s);
-                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() });
+                let resp = ui.interact(cell, mem.with(("cell", si, i)), Sense::click());
+                super::expression_favorites::context_click(&resp, || super::expression_favorites::FavTarget::Sticker(s.id));
                 let hot = resp.hovered();
                 if hot {
                     hovered = Some(s.id);
@@ -1472,7 +1673,7 @@ impl RustCord {
                 // Discord's picker plays a sticker while it's hovered (unless
                 // sticker animation is off).
                 paint_sticker(ui, inner, s.id, s.format, hot && animate, lock.then(|| crate::style::rgba(255, 255, 255, 90)));
-                if resp.on_hover_cursor(if lock { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() {
+                if resp.on_hover_cursor(if lock { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() && !lock {
                     send = Some(s.id);
                 }
             });
@@ -1486,6 +1687,28 @@ impl RustCord {
             if enter && !search.trim().is_empty() {
                 send = sections.iter().flat_map(|s| s.items.iter()).find(|s| !locked(s)).map(|s| s.id);
             }
+            // The empty server's row: a sticker, two lines and "Manage Stickers"
+            // (Discord's: a 54 px tile, 4 px in, 4 px corners).
+            if let Some((si, row)) = empty {
+                let tile = Rect::from_min_max(pos2(row.left() + 4.0, row.top()), pos2(row.right() - 4.0, row.bottom()));
+                let p = ui.painter_at(grid_r);
+                p.rect_filled(tile, 4.0, t.bg_tertiary);
+                super::paint_icon(&p, Rect::from_min_size(pos2(tile.left() + 8.0, tile.center().y - 10.0), vec2(24.0, 20.0)), icon::STICKER, t.interactive_normal);
+                let link = p.layout_no_wrap(crate::i18n::tr("Manage Stickers").to_string(), crate::style::medium(16.0), t.text_link);
+                let btn = Rect::from_min_size(pos2(tile.right() - 12.0 - link.size().x, tile.center().y - 10.0), vec2(link.size().x, 20.0));
+                let mut job = egui::text::LayoutJob::simple(crate::i18n::tr("Your server is waiting for you to upload some stickers!").to_string(), FontId::proportional(14.0), t.interactive_normal, (btn.left() - tile.left() - 40.0).max(40.0));
+                job.sections.iter_mut().for_each(|s| s.format.line_height = Some(18.0));
+                let text = p.layout_job(job);
+                p.galley(pos2(tile.left() + 40.0, tile.center().y - text.size().y / 2.0), text, t.interactive_normal);
+                let resp = ui.interact(btn.intersect(grid_r), mem.with("upsell"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if resp.hovered() {
+                    p.hline(btn.x_range(), btn.top() + 18.5, Stroke::new(1.0_f32, t.text_link));
+                }
+                p.galley(btn.min, link, t.text_link);
+                if resp.clicked() {
+                    manage = sections[si].guild;
+                }
+            }
         }
         // Footer: the hovered sticker (else the last one, else the first).
         if hovered.is_some() {
@@ -1495,14 +1718,17 @@ impl RustCord {
         let item = shown.and_then(|id| all().find(|s| s.id == id)).or_else(|| all().next());
         match item {
             Some(s) => {
-                let g = self.store.guilds.get(&s.guild);
-                let sub = if locked(s) {
-                    crate::i18n::tr("Get Nitro to use stickers from other servers").to_string()
-                } else {
-                    crate::i18n::trf("from {name}", &[("name", &g.map(|g| g.guild.name.as_str()).unwrap_or(crate::i18n::tr("a server")))])
+                let g = s.guild.and_then(|g| self.store.guilds.get(&g));
+                // (One of Discord's packs: its name and cover.)
+                let pack = if s.guild.is_none() { sections.iter().find(|sec| sec.guild.is_none() && matches!(sec.badge, Badge::Sticker(..) | Badge::Initials(_)) && sec.items.iter().any(|i| i.id == s.id)) } else { None };
+                let from = match (g, pack) {
+                    (Some(g), _) => g.guild.name.as_str(),
+                    (None, Some(p)) => p.title.as_str(),
+                    _ => crate::i18n::tr("a server"),
                 };
+                let sub = if locked(s) { crate::i18n::tr("Get Nitro to use stickers from other servers").to_string() } else { crate::i18n::trf("from {name}", &[("name", &from)]) };
                 let picture = sticker_uri(ui.ctx(), s.id, s.format, 28.0, false);
-                let badge = g.map(|g| guild_badge(&g.guild));
+                let badge = g.map(|g| guild_badge(&g.guild)).or_else(|| pack.map(|p| p.badge.clone()));
                 footer(ui, t, r.footer, picture.as_deref(), &s.name, &sub, badge.as_ref());
             }
             None => footer(ui, t, r.footer, None, "", "", None),
@@ -1515,9 +1741,13 @@ impl RustCord {
         if let Some(id) = send {
             self.send_sticker(channel, id);
         }
+        if let Some(g) = manage {
+            self.close_expression();
+            self.open_server_settings_at(g, "STICKERS");
+        }
     }
 
-    fn send_sticker(&mut self, channel: Id, id: Id) {
+    pub(super) fn send_sticker(&mut self, channel: Id, id: Id) {
         match self.fake_nitro_sticker(channel, id) {
             // (FakeNitro sent it as a link or a GIF.)
             Some(true) => {}
@@ -1563,7 +1793,7 @@ impl RustCord {
         let top = first.map(|g| self.top_emoji(g)).unwrap_or_default();
         // (The minute: rankings age with the clock.)
         let minute = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 60);
-        let used = (frecency.map(|f| f.version), self.compose.emoji_pending.len(), top.len(), minute);
+        let used = (frecency.map(|f| (f.version, &f.favorite_emoji)), self.compose.emoji_pending.len(), top.len(), minute);
         let sig = signature((query, first, rules, self.store.guilds.len(), self.store.guild_order.len(), self.store.emoji_rev, &self.frequent, tone, reacting, used));
         cached(&self.ctx, "emoji", sig, || {
             if let Some(search) = &search {
@@ -1605,7 +1835,7 @@ impl RustCord {
                     sections.push(Section { key: (1 << 62) + 1, title: crate::i18n::trf("Top Emoji in {name}", &[("name", &g.guild.name)]), badge: guild_badge(&g.guild), guild: Some(g.guild.id), locked: false, items });
                 }
             }
-            let items: Vec<EmojiItem> = match frecency {
+            let items: Vec<EmojiItem> = match frecency.filter(|_| !self.demo) {
                 Some(f) => {
                     let now = minute * 60_000;
                     let keys = if reacting { f.frequent_reactions(now) } else { f.frequent_emoji(now) };
@@ -1742,10 +1972,20 @@ impl RustCord {
         shown: &mut Option<(String, String, Option<Id>)>,
         hint: &str,
         focus: bool,
+        burst: Option<&mut bool>,
     ) -> Option<(PickedEmoji, bool)> {
-        // Discord's skin tone button: 38 px, 12 px right of the search box.
+        // Discord's skin tone button: 38 px, 12 px right of the search box;
+        // reacting, the Super Reaction switch (32 px) comes before it.
         let tone_button = Rect::from_center_size(pos2(r.search.right() - 19.0, r.search.center().y), vec2(38.0, 38.0));
-        let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search.with_max_x(tone_button.left() - 12.0)));
+        let search_right = match burst {
+            Some(on) => {
+                let toggle = Rect::from_center_size(pos2(tone_button.left() - 8.0 - 16.0, r.search.center().y), vec2(32.0, 32.0));
+                super_reaction_toggle(ui, t, toggle, on, self.has_nitro());
+                toggle.left() - 8.0
+            }
+            None => tone_button.left() - 12.0,
+        };
+        let mut sui = ui.new_child(UiBuilder::new().max_rect(r.search.with_max_x(search_right)));
         let (changed, enter) = search_field(&mut sui, t, search, hint, salt, focus);
         let sections = self.emoji_sections(search, rules, reacting);
         let (mut picked, mut hovered, mut anim_now) = (None, None, None);
@@ -1765,11 +2005,13 @@ impl RustCord {
             let cols = ((grid_r.width() / CELL).floor() as usize).max(6);
             let layout = grid_layout(&sections, grid_r.width(), cols, &collapsed);
             let mut gui = ui.new_child(UiBuilder::new().max_rect(grid_r));
-            let (active, toggled) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
+            let (active, toggled, _) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
                 let section = &sections[si];
                 let e = &section.items[i];
                 let lock = e.locked();
-                let resp = ui.interact(cell, mem.with(("cell", si, i)), if lock { Sense::hover() } else { Sense::click() });
+                // (Locked ones too: they can still be favourited.)
+                let resp = ui.interact(cell, mem.with(("cell", si, i)), Sense::click());
+                super::expression_favorites::context_click(&resp, || e.favorite_target());
                 let mut uri = e.still();
                 if resp.hovered() {
                     ui.painter().rect_filled(cell, 4.0, t.bg_hover);
@@ -1842,14 +2084,14 @@ impl RustCord {
         let mut search = std::mem::take(&mut p.emoji_search);
         let mut shown = p.emoji_hovered.take();
         let rules = self.message_emoji_rules(Some(channel));
-        let picked = self.emoji_panel(ui, t, r, "expr", rules, false, &mut search, &mut shown, "Find the perfect emoji", focus);
+        let picked = self.emoji_panel(ui, t, r, "expr", rules, false, &mut search, &mut shown, "Find the perfect emoji", focus, None);
         if let Some(p) = self.compose.expression.as_mut() {
             p.emoji_search = search;
             p.emoji_hovered = shown;
         }
         if let Some((value, keep)) = picked {
             // The composer path of `pick_emoji` (draft text, Frequently Used).
-            self.emoji_picker = Some(EmojiPicker { target: PickerTarget::Insert { channel }, pos: Pos2::ZERO, search: String::new(), opened_frame: 0, hovered: None });
+            self.emoji_picker = Some(EmojiPicker { target: PickerTarget::Insert { channel }, pos: Pos2::ZERO, search: String::new(), opened_frame: 0, hovered: None, burst: false });
             self.pick_emoji(value, false);
             self.emoji_picker = None;
             if !keep {

@@ -26,6 +26,28 @@ fn active_now_width(page: f32) -> f32 {
 /// Below this content width the column is hidden, like Discord.
 const ACTIVE_NOW_MIN: f32 = 900.0;
 
+/// Add Friend's note: at most this many characters (Discord's limit).
+const NOTE_MAX: usize = 120;
+
+/// Discord's answer to the last friend request (sent, or why not), shown
+/// under the Add Friend field until the username changes; and the pass
+/// the Add Friend page was last drawn in. Both are updated in place.
+const ADD_FRIEND_RESULT: &str = "add_friend_result";
+const ADD_FRIEND_SEEN: &str = "add_friend_seen";
+type AddFriendResult = Option<(bool, std::sync::Arc<str>)>;
+
+/// The note as Discord web sends it: one line, trimmed, none when empty.
+pub(crate) fn request_note(typed: &str) -> Option<String> {
+    let note = typed.replace('\n', " ").trim().to_string();
+    (!note.is_empty()).then_some(note)
+}
+
+#[test]
+fn a_request_note_is_one_trimmed_line_or_none() {
+    assert_eq!(request_note("  hi\nthere "), Some("hi there".into()));
+    assert_eq!(request_note(" \n "), None);
+}
+
 /// "just now", "20m", "3h", "1d": how long an activity has been going.
 fn ago(ms: u64) -> String {
     let m = ms / 60_000;
@@ -150,6 +172,9 @@ enum FriendAct {
 enum FriendAction {
     Message(Id),
     Accept(Id),
+    /// Friends → Suggestions: send them a request, or hide the suggestion.
+    AcceptSuggestion(Id),
+    IgnoreSuggestion(Id),
     Remove(Id),
     Profile(Id, egui::Pos2),
     /// A friend's menu: right-click's full one, or the ⋮ button's short one.
@@ -202,6 +227,12 @@ impl RowSub {
         }
     }
 }
+
+/// GET /friend-suggestions (asked for after READY when it counts some).
+pub(crate) const SUGGESTIONS_TAG: &str = "friends:suggestions";
+const IGNORE_SUGGESTION_TAG: &str = "friends:suggestion-ignore";
+/// A row's `kind` for a friend suggestion (Discord's row type 99).
+const SUGGESTION: u8 = 99;
 
 struct Row {
     id: Id,
@@ -259,13 +290,30 @@ impl RustCord {
     pub fn friends_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let pending = self.pending_friend_badge() as usize;
+        match self.api_take(SUGGESTIONS_TAG) {
+            Some(Ok(list)) => self.store.load_friend_suggestions(&list),
+            Some(Err(e)) => {
+                log::warn!("friends: suggestions didn't load: {e}");
+                self.store.friend_suggestions.clear();
+                self.store.friend_suggestion_count = 0;
+            }
+            None => {}
+        }
+        if let Some(Err(_)) = self.api_take(IGNORE_SUGGESTION_TAG) {
+            self.toast(crate::i18n::tr("Something went wrong. Try again."), true);
+        }
         // Discord's Pending tab is there only while you have requests, sent or received.
         let any_requests = self.store.relationships.values().any(|r| r.kind == 3 || r.kind == 4);
         if !any_requests && self.friends_tab == FriendsTab::Pending {
             self.friends_tab = FriendsTab::Online;
         }
+        // And Suggestions while Discord has some.
+        let suggestions = self.store.friend_suggestion_count;
+        if suggestions == 0 && self.friends_tab == FriendsTab::Suggestions {
+            self.friends_tab = FriendsTab::Online;
+        }
         let mut action = None;
-        TopBottomPanel::top("friends_header")
+        let header = TopBottomPanel::top("friends_header")
             .exact_height(48.0)
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(16.0, 0.0)))
             .show_inside(ui, |ui| {
@@ -278,8 +326,8 @@ impl RustCord {
                     let (dot, _) = ui.allocate_exact_size(vec2(12.0, 32.0), Sense::hover());
                     ui.painter().circle_filled(dot.center(), 2.0, t.interactive_muted);
                     ui.spacing_mut().item_spacing.x = 16.0;
-                    for (tab, label, badge) in [(FriendsTab::Online, "Online", 0), (FriendsTab::All, "All", 0), (FriendsTab::Pending, "Pending", pending)] {
-                        if tab == FriendsTab::Pending && !any_requests {
+                    for (tab, label, badge) in [(FriendsTab::Online, "Online", 0), (FriendsTab::All, "All", 0), (FriendsTab::Pending, "Pending", pending), (FriendsTab::Suggestions, "Suggestions", suggestions)] {
+                        if tab == FriendsTab::Pending && !any_requests || tab == FriendsTab::Suggestions && suggestions == 0 {
                             continue;
                         }
                         let kind = if self.friends_tab == tab { Pill::Selected } else { Pill::Normal };
@@ -293,6 +341,8 @@ impl RustCord {
                     }
                 });
             });
+        // Discord keeps toasts under the Friends page's header.
+        self.toasts.keep_below(header.response.rect.bottom());
 
         if ui.available_width() >= ACTIVE_NOW_MIN {
             SidePanel::right("active_now")
@@ -317,6 +367,15 @@ impl RustCord {
 
         let tab = self.friends_tab;
         let query = self.friends_search.trim().to_lowercase();
+        let suggested = (tab == FriendsTab::Suggestions).then(|| {
+            // (Someone you've since sent a request to, or who's now a friend, isn't one.)
+            self.store
+                .friend_suggestions
+                .values()
+                .filter(|s| !self.store.relationships.contains_key(&s.user.id))
+                .map(|s| Row { id: s.user.id, kind: SUGGESTION, name: s.user.display_name().to_string(), user: s.user.clone() })
+                .collect::<Vec<Row>>()
+        });
         let mut rows: Vec<Row> = self
             .store
             .relationships
@@ -325,12 +384,14 @@ impl RustCord {
                 FriendsTab::Online => r.kind == 1 && self.store.status_of(r.id) != "offline",
                 FriendsTab::All => r.kind == 1,
                 FriendsTab::Pending => r.kind == 3 || r.kind == 4,
+                FriendsTab::Suggestions => false,
                 FriendsTab::Blocked | FriendsTab::AddFriend => r.kind == 2,
             })
             .map(|r| {
                 let user = self.store.users.get(&r.id).cloned().or_else(|| r.user.clone()).unwrap_or_default();
                 Row { id: r.id, kind: r.kind, name: self.friend_name(r.id), user }
             })
+            .chain(suggested.into_iter().flatten())
             .filter(|r| query.is_empty() || r.name.to_lowercase().contains(&query) || r.user.username.to_lowercase().contains(&query))
             .collect();
         // Received before sent, then by name.
@@ -404,6 +465,7 @@ impl RustCord {
                     FriendsTab::Online => crate::i18n::trf("Online — {n}", &[("n", &n)]),
                     FriendsTab::All => crate::i18n::trf("All friends — {n}", &[("n", &n)]),
                     FriendsTab::Pending => crate::i18n::trf("Received — {n}", &[("n", &n)]),
+                    FriendsTab::Suggestions => crate::i18n::trf("Friend Suggestions — {count}", &[("count", &n)]),
                     _ => crate::i18n::trf("Blocked — {n}", &[("n", &n)]),
                 };
                 let section = |ui: &mut Ui, text: String| {
@@ -417,6 +479,7 @@ impl RustCord {
                             _ if !query.is_empty() => crate::i18n::tr("Wumpus looked, but couldn't find anyone with that name."),
                             FriendsTab::Online => crate::i18n::tr("No one's around to play with Wumpus."),
                             FriendsTab::Pending => crate::i18n::tr("There are no pending friend requests. Here's Wumpus for now."),
+                            FriendsTab::Suggestions => crate::i18n::tr("There are no pending friend suggestions. Click \u{201c}Add Friend\u{201d} to send friend requests."),
                             FriendsTab::Blocked => crate::i18n::tr("You can't unblock the Wumpus."),
                             _ => crate::i18n::tr("Wumpus is waiting on friends. You don't have to, though!"),
                         };
@@ -424,10 +487,23 @@ impl RustCord {
                     });
                     return;
                 }
+                let mut clear_all = false;
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
+                        // Five or more received: Discord's "Clear all" at the header's end.
+                        if tab == FriendsTab::Pending && received >= 5 {
+                            let head = ui.min_rect();
+                            let g = ui.painter().layout_no_wrap(crate::i18n::tr("Clear all").to_string(), crate::style::medium(14.0), t.text_link);
+                            let r = Rect::from_min_size(pos2(head.right() - 10.0 - g.size().x, head.top() + 25.0 - g.size().y / 2.0), g.size());
+                            let resp = ui.interact(r.expand(4.0), egui::Id::new("friends_clear_all"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, t.text_link));
+                            }
+                            ui.painter().galley(r.min, g, t.text_link);
+                            clear_all = resp.clicked();
+                        }
                     }
                     // Discord draws a divider above every row, the first one too.
                     let mut prev_hovered = false;
@@ -447,10 +523,37 @@ impl RustCord {
                     }
                     ui.add_space(12.0);
                 });
+                if clear_all {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("friends_clear_confirm"), true));
+                }
             });
 
         self.apply_friend_action(action);
         self.friend_menu_ui(ui.ctx());
+        self.clear_requests_ui(ui.ctx());
+    }
+
+    /// "Clear all": Discord's "Are you sure?", then every incoming friend
+    /// request goes at once (DELETE /users/@me/relationships?relationship_type=3).
+    fn clear_requests_ui(&mut self, ctx: &egui::Context) {
+        match self.api_take("friends:clear") {
+            Some(Ok(_)) => self.store.relationships.retain(|_, r| r.kind != 3),
+            Some(Err(_)) => self.toast(crate::i18n::tr("There was an error clearing your incoming friend requests. Please try again later."), true),
+            None => {}
+        }
+        let id = egui::Id::new("friends_clear_confirm");
+        if !ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+            return;
+        }
+        let n = self.store.relationships.values().filter(|r| r.kind == 3).count();
+        let body = crate::i18n::trf("This will clear {count} incoming friend requests. The {count} users who sent them won't be informed.", &[("count", &n)]);
+        let answer = super::button::Alert::new("friends_clear", crate::i18n::tr("Are you sure?"), super::button::Button::critical("Confirm")).subtitle(&body).show(ctx, &self.theme.clone(), |_| {});
+        if answer.confirm {
+            self.api("friends:clear", reqwest::Method::DELETE, "/users/@me/relationships?relationship_type=3", None);
+        }
+        if answer.confirm || answer.cancel {
+            ctx.data_mut(|d| d.remove::<bool>(id));
+        }
     }
 
     /// One row of the friends list. Returns its action and whether it's hovered.
@@ -480,7 +583,7 @@ impl RustCord {
         }
 
         let buttons = match row.kind {
-            1 | 3 => 2.0,
+            1 | 3 | SUGGESTION => 2.0,
             _ => 1.0,
         };
         let text_right = rect.right() - 10.0 - buttons * 46.0;
@@ -502,6 +605,11 @@ impl RustCord {
                     painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
                 }
                 self.row_sub(row.id, &status).paint(ui, &painter, sub_pos, t.text_muted);
+            }
+            // A suggestion: what you call them (a contact's name), as in Discord.
+            SUGGESTION => {
+                let sub = self.store.friend_suggestions.get(&row.id).and_then(|s| s.name.as_deref()).unwrap_or(&row.user.username);
+                painter.text(sub_pos, Align2::LEFT_CENTER, sub, FontId::proportional(14.0), t.text_muted);
             }
             _ => {
                 painter.text(sub_pos, Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
@@ -540,6 +648,14 @@ impl RustCord {
                     action = Some(FriendAction::Accept(row.id));
                 }
             }
+            SUGGESTION => {
+                if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), "Ignore", Some(t.danger), hovered).clicked() {
+                    action = Some(FriendAction::IgnoreSuggestion(row.id));
+                }
+                if round_button(ui, t, center(1.0), id(1), Some(icon::CHECK), crate::i18n::tr("Accept"), green, hovered).clicked() {
+                    action = Some(FriendAction::AcceptSuggestion(row.id));
+                }
+            }
             4 => {
                 if round_button(ui, t, center(0.0), id(0), Some(icon::CLOSE), crate::i18n::tr("Cancel"), Some(t.danger), hovered).clicked() {
                     action = Some(FriendAction::Remove(row.id));
@@ -569,6 +685,12 @@ impl RustCord {
             Some(FriendAction::Message(id)) => self.open_dm_with(id, String::new()),
             Some(FriendAction::Accept(id)) => self.relationship(id, true, "Friends"),
             Some(FriendAction::Remove(id)) => self.relationship(id, false, "Friends"),
+            Some(FriendAction::AcceptSuggestion(id)) => self.accept_suggestion(id),
+            Some(FriendAction::IgnoreSuggestion(id)) => {
+                // Gone at once (Discord's FRIEND_SUGGESTION_DELETE follows).
+                self.store.friend_suggestion_remove(id);
+                self.api(IGNORE_SUGGESTION_TAG, reqwest::Method::DELETE, format!("/friend-suggestions/{id}"), None);
+            }
             Some(FriendAction::Profile(id, at)) => {
                 if let Some(u) = self.store.users.get(&id).cloned() {
                     self.open_profile(u, None, at + vec2(12.0, -40.0));
@@ -631,10 +753,8 @@ impl RustCord {
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
             FriendAct::Ignore(on) => self.backend.send(crate::backend::Command::Ignore { user, on }),
             FriendAct::Block(on) => self.set_blocked(user, on),
-            FriendAct::CopyId => {
-                ctx.copy_text(user.to_string());
-                self.toast(crate::i18n::tr("User ID copied."), false);
-            }
+            // (Copied without a toast, as on Discord.)
+            FriendAct::CopyId => ctx.copy_text(user.to_string()),
         }
     }
 
@@ -844,7 +964,7 @@ impl RustCord {
                 Some(url) => egui::Image::new(url).rounding(16.0).paint_at(ui, icon_r),
                 None => {
                     ui.painter().circle_filled(icon_r.center(), 16.0, t.bg_primary);
-                    ui.painter().text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&guild.name), FontId::proportional(12.0), t.header_primary);
+                    ui.painter().with_clip_rect(icon_r).text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&guild.name), FontId::proportional(12.0), t.header_primary);
                 }
             }
             let badge = icon_r.right_bottom() - vec2(6.0, 6.0);
@@ -967,11 +1087,51 @@ impl RustCord {
         (action, rich && (timer || bar))
     }
 
+    /// Discord's answer to a friend request: on the Add Friend page, under
+    /// its field, like Discord's form; a toast if that page has been left.
+    pub fn friend_request_result(&mut self, result: Result<String, String>) {
+        let (sent, text) = match result {
+            Ok(name) => {
+                self.add_friend_input.clear();
+                self.add_friend_note.clear();
+                (true, crate::i18n::trf("Success! Your friend request to {name} was sent.", &[("name", &name)]))
+            }
+            Err(e) => (false, e),
+        };
+        let seen: u64 = self.ctx.data(|d| d.get_temp(egui::Id::new(ADD_FRIEND_SEEN))).unwrap_or(0);
+        if seen + 1 < self.ctx.cumulative_pass_nr() {
+            if sent {
+                self.toast_success(text.clone());
+            } else {
+                self.toast_failure(text.clone());
+            }
+        }
+        self.ctx.data_mut(|d| *d.get_temp_mut_or_default::<AddFriendResult>(egui::Id::new(ADD_FRIEND_RESULT)) = Some((sent, text.into())));
+    }
+
     /// Friends → Add Friend: send a request by username.
     fn add_friend_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let mut send = false;
         let mut explore = false;
+        let result_id = egui::Id::new(ADD_FRIEND_RESULT);
+        let now = ui.ctx().cumulative_pass_nr();
+        let mut result: AddFriendResult = ui.ctx().data_mut(|d| {
+            let seen = std::mem::replace(d.get_temp_mut_or_default::<u64>(egui::Id::new(ADD_FRIEND_SEEN)), now);
+            let stored = d.get_temp_mut_or_default::<AddFriendResult>(result_id);
+            // (Like Discord's form, the page forgets the answer once it's left.)
+            if seen + 1 < now {
+                *stored = None;
+            }
+            stored.clone()
+        });
+        // Discord's field after a request: a green edge once it went out, a
+        // red one on a red-tinted field when it didn't.
+        let (fill, edge) = match &result {
+            Some((true, _)) => (Color32::from_black_alpha(31), Color32::from_rgb(0x23, 0xa5, 0x5a)),
+            Some((false, _)) => (t.toast.critical_tint.gamma_multiply(0.04), t.toast.critical),
+            None => (Color32::from_black_alpha(31), overlay(0.2)),
+        };
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(30.0, 20.0))).show_inside(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Add Friend")).font(bold_font(20.0)).color(t.header_primary));
             ui.add_space(8.0);
@@ -979,9 +1139,9 @@ impl RustCord {
             ui.add_space(16.0);
             let full_w = ui.available_width();
             Frame::none()
-                .fill(Color32::from_black_alpha(31))
+                .fill(fill)
                 .rounding(8.0)
-                .stroke(Stroke::new(1.0_f32, overlay(0.2)))
+                .stroke(Stroke::new(1.0_f32, edge))
                 .inner_margin(Margin { left: 12.0, right: 8.0, top: 8.0, bottom: 8.0 })
                 .show(ui, |ui| {
                     ui.set_width(full_w - 20.0);
@@ -994,12 +1154,38 @@ impl RustCord {
                                 .font(FontId::proportional(16.0)),
                         );
                         send |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if field.changed() && result.take().is_some() {
+                            ui.ctx().data_mut(|d| *d.get_temp_mut_or_default::<AddFriendResult>(result_id) = None);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = !self.add_friend_input.trim().is_empty();
                             send |= super::button::Button::primary("Send Friend Request").size(super::button::Size::Sm).enabled(ok).show(ui, &t).clicked();
                         });
                     });
+                    // Discord's "Personalize your request" note, its characters left beside it.
+                    ui.add_space(8.0);
+                    ui.horizontal_top(|ui| {
+                        let left = NOTE_MAX.saturating_sub(self.add_friend_note.chars().count());
+                        let note = egui::TextEdit::multiline(&mut self.add_friend_note)
+                            .frame(false)
+                            .desired_rows(1)
+                            .char_limit(NOTE_MAX)
+                            .hint_text(RichText::new(crate::i18n::tr("Personalize your request (Optional)")).color(t.text_muted))
+                            .desired_width(ui.available_width() - 40.0)
+                            .font(FontId::proportional(14.0))
+                            .return_key(None);
+                        ui.add(note);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                            ui.label(RichText::new(left.to_string()).size(14.0).color(if left == 0 { t.danger } else { t.text_muted }));
+                        });
+                    });
                 });
+            ui.add_space(8.0);
+            // Discord's answer takes the hint's place.
+            match &result {
+                Some((sent, text)) => ui.label(RichText::new(text.as_ref()).size(14.0).color(if *sent { t.toast.positive } else { t.toast.critical })),
+                None => ui.label(RichText::new(crate::i18n::tr("What you write here will also show up in your DM if you become friends.")).size(14.0).color(t.text_muted)),
+            };
             ui.add_space(24.0);
             let y = ui.cursor().top();
             ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
@@ -1025,7 +1211,8 @@ impl RustCord {
         }
         let name = self.add_friend_input.trim().to_string();
         if send && !name.is_empty() {
-            self.backend.send(crate::backend::Command::SendFriendRequest { name, captcha: None });
+            let note = request_note(&self.add_friend_note);
+            self.backend.send(crate::backend::Command::SendFriendRequest { name, note, captcha: None });
         }
     }
 

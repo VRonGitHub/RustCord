@@ -98,8 +98,7 @@ fn logo(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
 /// grows the tile) in quarter steps, so the few sizes it passes through are
 /// each rasterised once and never scaled up.
 fn logo_px(pixels_per_point: f32, scale: f32) -> u32 {
-    let step = (scale.max(1.0) * 4.0).ceil() / 4.0;
-    (LOGO_SIZE * pixels_per_point * step).round().max(1.0) as u32
+    (LOGO_SIZE * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
 }
 
 /// Paint the Home tile at `rest` (as laid out; the Dock's transform, if any,

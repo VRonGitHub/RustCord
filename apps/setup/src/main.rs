@@ -40,10 +40,10 @@ mod setup {
     impl Payload {
         fn open() -> Result<Self, String> {
             let file = std::env::current_exe().map_err(|e| e.to_string())?;
-            let entries = archive::entries(&file).map_err(|e| format!("This installer couldn't read itself ({e}). Download it again."))?;
+            let entries = archive::entries(&file).map_err(|e| trf("This installer couldn't read itself ({e}). Download it again.", &[("e", &e.to_string())]))?;
             let find = |name: &str| entries.iter().find(|e| e.name == name).cloned();
             let (Some(rustcord), Some(uninstaller)) = (find(EXE), find(UNINSTALLER)) else {
-                return Err("This installer has no RustCord inside it. Build it with build-installer.cmd, which packs RustCord and the uninstaller into it.".into());
+                return Err(tr("This installer has no RustCord inside it. Build it with build-installer.cmd, which packs RustCord and the uninstaller into it.").into());
             };
             let fonts = FONT_FILES.iter().filter_map(|f| find(&format!("fonts/{f}"))).collect();
             Ok(Self { file, rustcord, uninstaller, fonts })
@@ -86,8 +86,8 @@ mod setup {
     /// aside as `.old` (`.old2` if that one is in use too) and cleaned up by a
     /// later install; one that can't be moved in puts the old one back.
     fn unpack(archive: &Path, entry: &archive::Entry, path: &Path, job: &Job, (from, to): (u32, u32), cancellable: bool) -> Result<(), Failure> {
-        let failed = |e: std::io::Error| Failure::Error(format!("Couldn't write {}: {e}", path.display()));
-        let damaged = |e: std::io::Error| Failure::Error(format!("This installer is damaged ({e}). Download it again."));
+        let failed = |e: std::io::Error| Failure::Error(trf("Couldn't write {path}: {e}", &[("path", &path.display().to_string()), ("e", &e.to_string())]));
+        let damaged = |e: std::io::Error| Failure::Error(trf("This installer is damaged ({e}). Download it again.", &[("e", &e.to_string())]));
         let new = path.with_extension("new");
         let write = || -> Result<(), Failure> {
             let total = entry.size.max(1);
@@ -129,7 +129,7 @@ mod setup {
                     }
                 }
                 if aside.is_none() {
-                    return Err(std::io::Error::other("the installed program couldn't be moved aside"));
+                    return Err(std::io::Error::other(tr("the installed program couldn't be moved aside")));
                 }
             }
             match std::fs::rename(&new, path) {
@@ -143,7 +143,8 @@ mod setup {
                 Err(e) => {
                     if let Some(old) = aside {
                         if let Err(back) = std::fs::rename(old, path) {
-                            return Err(std::io::Error::other(format!("{e}; the installed program stays as {} ({back})", old.display())));
+                            let (e, path, back) = (e.to_string(), old.display().to_string(), back.to_string());
+                            return Err(std::io::Error::other(trf("{e}; the installed program stays as {path} ({back})", &[("e", &e), ("path", &path), ("back", &back)])));
                         }
                     }
                     Err(e)
@@ -160,7 +161,7 @@ mod setup {
     fn install(payload: &Payload, dir: &Path, desktop: bool, close_rustcord: bool, job: &Job) -> Result<(), Failure> {
         let updating = dir.join(EXE).exists();
         let result = (|| {
-            std::fs::create_dir_all(dir).map_err(|e| Failure::Error(format!("Couldn't create {}: {e}", dir.display())))?;
+            std::fs::create_dir_all(dir).map_err(|e| Failure::Error(trf("Couldn't create {path}: {e}", &[("path", &dir.display().to_string()), ("e", &e.to_string())])))?;
             if close_rustcord {
                 // (If it won't close, its file is moved aside instead.)
                 close_running(dir);
@@ -169,8 +170,8 @@ mod setup {
             unpack(&payload.file, &payload.rustcord, &exe, job, (0, 950), true)?;
             unpack(&payload.file, &payload.uninstaller, &dir.join(UNINSTALLER), job, (950, 980), false)?;
 
-            let start = start_menu_link().ok_or(Failure::Error("Couldn't find the Start menu folder.".into()))?;
-            create_shortcut(&start, &exe).map_err(|e| Failure::Error(format!("Couldn't create the Start menu shortcut: {e}")))?;
+            let start = start_menu_link().ok_or(Failure::Error(tr("Couldn't find the Start menu folder.").into()))?;
+            create_shortcut(&start, &exe).map_err(|e| Failure::Error(trf("Couldn't create the Start menu shortcut: {e}", &[("e", &e.to_string())])))?;
             if desktop {
                 // An extra, not part of the install: a desktop that can't be
                 // written to (Controlled Folder Access blocks unsigned
@@ -180,7 +181,7 @@ mod setup {
                 }
             }
             let size_kb = (payload.size() / 1024) as u32;
-            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(format!("Couldn't add RustCord to Installed apps: {e}")))?;
+            register_uninstaller(dir, size_kb).map_err(|e| Failure::Error(trf("Couldn't add RustCord to Installed apps: {e}", &[("e", &e.to_string())])))?;
             refresh_icons();
             job.progress.store(1000, Ordering::Relaxed);
             Ok(())
@@ -231,44 +232,50 @@ mod setup {
     impl Wizard {
         fn asking(&self) -> Page {
             let (heading, text, go) = if self.updating {
-                let kept = "Your settings and login are kept.";
+                let kept = tr("Your settings and login are kept.");
+                let version = ("version", VERSION);
                 // What is there now decides what this is: an update, the same
                 // version again, or (worth a warning) a step back.
                 let (heading, about, go) = match installed_version(&self.dir) {
-                    Some(old) if older(&old, VERSION) => (format!("Update {APP} to {VERSION}"), format!("Version {old} is installed. {kept}"), "Update"),
-                    Some(old) if older(VERSION, &old) => {
-                        (format!("Go back to {APP} {VERSION}?"), format!("A newer version, {old}, is installed. This replaces it with the older {VERSION}. {kept}"), "Replace")
+                    Some(old) if older(&old, VERSION) => {
+                        (trf("Update RustCord to {version}", &[version]), trf("Version {old} is installed. {kept}", &[("old", &old), ("kept", kept)]), tr("Update"))
                     }
-                    Some(_) => (format!("Reinstall {APP} {VERSION}"), format!("This version is already installed; its files are replaced. {kept}"), "Reinstall"),
-                    None => (format!("Update {APP} to {VERSION}"), format!("{APP} is already installed here. {kept}"), "Update"),
+                    Some(old) if older(VERSION, &old) => (
+                        trf("Go back to RustCord {version}?", &[version]),
+                        trf("A newer version, {old}, is installed. This replaces it with the older {version}. {kept}", &[("old", &old), version, ("kept", kept)]),
+                        tr("Replace"),
+                    ),
+                    Some(_) => (trf("Reinstall RustCord {version}", &[version]), trf("This version is already installed; its files are replaced. {kept}", &[("kept", kept)]), tr("Reinstall")),
+                    None => (trf("Update RustCord to {version}", &[version]), trf("RustCord is already installed here. {kept}", &[("kept", kept)]), tr("Update")),
                 };
-                let running = if running_from(&self.dir).is_empty() { String::new() } else { format!("\n\n{APP} is open and will be closed first.") };
+                let running = if running_from(&self.dir).is_empty() { String::new() } else { format!("\n\n{}", tr("RustCord is open and will be closed first.")) };
                 (heading, format!("{about}{running}"), go)
             } else {
-                (format!("Install {APP}"), format!("{APP} installs for your Windows account only, so it doesn't need administrator rights."), "Install")
+                (tr("Install RustCord").to_string(), tr("RustCord installs for your Windows account only, so it doesn't need administrator rights.").to_string(), tr("Install"))
             };
             let size = self.payload.as_ref().map_or(0, Payload::size);
-            let mut note = format!("Needs {}", amount(size.max(1024 * 1024)));
+            let mut note = trf("Needs {size}", &[("size", &amount(size.max(1024 * 1024)))]);
             if let Some((free, drive)) = free_space(&self.dir) {
-                note += &format!(" · {} free on {drive}", amount(free));
+                note += " · ";
+                note += &trf("{free} free on {drive}", &[("free", &amount(free)), ("drive", &drive)]);
             }
             Page::new(Icon::App, heading, text)
                 .step(0)
                 .folder(self.dir.display().to_string(), note, BROWSE)
-                .toggle(DESKTOP, "Desktop shortcut", &format!("Put {APP} on your desktop"), self.desktop)
-                .toggle(AUTO_UPDATE, "Automatic updates", &format!("Get new versions of {APP} as they come out"), self.auto_update)
+                .toggle(DESKTOP, tr("Desktop shortcut"), tr("Put RustCord on your desktop"), self.desktop)
+                .toggle(AUTO_UPDATE, tr("Automatic updates"), tr("Get new versions of RustCord as they come out"), self.auto_update)
                 .button(INSTALL, go)
-                .button(CANCEL, "Cancel")
+                .button(CANCEL, tr("Cancel"))
         }
 
         fn finished(&self) -> Page {
-            let heading = if self.updating { format!("{APP} is up to date") } else { format!("{APP} is installed") };
-            let text = if self.desktop { "You'll find it in the Start menu and on your desktop." } else { "You'll find it in the Start menu." };
+            let heading = if self.updating { tr("RustCord is up to date") } else { tr("RustCord is installed") };
+            let text = if self.desktop { tr("You'll find it in the Start menu and on your desktop.") } else { tr("You'll find it in the Start menu.") };
             let page = Page::new(Icon::Done, heading, text).step(2);
             if self.offer_launch {
-                page.button(LAUNCH, &format!("Start {APP}")).button(FINISH, "Close")
+                page.button(LAUNCH, tr("Start RustCord")).button(FINISH, tr("Close"))
             } else {
-                page.button(FINISH, "Finish")
+                page.button(FINISH, tr("Finish"))
             }
         }
     }
@@ -288,8 +295,9 @@ mod setup {
                         *worker.result.lock().unwrap() = Some(result);
                     });
                     self.stage = Stage::Installing(job);
-                    let heading = if self.updating { format!("Updating {APP}…") } else { format!("Installing {APP}…") };
-                    ui.navigate(Page::new(Icon::App, heading, format!("Copying files to {}", short_path(&self.dir))).step(1).progress().button(CANCEL, "Cancel"));
+                    let heading = if self.updating { tr("Updating RustCord…") } else { tr("Installing RustCord…") };
+                    let text = trf("Copying files to {path}", &[("path", &short_path(&self.dir))]);
+                    ui.navigate(Page::new(Icon::App, heading, text).step(1).progress().button(CANCEL, tr("Cancel")));
                     false
                 }
                 (Stage::Asking, BROWSE) => {
@@ -332,7 +340,7 @@ mod setup {
             let Some(result) = job.result.lock().unwrap().take() else {
                 return;
             };
-            let not_done = if self.updating { format!("{APP} wasn't updated") } else { format!("{APP} wasn't installed") };
+            let not_done = if self.updating { tr("RustCord wasn't updated") } else { tr("RustCord wasn't installed") };
             match result {
                 Ok(()) => {
                     self.stage = Stage::Done;
@@ -340,12 +348,12 @@ mod setup {
                 }
                 Err(Failure::Cancelled) => {
                     self.stage = Stage::Failed;
-                    let text = if self.updating { "Setup was cancelled. The installed version is unchanged." } else { "Setup was cancelled. Nothing was installed." };
-                    ui.navigate(Page::new(Icon::Info, not_done, text).button(CLOSE, "Close"));
+                    let text = if self.updating { tr("Setup was cancelled. The installed version is unchanged.") } else { tr("Setup was cancelled. Nothing was installed.") };
+                    ui.navigate(Page::new(Icon::Info, not_done, text).button(CLOSE, tr("Close")));
                 }
                 Err(Failure::Error(e)) => {
                     self.stage = Stage::Failed;
-                    ui.navigate(Page::new(Icon::Error, not_done, e).button(CLOSE, "Close"));
+                    ui.navigate(Page::new(Icon::Error, not_done, e).button(CLOSE, tr("Close")));
                 }
             }
         }
@@ -402,9 +410,19 @@ mod setup {
         system_dlls_only();
         let opts = Options::from_args();
         init_com();
-        set_header(&format!("Setup · Version {VERSION}"), &["Options", "Install", "Done"]);
         // A debug build can show its pages without anything packed into it.
         let preview = cfg!(debug_assertions) && std::env::var_os("RUSTCORD_SETUP_PREVIEW").is_some();
+        // The words in Windows' language (a script's silent install shows none).
+        if !opts.silent {
+            if let Ok(me) = std::env::current_exe() {
+                i18n::load(&me);
+            }
+            #[cfg(debug_assertions)]
+            if preview {
+                i18n::load_from_checkout();
+            }
+        }
+        set_header(&trf("Setup · Version {version}", &[("version", VERSION)]), &[tr("Options"), tr("Install"), tr("Done")]);
         if !preview {
             remove_old_uninstallers();
         }
@@ -413,7 +431,7 @@ mod setup {
             Err(_) if preview => None,
             Err(e) => {
                 if !opts.silent {
-                    error(&format!("{APP} can't be installed"), &e);
+                    error(tr("RustCord can't be installed"), &e);
                 }
                 std::process::exit(2);
             }
@@ -422,7 +440,7 @@ mod setup {
         let installed = registered_dir().filter(|d| d.join(EXE).exists());
         let Some(dir) = opts.dir.clone().or(installed).or_else(default_dir) else {
             if !opts.silent {
-                error(&format!("{APP} can't be installed"), "Couldn't find your local Programs folder.");
+                error(tr("RustCord can't be installed"), tr("Couldn't find your local Programs folder."));
             }
             std::process::exit(1);
         };

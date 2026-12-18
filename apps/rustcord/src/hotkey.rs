@@ -121,6 +121,27 @@ pub fn any_pressed() -> Option<u32> {
 /// The middle mouse button's code.
 pub const MIDDLE_BUTTON: u32 = 4;
 
+/// The middle and side mouse buttons' codes (Windows' VK_MBUTTON,
+/// VK_XBUTTON1 "Mouse 4", VK_XBUTTON2 "Mouse 5").
+const MOUSE_BUTTONS: [u32; 3] = [MIDDLE_BUTTON, 5, 6];
+
+fn is_mouse_button(vk: u32) -> bool {
+    MOUSE_BUTTONS.contains(&vk)
+}
+
+/// A Toggle Mute / Toggle Deafen shortcut being pressed right now (for
+/// recording it), as (key, modifiers): what the overlay's lock shortcut
+/// takes ([`crate::overlay::combo_pressed`]: a key with Shift, Ctrl or Alt,
+/// or an F key), or a middle or side mouse button, which may be one on its
+/// own: it types nothing.
+#[cfg(windows)]
+pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
+    match MOUSE_BUTTONS.into_iter().find(|vk| pressed(*vk)) {
+        Some(button) => Some((button, held_modifiers())),
+        None => crate::overlay::combo_pressed(),
+    }
+}
+
 /// Whether `vk` is the Push-to-Talk key right now.
 pub fn is_push_to_talk(vk: u32) -> bool {
     vk != 0 && PTT_KEY.load(Ordering::Acquire) == vk
@@ -260,14 +281,17 @@ fn watch() {
 }
 
 /// One look at the toggle keybinds: the ones ([`Toggle::bit`]s) whose key
-/// went down since the last look while exactly their modifiers are held.
-/// `down` keeps which of their keys are down between looks.
+/// went down since the last look while exactly their modifiers are held (a
+/// mouse button set on its own counts with any: Shift held to run in a
+/// game mustn't stop it). `down` keeps which of their keys are down between
+/// looks.
 fn toggle_hits(toggles: [(Toggle, Option<(u32, u32)>); 2], down: &mut u8, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32) -> u8 {
     let mut hit = 0;
     for (which, combo) in toggles {
         match combo {
             Some((key, mods)) if key_down(key) => {
-                if *down & which.bit() == 0 && modifiers() == mods {
+                let held = |m: u32| m == mods || (mods == 0 && is_mouse_button(key));
+                if *down & which.bit() == 0 && held(modifiers()) {
                     hit |= which.bit();
                 }
                 *down |= which.bit();
@@ -300,5 +324,23 @@ mod tests {
         assert_eq!(look(&mut down, true, 4), 0);
         assert_eq!(look(&mut down, false, 0), 0);
         assert_eq!(look(&mut down, true, 4), Toggle::Mute.bit());
+    }
+
+    #[test]
+    fn a_mouse_button_on_its_own_toggles_with_any_modifier_held() {
+        // Toggle Mute on Mouse 4, Toggle Deafen on Ctrl + Mouse 5.
+        let keys = [(Toggle::Mute, Some((5, 0))), (Toggle::Deafen, Some((6, 2)))];
+        let mut down = 0;
+        let look = |down: &mut u8, button: u32, mods: u32| toggle_hits(keys, down, |vk| vk == button, || mods);
+        assert_eq!(look(&mut down, 5, 0), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, 0, 0), 0);
+        // Shift held (running in a game): still toggles.
+        assert_eq!(look(&mut down, 5, 4), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, 0, 0), 0);
+        // A combination with a mouse button still wants its modifiers.
+        assert_eq!(look(&mut down, 6, 0), 0);
+        assert_eq!(look(&mut down, 0, 0), 0);
+        assert_eq!(look(&mut down, 6, 2), Toggle::Deafen.bit());
+        assert!(is_mouse_button(5) && is_mouse_button(MIDDLE_BUTTON) && !is_mouse_button(0x4d));
     }
 }

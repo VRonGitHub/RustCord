@@ -80,8 +80,11 @@ impl FileField {
             return;
         }
         if self.files.len() + paths.len() > self.max {
-            let n = if self.max == 1 { "1 file".to_string() } else { format!("{} files", self.max) };
-            self.error = Some(format!("Too many uploads! You can upload up to {n}."));
+            self.error = Some(if self.max == 1 {
+                crate::i18n::tr("Too many uploads! You can upload up to 1 file.").into()
+            } else {
+                crate::i18n::trf("Too many uploads! You can upload up to {n} files.", &[("n", &self.max)])
+            });
             return;
         }
         let allowed = |p: &PathBuf| {
@@ -89,7 +92,7 @@ impl FileField {
             self.exts.is_empty() || self.exts.iter().any(|e| name.ends_with(&format!(".{e}")))
         };
         if !paths.iter().all(allowed) {
-            self.error = Some(format!("Invalid file type. File must be {}.", self.types.as_deref().unwrap_or_default()));
+            self.error = Some(crate::i18n::trf("Invalid file type. File must be {types}.", &[("types", &self.types.as_deref().unwrap_or_default())]));
             return;
         }
         self.error = None;
@@ -99,15 +102,16 @@ impl FileField {
     /// Discord's line under "Drop files here" (web module 257249 `fw`).
     fn subtitle(&self) -> String {
         let (min, max, size) = (self.min, self.max, &self.max_size);
+        let trf = crate::i18n::trf;
         match &self.types {
-            Some(types) if min <= 1 && max == 1 => format!("Upload 1 {types} file under {size}."),
-            Some(types) if min <= 1 => format!("Upload up to {max} {types} files under {size}."),
-            Some(types) if min == max => format!("Upload {min} {types} files under {size}."),
-            Some(types) => format!("Upload {min}\u{2013}{max} {types} files under {size}."),
-            None if min > 1 && min == max => format!("Upload {min} files under {size}."),
-            None if min > 1 => format!("Upload {min}\u{2013}{max} files under {size}."),
-            None if max == 1 => format!("Upload a file under {size}."),
-            None => format!("Upload up to {max} files under {size}."),
+            Some(types) if min <= 1 && max == 1 => trf("Upload 1 {types} file under {size}.", &[("types", types), ("size", size)]),
+            Some(types) if min <= 1 => trf("Upload up to {max} {types} files under {size}.", &[("max", &max), ("types", types), ("size", size)]),
+            Some(types) if min == max => trf("Upload {min} {types} files under {size}.", &[("min", &min), ("types", types), ("size", size)]),
+            Some(types) => trf("Upload {min}\u{2013}{max} {types} files under {size}.", &[("min", &min), ("max", &max), ("types", types), ("size", size)]),
+            None if min > 1 && min == max => trf("Upload {min} files under {size}.", &[("min", &min), ("size", size)]),
+            None if min > 1 => trf("Upload {min}\u{2013}{max} files under {size}.", &[("min", &min), ("max", &max), ("size", size)]),
+            None if max == 1 => trf("Upload a file under {size}.", &[("size", size)]),
+            None => trf("Upload up to {max} files under {size}.", &[("max", &max), ("size", size)]),
         }
     }
 }
@@ -455,6 +459,7 @@ impl RustCord {
                 Field::Files(f) => {
                     let first = uploads.len();
                     uploads.extend(f.files.iter().map(|p| Upload {
+                        description: None,
                         filename: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into()),
                         data: UploadData::Disk(p.clone()),
                     }));
@@ -498,25 +503,10 @@ impl RustCord {
     }
 
     /// Discord's size cap for a form's files (web module 453771 `o2`, and
-    /// 20 MB at least): the larger of your Nitro's and the server's boost
-    /// limit.
+    /// 20 MB at least): the same limit as a message's files.
     fn form_file_cap(&self, channel: Id) -> String {
         const MB: u64 = 1024 * 1024;
-        let mine = match self.store.me.as_ref().and_then(|u| u.premium_type) {
-            Some(2) => 500 * MB,
-            Some(1 | 3) => 50 * MB,
-            _ => 10 * MB,
-        };
-        let features = self.store.channels.get(&channel).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g)).and_then(|g| g.guild.features.as_ref());
-        let has = |f: &str| features.is_some_and(|l| l.iter().any(|x| x == f));
-        let server = if has("MAX_FILE_SIZE_100_MB") {
-            100 * MB
-        } else if has("MAX_FILE_SIZE_50_MB") {
-            50 * MB
-        } else {
-            10 * MB
-        };
-        let mb = mine.max(server).max(20 * MB).div_ceil(MB);
+        let mb = self.upload_limit(channel).max(20 * MB).div_ceil(MB);
         if mb < 1024 {
             format!("{mb} MB")
         } else {
@@ -575,6 +565,23 @@ fn field_ready(f: &Field) -> bool {
 
 /// Discord's notice at the top of every app form.
 fn warning(ui: &mut Ui, t: &Theme, app: &str) {
+    notice(ui, |ui| {
+        let text = |s: &str| RichText::new(s).size(14.0).line_height(Some(18.0)).color(t.header_primary);
+        ui.label(text(crate::i18n::tr("This form will be submitted to ")));
+        ui.label(text(app).family(egui::FontFamily::Name(crate::style::BOLD.into())));
+        ui.label(text(crate::i18n::tr(". Do not share passwords or other sensitive information.")));
+    });
+}
+
+/// Discord's yellow warning notice around one line of text.
+pub(super) fn warning_notice(ui: &mut Ui, t: &Theme, text: &str) {
+    notice(ui, |ui| {
+        ui.label(RichText::new(text).size(14.0).line_height(Some(18.0)).color(t.header_primary));
+    });
+}
+
+/// Discord's yellow notice (its warning triangle, then `body`, wrapped).
+fn notice(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::none()
         .fill(crate::style::rgba(240, 178, 50, 20))
         .stroke(Stroke::new(1.0_f32, crate::style::rgba(240, 178, 50, 82)))
@@ -592,10 +599,7 @@ fn warning(ui: &mut Ui, t: &Theme, app: &str) {
                 ui.painter().text(pos2(c.x, c.y + 1.5), Align2::CENTER_CENTER, "!", bold_font(10.0), Color32::from_rgb(40, 30, 0));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    let text = |s: &str| RichText::new(s).size(14.0).line_height(Some(18.0)).color(t.header_primary);
-                    ui.label(text(crate::i18n::tr("This form will be submitted to ")));
-                    ui.label(text(app).family(egui::FontFamily::Name(crate::style::BOLD.into())));
-                    ui.label(text(crate::i18n::tr(". Do not share passwords or other sensitive information.")));
+                    body(ui);
                 });
             });
         });
@@ -745,8 +749,8 @@ fn files_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut FileField, busy: bool,
                     svg_icon(ui, "file-up", FILE_UP_SVG);
                     // "Drop files here or browse", "browse" opening the file dialog.
                     let font = FontId::proportional(16.0);
-                    let lead = ui.painter().layout_no_wrap(format!("Drop {} here or ", if f.max == 1 { "file" } else { "files" }), font.clone(), t.text_muted);
-                    let link = ui.painter().layout_no_wrap("browse".into(), font, t.text_link);
+                    let lead = ui.painter().layout_no_wrap(crate::i18n::tr(if f.max == 1 { "Drop file here or " } else { "Drop files here or " }).to_string(), font.clone(), t.text_muted);
+                    let link = ui.painter().layout_no_wrap(crate::i18n::tr("browse").into(), font, t.text_link);
                     let (r, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
                     let x = r.center().x - (lead.size().x + link.size().x) / 2.0;
                     let link_rect = Rect::from_min_size(pos2(x + lead.size().x, r.top()), link.size());

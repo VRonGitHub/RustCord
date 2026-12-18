@@ -17,6 +17,20 @@ pub enum SpotifyRequest {
     Do(discord::spotify::Command),
 }
 
+/// Where a reaction was clicked, in Discord web's words (sent with it).
+pub mod react_from {
+    /// A reaction under the message.
+    pub const INLINE: &str = "Message Inline Button";
+    /// The quick reactions on the hover bar.
+    pub const HOVER_BAR: &str = "Message Hover Bar";
+    pub const PICKER: &str = "Message Reaction Picker";
+    pub const CONTEXT_MENU: &str = "Message Context Menu";
+    /// Discord's default: the "+:name:" shortcut.
+    pub const MESSAGE: &str = "Message";
+    /// A forum post's bar under its first message.
+    pub const FORUM_TOOLBAR: &str = "Forum Toolbar";
+}
+
 pub enum Command {
     /// Start a session (at launch, on a switch of account, on Ctrl+R),
     /// replacing the one before. Its events carry `session`, so the app can
@@ -35,12 +49,16 @@ pub enum Command {
     /// End another saved account's session at Discord (it logged out from
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
-    FetchMessages { channel: Id, before: Option<Id> },
+    FetchMessages { channel: Id, page: crate::store::Page },
+    /// Messages around one (paced like history), answered as `Event::Api`.
+    FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
     Edit { channel: Id, id: Id, content: String },
     Delete { channel: Id, id: Id },
     Typing(Id),
-    React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool },
+    /// `burst`: a Super Reaction; `location`: where it was clicked, in
+    /// Discord web's words (see `react_from`).
+    React { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, location: &'static str },
     Pin { channel: Id, msg: Id, pinned: bool },
     FetchProfile { user: Id, guild: Option<Id> },
     OpenDm(Id),
@@ -65,6 +83,8 @@ pub enum Command {
     /// Accept a stranger's friend request once you've confirmed it (Discord's
     /// "Accept friend request?" pop-up).
     AcceptStranger { user: Id },
+    /// Friends → Suggestions' Accept: a friend request marked as from a suggestion.
+    AcceptSuggestion { user: Id },
     /// Add a friend again, with the captcha the person solved for it
     /// (`stranger`: the request was confirmed as a stranger's).
     AddFriendSolved { user: Id, captcha: discord::model::CaptchaAnswer, stranger: bool },
@@ -74,7 +94,9 @@ pub enum Command {
     /// Ask for a server's events as they happen without opening it (the
     /// server of the call you're in): see `guild_subscription`.
     SubscribeGuild(Id),
-    FetchPins(Id),
+    /// A page of a channel's pins: the newest, or those pinned `before`
+    /// the given `pinned_at`.
+    FetchPins { channel: Id, before: Option<String> },
     /// The server card behind a server tag.
     FetchGuildProfile(Id),
     /// Give / take a role (then refresh that profile).
@@ -107,7 +129,8 @@ pub enum Command {
     FetchRequestPreviews(Vec<Id>),
     /// A friend request by username (Friends → Add Friend), with the answer
     /// to the captcha Discord asked for on the first try.
-    SendFriendRequest { name: String, captcha: Option<discord::model::CaptchaAnswer> },
+    /// `note`: Add Friend's optional message (it shows in your DM if they accept).
+    SendFriendRequest { name: String, note: Option<String>, captcha: Option<discord::model::CaptchaAnswer> },
     /// Game names / icons for Game Collection.
     FetchApps(Vec<Id>),
     /// Ignore someone (Discord's "Ignore"), or stop ignoring them.
@@ -116,12 +139,24 @@ pub enum Command {
     RequestMembers { guild: Id, users: Vec<Id> },
     /// `query` is the search box's text (it names the results); `filters`
     /// what it asks Discord for.
-    Search { guild: Option<Id>, channel: Id, query: String, filters: discord::http::SearchQuery },
-    /// Recent mentions for the inbox.
-    FetchMentions,
+    /// `dms`: across all your DMs rather than in `guild` or `channel`.
+    Search { guild: Option<Id>, channel: Id, dms: bool, query: String, filters: discord::http::SearchQuery },
+    /// Recent mentions for the inbox: 25 before `before`, in `guild` (or
+    /// every server), with @role / @everyone ones or not.
+    FetchMentions { before: Option<Id>, guild: Option<Id>, roles: bool, everyone: bool },
+    /// Take a mention off the Inbox's list (its Mark As Read).
+    DeleteMention(Id),
     /// Trending GIFs (None) or a GIF search.
     FetchGifs(Option<String>),
     FetchTheme(String),
+    /// The `@import`s of a local theme file (`quick`: of QuickCSS), for the
+    /// theme or QuickCSS loaded as `generation`.
+    FetchThemeImports { quick: bool, generation: u64, css: String },
+    /// The picture a theme lays behind everything, with the theme's blur
+    /// and tone (`backdrop`) baked in for a window of `view` points.
+    FetchWallpaper { url: String, backdrop: rencord::theme::Backdrop, view: [f32; 2] },
+    /// A text attachment's first 50 KB, for its preview.
+    FetchTextPreview(String),
     /// Quests + Orbs balance.
     FetchQuests,
     /// Accept a quest (with its sealed traffic metadata), then refresh.
@@ -139,6 +174,12 @@ pub enum Command {
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
     VoiceSelfState { mute: bool, deaf: bool },
+    /// You're in a Stage's audience (suppressed): nothing is sent from the
+    /// mic, whatever your own mute says. Not a voice state: Discord sets it.
+    VoiceSuppress(bool),
+    /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
+    /// mono 48 kHz samples, volume applied.
+    VoiceMicSound(std::sync::Arc<[f32]>),
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence. `share`: "Share your detected activities" is on.
     SpotifyPoll { share: bool, user: Id, fresh: bool },
@@ -246,7 +287,7 @@ pub enum Event {
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
-    Messages { channel: Id, before: Option<Id>, result: Result<Vec<Message>, String> },
+    Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
     FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, stranger: bool },
@@ -270,6 +311,9 @@ pub enum Event {
     AddServer { request: crate::features::AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64> },
     /// What looking up an invite came to.
     InviteLookedUp { key: String, answer: crate::invites::Answer },
+    /// An invite accepted into a server's application rather than the
+    /// server: Discord's whole answer (`join_request`, `guild`, `show_verification_form`).
+    InviteApplication { key: String, invite: serde_json::Value },
     /// The Spotify controller: what your Spotify is doing (and your devices
     /// when nothing is playing).
     SpotifyPlayer(Result<(Option<discord::spotify::Player>, Vec<discord::spotify::Device>), String>),
@@ -277,7 +321,16 @@ pub enum Event {
     /// A controller action Spotify refused.
     SpotifyFailed(String),
     Error(String),
-    Theme { source: String, result: Result<String, String> },
+    /// A theme from a link, and the first of its `@import`s that couldn't
+    /// be loaded (its link and why), if any.
+    Theme { source: String, result: Result<String, String>, failed: Option<(String, String)> },
+    /// What [`Command::FetchThemeImports`] brought in (empty: nothing), and
+    /// the first import that couldn't be loaded.
+    ThemeImports { quick: bool, generation: u64, css: String, failed: Option<(String, String)> },
+    /// The wallpaper with `backdrop` baked in, and its average colour.
+    Wallpaper { url: String, backdrop: rencord::theme::Backdrop, result: Result<(egui::ColorImage, [u8; 3]), String> },
+    /// A text attachment's start, and how many bytes of it weren't fetched.
+    TextPreview { url: String, result: Result<(String, u64), String> },
     Profile { user: Id, guild: Option<Id>, result: Result<UserProfile, String> },
     /// A DM channel object to switch to.
     DmOpened(serde_json::Value),
@@ -286,18 +339,21 @@ pub enum Event {
     DetectablesSaved(Result<usize, String>),
     /// Account settings (folders, status, custom status) from settings-proto.
     Settings(discord::settings_proto::UserSettings),
-    Pins { channel: Id, result: Result<Vec<Message>, String> },
+    /// A page of pins (`before`: which page it answers).
+    Pins { channel: Id, before: Option<String>, result: Result<discord::http::PinsPage, String> },
     /// Discord refused a pin / unpin (`pinned` is what was asked for): the
     /// message goes back to what it was.
     PinFailed { channel: Id, msg: Id, pinned: bool, error: String },
     /// Discord refused a reaction RustCord already shows (`add`: what was
     /// asked for): it goes back to what it was.
-    ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, error: String },
+    ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, error: String },
     /// Discord's answer to an edit or delete RustCord already shows: on an
     /// error the message goes back to what it was.
     MessageChanged { channel: Id, msg: Id, deleted: bool, error: Option<String> },
-    Search { query: String, result: Result<(u64, Vec<Message>), String> },
-    Mentions(Result<Vec<Message>, String>),
+    /// A search's answer: `filters` as asked (its page and order).
+    Search { query: String, filters: discord::http::SearchQuery, result: Result<(u64, Vec<Message>), String> },
+    /// A page of recent mentions (`before`: the one asked before, None for the first).
+    Mentions { before: Option<Id>, result: Result<Vec<Message>, String> },
     GuildProfile { guild: Id, result: Result<discord::model::GuildProfile, String> },
     /// An invite link was made (for this channel).
     Invite { channel: Id, result: Result<String, String> },
@@ -417,7 +473,8 @@ impl Emitter {
                 | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE"
                 | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
                 | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
-                | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => Some(100),
+                | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE"
+                | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(100),
                 n if n.starts_with("MESSAGE_REACTION") => Some(100),
                 // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
                 // settings, role and emoji changes…
@@ -503,6 +560,8 @@ struct RelJob {
 
 enum RelOp {
     Add,
+    /// Add someone Discord suggested (Friends → Suggestions).
+    Suggested,
     Remove,
     /// Accept a stranger's request once you've confirmed it.
     AcceptStranger,
@@ -559,6 +618,7 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
         let limited = discord::http::rate_limit_count();
         let (add, result) = match &op {
             RelOp::Add => (true, http.add_friend(user, location).await),
+            RelOp::Suggested => (true, http.add_suggested_friend(user, location).await),
             RelOp::Remove => (false, http.remove_relationship(user, location).await),
             RelOp::AcceptStranger => (true, http.add_friend_with(user, None, true, location).await),
             RelOp::Solved { captcha, stranger } => (true, http.add_friend_with(user, Some(captcha), *stranger, location).await),
@@ -798,6 +858,8 @@ async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
 
 async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     load_client_identity();
+    #[cfg(windows)]
+    tokio::task::spawn_blocking(crate::login_view::remove_old_data);
     // Dev aids: RUSTCORD_CAPABILITIES=<number|none> picks what IDENTIFY sends;
     // RUSTCORD_DUMP_SHAPES=<folder> records the shape of gateway events there.
     if let Ok(c) = crate::diagnostics::dev_var("RUSTCORD_CAPABILITIES") {
@@ -814,6 +876,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
+    let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
     let mut video_on = false;
     let voice_state = |guild: Option<Id>, channel: Option<Id>, mute: bool, deaf: bool, video: bool| {
@@ -1019,27 +1082,26 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::EditChannel { channel, patch } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    match http.edit_channel(channel, patch).await {
-                        Ok(()) => em.emit(Event::Info("Channel saved.".into())),
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't save the channel: {e}", &[("e", &format!("{e:#}"))]))),
+                    // Only a failure is told: the channel list shows the
+                    // change, as on Discord (the same for the two below).
+                    if let Err(e) = http.edit_channel(channel, patch).await {
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't save the channel: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
             Command::DeleteChannel(channel) => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    match http.delete_channel(channel).await {
-                        Ok(()) => em.emit(Event::Info("Channel deleted.".into())),
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't delete the channel: {e}", &[("e", &format!("{e:#}"))]))),
+                    if let Err(e) = http.delete_channel(channel).await {
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't delete the channel: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
             Command::CreateChannel { guild, body } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    match http.create_channel(guild, body).await {
-                        Ok(_) => em.emit(Event::Info("Created.".into())),
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't create it: {e}", &[("e", &format!("{e:#}"))]))),
+                    if let Err(e) = http.create_channel(guild, body).await {
+                        em.emit(Event::Error(crate::i18n::trf("Couldn't create it: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
             }
@@ -1059,6 +1121,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                             http.accept_invite(crate::invites::base_code(key), session.as_deref(), instance.as_deref(), &context, captcha.as_ref())
                                 .await
                                 .map_err(refused)
+                                .inspect(|v| {
+                                    // A server that takes applications: you
+                                    // aren't in it yet, your application is.
+                                    if v["join_request"].is_object() {
+                                        em.emit(Event::InviteApplication { key: key.clone(), invite: v.clone() });
+                                    }
+                                })
                                 .and_then(|v| id(&v["guild"]["id"]).or_else(|| id(&v["guild_id"])).or_else(|| id(&v["channel"]["id"])).ok_or((None, "Discord didn't say what was joined".to_string())))
                         }
                     };
@@ -1159,10 +1228,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::SendFriendRequest { name, captcha } => {
+            Command::SendFriendRequest { name, note, captcha } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let Err(e) = http.send_friend_request(&name, captcha.as_ref()).await else {
+                    let Err(e) = http.send_friend_request(&name, note.as_deref(), captcha.as_ref()).await else {
                         em.emit(Event::FriendRequest(Ok(name)));
                         return;
                     };
@@ -1171,7 +1240,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     match crate::captcha_view::Challenge::from_error(&error) {
                         Some(challenge) if captcha.is_none() => em.emit(Event::FriendRequestCaptcha { name, challenge }),
                         Some(_) => em.emit(Event::FriendRequest(Err(crate::i18n::tr("Discord didn't accept the captcha. Try again.").into()))),
-                        None => em.emit(Event::FriendRequest(Err(error))),
+                        None => em.emit(Event::FriendRequest(Err(friend_request_error(e.downcast_ref(), &error, &name)))),
                     }
                 });
             }
@@ -1187,7 +1256,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     match http.enroll_quest(quest, sealed.as_deref()).await {
                         Ok(()) => {
-                            em.emit(Event::Info("Quest accepted.".into()));
+                            // (The quest's card shows it's accepted.)
                             let (quests, orbs) = tokio::join!(http.quests(), http.orb_balance());
                             em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| format!("{e:#}"))));
                         }
@@ -1246,7 +1315,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     None => voice::VoiceHandle::connect(cfg, rt, on_event),
                 };
                 if let Some((_, _, mute, deaf)) = voice_where {
-                    handle.set_self_mute(mute);
+                    handle.set_self_mute(mute || suppressed);
                     handle.set_self_deaf(deaf);
                 }
                 for (user, volume) in &user_volumes {
@@ -1532,11 +1601,22 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 em.emit(Event::Camera(result));
             }
+            Command::VoiceSuppress(on) => {
+                suppressed = on;
+                if let Some(c) = &call {
+                    c.set_self_mute(voice_where.is_some_and(|w| w.2) || on);
+                }
+            }
+            Command::VoiceMicSound(sound) => {
+                if !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
+                    log::info!("voice: a soundboard sound for the mic was dropped (no call audio, or too many waiting)");
+                }
+            }
             Command::VoiceSelfState { mute, deaf } => {
                 // The device gates first (what you hear and send changes at once), then one
                 // voice state update tells Discord and everyone else.
                 if let Some(c) = &call {
-                    c.set_self_mute(mute);
+                    c.set_self_mute(mute || suppressed);
                     c.set_self_deaf(deaf);
                 }
                 if let (Some((guild, channel, _, _)), Some(g)) = (voice_where, &gateway) {
@@ -1773,24 +1853,33 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     })));
                 }
             }
-            Command::FetchPins(channel) => {
+            Command::FetchPins { channel, before } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.pins(channel).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Pins { channel, result });
+                    let result = http.pins(channel, before.as_deref()).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Pins { channel, before, result });
                 });
             }
-            Command::Search { guild, channel, query, filters } => {
+            Command::Search { guild, channel, dms, query, filters } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.search(guild, channel, &filters).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Search { query, result });
+                    let result = if dms { http.search_dms(&filters).await } else { http.search(guild, channel, &filters).await };
+                    let result = result.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Search { query, filters, result });
                 });
             }
-            Command::FetchMentions => {
+            Command::FetchMentions { before, guild, roles, everyone } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    em.emit(Event::Mentions(http.mentions().await.map_err(|e| format!("{e:#}"))));
+                    em.emit(Event::Mentions { before, result: http.mentions(before, guild, roles, everyone).await.map_err(|e| format!("{e:#}")) });
+                });
+            }
+            Command::DeleteMention(message) => {
+                let http = http.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = http.delete_mention(message).await {
+                        log::warn!("inbox: couldn't take the mention off the list: {e:#}");
+                    }
                 });
             }
             Command::FetchGifs(query) => {
@@ -1803,6 +1892,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Relationship { user, add, location } => {
                 let op = if add { RelOp::Add } else { RelOp::Remove };
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op, location: Some(location) });
+            }
+            Command::AcceptSuggestion { user } => {
+                let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::Suggested, location: Some("Friends") });
             }
             Command::AcceptStranger { user } => {
                 let _ = rel_queue.send(RelJob { http: http.clone(), em: em.clone(), user, op: RelOp::AcceptStranger, location: None });
@@ -1838,11 +1930,24 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::EndSession { token, done } => {
                 tokio::spawn(end_session(Http::new(Some(token)), done));
             }
-            Command::FetchMessages { channel, before } => {
+            Command::FetchAround { tag, channel, around, limit } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = http.messages(channel, before, 50).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Messages { channel, before, result });
+                    let result = http.messages_around(channel, around, limit).await.map_err(|e| format!("{e:#}"));
+                    em.emit(Event::Api { tag, result });
+                });
+            }
+            Command::FetchMessages { channel, page } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    use crate::store::{Page, JUMP_PAGE, PAGE};
+                    let result = match page {
+                        Page::Latest => http.messages(channel, None, PAGE as u8).await,
+                        Page::Before(b) => http.messages(channel, Some(b), PAGE as u8).await,
+                        Page::After(a) => http.messages_after(channel, a, PAGE as u8).await,
+                        Page::Around(m) => http.messages_around(channel, m, JUMP_PAGE as u8).await.and_then(|v| Ok(serde_json::from_value(v)?)),
+                    };
+                    em.emit(Event::Messages { channel, page, result: result.map_err(|e| format!("{e:#}")) });
                 });
             }
             Command::Send(msg) if !msg.uploads.is_empty() => {
@@ -1872,11 +1977,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = http.trigger_typing(channel).await;
                 });
             }
-            Command::React { channel, msg, emoji, add } => {
+            Command::React { channel, msg, emoji, add, burst, location } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = http.react(channel, msg, &emoji, add).await {
-                        em.emit(Event::ReactFailed { channel, msg, emoji, add, error: format!("{e:#}") });
+                    if let Err(e) = http.react(channel, msg, &emoji, add, burst, location).await {
+                        em.emit(Event::ReactFailed { channel, msg, emoji, add, burst, error: format!("{e:#}") });
                     }
                 });
             }
@@ -1918,6 +2023,15 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchTheme(url) => spawn_theme_fetch(http.plain_client().clone(), url, em.clone()),
+            Command::FetchThemeImports { quick, generation, css } => spawn_theme_imports(http.plain_client().clone(), quick, generation, css, em.clone()),
+            Command::FetchWallpaper { url, backdrop, view } => spawn_wallpaper_fetch(http.plain_client().clone(), url, backdrop, view, em.clone()),
+            Command::FetchTextPreview(url) => {
+                let (client, em) = (http.plain_client().clone(), em.clone());
+                tokio::spawn(async move {
+                    let result = fetch_text_preview(&client, &url).await;
+                    em.emit(Event::TextPreview { url, result });
+                });
+            }
             Command::DetectedGame(game) => {
                 if let Ok(mut p) = presence.lock() {
                     p.set_detected(game);
@@ -1969,11 +2083,72 @@ async fn fetch_detectables(client: &reqwest::Client, etag: Option<String>) -> Re
     tokio::task::spawn_blocking(move || crate::games::save_list(Some((&body, new_etag.as_deref())))).await.map_err(|e| e.to_string())?
 }
 
+/// Why Discord refused a friend request, in its Add Friend form's words
+/// (web modules 237309, 125233 and the error codes it knows). `api` is
+/// Discord's answer, if it gave one; `error` the whole story, for the log.
+fn friend_request_error(api: Option<&discord::http::ApiError>, error: &str, name: &str) -> String {
+    use crate::i18n::{tr, trf};
+    log::warn!("friend request to {name} refused: {error}");
+    let Some(api) = api else {
+        return tr("A network error has occurred.").into();
+    };
+    if api.status >= 500 {
+        return tr("An internal server error has occurred, please try again.").into();
+    }
+    // A refused note: the form's errors name its field.
+    if api.message.contains("note") {
+        return tr("Notes can only contain plain text and must be under 120 characters.").into();
+    }
+    let text = match api.code {
+        Some(80000) => return trf("{name} is not accepting friend requests. They'll have to add you to become friends.", &[("name", &name)]),
+        Some(30002) => "You've maxed out your friend list. Welcome to the elite 1,000 friends club!",
+        Some(80007) => "You're already friends with that user!",
+        Some(40068 | 340007) => "Your account has limited access",
+        Some(30059) => "You've maxed out your block list.",
+        Some(30078) => "You've maxed out your pending outgoing friend requests.",
+        _ => "Hm, that didn't work. Double-check that the username is correct.",
+    };
+    tr(text).into()
+}
+
 pub fn spawn_theme_fetch(client: reqwest::Client, url: String, em: Emitter) {
     tokio::spawn(async move {
-        let result = fetch_theme(&client, &url).await;
-        em.emit(Event::Theme { source: url, result });
+        let (result, failed) = match fetch_theme(&client, &url).await {
+            Ok((css, failed)) => (Ok(css), failed),
+            Err(e) => (Err(e), None),
+        };
+        em.emit(Event::Theme { source: url, result, failed });
     });
+}
+
+/// The start of a text attachment as Discord web asks for it (bytes 0–50000,
+/// as text/plain), and how much of the file is left after it.
+async fn fetch_text_preview(client: &reqwest::Client, url: &str) -> Result<(String, u64), String> {
+    use crate::ui::text_preview::PREVIEW_BYTES;
+    if !url.starts_with("https://") {
+        return Err("only https:// links are loaded".into());
+    }
+    let sent = std::time::Instant::now();
+    let range = format!("bytes=0-{}", PREVIEW_BYTES - 1);
+    let resp = client.get(url).header(reqwest::header::RANGE, range).header(reqwest::header::ACCEPT, "text/plain").send().await.map_err(|e| e.without_url().to_string())?;
+    let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+    let status = resp.status().as_u16();
+    // "bytes 0-50000/123456": the file's whole size.
+    let total = resp.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v| v.to_str().ok()).and_then(|r| r.rsplit('/').next()?.parse::<u64>().ok());
+    let length = resp.content_length();
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        body.extend_from_slice(&chunk);
+        // (A server that ignores the range sends it all: only the start is read.)
+        if body.len() >= PREVIEW_BYTES {
+            body.truncate(PREVIEW_BYTES);
+            break;
+        }
+    }
+    discord::reqlog::record_media("GET", url, sent, Some(status), body.len() as u64, None);
+    let left = total.or(length).unwrap_or(0).saturating_sub(body.len() as u64);
+    let text = tokio::task::spawn_blocking(move || crate::ui::text_preview::decode(&body, left > 0)).await.map_err(|e| e.to_string())?;
+    Ok((text, left))
 }
 
 /// GitHub "blob" page URLs → raw file URLs.
@@ -1995,41 +2170,168 @@ async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Strin
     if !url.starts_with("https://") {
         return Err("only https:// links are loaded".into());
     }
-    let resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
-    let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+    let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
+    let status = resp.status();
     let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+    // (An error's page isn't read: its status says enough.)
+    while status.is_success() {
+        let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? else { break };
         body.extend_from_slice(&chunk);
         if body.len() > THEME_MAX_BYTES {
             return Err(format!("the file is over {} MB, too big for a theme", THEME_MAX_BYTES / (1024 * 1024)));
         }
     }
+    if let Some(why) = not_a_theme(status, &body) {
+        return Err(why);
+    }
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
-/// Fetch a theme and (up to a few levels of) its `@import`s. Imports come
-/// first so the theme's own variables override them.
-async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, String> {
+/// Why a fetched file is no theme: the link answered with an error (GitHub
+/// answers a mistyped one with 404 and a page of its own), or with a web
+/// page instead of CSS (a repository's page rather than the file).
+fn not_a_theme(status: reqwest::StatusCode, body: &[u8]) -> Option<String> {
+    if !status.is_success() {
+        return Some(crate::i18n::trf("the link answered {status}", &[("status", &status)]));
+    }
+    let text = body.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(body).trim_ascii_start();
+    // (CSS never starts with a tag; `<!--` is CSS's own old comment marker.)
+    (text.starts_with(b"<") && !text.starts_with(b"<!--")).then(|| "that link opens a web page, not a .css file (use the theme's download or \"raw\" link)".into())
+}
+
+/// Fetch a theme and (up to a few levels of) its `@import`s, and the first
+/// import that couldn't be loaded. Imports come first so the theme's own
+/// variables override them.
+async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<(String, Option<(String, String)>), String> {
     let root = fetch_text(client, &normalize_theme_url(url)).await?;
-    let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(&root)
-        .into_iter()
-        .map(|u| (u, 1))
-        .collect();
+    let (imported, failed) = fetch_imports(client, &root).await;
+    Ok((if imported.is_empty() { root } else { format!("{imported}\n{root}") }, failed))
+}
+
+/// The CSS that `css`'s `@import`s (https:// only) bring in, up to a few
+/// levels and a dozen files, joined in the order they apply, and the first
+/// one that couldn't be loaded (its link and why). Google Fonts are skipped
+/// (RustCord uses the fonts installed on the PC).
+async fn fetch_imports(client: &reqwest::Client, css: &str) -> (String, Option<(String, String)>) {
+    let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(css).into_iter().map(|u| (u, 1)).collect();
     let mut imported = Vec::new();
+    let mut failed = None;
     while let Some((u, depth)) = queue.pop_front() {
         if imported.len() >= 12 || u.contains("fonts.googleapis.com") {
             continue;
         }
-        if let Ok(css) = fetch_text(client, &u).await {
-            if depth < 3 {
-                queue.extend(rencord::theme::extract_imports(&css).into_iter().map(|x| (x, depth + 1)));
+        match fetch_text(client, &normalize_theme_url(&u)).await {
+            Ok(css) => {
+                if depth < 3 {
+                    queue.extend(rencord::theme::extract_imports(&css).into_iter().map(|x| (x, depth + 1)));
+                }
+                imported.push(css);
             }
-            imported.push(css);
+            Err(e) => {
+                log::info!("theme: an import wasn't loaded: {e}");
+                if failed.is_none() {
+                    failed = Some((u, e));
+                }
+            }
         }
     }
     imported.reverse();
-    imported.push(root);
-    Ok(imported.join("\n"))
+    (imported.join("\n"), failed)
+}
+
+pub fn spawn_theme_imports(client: reqwest::Client, quick: bool, generation: u64, css: String, em: Emitter) {
+    tokio::spawn(async move {
+        let (css, failed) = fetch_imports(&client, &css).await;
+        em.emit(Event::ThemeImports { quick, generation, css, failed });
+    });
+}
+
+/// A wallpaper file over this size isn't fetched (a 4K JPEG is a few MB).
+const WALLPAPER_MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The largest a wallpaper is kept, in pixels: bigger ones are scaled down
+/// to fit (a screen shows no more, and each pixel is 4 bytes on the GPU).
+const WALLPAPER_MAX_SIZE: (u32, u32) = (2560, 1600);
+
+/// The theme's wallpaper (see `rencord::theme::Translation::wallpaper`),
+/// decoded off the UI thread and fitted into [`WALLPAPER_MAX_SIZE`]. The
+/// file is kept in the cache folder, so a restart shows it without asking
+/// the theme's site again; only the newest one is kept.
+pub fn spawn_wallpaper_fetch(client: reqwest::Client, url: String, backdrop: rencord::theme::Backdrop, view: [f32; 2], em: Emitter) {
+    tokio::spawn(async move {
+        let result = fetch_wallpaper(&client, &url, backdrop, view).await;
+        em.emit(Event::Wallpaper { url, backdrop, result });
+    });
+}
+
+async fn fetch_wallpaper(client: &reqwest::Client, url: &str, backdrop: rencord::theme::Backdrop, view: [f32; 2]) -> Result<(egui::ColorImage, [u8; 3]), String> {
+    if !url.starts_with("https://") {
+        return Err("only https:// pictures are loaded".into());
+    }
+    let dir = crate::paths::cache_dir().map(|d| d.join("theme-wallpaper"));
+    let file = dir.as_ref().map(|d| d.join(format!("{:016x}", wallpaper_key(url))));
+    let cached = match &file {
+        Some(f) => tokio::fs::read(f).await.ok(),
+        None => None,
+    };
+    let bytes = match cached {
+        Some(bytes) => bytes,
+        None => {
+            let sent = std::time::Instant::now();
+            // What Discord web's picture request sends: some hosts
+            // (4kwallpapers.com) refuse one without a browser's user agent and
+            // a Referer.
+            let resp = client
+                .get(url)
+                .header(reqwest::header::USER_AGENT, discord::fingerprint::user_agent())
+                .header(reqwest::header::REFERER, "https://discord.com/")
+                .header(reqwest::header::ACCEPT, "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                .send()
+                .await
+                .map_err(|e| e.without_url().to_string())?;
+            let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+            let status = resp.status().as_u16();
+            let mut body = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+                if body.len() + chunk.len() > WALLPAPER_MAX_BYTES {
+                    discord::reqlog::record_media("GET", url, sent, Some(status), body.len() as u64, Some("too big; not read".into()));
+                    return Err(format!("the picture is over {} MB", WALLPAPER_MAX_BYTES / (1024 * 1024)));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            discord::reqlog::record_media("GET", url, sent, Some(status), body.len() as u64, None);
+            if let (Some(dir), Some(file)) = (&dir, &file) {
+                // (Only the newest wallpaper is kept.)
+                if let Ok(mut old) = tokio::fs::read_dir(dir).await {
+                    while let Ok(Some(entry)) = old.next_entry().await {
+                        let _ = tokio::fs::remove_file(entry.path()).await;
+                    }
+                }
+                if tokio::fs::create_dir_all(dir).await.is_ok() {
+                    let _ = tokio::fs::write(file, &body).await;
+                }
+            }
+            body
+        }
+    };
+    tokio::task::spawn_blocking(move || {
+        crate::net_images::survive_panic("wallpaper", || {
+            let picture = crate::net_images::decode_limited(&bytes).map_err(|e| format!("not a picture RustCord can show ({e})"))?;
+            let (w, h) = WALLPAPER_MAX_SIZE;
+            let picture = if picture.width() > w || picture.height() > h { picture.resize(w, h, image::imageops::FilterType::Triangle) } else { picture };
+            // (The theme's blur, once here rather than on every frame.)
+            let rgba = crate::wallpaper_filter::apply(picture.into_rgba8(), backdrop, view);
+            let average = crate::wallpaper_filter::average(&rgba);
+            let size = [rgba.width() as usize, rgba.height() as usize];
+            Ok((crate::net_images::rgba_into_image(size, rgba.into_raw()), average))
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The cache file's name for a wallpaper link (FNV-1a).
+fn wallpaper_key(url: &str) -> u64 {
+    url.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// An account change; see [`Command::Account`].
@@ -2054,4 +2356,31 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
         return Ok(json!({ "__mfa": v["mfa"] }));
     }
     Err(Http::error_message(&v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::not_a_theme;
+    use reqwest::StatusCode;
+
+    /// The start of what GitHub Pages answers for a mistyped link.
+    const GITHUB_404: &[u8] = b"\n\n\n\n\n<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\">\n    <title>Page not found &middot; GitHub Pages</title>";
+
+    #[test]
+    fn a_theme_link_that_failed_is_no_theme() {
+        let why = not_a_theme(StatusCode::NOT_FOUND, GITHUB_404).expect("a 404 is no theme");
+        assert_eq!(why, "the link answered 404 Not Found");
+        assert!(not_a_theme(StatusCode::INTERNAL_SERVER_ERROR, b":root{--a:#fff}").is_some());
+        // (A web page is no theme even when the link answered 200.)
+        assert!(not_a_theme(StatusCode::OK, GITHUB_404).unwrap().contains("web page"));
+        assert!(not_a_theme(StatusCode::OK, b"\xEF\xBB\xBF  <html><body>").is_some());
+    }
+
+    #[test]
+    fn css_is_a_theme() {
+        assert_eq!(not_a_theme(StatusCode::OK, b"@import url(https://a.example/b.css);\n:root{--a:#fff}"), None);
+        assert_eq!(not_a_theme(StatusCode::OK, b"\xEF\xBB\xBF/* a comment */ .x{}"), None);
+        assert_eq!(not_a_theme(StatusCode::OK, b"<!-- .x{color:red} -->"), None);
+        assert_eq!(not_a_theme(StatusCode::OK, b""), None);
+    }
 }

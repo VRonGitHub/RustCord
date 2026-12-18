@@ -6,8 +6,10 @@
 #![cfg(windows)]
 
 pub mod archive;
+pub mod i18n;
 mod ui;
 
+pub use i18n::{tr, trf};
 pub use ui::*;
 
 use std::path::{Path, PathBuf};
@@ -307,14 +309,32 @@ pub fn installed_version(dir: &Path) -> Option<String> {
     registered_dir().filter(|d| same_path(d, dir)).and_then(|_| registered("DisplayVersion"))
 }
 
-/// Is version `a` older than `b`? ("0.9.2" is older than "0.10".)
+/// Is version `a` older than `b`? ("0.9.2" is older than "0.10".) A
+/// pre-release comes before its version ("0.4.50-beta.1" is older than
+/// "0.4.50", newer than "0.4.49"), as RustCord's updater orders them.
 pub fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let (mut a, mut b) = (parts(a), parts(b));
-    let len = a.len().max(b.len());
-    a.resize(len, 0);
-    b.resize(len, 0);
-    a < b
+    use std::cmp::Ordering;
+    let split = |v: &str| {
+        let v = v.trim().trim_start_matches('v');
+        let v = v.split('+').next().unwrap_or(v);
+        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+        let num = core.split('.').map(|p| p.trim().parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+        (num, pre.map(str::to_string))
+    };
+    let ((mut a_num, a_pre), (mut b_num, b_pre)) = (split(a), split(b));
+    let len = a_num.len().max(b_num.len());
+    a_num.resize(len, 0);
+    b_num.resize(len, 0);
+    let order = a_num.cmp(&b_num).then_with(|| match (&a_pre, &b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => {
+            let ident = |s: &str| s.parse::<u64>().map_or((1, 0, s.to_string()), |n| (0, n, String::new()));
+            a.split('.').map(ident).cmp(b.split('.').map(ident))
+        }
+    });
+    order == Ordering::Less
 }
 
 /// The process ids of RustCord running from `dir` (other RustCords, such as
@@ -569,7 +589,7 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dialog.SetOptions(dialog.GetOptions().ok()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        let _ = dialog.SetTitle(&HSTRING::from(format!("Where should {APP} be installed?")));
+        let _ = dialog.SetTitle(&HSTRING::from(tr("Where should RustCord be installed?")));
         if let Some(existing) = start.ancestors().find(|p| p.is_dir()) {
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(existing.as_os_str()), None) {
                 let _ = dialog.SetFolder(&item);
@@ -586,6 +606,14 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_and_pre_releases_are_ordered() {
+        assert!(older("0.9.2", "0.10") && older("0.4.49", "0.4.50"));
+        assert!(older("0.4.49", "0.4.50-beta.1") && older("0.4.50-beta.1", "0.4.50"));
+        assert!(older("0.4.50-beta.9", "0.4.50-beta.10") && older("0.4.50-alpha", "0.4.50-beta"));
+        assert!(!older("0.4.50-beta.1", "0.4.50-beta.1") && !older("0.4.50", "0.4.50-beta.1"));
+    }
 
     #[test]
     fn saved_logins_are_found_by_their_accounts() {

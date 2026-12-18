@@ -115,7 +115,7 @@ fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, nam
         None => {
             ui.painter().rect_filled(rect, rounding, t.accent);
             let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(12.0)), Color32::WHITE, f32::INFINITY);
-            ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+            ui.painter().with_clip_rect(rect).galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
         }
     }
 }
@@ -373,8 +373,9 @@ impl RustCord {
     pub fn invite_joined(&mut self, key: &str, result: Result<Id, String>, code: Option<u64>) {
         self.invites.joining.remove(key);
         match result {
-            Ok(_) => {
+            Ok(joined) => {
                 log::info!("invite: joined");
+                self.gate.joined = Some(joined);
                 self.invites.window = None;
                 let Some(State::Resolved(inv)) = self.invites.resolver.state(key) else { return };
                 match (inv.kind, inv.guild.as_ref().map(|g| g.id), inv.channel.as_ref().map(|c| c.id)) {

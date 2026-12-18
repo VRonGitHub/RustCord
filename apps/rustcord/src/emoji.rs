@@ -158,33 +158,6 @@ fn search_terms(emoji: &str) -> Option<(&'static str, &'static str)> {
     MAP.get_or_init(|| crate::emoji_data::SEARCH.iter().map(|(e, codes, words)| (key(e), (*codes, *words))).collect()).get(&key(emoji)).copied()
 }
 
-/// How well a standard emoji answers a search, like Discord's picker: by
-/// its name (0 the name itself, 1 starts with it, 2 contains it), by one of
-/// its other shortcodes (3), or by a word that describes it (4: "laugh"
-/// finds 😂). `query` is lowercase; spaces count as underscores in names.
-pub fn search_rank(emoji: &str, name: &str, query: &str) -> Option<u8> {
-    let q = query.trim().trim_matches(':').replace(' ', "_");
-    if q.is_empty() {
-        return Some(0);
-    }
-    if name == q {
-        return Some(0);
-    }
-    if name.starts_with(&q) {
-        return Some(1);
-    }
-    if name.contains(&q) {
-        return Some(2);
-    }
-    let (codes, words) = search_terms(emoji)?;
-    if codes.split(' ').any(|c| c.contains(&q)) {
-        return Some(3);
-    }
-    // Every word typed has to begin one of the emoji's words.
-    let typed: Vec<&str> = query.split_whitespace().collect();
-    (!typed.is_empty() && typed.iter().all(|t| words.split(' ').any(|w| w.starts_with(t)))).then_some(4)
-}
-
 /// The emoji picker's search, as Discord's (its EmojiStore's
 /// `searchWithoutFetchingLatest` and `getSearchResultsOrder`): an emoji
 /// answers when one of its names, or for a standard emoji one of its
@@ -245,6 +218,12 @@ fn whole_word(name: &str, word: &str) -> bool {
         let starts = i == 0 || before.ends_with('_') || before.ends_with(|c: char| c.is_ascii_uppercase());
         starts && name[i..].strip_prefix(word).is_some_and(|rest| ends(rest) || rest.strip_prefix('s').is_some_and(ends))
     })
+}
+
+/// Whether one of the words that describe a standard emoji has `query` in
+/// it (Discord's ":" list: "smi" finds 🫳 by "dismiss"). `query` is lowercase.
+pub fn described_by(emoji: &str, query: &str) -> bool {
+    !query.is_empty() && search_terms(emoji).is_some_and(|(_, words)| words.split(' ').any(|w| w.contains(query)))
 }
 
 /// The standard emoji for a shortcode typed out, by any of its names
@@ -432,13 +411,6 @@ mod tests {
 
     #[test]
     fn search() {
-        assert_eq!(search_rank("😂", "joy", "joy"), Some(0));
-        assert_eq!(search_rank("😂", "joy", "jo"), Some(1));
-        assert_eq!(search_rank("😂", "joy", "tears"), Some(3));
-        assert_eq!(search_rank("😂", "joy", "laugh"), Some(4));
-        assert_eq!(search_rank("👍", "thumbsup", "thumbs up"), Some(3));
-        assert_eq!(search_rank("👍", "thumbsup", "like"), Some(4));
-        assert_eq!(search_rank("😂", "joy", "crab"), None);
         assert_eq!(by_any_name("joy"), Some("😂"));
         assert_eq!(by_any_name("tears_of_joy"), Some("😂"));
         assert_eq!(by_any_name("nope_nothing"), None);

@@ -52,6 +52,10 @@ exactly the one published here:
 gh release verify-asset v<version> <file> -R VRonGitHub/RustCord
 ```
 
+Betas (such as 0.4.50-beta.1) are GitHub pre-releases: early builds of the next version, which
+can have bugs. An installed RustCord only updates to them with **Settings → About → Get beta
+updates** on, and the next full release replaces a beta either way.
+
 ### 🪟 Windows
 
 Windows 10 (1903 or newer) or Windows 11. No administrator rights needed.
@@ -137,8 +141,9 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice and video calls, Go Live and everything else. On a Wayland desktop
-  RustCord runs through XWayland.
+- **What works:** chat, voice and video calls, Go Live and nearly everything else. Spell checking,
+  keybinds that work in other apps, the game overlay, the startup settings and video quests are
+  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
 - **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
 
   ```sh
@@ -252,7 +257,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |
 
 The official app and Electron-based clients run a full Chromium browser with several processes.
-Compare them yourself in Task Manager, or open RustCord's **Settings → Performance → Process Viewer**, which
+Compare them yourself in Task Manager, or open RustCord's **Settings → Process Viewer**, which
 shows what RustCord uses, live.
 
 <a id="quick-start"></a>
@@ -381,7 +386,7 @@ GitHub uses for the releases, and starts the app on a Mac to check it.
 <details>
 <summary><b>Good to know</b></summary>
 
-- `cargo test --workspace` runs about 500 unit tests.
+- `cargo test --workspace` runs more than 800 unit tests.
 - `cargo run` and `cargo build` at the root are about RustCord itself; the Windows installer is
   built only by `build-installer.cmd` (or `-p rustcord-setup`).
 - A build from source has no RustCord badge registry unless you give it one: set
@@ -433,8 +438,14 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   Discord's colours (Rust, JS/TS, Python, the C family, Lua, shell, SQL, JSON/YAML/TOML, CSS, diff, HTML)
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments
 - Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
-- Uploads by button, drag and drop or paste (screenshots, copied pictures and files)
-- Discord's message menu and hover toolbar, the red NEW line and the "new messages since…" bar
+- Uploads by button, drag and drop or paste (screenshots, copied pictures and files); pasted text
+  too long for one message goes as message.txt
+- Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
+  doesn't ask), the red NEW line and the "new messages since…" bar
+- Inbox (Ctrl + I): Unreads, Mentions, Bookmarks, Reminders and Scheduled messages
+- Videos play in the chat; Discord's media viewer, text-file previews and sensitive-media filters
+- Search with Discord's Filters window, sort, history and DM search; keyboard navigation of
+  messages (Tab in the message box) and Discord's shortcuts (Ctrl + / lists them)
 - Forum channels, threads and the Threads list
 
 </details>
@@ -443,6 +454,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 <summary><b>🏠 Servers, DMs and friends</b></summary>
 
 - Servers with folders, categories and per-channel permission checks, so hidden channels stay hidden
+- Favorites, Stage channels, Discover, Events, Server and Channel Settings, Mod View, onboarding,
+  membership applications, and apps: the App Directory and apps' commands in message and user menus
+- Several accounts: Switch Accounts in the account menu
 - DMs and group DMs, unread state and mention badges synced with Discord
 - Friends page (online, all, pending, blocked), quick switcher, invites, muting and notification levels
 - Remembers where you were in every server and chat, also after a restart
@@ -459,10 +473,17 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   echo cancellation (WebRTC's AEC3), ping stats and automatic rejoin
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
 - Camera video in calls
-- Go Live: share a screen or window at 720p, 1080p or source quality, 15–60 fps, with audio
+- Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, at 15, 30 or 60 fps
+  as far as your Nitro or the server's boosts allow, with audio
   (Windows 10 version 2004 or newer, or Linux with PulseAudio or PipeWire); watch other people's
   streams, up to four at once, each playing in its tile, or one on the stage with the call below it
+- Games in exclusive fullscreen stay live in your stream on Windows: where Windows 11 can't capture
+  such a game (Minecraft Java on an NVIDIA GPU with two screens, for one) and the stream freezes,
+  RustCord makes the game's window one pixel taller while you stream it (Voice & Video → Fix Frozen
+  Fullscreen Games)
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
+- Push to Talk, and Toggle Mute / Toggle Deafen keybinds that work in any app, also on Mouse 4,
+  Mouse 5 or the middle button; an in-game voice overlay (both Windows)
 - End-to-end encrypted calls (Discord's DAVE protocol)
 
 </details>
@@ -475,19 +496,27 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Statuses, custom statuses and activities; set your own from the account menu
 - Rich Presence: games that support Discord's RPC show up as your activity
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
+- Profile editor for your main and server profiles (Settings → Profiles); Settings → Account →
+  Account Standing; Settings → Nitro
 
 </details>
 
 <details>
 <summary><b>🎨 Look and feel</b></summary>
 
-- Discord's Dark, Ash and Onyx themes, your account's Nitro client theme and every Nitro gradient preset
+- Discord's Light, Ash, Dark and Onyx themes, your account's Nitro client theme, every Nitro
+  gradient preset, and RGB, whose colours go round the hue wheel
+- UI Themes (Settings → Appearance): Classic, Discord's look; macOS, with a see-through window
+  (Windows 11), a Dock-like server list and rounder controls; or Horizontal, with the server list
+  along the top, so the channels and chat get the full width
 - Discord's font (gg sans), icons and layout sizes, including a resizable sidebar
-- Vencord and BetterDiscord themes through [Rencord](#rencord)
+- RustCord's menus and settings in all 32 of Discord's languages, following your account's
+  language (Settings → Language & Time)
+- Vencord and BetterDiscord themes, a themes folder and wallpapers through [Rencord](#rencord)
 
 </details>
 
-Not yet: Activities, and bookmarks, reminders and apps (no public API for them).
+Not yet: Activities (Discord's apps played together in a call).
 
 <a id="rencord"></a>
 ## 🧩 Rencord
@@ -500,7 +529,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | --- | --- | --- |
 | MessageLogger | MessageLogger | Keeps deleted messages (red text or overlay) and shows edit history. Ignore lists for users, channels and servers. |
 | ClearURLs | ClearURLs | Strips tracking parameters (`utm_*`, `fbclid`, `si`, Amazon `/ref=`, …) from links before they're sent. Custom rules supported. |
-| MessageSelect | (none) | Hold Ctrl + Shift to select several messages at once. |
+| MessageSelect | (none) | Hold Ctrl + Shift and click messages to check them off, then Ctrl + C copies them all; Esc clears. |
 | SilentTyping | SilentTyping | Others don't see "is typing…" from you. |
 | NoReplyMention | NoReplyMention | Replies start with "@" off, so they don't ping the author unless you turn it on. Ignore list for channels. |
 | TextReplace | TextReplace | Your own `find => replace` rules, run on your messages before they're sent (and edits, if you like). |
@@ -510,7 +539,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | AnonymiseFileNames | AnonymiseFileNames | Files you upload get a new name (random letters, one you choose, or the time), keeping the extension and spoiler mark. |
 | Unindent | Unindent | Code blocks you send or edit lose the indentation every line shares. |
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
-| Translate | Translate | "Translate" in a message's menu opens its text in Google Translate, in your language. RustCord itself sends nothing. |
+| Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). |
 | SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
@@ -527,14 +556,20 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | BetterGifPicker | BetterGifPicker | The GIF picker opens on your favourite GIFs instead of the trending page. |
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
+| CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
 
-Plugins are switched on and configured in **⚙ → Rencord Plugins**. A plugin that crashes is
-turned off instead of taking RustCord down.
+Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
+MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off
+instead of taking RustCord down.
 
 **Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
-QuickCSS. Rencord resolves the theme's CSS variables and maps its colours onto RustCord. The font
-a theme names (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is
-used when it's installed on the PC; layout rules and background images don't carry over.
+QuickCSS, and lists the `.css` files in RustCord's themes folder (Open Themes Folder, Add a Theme
+File…, or drop one onto the page), one switched on at a time. Rencord follows a theme's `@import`s
+(https only), resolves its CSS variables (ClearVision's and CSS's relative colours too) and maps
+its colours onto RustCord. A wallpaper the theme names (`--background-image`, https only) shows
+behind see-through panels, with a Transparency slider. The font a theme names (`font-family` on
+`*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
+PC; layout rules don't carry over.
 
 <details>
 <summary><b>Writing a plugin</b></summary>
@@ -570,8 +605,9 @@ impl Plugin for NoReplyMention {
 ```
 
 Hooks: `before_send`, `before_edit`, `message_create`, `message_update`, `message_delete`,
-`typing`, `message_actions` / `run_message_action` (context menu), `start` and `stop`. Settings
-are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI.
+`typing`, `reply_mention`, `message_actions` / `run_message_action` (the context menu, and the
+hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
+`SettingDef::{bool, text, number, select}` and RustCord draws their UI.
 
 </details>
 
@@ -602,8 +638,9 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 - discord.com and Discord's CDN
 - jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
-  Tenor and so on), as Discord's own client does, and hCaptcha when Discord asks for a captcha
-- any theme URL you enter
+  Tenor and so on), as Discord's own client does, and hCaptcha or Cloudflare Turnstile
+  (challenges.cloudflare.com) when Discord asks for a captcha
+- any theme URL you enter, and the stylesheets (`@import`) and wallpaper a theme names (https only)
 - Spotify's Web API, for the Spotify controller and Listen Along, with the Spotify token
   Discord keeps for your connected account
 - the RustCord registry, **only if you turn on** Settings → Data & Privacy → **Show that I use
@@ -613,8 +650,16 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
   whether that person uses RustCord and when they were last seen.
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
   RustCord (from the Windows installer, Linux's `install.sh`, or in Applications on a Mac) asks
-  for the latest release a minute after it starts and every 6 hours, unless you turn them off in
-  Settings → About. It sends nothing about you or your account.
+  for the latest release (with Get beta updates on, the list of releases, betas included) a
+  minute after it starts and every 6 hours, unless you turn off Update automatically in
+  Settings → About. A copy that wasn't installed asks only once Check for new versions is
+  switched on there (off by default). It sends nothing about you or your account.
+- Mozilla's download server (firefox-settings-attachments.cdn.mozilla.net), **only if you turn on**
+  the Translate plugin, the first time you translate from or into a language: it downloads that
+  language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification
+  model), which RustCord checks against the SHA-256 built into it.
+  The server sees your IP address and which language; messages are translated on your PC and
+  never sent.
 
 </details>
 

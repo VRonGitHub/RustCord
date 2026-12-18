@@ -320,6 +320,7 @@ impl RustCord {
             (Ok(guild), _) => {
                 log::info!("add server: {} {guild}", if matches!(request, AddServerRequest::Create(_)) { "created" } else { "joined" });
                 self.add_server = None;
+                self.gate.joined = Some(guild);
                 if self.store.guilds.contains_key(&guild) {
                     self.select_guild(Some(guild));
                 } else {

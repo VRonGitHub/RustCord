@@ -83,7 +83,30 @@ pub struct ChannelMessages {
     pub error: Option<String>,
     /// Last time the channel was opened (or prefetched).
     pub viewed: Option<Instant>,
+    /// The list stops short of the newest message: a jump far back (a
+    /// search hit, a pin, an old reply), Discord web's `hasMoreAfter`. Newer
+    /// pages load as you scroll down, live messages aren't added meanwhile
+    /// (Discord web's aren't either), and Jump To Present goes back.
+    pub newer: bool,
+    /// The newest messages from before such a jump, for Jump To Present
+    /// while nothing has arrived since (Discord web's cached present).
+    pub present: Vec<Message>,
 }
+
+/// Messages a history page asks for, as Discord web asks: the newest, older
+/// or newer than one, or around one (a jump).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Latest,
+    Before(Id),
+    After(Id),
+    Around(Id),
+}
+
+/// How many messages Discord web asks for around a jump's target.
+pub const JUMP_PAGE: usize = 30;
+/// How many it asks for in every other page.
+pub const PAGE: usize = 50;
 
 pub struct GuildState {
     pub guild: Guild,
@@ -109,6 +132,8 @@ pub struct ScheduledEvent {
     pub location: String,
     /// The cover's hash.
     pub image: Option<String>,
+    /// How it repeats (Discord's `recurrence_rule`), if it does.
+    pub recurrence: Option<Value>,
 }
 
 impl ScheduledEvent {
@@ -127,6 +152,7 @@ impl ScheduledEvent {
             entity_type: v["entity_type"].as_u64().unwrap_or(0) as u8,
             location: v["entity_metadata"]["location"].as_str().unwrap_or_default().to_string(),
             image: v["image"].as_str().map(String::from),
+            recurrence: v["recurrence_rule"].is_object().then(|| v["recurrence_rule"].clone()),
         };
         Some((Id::from_value(&v["guild_id"])?, event))
     }
@@ -138,6 +164,9 @@ impl ScheduledEvent {
 
 pub enum ChannelRow {
     Category { id: Id, name: String },
+    /// Discord's "Pinned Channels" header, above the channels you pinned
+    /// to the top ("Pin Channel to Top"); they leave their category for it.
+    Pinned,
     Channel { id: Id, name: String, kind: u8, parent: Option<Id> },
     /// A thread you've joined, under its channel. `category`: the channel's
     /// category (rows fold away with it); `last`: the channel's last thread.
@@ -316,6 +345,14 @@ impl GuildNotify {
     pub const CHANNEL_OPT_IN: u64 = 1 << 12;
 }
 
+/// Someone Discord suggests you add (Friends → Suggestions).
+#[derive(Clone)]
+pub struct FriendSuggestion {
+    pub user: User,
+    /// The first reason's name: what you call them (a contact's name), if any.
+    pub name: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Store {
     /// The frame being drawn (0: not drawing, as in tests): what is worked
@@ -345,6 +382,8 @@ pub struct Store {
     /// Servers you're in only as a lurker (Discover's preview mode). As in
     /// Discord's client, there you may only see channels and read history.
     pub lurking: HashSet<Id>,
+    /// Servers Discord says are down for now (their channels aren't known).
+    pub unavailable_guilds: HashSet<Id>,
     pub users: HashMap<Id, User>,
     pub typing: HashMap<Id, Vec<Typist>>,
     pub read_states: HashMap<Id, ReadState>,
@@ -354,6 +393,11 @@ pub struct Store {
     pub channel_mute_until: HashMap<Id, String>,
     /// Threads you are a member of (Discord lists these under their channel).
     pub joined_threads: HashSet<Id>,
+    /// Your thread membership settings (Discord keeps them on the member,
+    /// not in the server's settings): its notification flags (2 all, 4
+    /// @mentions, 8 nothing) and a mute, with when it ends.
+    pub thread_flags: HashMap<Id, u64>,
+    pub thread_mutes: HashMap<Id, Option<String>>,
     /// DMs pinned to the top of the list. Discord keeps this as the FAVORITED flag
     /// (2048) of the DM's channel override in the private ("@me") notification settings.
     pub pinned_dms: HashSet<Id>,
@@ -373,6 +417,14 @@ pub struct Store {
     pub channel_flags: HashMap<Id, u64>,
     pub presences: HashMap<Id, Presence>,
     pub relationships: HashMap<Id, Relationship>,
+    /// Discord's friend suggestions (Friends → Suggestions), by the suggested person.
+    pub friend_suggestions: HashMap<Id, FriendSuggestion>,
+    /// Games messages mentioned (`<@$id>`) and "@game" found: name and icon
+    /// hash, for notifications and replies that don't carry them.
+    pub games: HashMap<Id, (String, Option<String>)>,
+    /// How many there are: READY's count until the list arrives (Discord
+    /// web's FriendSuggestionStore).
+    pub friend_suggestion_count: usize,
     pub folders: Vec<Folder>,
     /// Pinned DMs and the Favourites server (account settings).
     pub favorites: discord::settings_proto::Favorites,
@@ -416,11 +468,40 @@ pub struct Store {
     /// Mute / deafen / stream flags of everyone in voice, by (channel, user):
     /// see [`Self::voice_flags_in`].
     pub voice_flags: HashMap<(Id, Id), VoiceFlags>,
+    /// Live Stages, by their stage channel (Discord's StageInstanceStore).
+    pub stage_instances: HashMap<Id, StageInstance>,
+    /// You as a member of each server: rules screening, join time, flags.
+    pub my_member: HashMap<Id, MyMember>,
+    /// Your account's email and phone checks; None until a live READY (the
+    /// saved one leaves them out).
+    pub account_checks: Option<AccountChecks>,
+    /// What Discord knows of your age, for the sensitive content filters.
+    pub age: crate::sensitive::Age,
+    /// Your email address (for "We have sent you a new verification
+    /// email to …"); kept in memory only.
+    pub account_email: Option<String>,
+    /// Your account has two-factor authentication on (Discord then asks for
+    /// it instead of an emailed code, e.g. to transfer a server).
+    pub account_mfa: bool,
+    /// Your applications to join servers, by server (Discord's
+    /// UserGuildJoinRequestStore).
+    pub join_requests: HashMap<Id, JoinRequest>,
+    /// The servers you applied to without being in them: their name and
+    /// pictures (Discord's join request guilds, from
+    /// /users/@me/join-request-guilds, a verification form or an invite).
+    pub join_request_guilds: HashMap<Id, JoinGuild>,
+    /// /users/@me/join-request-guilds has answered since READY.
+    pub join_request_guilds_fetched: bool,
     /// Each server's scheduled events that haven't ended: live ones first,
     /// then by start (Discord web's order).
     pub events: HashMap<Id, Vec<ScheduledEvent>>,
     /// How many are interested in an event, once Discord has said.
     pub event_counts: HashMap<Id, u64>,
+    /// Events this account said it's interested in (the whole series).
+    pub my_rsvps: HashSet<Id>,
+    /// Servers whose own RSVPs were asked for this connection (Discord web
+    /// asks once per server).
+    pub rsvps_asked: HashSet<Id>,
     /// Bumped on every change to `events` or `event_counts`.
     pub events_version: u64,
     /// The account's experiment variants, from READY.
@@ -446,6 +527,159 @@ pub struct VoiceFlags {
     pub server_deaf: bool,
     pub streaming: bool,
     pub video: bool,
+    /// A Stage's audience (not a speaker), and when they raised their hand
+    /// (Unix ms; 0: hand down). Not suppressed with a raised hand: invited.
+    pub suppress: bool,
+    pub hand_at: i64,
+}
+
+/// You as a member of one server, as Discord's send checks read it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MyMember {
+    /// Still to pass the server's rules screening.
+    pub pending: bool,
+    /// When you joined, in Unix ms (0 when Discord didn't say).
+    pub joined_ms: i64,
+    /// Member flags (BYPASSES_VERIFICATION is 4).
+    pub flags: u64,
+}
+
+impl MyMember {
+    fn from_member(m: &Value) -> Self {
+        let joined_ms = m["joined_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp_millis());
+        MyMember { pending: m["pending"].as_bool().unwrap_or(false), joined_ms, flags: m["flags"].as_u64().unwrap_or(0) }
+    }
+}
+
+/// Your account's checks (READY's and USER_UPDATE's own user).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AccountChecks {
+    /// The email address is verified.
+    pub verified: bool,
+    /// An email or a phone number is set (Discord's "claimed" account).
+    pub claimed: bool,
+    /// A phone number is set (Discord counts that as phone-verified).
+    pub phone: bool,
+}
+
+impl AccountChecks {
+    pub fn from_user(u: &Value) -> Option<Self> {
+        // The saved READY strips these; without them nothing is known.
+        u.get("verified")?;
+        let set = |k: &str| u[k].as_str().is_some_and(|s| !s.is_empty());
+        Some(AccountChecks { verified: u["verified"].as_bool().unwrap_or(false), claimed: set("email") || set("phone"), phone: set("phone") })
+    }
+}
+
+/// Your application to join a server.
+#[derive(Clone, Debug, Default)]
+pub struct JoinRequest {
+    pub id: Option<Id>,
+    /// STARTED, SUBMITTED, REJECTED or APPROVED.
+    pub status: String,
+    pub rejection_reason: Option<String>,
+    /// You saw the answer (`last_seen`).
+    pub seen: bool,
+}
+
+impl JoinRequest {
+    pub fn from_value(v: &Value) -> Self {
+        JoinRequest {
+            id: Id::from_value(&v["join_request_id"]).or_else(|| Id::from_value(&v["id"])),
+            status: v["application_status"].as_str().unwrap_or("STARTED").to_string(),
+            rejection_reason: v["rejection_reason"].as_str().filter(|s| !s.is_empty()).map(String::from),
+            seen: !v["last_seen"].is_null(),
+        }
+    }
+
+    /// An approval you already saw: Discord forgets those.
+    fn done(&self) -> bool {
+        self.status == "APPROVED" && self.seen
+    }
+}
+
+/// A server you applied to, as much as Discord tells someone outside it.
+#[derive(Clone, Debug, Default)]
+pub struct JoinGuild {
+    pub name: String,
+    pub icon: Option<String>,
+    pub splash: Option<String>,
+    pub features: Vec<String>,
+}
+
+impl JoinGuild {
+    pub fn from_value(v: &Value) -> Self {
+        let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+        JoinGuild {
+            name: v["name"].as_str().unwrap_or_default().to_string(),
+            icon: text("icon"),
+            splash: text("splash"),
+            features: v["features"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect(),
+        }
+    }
+
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.iter().any(|f| f == name)
+    }
+}
+
+/// Why you can't talk in a server yet, in the order Discord web checks
+/// (`GuildVerificationStore` and the channel text area's notice).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SendGate {
+    /// No email or phone on the account.
+    NotClaimed,
+    /// Rules screening (or a join application) to fill in.
+    Screening,
+    /// A join application waiting for the server's answer.
+    Submitted,
+    /// A join application the server turned down.
+    Rejected,
+    /// The server's verification role is missing.
+    MissingRole(Id),
+    /// The server wants a verified phone.
+    Phone,
+    /// The server wants a verified email.
+    Email,
+    /// Not a member long enough yet: until this Unix ms.
+    NewMember(i64),
+    /// The account isn't old enough yet: until this Unix ms.
+    NewAccount(i64),
+}
+
+/// Discord's ACCOUNT_AGE and MEMBER_AGE, in minutes.
+pub const ACCOUNT_AGE_MINUTES: i64 = 5;
+pub const MEMBER_AGE_MINUTES: i64 = 10;
+
+/// A live Stage (`stage_instance`): its topic and who can find it.
+#[derive(Clone, Debug, Default)]
+pub struct StageInstance {
+    pub guild: Option<Id>,
+    pub topic: String,
+    pub privacy_level: u8,
+}
+
+/// Where someone stands on a Stage, as Discord web reads a voice state
+/// (module 105530).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageRole {
+    Audience,
+    /// Raised their hand.
+    Requested,
+    /// A moderator asked them to speak; they haven't answered yet.
+    Invited,
+    Speaker,
+}
+
+impl VoiceFlags {
+    pub fn stage_role(&self) -> StageRole {
+        match (self.suppress, self.hand_at != 0) {
+            (true, true) => StageRole::Requested,
+            (true, false) => StageRole::Audience,
+            (false, true) => StageRole::Invited,
+            (false, false) => StageRole::Speaker,
+        }
+    }
 }
 
 fn parse_presence(v: &Value) -> Option<(Id, Presence)> {
@@ -576,6 +810,19 @@ impl Store {
         let reconnect = self.me.is_some();
         self.channel_info_asked.clear();
         self.me = User::deserialize(&d["user"]).ok();
+        self.account_checks = AccountChecks::from_user(&d["user"]);
+        self.age = crate::sensitive::Age::from_ready(d);
+        self.account_email = d["user"]["email"].as_str().map(String::from);
+        self.account_mfa = d["user"]["mfa_enabled"].as_bool().unwrap_or(false);
+        self.friend_suggestions.clear();
+        self.friend_suggestion_count = d["friend_suggestion_count"].as_u64().unwrap_or(0) as usize;
+        self.my_member.clear();
+        self.join_requests.clear();
+        self.join_request_guilds.clear();
+        self.join_request_guilds_fetched = false;
+        for r in d["guild_join_requests"].as_array().into_iter().flatten() {
+            self.join_request_update(r);
+        }
         if let Some(locale) = d["user"]["locale"].as_str() {
             discord::http::set_account_locale(locale);
             crate::i18n::set_locale(locale);
@@ -603,6 +850,8 @@ impl Store {
         self.lurking.clear();
         // Before the servers: their threads carry your membership (`member`).
         self.joined_threads.clear();
+        self.thread_flags.clear();
+        self.thread_mutes.clear();
 
         let merged = d["merged_members"].as_array();
         if let Some(guilds) = d["guilds"].as_array() {
@@ -614,6 +863,7 @@ impl Store {
                         let uid = Id::from_value(&m["user_id"]).or_else(|| Id::from_value(&m["user"]["id"]));
                         if uid == Some(me) {
                             self.my_roles.insert(gid, ids(&m["roles"]));
+                            self.my_member.insert(gid, MyMember::from_member(m));
                         }
                     }
                 }
@@ -669,6 +919,7 @@ impl Store {
         self.voice.clear();
         self.voice_at.clear();
         self.voice_flags.clear();
+        self.stage_instances.clear();
         if let Some(guilds) = d["guilds"].as_array() {
             for g in guilds {
                 let gid = Id::from_value(&g["id"]);
@@ -713,6 +964,8 @@ impl Store {
         if reconnect {
             for cm in self.messages.values_mut() {
                 cm.stale = true;
+                // (What arrived while disconnected isn't in it.)
+                cm.present.clear();
             }
         }
     }
@@ -769,7 +1022,7 @@ impl Store {
         let (list, what) = if event == "MESSAGE_POLL_VOTE_ADD_MANY" { (&v["votes"], "answer_id") } else { (&v["reactions"], "emoji") };
         for entry in list.as_array().into_iter().flatten() {
             for user in entry["users"].as_array().into_iter().flatten() {
-                let one = serde_json::json!({ "channel_id": v["channel_id"], "message_id": v["message_id"], "user_id": user, what: entry[what] });
+                let one = serde_json::json!({ "channel_id": v["channel_id"], "message_id": v["message_id"], "user_id": user, what: entry[what], "burst": entry["burst"], "type": entry["type"] });
                 match what {
                     "answer_id" => self.poll_vote_event(true, &one),
                     _ => self.reaction_event("MESSAGE_REACTION_ADD", &one),
@@ -832,8 +1085,10 @@ impl Store {
             guild.apply_extras(p);
         }
         if guild.unavailable && guild.name.is_empty() {
+            self.unavailable_guilds.insert(id);
             return None;
         }
+        self.unavailable_guilds.remove(&id);
         guild.id = id;
 
         let mut channel_ids = Vec::new();
@@ -847,7 +1102,7 @@ impl Store {
             if let Ok(mut c) = Channel::deserialize(t) {
                 c.guild_id = Some(id);
                 if t["member"].is_object() {
-                    self.joined_threads.insert(c.id);
+                    self.thread_member(c.id, &t["member"]);
                 }
                 channel_ids.push(c.id);
                 self.channels.insert(c.id, c);
@@ -860,12 +1115,19 @@ impl Store {
                 let uid = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"]));
                 if uid == Some(me) {
                     self.my_roles.insert(id, ids(&m["roles"]));
+                    self.my_member.insert(id, MyMember::from_member(m));
                 }
             }
         }
         self.guilds.insert(id, GuildState { guild, channels: channel_ids });
         self.emoji_rev += 1;
         self.set_guild_events(id, &g["guild_scheduled_events"]);
+        if let Some(list) = g["stage_instances"].as_array() {
+            self.stage_instances.retain(|_, s| s.guild != Some(id));
+            for s in list {
+                self.stage_instance_update(s);
+            }
+        }
         // A server not seen before goes in front of the others, as in
         // Discord's client (so of those in no folder, the last listed is first).
         if !self.guild_order.contains(&id) {
@@ -882,8 +1144,11 @@ impl Store {
         }
         self.guild_order.retain(|g| *g != id);
         self.my_roles.remove(&id);
+        self.my_member.remove(&id);
+        self.join_requests.remove(&id);
         self.voice_status.remove(&id);
         self.voice_live.remove(&id);
+        self.stage_instances.retain(|_, s| s.guild != Some(id));
         self.lurking.remove(&id);
         // Its members and member lists: kept for good before, a server left.
         self.members.retain(|(g, _), _| *g != id);
@@ -968,6 +1233,13 @@ impl Store {
             return;
         }
         let interested = v["response"].as_u64() == Some(1);
+        if interested && self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id() {
+            if add {
+                self.my_rsvps.insert(event);
+            } else {
+                self.my_rsvps.remove(&event);
+            }
+        }
         let n = self.event_counts.get(&event).copied().unwrap_or(0);
         let n = if add == interested { n + 1 } else { n.saturating_sub(1) };
         self.event_counts.insert(event, n);
@@ -990,7 +1262,7 @@ impl Store {
         let Ok(ch) = Channel::deserialize(v) else { return };
         // A thread sent with your membership of it: you're in it.
         if v["member"].is_object() && channel_kind::is_thread(ch.kind) {
-            self.joined_threads.insert(ch.id);
+            self.thread_member(ch.id, &v["member"]);
         }
         if let Some(gid) = ch.guild_id {
             if let Some(g) = self.guilds.get_mut(&gid) {
@@ -1022,7 +1294,7 @@ impl Store {
             }
         }
         self.messages.remove(&id);
-        self.joined_threads.remove(&id);
+        self.left_thread(id);
         self.pinned_dms.remove(&id);
         self.dm_flags.remove(&id);
         self.read_states.remove(&id);
@@ -1045,7 +1317,7 @@ impl Store {
         }
         for m in v["members"].as_array().into_iter().flatten() {
             if let Some(id) = Id::from_value(&m["id"]) {
-                self.joined_threads.insert(id);
+                self.thread_member(id, m);
             }
         }
     }
@@ -1054,12 +1326,47 @@ impl Store {
     /// tracks your own.
     pub fn thread_members_update(&mut self, v: &Value) {
         let (Some(id), Some(me)) = (Id::from_value(&v["id"]), self.me_id()) else { return };
-        if v["added_members"].as_array().into_iter().flatten().any(|m| Id::from_value(&m["user_id"]) == Some(me)) {
-            self.joined_threads.insert(id);
+        if let Some(m) = v["added_members"].as_array().into_iter().flatten().find(|m| Id::from_value(&m["user_id"]) == Some(me)) {
+            self.thread_member(id, m);
         }
         if v["removed_member_ids"].as_array().into_iter().flatten().any(|u| Id::from_value(u) == Some(me)) {
-            self.joined_threads.remove(&id);
+            self.left_thread(id);
         }
+    }
+
+    /// Your membership of thread `id` (a thread member object: READY,
+    /// THREAD_MEMBER_UPDATE, …): joined, with its notification flags and mute.
+    pub fn thread_member(&mut self, id: Id, m: &Value) {
+        self.joined_threads.insert(id);
+        if let Some(flags) = m["flags"].as_u64() {
+            self.thread_flags.insert(id, flags);
+        }
+        if let Some(muted) = m["muted"].as_bool() {
+            if muted {
+                self.thread_mutes.insert(id, m["mute_config"]["end_time"].as_str().map(String::from));
+            } else {
+                self.thread_mutes.remove(&id);
+            }
+        }
+    }
+
+    /// You left thread `id` (or it's gone): its member settings go with you.
+    pub fn left_thread(&mut self, id: Id) {
+        self.joined_threads.remove(&id);
+        self.thread_flags.remove(&id);
+        self.thread_mutes.remove(&id);
+    }
+
+    /// A joined thread's own notification level from its member flags (0
+    /// all, 1 @mentions, 2 nothing), as Discord web reads them.
+    pub fn thread_level(&self, id: Id) -> Option<u8> {
+        let flags = *self.thread_flags.get(&id)?;
+        [(2, 0), (4, 1), (8, 2)].into_iter().find(|(bit, _)| flags & bit != 0).map(|(_, level)| level)
+    }
+
+    /// Is joined thread `id` muted by its own member settings (not run out)?
+    pub fn thread_muted(&self, id: Id) -> bool {
+        self.thread_mutes.get(&id).is_some_and(|end| !mute_ran_out(end.as_ref()))
     }
 
     /// A channel RustCord can open: one it knows, of a kind Discord's channel
@@ -1118,6 +1425,7 @@ impl Store {
         if Id::from_value(&v["user"]["id"]) == me && me.is_some() {
             if let Some(gid) = Id::from_value(&v["guild_id"]) {
                 self.my_roles.insert(gid, ids(&v["roles"]));
+                self.my_member.insert(gid, MyMember::from_member(v));
             }
         }
     }
@@ -1207,12 +1515,21 @@ impl Store {
         self.channel_perms(ch).map_or(true, |p| p & permissions::VIEW_CHANNEL != 0)
     }
 
+    /// Bypass Slowmode in a channel (Administrator includes it). Unknown
+    /// permissions: no, so the countdown shows.
+    pub fn bypasses_slowmode(&self, ch: &Channel) -> bool {
+        const BYPASS_SLOWMODE: u64 = 1 << 52;
+        self.channel_perms(ch).is_some_and(|p| p & BYPASS_SLOWMODE != 0)
+    }
+
     /// Whether you may post in a channel (DMs: yes). Unknown data errs on yes.
     pub fn can_send(&self, ch: &Channel) -> bool {
         const SEND_IN_THREADS: u64 = 1 << 38;
         let thread = channel_kind::is_thread(ch.kind);
         let need = if thread { SEND_IN_THREADS } else { permissions::SEND_MESSAGES };
-        self.channel_perms(ch).map_or(true, |p| p & need != 0)
+        self.channel_perms(ch).is_none_or(|p| {
+            p & need != 0 && (!thread || !ch.locked() || p & permissions::MANAGE_THREADS != 0)
+        })
     }
 
     /// Whether you may add new reactions in a channel (Discord's
@@ -1222,7 +1539,6 @@ impl Store {
     /// or no Send Messages in Threads). Reacting with a reaction already on a
     /// message needs no permission. Unknown permissions err on yes.
     pub fn can_add_reactions(&self, ch: &Channel) -> bool {
-        const ADD_REACTIONS: u64 = 1 << 6;
         const SEND_IN_THREADS: u64 = 1 << 38;
         if ch.kind == channel_kind::MEDIA_THREAD {
             return false;
@@ -1235,7 +1551,7 @@ impl Store {
         if channel_kind::is_thread(ch.kind) && ch.archived() && (ch.locked() || !has(SEND_IN_THREADS)) {
             return false;
         }
-        has(ADD_REACTIONS)
+        has(permissions::ADD_REACTIONS)
     }
 
     /// Your permissions in a server channel, overwrites applied (Discord's
@@ -1438,6 +1754,21 @@ impl Store {
         let can_view = |c: &Channel| self.show_hidden || base.and_then(|b| self.channel_perms_from(c, b)).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
 
         let mut rows = Vec::new();
+        // Pinned to the top: their own section first, out of their category.
+        let pinned = |c: &Channel| c.kind != channel_kind::GUILD_CATEGORY && self.is_pinned_channel(c.id);
+        let mut pins: Vec<&Channel> = chans.iter().copied().filter(|c| pinned(c) && can_view(c)).collect();
+        if !pins.is_empty() {
+            pins.sort_by_key(order);
+            rows.push(ChannelRow::Pinned);
+            // (No category folds them away here.)
+            for mut r in pins.into_iter().flat_map(&row) {
+                if let ChannelRow::Channel { parent: c, .. } | ChannelRow::Thread { category: c, .. } = &mut r {
+                    *c = None;
+                }
+                rows.push(r);
+            }
+        }
+        let chans: Vec<&Channel> = chans.into_iter().filter(|c| !pinned(c)).collect();
         let mut top: Vec<&Channel> = chans
             .iter()
             .copied()
@@ -1472,6 +1803,12 @@ impl Store {
         rows
     }
 
+    /// A server channel pinned to the top of its channel list (the
+    /// FAVORITED flag on its notification override, as Discord stores it).
+    pub fn is_pinned_channel(&self, id: Id) -> bool {
+        self.channel_flags.get(&id).is_some_and(|f| f & DM_PINNED != 0)
+    }
+
     /// DMs and group DMs, most recently active first. Worked out once a
     /// frame (see [`Self::frame`]): the rail, the DM list and its pinned
     /// group each asked, and each went through every channel of every server.
@@ -1498,17 +1835,24 @@ impl Store {
         dms.into_iter().map(|c| c.id).collect()
     }
 
-    /// Favourited server channels you can still see (the Favourites server).
+    /// Favourites you can still open (the Favourites server): server
+    /// channels you can see, DMs and group DMs, and Favorites categories.
     pub fn favorite_channels(&self) -> Vec<&discord::settings_proto::Favorite> {
         self.favorites
             .channels
             .iter()
-            .filter(|f| f.category || self.channels.get(&f.id).is_some_and(|c| c.guild_id.is_some() && self.can_view(c)))
+            .filter(|f| f.category || self.channels.get(&f.id).is_some_and(|c| c.guild_id.is_none() || self.can_view(c)))
             .collect()
     }
 
+    /// A channel or DM in Favorites (not a Favorites category).
+    pub fn is_favorite(&self, id: Id) -> bool {
+        self.favorites.channels.iter().any(|f| f.id == id && !f.category)
+    }
+
+    /// Discord's rule: shown when turned on, else while there are any.
     pub fn has_favorites_server(&self) -> bool {
-        self.favorites.guild_visible != Some(false) && self.favorite_channels().iter().any(|f| !f.category)
+        self.favorites.guild_visible.unwrap_or(!self.favorites.channels.is_empty())
     }
 
     pub fn first_text_channel(&self, guild: Option<Id>) -> Option<Id> {
@@ -1788,6 +2132,9 @@ impl Store {
     /// server's setting, then the server's default. A thread you haven't joined
     /// alerts at most for @mentions.
     pub fn notify_level_for(&self, ch: Id) -> u8 {
+        if let Some(level) = self.thread_level(ch) {
+            return level;
+        }
         let c = self.channels.get(&ch);
         let parent = c.and_then(|c| c.parent_id);
         let grand = parent.and_then(|p| self.channels.get(&p)).and_then(|p| p.parent_id);
@@ -1812,7 +2159,7 @@ impl Store {
         let muted = |id: Id| self.muted_channels.contains(&id) && !mute_ran_out(self.channel_mute_until.get(&id));
         let parent = self.channels.get(&ch).and_then(|c| c.parent_id);
         let grand = parent.and_then(|p| self.channels.get(&p)).and_then(|p| p.parent_id);
-        [Some(ch), parent, grand].into_iter().flatten().any(muted)
+        self.thread_muted(ch) || [Some(ch), parent, grand].into_iter().flatten().any(muted)
     }
 
     /// Is the server muted (and not a timed mute that has run out)?
@@ -2172,6 +2519,8 @@ impl Store {
                     server_deaf: flag("deaf"),
                     streaming: flag("self_stream"),
                     video: flag("self_video"),
+                    suppress: flag("suppress"),
+                    hand_at: v["request_to_speak_timestamp"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0, |t| t.timestamp_millis().max(1)),
                 },
             );
         }
@@ -2184,6 +2533,146 @@ impl Store {
                 }
                 self.users.insert(m.id, m);
             }
+        }
+    }
+
+    /// USER_UPDATE for your own account (a change made on another device).
+    pub fn own_user_update(&mut self, v: &Value) {
+        if Id::from_value(&v["id"]).is_none() || Id::from_value(&v["id"]) != self.me_id() {
+            return;
+        }
+        if let Ok(u) = User::deserialize(v) {
+            self.users.insert(u.id, u.clone());
+            self.me = Some(u);
+        }
+        if let Some(c) = AccountChecks::from_user(v) {
+            self.account_checks = Some(c);
+            self.account_email = v["email"].as_str().map(String::from);
+            self.account_mfa = v["mfa_enabled"].as_bool().unwrap_or(false);
+        }
+    }
+
+    /// A join request of yours (READY's `guild_join_requests`, the
+    /// GUILD_JOIN_REQUEST_* events' `request`, or a PUT's answer).
+    pub fn join_request_update(&mut self, v: &Value) {
+        let Some(g) = Id::from_value(&v["guild_id"]) else { return };
+        if Id::from_value(&v["user_id"]).is_some_and(|u| Some(u) != self.me_id()) {
+            return;
+        }
+        let r = JoinRequest::from_value(v);
+        if r.done() {
+            self.join_requests.remove(&g);
+        } else {
+            self.join_requests.insert(g, r);
+        }
+    }
+
+    /// A server you applied to (an entry of /users/@me/join-request-guilds,
+    /// a verification form's or an invite's `guild`).
+    pub fn join_request_guild_update(&mut self, v: &Value) {
+        if let Some(g) = Id::from_value(&v["id"]) {
+            self.join_request_guilds.insert(g, JoinGuild::from_value(v));
+        }
+    }
+
+    /// The servers you applied to and aren't in (Discord's pending
+    /// applications folder), oldest application first.
+    pub fn pending_applications(&self) -> Vec<Id> {
+        let mut ids: Vec<(Id, Id)> = self.join_requests.iter().filter(|(g, _)| !self.guilds.contains_key(g)).map(|(g, r)| (r.id.unwrap_or(*g), *g)).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|(_, g)| g).collect()
+    }
+
+    /// Whether `gid` holds you at its rules screening (Discord web's
+    /// `isPending` with MEMBER_VERIFICATION_GATE_ENABLED): sending, reacting
+    /// and joining voice open the form instead.
+    pub fn screening(&self, gid: Id) -> bool {
+        self.my_member.get(&gid).is_some_and(|m| m.pending) && self.guilds.get(&gid).is_some_and(|g| g.guild.has_feature("MEMBER_VERIFICATION_GATE_ENABLED"))
+    }
+
+    /// Why you can't talk in `gid` yet, if anything stops you: Discord
+    /// web's GuildVerificationStore check, then its text area notice order.
+    pub fn send_gate(&self, gid: Id, now_ms: i64) -> Option<SendGate> {
+        let g = &self.guilds.get(&gid)?.guild;
+        let me = self.me.as_ref()?;
+        let mine = self.my_member.get(&gid);
+        let level = g.verification_level;
+        let role_gate = g.verification_role_id;
+        let mut gates = Vec::new();
+        let checked = (level > 0 || role_gate.is_some()) && g.owner_id != Some(me.id) && !mine.is_some_and(|m| m.flags & 4 != 0);
+        if let (true, Some(account)) = (checked, self.account_checks) {
+            let missing_role = role_gate.filter(|r| mine.is_some() && !self.my_roles.get(&gid).is_some_and(|mine| mine.contains(r)));
+            if level > 0 && !account.phone {
+                // Members holding a role of their own skip the checks, except
+                // where a verification role or onboarding (for members who
+                // joined after 2 December 2022) decides instead.
+                const ONBOARDING_CUTOFF_MS: i64 = 1_669_939_200_000;
+                let exempt = mine.is_some_and(|m| {
+                    let onboarding = g.has_feature("GUILD_ONBOARDING_EVER_ENABLED") && m.joined_ms >= ONBOARDING_CUTOFF_MS;
+                    let own_role = self.my_roles.get(&gid).is_some_and(|roles| roles.iter().any(|r| g.roles.iter().any(|gr| gr.id == *r && !gr.managed)));
+                    role_gate.is_none() && !onboarding && own_role
+                });
+                if !exempt {
+                    let staff = me.public_flags & 1 != 0;
+                    let account_deadline = me.id.timestamp_ms() as i64 + ACCOUNT_AGE_MINUTES * 60_000;
+                    let member_deadline = mine.map_or(0, |m| m.joined_ms) + MEMBER_AGE_MINUTES * 60_000;
+                    if !account.claimed {
+                        gates.push(SendGate::NotClaimed);
+                    }
+                    if !staff {
+                        if level >= 4 {
+                            gates.push(SendGate::Phone);
+                        }
+                        if !account.verified {
+                            gates.push(SendGate::Email);
+                        }
+                        if level >= 3 && mine.is_some_and(|m| m.joined_ms > 0) && member_deadline > now_ms {
+                            gates.push(SendGate::NewMember(member_deadline));
+                        }
+                        if level >= 2 && account_deadline > now_ms {
+                            gates.push(SendGate::NewAccount(account_deadline));
+                        }
+                    }
+                }
+            }
+            if let Some(r) = missing_role {
+                gates.push(SendGate::MissingRole(r));
+            }
+        }
+        if gates.first() == Some(&SendGate::NotClaimed) {
+            return Some(SendGate::NotClaimed);
+        }
+        if self.screening(gid) {
+            return Some(match self.join_requests.get(&gid).map(|r| r.status.as_str()) {
+                Some("SUBMITTED") => SendGate::Submitted,
+                Some("REJECTED") => SendGate::Rejected,
+                _ => SendGate::Screening,
+            });
+        }
+        // The notice's order: role, phone, email, member age, account age.
+        let rank = |g: &SendGate| match g {
+            SendGate::MissingRole(_) => 0,
+            SendGate::Phone => 1,
+            SendGate::Email => 2,
+            SendGate::NewMember(_) => 3,
+            SendGate::NewAccount(_) => 4,
+            _ => 5,
+        };
+        gates.into_iter().min_by_key(rank)
+    }
+
+    /// STAGE_INSTANCE_CREATE / _UPDATE (and a server's `stage_instances`).
+    pub fn stage_instance_update(&mut self, v: &Value) {
+        let Some(channel) = Id::from_value(&v["channel_id"]) else { return };
+        let topic = v["topic"].as_str().unwrap_or_default().to_string();
+        let privacy_level = v["privacy_level"].as_u64().unwrap_or(2) as u8;
+        self.stage_instances.insert(channel, StageInstance { guild: Id::from_value(&v["guild_id"]), topic, privacy_level });
+    }
+
+    /// STAGE_INSTANCE_DELETE: the Stage ended.
+    pub fn stage_instance_delete(&mut self, v: &Value) {
+        if let Some(channel) = Id::from_value(&v["channel_id"]) {
+            self.stage_instances.remove(&channel);
         }
     }
 
@@ -2292,6 +2781,34 @@ impl Store {
             }
             self.relationships.insert(rel.id, rel);
         }
+    }
+
+    /// One of GET /friend-suggestions's entries, or FRIEND_SUGGESTION_CREATE's.
+    /// False when it's someone already suggested (or unreadable).
+    pub fn friend_suggestion_add(&mut self, v: &Value) -> bool {
+        let Ok(user) = User::deserialize(&v["suggested_user"]) else { return false };
+        if self.friend_suggestions.contains_key(&user.id) {
+            return false;
+        }
+        let name = v["reasons"].get(0).and_then(|r| r["name"].as_str()).filter(|n| !n.is_empty()).map(String::from);
+        self.users.entry(user.id).or_insert_with(|| user.clone());
+        self.friend_suggestions.insert(user.id, FriendSuggestion { user, name });
+        true
+    }
+
+    /// GET /friend-suggestions answered: the list replaces what was there.
+    pub fn load_friend_suggestions(&mut self, list: &Value) {
+        self.friend_suggestions.clear();
+        for s in list.as_array().into_iter().flatten() {
+            self.friend_suggestion_add(s);
+        }
+        self.friend_suggestion_count = self.friend_suggestions.len();
+    }
+
+    /// FRIEND_SUGGESTION_DELETE (or an ignored suggestion).
+    pub fn friend_suggestion_remove(&mut self, user: Id) {
+        self.friend_suggestions.remove(&user);
+        self.friend_suggestion_count = self.friend_suggestion_count.saturating_sub(1);
     }
 
     pub fn relationship_remove(&mut self, v: &Value) {
@@ -2438,10 +2955,17 @@ impl Store {
         }
         self.keep_thread(&mut m);
         let Some(cm) = self.messages.get_mut(&m.channel_id) else { return false };
+        // Reading history a jump left short of the present: a new message
+        // isn't put after it (it would look like the next one), and the
+        // present kept for Jump To Present is out of date now.
+        if cm.newer && cm.list.binary_search_by_key(&m.id, |x| x.id).is_err() {
+            cm.present.clear();
+            return false;
+        }
         self.users.insert(m.author.id, m.author.clone());
         // Replace RustCord's optimistic copy when the gateway echoes it back.
         if let Some(nonce) = m.nonce_string() {
-            cm.list.retain(|x| !(x.meta.pending && x.nonce_string().as_deref() == Some(nonce.as_str())));
+            cm.list.retain(|x| !((x.meta.pending || x.meta.failed) && x.author.id == m.author.id && x.nonce_string().as_deref() == Some(nonce.as_str())));
         }
         match cm.list.binary_search_by_key(&m.id, |x| x.id) {
             Ok(i) => cm.list[i] = m,
@@ -2465,6 +2989,19 @@ impl Store {
         true
     }
 
+    /// Note the games `games` names (at most a few hundred are kept).
+    pub fn learn_games(&mut self, games: &[discord::model::GameMention]) {
+        if games.is_empty() {
+            return;
+        }
+        if self.games.len() > 500 {
+            self.games.clear();
+        }
+        for g in games {
+            self.games.insert(g.id, (g.name.clone(), g.icon.clone()));
+        }
+    }
+
     /// A thread started from a message comes with it (archived ones too, which
     /// nothing else sends): keep it with the channels, for the message's
     /// thread card.
@@ -2474,17 +3011,140 @@ impl Store {
         }
     }
 
-    /// Merge a REST page (newest-first) into the cache.
-    pub fn add_history(&mut self, channel: Id, before: Option<Id>, mut msgs: Vec<Message>) {
-        for m in &mut msgs {
+    /// The authors, threads and games a REST page brings.
+    fn learn_page(&mut self, msgs: &mut [Message]) {
+        for m in msgs.iter_mut() {
             self.users.insert(m.author.id, m.author.clone());
             self.keep_thread(m);
         }
+        for m in msgs.iter() {
+            self.learn_games(&m.mention_games);
+        }
+    }
+
+    /// A page of history (newest-first, as Discord sends it) put where it
+    /// belongs: the newest or an older page, a newer one (below what a jump
+    /// loaded), or the page around a jump's target.
+    pub fn add_page(&mut self, channel: Id, page: Page, msgs: Vec<Message>) {
+        match page {
+            Page::Latest => self.add_history(channel, None, msgs),
+            Page::Before(b) => self.add_history(channel, Some(b), msgs),
+            Page::After(_) => self.add_newer(channel, msgs),
+            Page::Around(target) => self.add_around(channel, target, msgs),
+        }
+    }
+
+    /// The page around a jump's target. If it reaches the newest message, or
+    /// what's loaded, it joins that; otherwise it replaces it (the newest kept aside
+    /// for Jump To Present). Older and newer messages are left for later as
+    /// Discord web decides: by where the target falls in the page.
+    fn add_around(&mut self, channel: Id, target: Id, mut msgs: Vec<Message>) {
+        self.learn_page(&mut msgs);
+        let last = self.channels.get(&channel).and_then(|c| c.last_message_id);
         let cm = self.messages.entry(channel).or_default();
+        cm.loading = false;
+        cm.error = None;
+        let (half, first_after) = (JUMP_PAGE / 2, JUMP_PAGE / 2 + JUMP_PAGE % 2);
+        let mut ids: Vec<Id> = msgs.iter().map(|m| m.id).chain([target]).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let at = ids.binary_search(&target).unwrap_or(0);
+        let older = at + 1 >= first_after;
+        let newer = msgs.len().saturating_sub(at) >= half && msgs.first().map(|m| m.id) != last;
+        // It joins what's loaded when that reaches the newest message and
+        // the two meet (or the page reaches the newest message itself).
+        let first = cm.list.iter().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id);
+        let meets = msgs.first().is_some_and(|m| first.is_some_and(|f| m.id >= f));
+        let joins = (!newer || meets) && cm.loaded && !cm.from_cache && !cm.newer;
+        if joins {
+            if msgs.last().is_none_or(|m| cm.list.first().is_none_or(|f| m.id < f.id)) {
+                cm.has_more = older;
+            }
+            cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
+        } else {
+            if newer && !cm.newer && cm.loaded && !cm.from_cache {
+                let sent = cm.list.iter().filter(|m| !(m.meta.pending || m.meta.failed));
+                let n = sent.clone().count();
+                cm.present = sent.skip(n.saturating_sub(PAGE)).cloned().collect();
+            }
+            if !newer {
+                cm.present.clear();
+            }
+            cm.list.retain(|m| m.meta.pending || m.meta.failed);
+            cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
+            cm.has_more = older;
+            cm.newer = newer;
+        }
+        cm.loaded = true;
+        cm.from_cache = false;
+        cm.stale = false;
+    }
+
+    /// A page of messages after the newest a jump loaded. Once one comes back
+    /// short (or with the channel's newest), the list reaches the present.
+    fn add_newer(&mut self, channel: Id, mut msgs: Vec<Message>) {
+        self.learn_page(&mut msgs);
+        let last = self.channels.get(&channel).and_then(|c| c.last_message_id);
+        let Some(cm) = self.messages.get_mut(&channel) else { return };
+        cm.loading = false;
+        cm.error = None;
+        // Back at the present meanwhile (Jump To Present): not this page's place.
+        if !cm.newer {
+            return;
+        }
+        let empty = msgs.is_empty();
+        let full = msgs.len() >= PAGE;
+        cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
+        let newest = cm.list.iter().rev().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id);
+        let behind = last.is_some_and(|l| newest.is_none_or(|n| n < l));
+        // (Not once a page came back empty: the newest may have been deleted.)
+        cm.newer = !empty && if full { last.is_none() || behind } else { behind };
+        if !cm.newer {
+            cm.present.clear();
+        }
+    }
+
+    /// Jump To Present from history a jump left short of it: the newest
+    /// messages kept aside, if nothing has arrived since. False: they have
+    /// to be loaded again (the list is emptied for them).
+    pub fn back_to_present(&mut self, channel: Id) -> bool {
+        let Some(cm) = self.messages.get_mut(&channel).filter(|cm| cm.newer) else { return true };
+        cm.newer = false;
+        cm.list.retain(|m| m.meta.pending || m.meta.failed);
+        let present = std::mem::take(&mut cm.present);
+        cm.has_more = true;
+        if present.is_empty() {
+            return false;
+        }
+        cm.list = merge_page(std::mem::take(&mut cm.list), present);
+        true
+    }
+
+    /// Merge a REST page (newest-first) into the cache.
+    pub fn add_history(&mut self, channel: Id, before: Option<Id>, mut msgs: Vec<Message>) {
+        self.learn_page(&mut msgs);
+        let cm = self.messages.entry(channel).or_default();
+        // An older page asked for before the list changed under it (Jump To
+        // Present, a jump): it no longer joins on.
+        if let Some(b) = before {
+            if cm.list.first().is_some_and(|f| f.id != b) {
+                cm.loading = false;
+                return;
+            }
+        }
+        // The newest page while a jump has the list further back: it's the
+        // present to go back to, not part of what's shown.
+        if before.is_none() && cm.newer {
+            msgs.sort_unstable_by_key(|m| m.id);
+            cm.present = msgs;
+            cm.loading = false;
+            cm.stale = false;
+            return;
+        }
         // The disk-cached page is replaced by the real one (it may have
         // messages deleted since).
         if before.is_none() && cm.from_cache {
-            cm.list.retain(|m| m.meta.pending);
+            cm.list.retain(|m| m.meta.pending || m.meta.failed);
             cm.from_cache = false;
             cm.loaded = false;
         }
@@ -2526,23 +3186,22 @@ impl Store {
 
     pub fn reaction_event(&mut self, event: &str, v: &Value) {
         let (Some(ch), Some(mid)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["message_id"])) else { return };
-        let mine = self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id();
-        let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
-        let Some(m) = self.message_mut(ch, mid) else { return };
-        match event {
-            "MESSAGE_REACTION_ADD" => count_reaction(m, emoji, true, mine),
-            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine),
-            "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
-            "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
-            _ => {}
+        let mine = self.reaction_is_mine(v);
+        if let Some(m) = self.message_mut(ch, mid) {
+            apply_reaction_event(m, event, v, mine);
         }
+    }
+
+    /// Whether a reaction event is about your own reaction.
+    pub fn reaction_is_mine(&self, v: &Value) -> bool {
+        self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id()
     }
 
     /// Your reaction added or taken away at once, before Discord answers
     /// (its echo then changes nothing, since yours count once).
-    pub fn my_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, add: bool) {
+    pub fn my_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool) {
         if let Some(m) = self.message_mut(channel, msg) {
-            count_reaction(m, emoji, add, true);
+            count_reaction(m, emoji, add, true, burst);
         }
     }
 
@@ -2586,26 +3245,57 @@ impl Store {
     }
 }
 
+/// A reaction event (`event`, Discord's payload `v`) on one copy of its
+/// message: the chat's, or a forum card's.
+pub fn apply_reaction_event(m: &mut Message, event: &str, v: &Value, mine: bool) {
+    let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
+    let burst = v["burst"] == true || v["type"] == 1;
+    match event {
+        "MESSAGE_REACTION_ADD" => {
+            count_reaction(m, emoji.clone(), true, mine, burst);
+            // A Super Reaction brings its colours.
+            let colors = v["burst_colors"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>());
+            if let (true, Some(colors), Some(r)) = (burst, colors.filter(|c| !c.is_empty()), m.reactions.iter_mut().find(|r| r.emoji.same(&emoji))) {
+                r.burst_colors = colors;
+            }
+        }
+        "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst),
+        "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
+        "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
+        _ => {}
+    }
+}
+
 /// One reaction added to or taken from `m` (`mine`: yours, which counts
 /// once however often it's reported).
-fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool) {
+fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, burst: bool) {
     let pos = m.reactions.iter().position(|r| r.emoji.same(&emoji));
     match (add, pos) {
         (true, Some(i)) => {
             let r = &mut m.reactions[i];
-            if !(mine && r.me) {
+            let me = if burst { &mut r.me_burst } else { &mut r.me };
+            if !(mine && *me) {
                 r.count += 1;
-                r.me |= mine;
+                *me |= mine;
+                r.count_details.burst += u32::from(burst);
+                r.count_details.normal = r.normal_count();
             }
         }
-        (true, None) => m.reactions.push(Reaction { count: 1, me: mine, emoji }),
+        (true, None) => m.reactions.push(Reaction {
+            count: 1, me: mine && !burst, me_burst: mine && burst, emoji, burst_colors: Vec::new(),
+            count_details: discord::model::ReactionCounts { normal: u32::from(!burst), burst: u32::from(burst) },
+        }),
         (false, Some(i)) => {
             let r = &mut m.reactions[i];
-            if mine && !r.me {
+            let count = if burst { r.count_details.burst } else { r.normal_count() };
+            let me = if burst { &mut r.me_burst } else { &mut r.me };
+            if count == 0 || (mine && !*me) {
                 return;
             }
-            r.me &= !mine;
+            *me &= !mine;
             r.count = r.count.saturating_sub(1);
+            r.count_details.burst -= u32::from(burst);
+            r.count_details.normal = r.normal_count();
             if r.count == 0 {
                 m.reactions.remove(i);
             }
@@ -2619,12 +3309,52 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn a_reaction_event_counts_on_any_copy_of_the_message() {
+        // (A forum card keeps its own copy of a post's first message.)
+        let mut m = Message { id: Id(5), channel_id: Id(5), ..Default::default() };
+        let from = |user: &str| json!({"channel_id": "5", "message_id": "5", "user_id": user, "emoji": {"id": null, "name": "\u{2705}"}});
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("9"), false);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        // (Yours, reported twice, counts once.)
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        assert_eq!((m.reactions.len(), m.reactions[0].count, m.reactions[0].me), (1, 2, true));
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE", &from("9"), false);
+        assert_eq!(m.reactions[0].count, 1);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE_ALL", &json!({}), false);
+        assert!(m.reactions.is_empty());
+    }
+
+    #[test]
+    fn late_echo_replaces_only_the_matching_failed_send() {
+        let mut store = Store::default();
+        let ch = Id(7);
+        store.messages.entry(ch).or_default().loaded = true;
+        let mut failed = Message { channel_id: ch, id: Id(1), nonce: Some(json!("451")), ..Default::default() };
+        failed.author.id = Id(13);
+        failed.meta.failed = true;
+        store.insert_message(failed.clone());
+        let mut echo = failed;
+        echo.meta = Default::default();
+        echo.id = Id(2);
+        echo.nonce = Some(json!(451));
+        echo.author.id = Id(14);
+        store.insert_message(echo.clone());
+        assert!(store.message(ch, Id(1)).is_some());
+        echo.id = Id(3);
+        echo.author.id = Id(13);
+        store.insert_message(echo);
+        assert!(store.message(ch, Id(1)).is_none());
+        assert_eq!(store.messages[&ch].list.len(), 2);
+    }
+
     fn rows(store: &Store, gid: Id) -> Vec<String> {
         store
             .channel_rows(gid)
             .into_iter()
             .map(|r| match r {
                 ChannelRow::Category { name, .. } => format!("[{name}]"),
+                ChannelRow::Pinned => "[Pinned Channels]".to_string(),
                 ChannelRow::Channel { name, .. } => name,
                 ChannelRow::Thread { name, last, .. } => format!("  {name}{}", if last { " (last)" } else { "" }),
             })
@@ -2783,6 +3513,8 @@ mod tests {
         assert!(!can(11), "Add Reactions denied");
         assert!(can(20) && can(21), "open, or archived but could be reopened");
         assert!(!can(22), "archived and locked");
+        assert!(store.can_send(&store.channels[&Id(20)]));
+        assert!(!store.can_send(&store.channels[&Id(22)]));
         assert!(!can(23), "media post");
         assert!(can(100));
         assert!(!can(101), "Discord's system DM");
@@ -3095,6 +3827,69 @@ mod tests {
         assert!(store.voice.is_empty() && store.voice_flags.is_empty());
     }
 
+    /// A Stage's voice states read as Discord web reads them, and its
+    /// instances come and go with the gateway.
+    #[test]
+    fn stage_roles_and_instances() {
+        let mut store = Store::default();
+        let state = |user: u64, suppress: bool, hand: Option<&str>| json!({ "guild_id": "1", "channel_id": "5", "user_id": user.to_string(), "suppress": suppress, "request_to_speak_timestamp": hand });
+        store.voice_state_update(&state(10, true, None));
+        store.voice_state_update(&state(11, true, Some("2026-12-14T08:00:00.000Z")));
+        store.voice_state_update(&state(12, false, Some("2026-12-14T08:01:00.000Z")));
+        store.voice_state_update(&state(13, false, None));
+        let role = |s: &Store, u: u64| s.voice_flags_in(Id(5), Id(u)).stage_role();
+        assert_eq!(role(&store, 10), StageRole::Audience);
+        assert_eq!(role(&store, 11), StageRole::Requested);
+        assert_eq!(role(&store, 12), StageRole::Invited);
+        assert_eq!(role(&store, 13), StageRole::Speaker);
+        assert!(store.voice_flags_in(Id(5), Id(11)).hand_at < store.voice_flags_in(Id(5), Id(12)).hand_at);
+        store.stage_instance_update(&json!({ "id": "7", "guild_id": "1", "channel_id": "5", "topic": "Q&A", "privacy_level": 2 }));
+        assert_eq!(store.stage_instances.get(&Id(5)).map(|s| s.topic.as_str()), Some("Q&A"));
+        store.stage_instance_delete(&json!({ "id": "7", "guild_id": "1", "channel_id": "5" }));
+        assert!(store.stage_instances.is_empty());
+    }
+
+    /// Discord web's send checks, in its notice order.
+    #[test]
+    fn send_gates_follow_discord() {
+        let mut store = Store::default();
+        // An account made at 2026-12-14 00:00 UTC (id from its time).
+        let made = 1_765_670_400_000_u64;
+        let me = Id((made - 1_420_070_400_000) << 22);
+        store.me = Some(User { id: me, username: "me".into(), ..Default::default() });
+        store.account_checks = Some(AccountChecks { verified: true, claimed: true, phone: false });
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "owner_id": "1", "verification_level": 3, "features": ["MEMBER_VERIFICATION_GATE_ENABLED"],
+            "roles": [{ "id": "500", "name": "@everyone" }, { "id": "600", "name": "Bot", "managed": true }, { "id": "700", "name": "Fan" }] }));
+        let joined = made as i64 + 60 * 60_000;
+        let member = |pending: bool, roles: &[&str]| json!({ "guild_id": "500", "user": { "id": me.to_string() }, "roles": roles, "pending": pending, "joined_at": chrono::DateTime::from_timestamp_millis(joined).unwrap().to_rfc3339() });
+        store.member_update(&member(true, &[]));
+        let g = Id(500);
+        assert_eq!(store.send_gate(g, joined), Some(SendGate::Screening));
+        store.join_request_update(&json!({ "guild_id": "500", "user_id": me.to_string(), "application_status": "SUBMITTED" }));
+        assert_eq!(store.send_gate(g, joined), Some(SendGate::Submitted));
+        store.member_update(&member(false, &[]));
+        // Ten minutes from joining; the account's five are long gone.
+        assert_eq!(store.send_gate(g, joined + 1000), Some(SendGate::NewMember(joined + 10 * 60_000)));
+        assert_eq!(store.send_gate(g, joined + 10 * 60_000), None);
+        // A role of your own skips the checks; a bot's managed one doesn't.
+        store.member_update(&member(false, &["600"]));
+        assert!(store.send_gate(g, joined + 1000).is_some());
+        store.member_update(&member(false, &["700"]));
+        assert_eq!(store.send_gate(g, joined + 1000), None);
+        // An unverified email comes before the wait; no email at all first.
+        store.member_update(&member(false, &[]));
+        store.account_checks = Some(AccountChecks { verified: false, claimed: true, phone: false });
+        assert_eq!(store.send_gate(g, joined + 1000), Some(SendGate::Email));
+        store.account_checks = Some(AccountChecks { verified: false, claimed: false, phone: false });
+        assert_eq!(store.send_gate(g, joined + 1000), Some(SendGate::NotClaimed));
+        // A phone number passes it all; so does owning the server.
+        store.account_checks = Some(AccountChecks { verified: false, claimed: true, phone: true });
+        assert_eq!(store.send_gate(g, joined + 1000), None);
+        store.account_checks = Some(AccountChecks { verified: false, claimed: false, phone: false });
+        store.guild_update(&json!({ "id": "500", "owner_id": me.to_string() }));
+        assert_eq!(store.send_gate(g, joined + 1000), None);
+    }
+
     /// A thread you never joined doesn't light up its server; one you're in does.
     #[test]
     fn only_joined_threads_make_a_server_unread() {
@@ -3308,6 +4103,22 @@ mod tests {
     }
 
     #[test]
+    fn a_super_reaction_is_independent_of_the_normal_one() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.add_history(Id(9), None, vec![Message { id: Id(50), channel_id: Id(9), ..Default::default() }]);
+        let mut event = json!({"channel_id":"9", "message_id":"50", "user_id":"1", "emoji":{"name":"wave"}});
+        store.reaction_event("MESSAGE_REACTION_ADD", &event);
+        event["type"] = json!(1);
+        store.reaction_event("MESSAGE_REACTION_ADD", &event);
+        let r = &store.message(Id(9), Id(50)).unwrap().reactions[0];
+        assert_eq!((r.normal_count(), r.count_details.burst, r.me, r.me_burst), (1, 1, true, true));
+        store.reaction_event("MESSAGE_REACTION_REMOVE", &event);
+        let r = &store.message(Id(9), Id(50)).unwrap().reactions[0];
+        assert_eq!((r.count, r.count_details.burst, r.me, r.me_burst), (1, 0, true, false));
+    }
+
+    #[test]
     fn your_reaction_shows_before_discord_answers() {
         let mut store = Store::default();
         store.me = Some(User { id: Id(1), ..Default::default() });
@@ -3317,13 +4128,13 @@ mod tests {
         let from = |user: &str| json!({ "channel_id": "9", "message_id": "50", "user_id": user, "emoji": { "name": "🦀" } });
         let shown = |store: &Store| store.message(Id(9), Id(50)).map(|m| m.reactions.iter().map(|r| (r.count, r.me)).collect::<Vec<_>>());
 
-        store.my_reaction(Id(9), Id(50), crab.clone(), true);
+        store.my_reaction(Id(9), Id(50), crab.clone(), true, false);
         assert_eq!(shown(&store), Some(vec![(1, true)]), "shown at once");
         store.reaction_event("MESSAGE_REACTION_ADD", &from("1"));
         assert_eq!(shown(&store), Some(vec![(1, true)]), "the echo changes nothing");
         // Someone else reacts too, then Discord refuses yours: theirs stays.
         store.reaction_event("MESSAGE_REACTION_ADD", &from("2"));
-        store.my_reaction(Id(9), Id(50), crab.clone(), false);
+        store.my_reaction(Id(9), Id(50), crab.clone(), false, false);
         assert_eq!(shown(&store), Some(vec![(1, false)]));
         store.reaction_event("MESSAGE_REACTION_REMOVE", &from("1"));
         assert_eq!(shown(&store), Some(vec![(1, false)]), "a second removal of yours changes nothing");
@@ -3427,6 +4238,59 @@ mod tests {
         let list = merge_page(list, fresh);
         assert_eq!(list.iter().map(|m| m.id.0).collect::<Vec<_>>(), [6, 7, 8, 9, 10, 11, 12, 13]);
         assert!(list[4].meta.deleted && list[4].content == "edited");
+    }
+
+    /// Newest first, as Discord sends a page.
+    fn rpage(ids: impl DoubleEndedIterator<Item = u64>) -> Vec<Message> {
+        page(&ids.rev().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_jump_far_back_reads_there_and_comes_back_as_discord_web_does() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(1000)), ..Default::default() });
+        store.add_history(ch, None, rpage(951..=1000));
+        // The page around 500: 15 on each side, so older and newer both wait.
+        store.add_page(ch, Page::Around(Id(500)), rpage(485..=514));
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list[0].id, cm.list.last().unwrap().id, cm.has_more, cm.newer), (Id(485), Id(514), true, true));
+        assert_eq!((cm.present.len(), cm.present[0].id), (50, Id(951)), "the newest kept aside");
+        // A live message isn't put after it, and the kept present is out of date.
+        let live = Message { id: Id(1001), channel_id: ch, ..Default::default() };
+        assert!(!store.insert_message(live));
+        assert!(store.messages[&ch].present.is_empty());
+        // Scrolling down: a full page after it, then a short one with the newest.
+        store.add_page(ch, Page::After(Id(514)), rpage(515..=564));
+        assert!(store.messages[&ch].newer);
+        store.channels.get_mut(&ch).unwrap().last_message_id = Some(Id(570));
+        store.add_page(ch, Page::After(Id(564)), rpage(565..=570));
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list.len(), cm.newer), (86, false), "back at the present");
+        // Jump back again, then Jump To Present with nothing new: no request.
+        store.add_page(ch, Page::Around(Id(100)), rpage(85..=114));
+        assert!(store.back_to_present(ch));
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list[0].id, cm.list.last().unwrap().id, cm.newer, cm.has_more), (Id(521), Id(570), false, true));
+        // An older page asked for before that, for the list as it was: let go.
+        store.add_page(ch, Page::Before(Id(85)), rpage(35..=84));
+        assert_eq!(store.messages[&ch].list[0].id, Id(521));
+    }
+
+    #[test]
+    fn a_jump_near_the_newest_joins_what_is_loaded() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(1000)), ..Default::default() });
+        store.add_history(ch, None, rpage(951..=1000));
+        // Around 940: it meets what's loaded, so it joins on.
+        store.add_page(ch, Page::Around(Id(940)), rpage(925..=954));
+        let cm = &store.messages[&ch];
+        assert_eq!((cm.list[0].id, cm.list.len(), cm.newer, cm.has_more), (Id(925), 76, false, true));
+        // Near the channel's start: nothing older to ask for.
+        let mut store = Store::default();
+        store.add_page(ch, Page::Around(Id(3)), rpage(1..=17));
+        assert!(!store.messages[&ch].has_more);
     }
 
     #[test]

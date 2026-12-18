@@ -281,8 +281,8 @@ pub struct VoicePrefs {
     pub push_to_talk: bool,
     pub ptt_key: u32,
     /// System > Custom Keybinds: Toggle Mute and Toggle Deafen (Windows), a
-    /// virtual key with `overlay::MOD_*` modifier bits, as recorded by
-    /// `overlay::combo_pressed`; key 0: not set.
+    /// virtual key (a mouse button too) with `overlay::MOD_*` modifier bits,
+    /// as recorded by `hotkey::toggle_combo_pressed`; key 0: not set.
     pub toggle_mute_key: u32,
     pub toggle_mute_mods: u32,
     pub toggle_deafen_key: u32,
@@ -296,6 +296,9 @@ pub struct VoicePrefs {
     pub always_preview_video: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
+    /// Windows' "Fix Frozen Fullscreen Games": a shared game whose exclusive fullscreen froze
+    /// the stream gets a one pixel taller window while you stream it (`voice::set_fullscreen_fix`).
+    pub fullscreen_fix: bool,
     /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
     /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
     pub stream_preset: u8,
@@ -364,6 +367,7 @@ impl Default for VoicePrefs {
             camera_device_name: None,
             always_preview_video: false,
             video_hardware_acceleration: true,
+            fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
             stream_resolution: 720,
             stream_fps: 30,
@@ -530,6 +534,7 @@ impl VoiceUi {
     pub fn apply(&self) {
         voice::set_audio_settings(&self.prefs.audio());
         voice::set_video_hardware_acceleration(self.prefs.video_hardware_acceleration);
+        voice::set_fullscreen_fix(self.prefs.fullscreen_fix);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
         use crate::hotkey::Toggle;
@@ -1068,12 +1073,24 @@ impl RustCord {
             log::info!("voice: RUSTCORD_DEV_CALL is set; not joining {channel}");
             return;
         }
+        // People you blocked or ignored are there: Discord asks first (not in
+        // a server you're only previewing, which can't be joined anyway).
+        let previewing = self.store.channels.get(&channel).and_then(|c| c.guild_id).is_some_and(|g| self.store.lurking.contains(&g));
+        if !previewing && self.voice_warning_stops(channel) {
+            return;
+        }
         if self.demo {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
+        // Rules screening first: Discord web opens the form instead.
+        if self.screening_stops(self.store.channels.get(&channel).and_then(|c| c.guild_id)) {
+            return;
+        }
         // (Picking a voice channel is using Discord, for being away.)
         crate::presence::active();
+        // (A Stage's audience sends nothing from the mic, from the start.)
+        self.stage_ui_joining(channel);
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         // A server you're previewing can't be talked in (Discord's client
         // allows a lurker no Connect).
@@ -1113,6 +1130,8 @@ impl RustCord {
             gateway_session: self.store.session_id.clone(),
             bitrate_sent: None,
         });
+        // Who's there already isn't news to a "Leave voice?".
+        self.voice_warning_watch();
         // The call's server sends its voice changes one by one from here on,
         // whichever server is open.
         if let Some(guild) = guild {
@@ -1235,6 +1254,7 @@ impl RustCord {
     }
 
     pub fn leave_voice(&mut self) {
+        self.stage_ui_joining_none();
         // The Noise Suppression popout and its mic test go with the call
         // (you stay deafened if the test deafened you, as in Discord).
         if self.noise_popout_open() || self.voice_ui.test_deafened {
@@ -1246,6 +1266,7 @@ impl RustCord {
         self.camera_when_connected = None;
         self.end_streams();
         let Some(v) = self.voice.take() else { return };
+        self.voice_warning_watch();
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
             return;
         }
@@ -1542,6 +1563,7 @@ impl RustCord {
                 v.up_since = Some(Instant::now());
                 if first {
                     self.voice_cue(crate::audio::Cue::Join);
+                    self.entrance_sound();
                 }
             }
             voice::VoiceEvent::Speaking { user_id, speaking } => {
@@ -1772,6 +1794,8 @@ impl RustCord {
         ui.painter().rect_stroke(sb, 8.0, Stroke::new(1.0_f32, rgba(151, 151, 159, 10)));
         ui.painter().text(sb.center(), Align2::CENTER_CENTER, crate::ui::soundboard::SOUNDBOARD, icon_font(18.0), t.header_primary);
         self.soundboard_anchor(sb);
+        // (Where Ctrl + Shift + B opens it.)
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(crate::ui::soundboard::BUTTON_RECT), sb));
         if br.on_hover_text(crate::i18n::tr("Open Soundboard")).clicked() {
             self.toggle_soundboard(sb);
         }

@@ -116,6 +116,7 @@ pub mod permissions {
     pub const ADMINISTRATOR: u64 = 1 << 3;
     pub const MANAGE_CHANNELS: u64 = 1 << 4;
     pub const MANAGE_GUILD: u64 = 1 << 5;
+    pub const ADD_REACTIONS: u64 = 1 << 6;
     pub const VIEW_CHANNEL: u64 = 1 << 10;
     pub const SEND_MESSAGES: u64 = 1 << 11;
     pub const EMBED_LINKS: u64 = 1 << 14;
@@ -126,6 +127,8 @@ pub mod permissions {
     pub const MOVE_MEMBERS: u64 = 1 << 24;
     pub const CHANGE_NICKNAME: u64 = 1 << 26;
     pub const MANAGE_ROLES: u64 = 1 << 28;
+    pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+    pub const MANAGE_THREADS: u64 = 1 << 34;
     pub const USE_EXTERNAL_STICKERS: u64 = 1 << 37;
 }
 
@@ -155,14 +158,25 @@ pub struct Activity {
     pub sync_id: Option<String>,
     /// Spotify: `spotify:<user id>` party (Listen Along joins it).
     pub party: Option<ActivityParty>,
-    /// Activity flags (256: an embedded activity, played inside a call).
+    /// Activity flags (2: others can ask to join, 16: others can listen or
+    /// watch along, 256: an embedded activity, played inside a call).
     pub flags: u32,
+    /// The platforms the game can be played on (`supported_platforms`), as
+    /// [`platform`] bits: a game invite's card lists them. Read only.
+    #[serde(deserialize_with = "platform_bits", skip_serializing)]
+    pub supported_platforms: u8,
+    /// The session it comes from (an invite to it names it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ActivityParty {
     pub id: Option<String>,
+    /// [in it now, room for], when the game says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec<i64>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -205,6 +219,33 @@ fn list_or_text<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Res
     d.deserialize_any(ListOrText(std::marker::PhantomData))
 }
 
+/// The platforms an activity's game is on, one bit each (Discord's
+/// `supported_platforms`: "android", "ios", "ps4"/"ps5", "xbox", "desktop",
+/// "meta_quest"; the others, like "embedded", have no icon and are left out).
+pub mod platform {
+    pub const ANDROID: u8 = 1;
+    pub const IOS: u8 = 2;
+    pub const PLAYSTATION: u8 = 4;
+    pub const XBOX: u8 = 8;
+    pub const DESKTOP: u8 = 16;
+    pub const VR: u8 = 32;
+}
+
+fn platform_bits<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let Value::Array(list) = Value::deserialize(d)? else { return Ok(0) };
+    Ok(list.iter().fold(0, |bits, p| {
+        bits | match p.as_str() {
+            Some("android") => platform::ANDROID,
+            Some("ios") => platform::IOS,
+            Some("ps4" | "ps5") => platform::PLAYSTATION,
+            Some("xbox") => platform::XBOX,
+            Some("desktop") => platform::DESKTOP,
+            Some("meta_quest") => platform::VR,
+            _ => 0,
+        }
+    }))
+}
+
 fn lenient_u64<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::Number(n) => n.as_u64().or_else(|| n.as_f64().map(|f| f as u64)),
@@ -220,6 +261,9 @@ pub struct ActivityAssets {
     pub large_text: Option<String>,
     pub small_image: Option<String>,
     pub small_text: Option<String>,
+    /// The picture across the top of this game's invites in chat.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invite_cover_image: Option<String>,
 }
 
 impl Activity {
@@ -971,6 +1015,8 @@ pub struct Guild {
     pub unavailable: bool,
     /// Banner hash (shown at the top of the channel list).
     pub banner: Option<String>,
+    /// Invite splash hash (behind onboarding and its blocked page).
+    pub splash: Option<String>,
     /// Boost level 0-3.
     pub premium_tier: Option<u8>,
     pub premium_subscription_count: Option<u32>,
@@ -985,6 +1031,14 @@ pub struct Guild {
     /// Everyone in the server (`member_count` on READY and GUILD_CREATE
     /// guilds); None until Discord says.
     pub member_count: Option<u64>,
+    /// What members need before they can talk (0 none, 1 a verified email,
+    /// 2 also an account over 5 minutes old, 3 also a member for over 10
+    /// minutes, 4 a verified phone).
+    pub verification_level: u8,
+    /// The role members need before they can talk, if the server set one.
+    pub verification_role_id: Option<Id>,
+    /// Server Guide links to this channel from "Read the rules".
+    pub rules_channel_id: Option<Id>,
 }
 
 /// A server's own tag: the letters and the badge image hash.
@@ -1001,6 +1055,9 @@ impl Guild {
     pub fn apply_extras(&mut self, v: &Value) {
         if v.get("banner").is_some() {
             self.banner = v["banner"].as_str().map(String::from);
+        }
+        if v.get("splash").is_some() {
+            self.splash = v["splash"].as_str().map(String::from);
         }
         if let Some(n) = v["premium_tier"].as_u64() {
             self.premium_tier = Some(n as u8);
@@ -1020,6 +1077,20 @@ impl Guild {
         if v.get("profile").is_some() {
             self.profile = Option::<GuildTag>::deserialize(&v["profile"]).ok().flatten();
         }
+        if let Some(n) = v["verification_level"].as_u64() {
+            self.verification_level = n.min(4) as u8;
+        }
+        if v.get("rules_channel_id").is_some() {
+            self.rules_channel_id = Id::from_value(&v["rules_channel_id"]);
+        }
+        if v.get("verification_role_id").is_some() {
+            self.verification_role_id = Id::from_value(&v["verification_role_id"]);
+        }
+    }
+
+    /// Whether `features` lists `name` (COMMUNITY, MEMBER_VERIFICATION_GATE_ENABLED…).
+    pub fn has_feature(&self, name: &str) -> bool {
+        self.features.as_ref().is_some_and(|f| f.iter().any(|f| f == name))
     }
 
     /// (letters, badge image URL) of the tag members can wear: Discord
@@ -1175,9 +1246,12 @@ impl Channel {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ThreadMetadata {
+    pub auto_archive_duration: Option<u32>,
     pub archived: bool,
     pub locked: bool,
     pub create_timestamp: Option<String>,
+    /// Private threads: whether members who aren't moderators may add people.
+    pub invitable: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1221,6 +1295,12 @@ pub struct Attachment {
     pub duration_secs: Option<f32>,
     /// A voice message's loudness over time: up to 256 bytes, base64.
     pub waveform: Option<String>,
+    /// Discord's attachment flags (8 spoiler, 16 explicit, 32 animated, 64 gore…).
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
+    /// The version of Discord's sensitive-media scan that looked at it: none
+    /// yet, or -1 once RustCord stopped waiting for one (as Discord web does).
+    pub content_scan_version: Option<i64>,
 }
 
 impl Attachment {
@@ -1246,6 +1326,9 @@ pub struct EmbedMedia {
     pub height: Option<u32>,
     /// Discord's tiny blurred preview (a base64 ThumbHash).
     pub placeholder: Option<String>,
+    /// Discord's embed media flags (32: an animated picture).
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1331,6 +1414,17 @@ pub struct UnfurledMedia {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub content_type: Option<String>,
+    /// What Discord's sensitive-media scan found (flags 1 explicit, 2 gore).
+    pub content_scan_metadata: Option<ScanMetadata>,
+}
+
+/// A component media item's scan result.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ScanMetadata {
+    pub version: i64,
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
 }
 
 impl UnfurledMedia {
@@ -1373,6 +1467,11 @@ pub struct Embed {
     pub footer: Option<EmbedFooter>,
     /// ISO-8601, shown after the footer text.
     pub timestamp: Option<String>,
+    /// Discord's embed flags (16 explicit, 64 gore…) and the scan version
+    /// behind them, as on attachments.
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
+    pub content_scan_version: Option<i64>,
 }
 
 impl Embed {
@@ -1436,8 +1535,26 @@ impl ReactionEmoji {
 #[serde(default)]
 pub struct Reaction {
     pub count: u32,
+    pub count_details: ReactionCounts,
     pub me: bool,
+    pub me_burst: bool,
     pub emoji: ReactionEmoji,
+    /// A Super Reaction's colours (hex), from the emoji, for its chip.
+    pub burst_colors: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct ReactionCounts {
+    pub normal: u32,
+    pub burst: u32,
+}
+
+impl Reaction {
+    /// Older cached messages have only the combined count.
+    pub fn normal_count(&self) -> u32 {
+        self.count.saturating_sub(self.count_details.burst)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1473,6 +1590,8 @@ pub struct LocalMeta {
     /// Optimistically inserted, waiting for the gateway echo.
     pub pending: bool,
     pub failed: bool,
+    /// Original send, including any uploads, until a gateway echo replaces the row.
+    pub outgoing: Option<std::sync::Arc<OutgoingMessage>>,
     /// Number of files being uploaded with this (pending) message.
     pub uploading: usize,
 }
@@ -1495,6 +1614,8 @@ pub struct Message {
     pub author: User,
     pub member: Option<PartialMember>,
     pub content: String,
+    /// Sent with /tts: read aloud to everyone viewing the channel.
+    pub tts: bool,
     /// A DM call's system message (type 3): who took part, and when it ended.
     pub call: Option<MessageCall>,
     pub timestamp: String,
@@ -1504,6 +1625,9 @@ pub struct Message {
     pub mentions: Vec<User>,
     pub mention_roles: Vec<Id>,
     pub mention_everyone: bool,
+    /// The games its `<@$id>` mentions name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mention_games: Vec<GameMention>,
     pub referenced_message: Option<Box<Message>>,
     #[serde(rename = "type")]
     pub kind: u8,
@@ -1523,11 +1647,53 @@ pub struct Message {
     /// "used /command" header on slash-command replies.
     pub interaction_metadata: Option<InteractionMetadata>,
     pub poll: Option<Poll>,
+    /// An invite to someone's game or Spotify ("Listen Along"). (Boxed, as
+    /// most messages have none: a pointer's room in each one.)
+    pub activity: Option<Box<MessageActivity>>,
+    /// The game such an invite is for.
+    pub application: Option<Box<AppInfo>>,
     /// The thread started from this message (flag 32): the store keeps it
     /// with the other channels (same id as the message).
     pub thread: Option<Box<Channel>>,
     #[serde(skip)]
     pub meta: LocalMeta,
+}
+
+/// A game a message mentions (`<@$id>`): its name and icon.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GameMention {
+    pub id: Id,
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+impl GameMention {
+    /// Discord's game icon, at `size` px.
+    pub fn icon_url(&self, size: u32) -> Option<String> {
+        self.icon.as_ref().map(|h| format!("https://cdn.discordapp.com/app-icons/{}/{h}.png?size={size}&keep_aspect_ratio=false", self.id))
+    }
+}
+
+/// What a message invites to: 1 join a game, 3 listen along on Spotify,
+/// 5 ask to join a game (and the party it's for: `spotify:<user id>` for
+/// Spotify).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MessageActivity {
+    #[serde(rename = "type")]
+    pub kind: u8,
+    pub party_id: Option<String>,
+    /// The game's name and icon (an app asset) for this invite only.
+    pub name_override: Option<String>,
+    pub icon_override: Option<String>,
+}
+
+pub mod message_activity {
+    pub const JOIN: u8 = 1;
+    pub const LISTEN: u8 = 3;
+    pub const WATCH: u8 = 4;
+    pub const JOIN_REQUEST: u8 = 5;
 }
 
 /// A poll on a message: question, answers, and the vote counts so far.
@@ -1685,6 +1851,11 @@ impl Message {
 
     /// Apply a (possibly partial) MESSAGE_UPDATE payload.
     pub fn apply_partial(&mut self, v: &Value) {
+        if let Some(poll) = v.get("poll") {
+            if let Ok(poll) = Option::<Poll>::deserialize(poll) {
+                self.poll = poll;
+            }
+        }
         if let Some(c) = v.get("content").and_then(Value::as_str) {
             self.content = c.to_string();
         }
@@ -1720,15 +1891,26 @@ impl Message {
     }
 }
 
+/// In Discord web's key order: a reply's `{guild_id, channel_id,
+/// message_id}`, a forward's with `type` and `forward_only` after them.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct MessageReference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<Id>,
+    pub channel_id: Id,
+    pub message_id: Id,
     /// 0 = reply, 1 = forward.
     #[serde(rename = "type", skip_serializing_if = "is_zero_u8")]
     pub kind: u8,
-    pub message_id: Id,
-    pub channel_id: Id,
+    /// A forward of only some of the message (the media viewer's Forward:
+    /// one picture).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub guild_id: Option<Id>,
+    pub forward_only: Option<ForwardOnly>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ForwardOnly {
+    pub attachment_ids: Vec<Id>,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -1739,6 +1921,7 @@ fn is_zero_u8(v: &u8) -> bool {
 #[derive(Clone, Debug)]
 pub struct Upload {
     pub filename: String,
+    pub description: Option<String>,
     pub data: UploadData,
 }
 
@@ -1748,6 +1931,30 @@ pub struct Upload {
 pub enum UploadData {
     Memory(std::sync::Arc<[u8]>),
     Disk(std::path::PathBuf),
+    /// A file RustCord made for the upload (a compressed copy), deleted once
+    /// the message box and any retry of the message let go of it.
+    Temporary(std::sync::Arc<TempFile>),
+}
+
+/// A file that is deleted when this is dropped.
+#[derive(Debug)]
+pub struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    /// Takes charge of the file at `path`: it goes when this does.
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Upload {
@@ -1756,6 +1963,7 @@ impl Upload {
         match &self.data {
             UploadData::Memory(b) => Ok(b.clone()),
             UploadData::Disk(p) => std::fs::read(p).map(Into::into),
+            UploadData::Temporary(f) => std::fs::read(f.path()).map(Into::into),
         }
     }
 }
@@ -1785,6 +1993,23 @@ pub struct OutgoingMessage {
     /// The answer to a captcha Discord demanded for this message, solved by the person.
     #[serde(skip)]
     pub captcha: Option<CaptchaAnswer>,
+    /// An invite to your game or Spotify: `{type, session_id, party_id}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_id: Option<Id>,
+    /// Set on a voice message: the length and waveform Discord shows for its one audio
+    /// file, sent with that file's `attachments` entry.
+    #[serde(skip)]
+    pub voice: Option<VoiceMessageMeta>,
+}
+
+/// What a voice message says about its recording, besides the file itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceMessageMeta {
+    pub duration_secs: f64,
+    /// Base64 of up to 256 loudness bytes, 0 (silent) to 255.
+    pub waveform: String,
 }
 
 /// A solved captcha, sent back with the request that Discord challenged.
