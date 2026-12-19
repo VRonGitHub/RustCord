@@ -132,6 +132,7 @@ pub struct ComposeTools {
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
     /// Ctrl+V went down this frame (see `crate::clipboard`).
     pub paste_key: bool,
+    pub ime_channel: Option<Id>,
     pub upload_edit: Option<UploadEdit>,
     /// Channel, message and attachment awaiting confirmation.
     pub remove_attachment: Option<(Id, Id, Id)>,
