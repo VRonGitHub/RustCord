@@ -1512,11 +1512,11 @@ impl RustCord {
                         u.check_now();
                     }
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::ToggleMute => self.toggle_self_mute(),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::ToggleDeafen => self.toggle_self_deaf(),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 TrayAction::VoiceSettings => {
                     self.show_window(ctx);
                     self.settings_tab = SettingsTab::VoiceVideo;
@@ -4991,7 +4991,7 @@ impl RustCord {
     /// the call you're in, else whether anything is unread. Handed to the
     /// tray only when that changes; its few icons are made once.
     fn update_tray(&mut self) {
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "linux")) {
             return;
         }
         let call = self.voice.as_ref().filter(|v| v.connected).map(|_| {

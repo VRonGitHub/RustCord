@@ -21,12 +21,12 @@ pub enum TrayAction {
     About,
     /// "Check For Updates...": Settings → About, checking right away.
     CheckForUpdates,
-    /// The call's items (Windows, while in a call).
-    #[cfg(windows)]
+    /// The call's items (Windows and Linux, while in a call).
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleMute,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     ToggleDeafen,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     VoiceSettings,
     /// Confirmed: log out, clear RustCord's settings and cache, restart.
     Reset,
@@ -76,7 +76,7 @@ pub struct Notification {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{remove, start};
+pub use linux::{remove, set_tray_state, start};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -110,7 +110,7 @@ pub fn notify(_: Notification) {}
 pub fn clear_notifications() {}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_tray_state(_: TrayState) {}
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_badge(_: isize, _: Badge) {}
@@ -195,7 +195,7 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::TrayAction;
+    use super::{TrayAction, TrayIcon, TrayState};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
 
@@ -205,6 +205,9 @@ mod linux {
     struct Tray {
         tx: Sender<TrayAction>,
         ctx: eframe::egui::Context,
+        /// How you are in the call you're in, and whether anything is unread:
+        /// its icon follows, as on Windows.
+        state: TrayState,
     }
 
     impl Tray {
@@ -223,28 +226,64 @@ mod linux {
             "RustCord".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            icon()
+            icon(self.state.icon())
         }
         /// Left click, like Windows' tray icon: bring RustCord up.
         fn activate(&mut self, _x: i32, _y: i32) {
             self.send(TrayAction::Open);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-            use ksni::menu::{MenuItem, StandardItem};
-            // Laid out like Discord's, the name on top and greyed. (Windows
-            // also offers Reset; its native message box asks first. There's
-            // no confirmation dialog here yet, so it's left out.)
-            vec![
+            use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
+            // Laid out like Discord's (and like the Windows tray's): the name
+            // on top and greyed, then the call's Mute / Deafen / voice
+            // settings while you're in one, ticked or greyed as on Windows.
+            // (Windows also offers Reset; its native message box asks first.
+            // There's no confirmation dialog here yet, so it's left out.)
+            let mut items: Vec<ksni::MenuItem<Self>> = vec![
                 StandardItem { label: "RustCord".into(), enabled: false, ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Open RustCord").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Open)), ..Default::default() }.into(),
+            ];
+            if let Some(call) = self.state.call {
+                items.push(MenuItem::Separator);
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr(if call.server_muted { "Server Muted" } else { "Mute" }).into(),
+                        enabled: !call.server_muted,
+                        checked: call.server_muted || call.muted,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleMute)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    CheckmarkItem {
+                        label: crate::i18n::tr(if call.server_deafened { "Server Deafened" } else { "Deafen" }).into(),
+                        enabled: !call.server_deafened,
+                        checked: call.server_deafened || call.deafened,
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::ToggleDeafen)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+                items.push(
+                    StandardItem {
+                        label: crate::i18n::tr("Open Voice & Video Settings").into(),
+                        activate: Box::new(|t: &mut Tray| t.send(TrayAction::VoiceSettings)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            items.extend([
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Check For Updates...").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::CheckForUpdates)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("About").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::About)), ..Default::default() }.into(),
                 StandardItem { label: crate::i18n::tr("Restart").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Restart)), ..Default::default() }.into(),
                 MenuItem::Separator,
                 StandardItem { label: crate::i18n::tr("Quit RustCord").into(), activate: Box::new(|t: &mut Tray| t.send(TrayAction::Quit)), ..Default::default() }.into(),
-            ]
+            ]);
+            items
         }
         /// A panel restart takes the watcher away for a moment: keep the
         /// service waiting, and tell the app so a hidden window comes back.
@@ -257,33 +296,110 @@ mod linux {
         }
     }
 
-    /// RustCord's icon at the sizes panels ask for. A host scales whatever it
+    /// RustCord's icon at the sizes panels ask for, in the state asked for
+    /// (its red unread dot, its green call dot, its slash when muted): Discord's
+    /// Windows tray icons, drawn into the pixmaps. A host scales whatever it
     /// gets, but a few exact sizes stay crisp.
-    fn icon() -> Vec<ksni::Icon> {
-        static ICON: OnceLock<Vec<ksni::Icon>> = OnceLock::new();
-        ICON.get_or_init(|| {
-            let img = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
+    fn icon(kind: TrayIcon) -> Vec<ksni::Icon> {
+        static ICONS: OnceLock<[Vec<ksni::Icon>; 6]> = OnceLock::new();
+        ICONS.get_or_init(|| {
+            let base = match image::load_from_memory(include_bytes!("../assets/icon-256.png")) {
                 Ok(img) => img,
                 Err(e) => {
                     log::warn!("tray: couldn't decode the icon ({e})");
-                    return Vec::new();
+                    return Default::default();
                 }
             };
-            [16u32, 22, 24, 32, 48]
+            let all: [Vec<ksni::Icon>; 6] = [TrayIcon::Normal, TrayIcon::Unread, TrayIcon::Connected, TrayIcon::Speaking, TrayIcon::Muted, TrayIcon::Deafened]
                 .into_iter()
-                .map(|size| {
-                    let img = img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
-                    let (width, height) = img.dimensions();
-                    let mut data = img.into_vec();
-                    // ksni wants ARGB32 in network byte order; image gives RGBA.
-                    for pixel in data.as_chunks_mut::<4>().0 {
-                        pixel.rotate_right(1);
+                .map(|kind| build_icon(&base, kind))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_default();
+            all
+        })[kind as usize]
+            .clone()
+    }
+
+    /// One state of the tray icon at the sizes panels ask for. The picture is
+    /// RGBA while drawn, turned into ARGB32 in network byte order for ksni last.
+    fn build_icon(base: &image::DynamicImage, kind: TrayIcon) -> Vec<ksni::Icon> {
+        // Discord's red and greens, as in the Windows tray icons.
+        let red = [0xf0u8, 0x47, 0x47];
+        let mut out = Vec::new();
+        for size in [16u32, 22, 24, 32, 48] {
+            let mut img = base.resize_exact(size, size, image::imageops::FilterType::Lanczos3).into_rgba8();
+            let f = size as f32;
+            let set = |img: &mut image::RgbaImage, x: u32, y: u32, color: [u8; 4]| {
+                img.put_pixel(x, y, image::Rgba(color));
+            };
+            match kind {
+                TrayIcon::Normal => {}
+                TrayIcon::Unread => {
+                    // Top right, cut out of the icon (the panel shows through the ring).
+                    let (cx, cy, radius) = (f * 0.78, f * 0.19, f * 0.17);
+                    for y in 0..size {
+                        for x in 0..size {
+                            let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
+                            if d <= radius {
+                                set(&mut img, x, y, [red[0], red[1], red[2], 255]);
+                            } else if d <= radius + f * 0.07 {
+                                set(&mut img, x, y, [0, 0, 0, 0]);
+                            }
+                        }
                     }
-                    ksni::Icon { width: width as i32, height: height as i32, data }
-                })
-                .collect()
-        })
-        .clone()
+                }
+                TrayIcon::Connected | TrayIcon::Speaking => {
+                    // Discord's call circle: a dark green ring round a see-through
+                    // green when connected, solid green while you speak.
+                    let c = f / 2.0;
+                    let radius = f * 0.4375;
+                    let inner = radius - f * 0.06;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+                            let color = if d > radius {
+                                [0, 0, 0, 0]
+                            } else if kind == TrayIcon::Speaking {
+                                [0x43, 0xb5, 0x81, 255]
+                            } else if d > inner {
+                                [0x2e, 0x7c, 0x58, 242]
+                            } else {
+                                [0x44, 0xb4, 0x82, 102]
+                            };
+                            set(&mut img, x, y, color);
+                        }
+                    }
+                }
+                TrayIcon::Muted | TrayIcon::Deafened => {
+                    // Discord's slash across the icon, cut out of it.
+                    let (a, b) = (f * 0.1, f * 0.88);
+                    let half = f * 0.045;
+                    for y in 0..size {
+                        for x in 0..size {
+                            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                            let t = (((px - a) + (py - a)) / (2.0 * (b - a))).clamp(0.0, 1.0);
+                            let p = a + t * (b - a);
+                            let d = ((px - p).powi(2) + (py - p).powi(2)).sqrt();
+                            if d <= half {
+                                // The red slash, on a small dark edge so it reads on any background.
+                                set(&mut img, x, y, [red[0], red[1], red[2], 255]);
+                            } else if d <= half + f * 0.06 {
+                                set(&mut img, x, y, [0, 0, 0, 0]);
+                            }
+                        }
+                    }
+                }
+            }
+            let (width, height) = img.dimensions();
+            let mut data = img.into_vec();
+            // ksni wants ARGB32 in network byte order; image gives RGBA.
+            for pixel in data.as_chunks_mut::<4>().0 {
+                pixel.rotate_right(1);
+            }
+            out.push(ksni::Icon { width: width as i32, height: height as i32, data });
+        }
+        out
     }
 
     /// Start the tray icon. Picks arrive on the returned channel. `None` when
@@ -291,7 +407,7 @@ mod linux {
     pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
         use ksni::blocking::TrayMethods;
         let (tx, rx) = std::sync::mpsc::channel();
-        match (Tray { tx, ctx }).spawn() {
+        match (Tray { tx, ctx, state: TrayState::default() }).spawn() {
             Ok(handle) => {
                 *TRAY.get_or_init(|| Mutex::new(None)).lock().ok()? = Some(handle);
                 log::info!("tray: Linux status notifier started");
@@ -310,6 +426,19 @@ mod linux {
         if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
             let _ = handle.shutdown();
         }
+    }
+
+    /// Follow the app's state (unread, in a call, speaking, muted, deafened):
+    /// the tray icon redraws in Discord's picture for it when it changes.
+    pub fn set_tray_state(state: TrayState) {
+        let Some(guard) = TRAY.get().and_then(|t| t.lock().ok()) else { return };
+        let Some(handle) = guard.as_ref() else { return };
+        // (Only when it changes: ksni tells the panel, and the app sets this often.)
+        let _ = handle.update(|tray: &mut Tray| {
+            if tray.state != state {
+                tray.state = state;
+            }
+        });
     }
 }
 
