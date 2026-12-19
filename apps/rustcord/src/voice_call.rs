@@ -70,6 +70,14 @@ pub struct Rejoin {
     pub why: String,
 }
 
+fn voice_session_changed(joined: &mut Option<String>, ready: Option<&str>) -> bool {
+    let Some(ready) = ready else { return false };
+    if joined.as_deref() == Some(ready) {
+        return false;
+    }
+    joined.replace(ready.to_owned()).is_some()
+}
+
 /// What a VOICE_STATE_UPDATE about yourself says to the call.
 #[derive(Debug, PartialEq)]
 enum OwnState {
@@ -1498,19 +1506,13 @@ impl RustCord {
                 log::info!("voice: this account is in voice elsewhere (channel {ch})");
             }
         }
-        let same_session = self.voice.as_ref().is_some_and(|v| v.gateway_session.is_some() && v.gateway_session == self.store.session_id);
-        if same_session {
-            // The READY of the session the join was sent on: the voice state stands.
+        let Some(v) = self.voice.as_mut() else { return };
+        if v.rejoin.is_some() || !voice_session_changed(&mut v.gateway_session, self.store.session_id.as_deref()) {
             return;
         }
-        if self.voice.as_ref().is_some_and(|v| v.rejoin.is_none()) {
-            if let Some(v) = self.voice.as_mut() {
-                // Not a failure of the call itself: don't spend the backoff on it.
-                v.attempt = v.attempt.saturating_sub(1);
-                v.gateway_session = self.store.session_id.clone();
-            }
-            self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
-        }
+        // Not a failure of the call itself: don't spend the backoff on it.
+        v.attempt = v.attempt.saturating_sub(1);
+        self.schedule_rejoin(crate::i18n::tr("the connection to Discord was renewed").into());
     }
 
     /// Drives rejoins and the join timeout; cheap, runs every frame.
@@ -2020,6 +2022,18 @@ mod tests {
         assert_eq!(prefs.stream_attenuation_strength, 50.0);
         assert!(prefs.local_soundboard_mutes.contains(&2) && prefs.disabled_videos.contains(&3));
         assert!(prefs.stream_mutes.contains(&4) && prefs.message_previews_off.contains(&5));
+    }
+
+    #[test]
+    fn a_queued_voice_join_adopts_its_first_gateway_session() {
+        let mut joined = None;
+        assert!(!voice_session_changed(&mut joined, Some("first")));
+        assert_eq!(joined.as_deref(), Some("first"));
+        assert!(!voice_session_changed(&mut joined, Some("first")));
+        assert!(!voice_session_changed(&mut joined, None));
+        assert_eq!(joined.as_deref(), Some("first"));
+        assert!(voice_session_changed(&mut joined, Some("second")));
+        assert!(!voice_session_changed(&mut joined, Some("second")));
     }
 
     #[test]
