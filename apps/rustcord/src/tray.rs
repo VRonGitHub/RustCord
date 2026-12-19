@@ -76,7 +76,7 @@ pub struct Notification {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{remove, start};
+pub use linux::{clear_notifications, notify, remove, set_notify_runtime, start, take_notification_clicks};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -104,10 +104,20 @@ pub fn take_keyboard_focus(_: isize) {}
 pub fn set_quitting() {}
 #[cfg(not(windows))]
 pub fn set_window_icons(_: isize) {}
-#[cfg(not(windows))]
+/// A desktop notification, silent: RustCord plays its own sound. Windows has
+/// one from the tray icon, Linux on the session bus; elsewhere the Dock badge
+/// is all there is.
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn notify(_: Notification) {}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn clear_notifications() {}
+
+/// Clicks on notifications waiting to be opened (Linux has them; elsewhere a
+/// click reaches the app through the tray icon).
+#[cfg(not(target_os = "linux"))]
+pub fn take_notification_clicks() -> Vec<TrayAction> {
+    Vec::new()
+}
 #[cfg(not(windows))]
 pub fn flash_taskbar(_: isize) {}
 #[cfg(not(windows))]
@@ -195,7 +205,8 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::TrayAction;
+    use super::{Notification, NotificationTarget, TrayAction};
+    use std::collections::{HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};
 
@@ -290,6 +301,7 @@ mod linux {
     /// the desktop has no StatusNotifier host.
     pub fn start(ctx: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
         use ksni::blocking::TrayMethods;
+        let _ = CTX.set(ctx.clone());
         let (tx, rx) = std::sync::mpsc::channel();
         match (Tray { tx, ctx }).spawn() {
             Ok(handle) => {
@@ -310,6 +322,262 @@ mod linux {
         if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
             let _ = handle.shutdown();
         }
+    }
+
+    static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+    /// Keep the runtime [`notify`] sends on (the network thread's).
+    pub fn set_notify_runtime(handle: tokio::runtime::Handle) {
+        let _ = RUNTIME.set(handle);
+    }
+
+    /// The session bus connection notifications are sent on and their clicks
+    /// heard on. It stays open for the app's whole life: Plasma forgets a
+    /// notification's default action once the connection that sent it is gone.
+    static CONNECTION: tokio::sync::OnceCell<zbus::Connection> = tokio::sync::OnceCell::const_new();
+
+    async fn connection() -> zbus::Result<zbus::Connection> {
+        CONNECTION.get_or_try_init(|| async { zbus::Connection::session().await }).await.cloned()
+    }
+
+    /// The UI, woken when a notification is clicked.
+    static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+    /// Where each notification on screen came from, by the daemon's id, so a
+    /// click opens the conversation it was about (none: just the app).
+    static SHOWN: OnceLock<Mutex<HashMap<u32, Option<NotificationTarget>>>> = OnceLock::new();
+
+    /// The notification each conversation still has on screen, by the account,
+    /// server and channel it is about: a newer message in it replaces that one.
+    type Conversation = (Option<discord::model::Id>, Option<discord::model::Id>, discord::model::Id);
+    static REPLACES: OnceLock<Mutex<HashMap<Conversation, u32>>> = OnceLock::new();
+
+    /// Clicks waiting for the app to open them.
+    static CLICKS: OnceLock<Mutex<VecDeque<TrayAction>>> = OnceLock::new();
+
+    /// The click listener runs once, with the first notification.
+    static LISTENING: OnceLock<()> = OnceLock::new();
+
+    fn shown() -> &'static Mutex<HashMap<u32, Option<NotificationTarget>>> {
+        SHOWN.get_or_init(Default::default)
+    }
+
+    fn replacements() -> &'static Mutex<HashMap<Conversation, u32>> {
+        REPLACES.get_or_init(Default::default)
+    }
+
+    fn clicks() -> &'static Mutex<VecDeque<TrayAction>> {
+        CLICKS.get_or_init(Default::default)
+    }
+
+    /// Clicks on notifications waiting to be opened.
+    pub fn take_notification_clicks() -> Vec<TrayAction> {
+        clicks().lock().map(|mut queue| queue.drain(..).collect()).unwrap_or_default()
+    }
+
+    /// A desktop notification on the session bus
+    /// (`org.freedesktop.Notifications`), silent like the Windows one
+    /// (RustCord plays its own sound). A click on it runs its default action:
+    /// the app opens where the notification was about (its target).
+    pub fn notify(n: Notification) {
+        send(n.title, n.text, n.target, n.avatar);
+    }
+
+    fn send(title: String, text: String, target: Option<NotificationTarget>, avatar: Option<String>) {
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        runtime.spawn(async move {
+            // The sender's picture, when the daemon can read it as a local file.
+            let avatar = match avatar {
+                Some(url) => tokio::task::spawn_blocking(move || avatar_file(&url)).await.ok().flatten(),
+                None => None,
+            };
+            if let Err(e) = post(&title, &text, target, avatar.as_deref()).await {
+                log::warn!("notification: {e}");
+            }
+        });
+    }
+
+    /// The sender's avatar as a local picture (`image-path` hint): the bytes
+    /// RustCord's image cache already holds, or a short download, written once
+    /// per address under the cache folder. The daemon reads the file itself.
+    fn avatar_file(url: &str) -> Option<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        let bytes = crate::net_images::fetch_uncached(url, deadline, &|| false)?;
+        let dir = crate::paths::cache_dir()?.join("notify-avatars");
+        std::fs::create_dir_all(&dir).ok()?;
+        // FNV-1a, as the image cache names its files.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in url.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let path = dir.join(format!("{h:016x}.png"));
+        if std::fs::read(&path).is_ok_and(|old| old == bytes.as_ref()) {
+            return Some(format!("file://{}", path.display()));
+        }
+        std::fs::write(&path, bytes.as_ref()).ok()?;
+        Some(format!("file://{}", path.display()))
+    }
+
+    async fn post(title: &str, text: &str, target: Option<NotificationTarget>, avatar: Option<&str>) -> zbus::Result<()> {
+        let connection = connection().await?;
+        let mut hints = std::collections::HashMap::new();
+        // No sound of its own: RustCord plays its. (No "desktop-entry" either:
+        // Plasma 6.8 hands that app id to KWin for the activation token, and
+        // KWin then shows its launch feedback cursor for an app that is already
+        // running. KDE bug 509169, fixed upstream after 6.8.4.)
+        hints.insert("suppress-sound", zbus::zvariant::Value::from(true));
+        // The sender's avatar as the notification's picture (what Discord's
+        // own Linux notifications show): a file the daemon reads.
+        if let Some(path) = avatar {
+            hints.insert("image-path", zbus::zvariant::Value::from(path));
+        }
+        // A click runs the default action, which opens the conversation.
+        let open = crate::i18n::tr("Open");
+        let actions: &[&str] = &["default", open];
+        // A newer message in the same conversation replaces its notification
+        // while that one is still on screen, as Discord's do.
+        let key = target.map(|t| (t.account, t.guild, t.channel));
+        let replaces = key.and_then(|key| replacements().lock().ok().and_then(|map| map.get(&key).copied())).unwrap_or(0);
+        // Notify(app_name, replaces_id, app_icon, summary, body, actions,
+        // hints, expire_timeout), the daemon's default timeout.
+        let args = ("RustCord", replaces, "", title, text, actions, hints, -1i32);
+        let reply = connection
+            .call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &args,
+            )
+            .await?;
+        let id: u32 = reply.body().deserialize()?;
+        if let Ok(mut shown) = shown().lock() {
+            if replaces != 0 && replaces != id {
+                shown.remove(&replaces);
+            }
+            shown.insert(id, target);
+        }
+        if let Some(key) = key {
+            if let Ok(mut map) = replacements().lock() {
+                if replaces != 0 && replaces != id {
+                    map.retain(|_, value| *value != replaces);
+                }
+                map.insert(key, id);
+            }
+        }
+        listen();
+        Ok(())
+    }
+
+    /// Take down every notification RustCord has on screen (logging out, as
+    /// the Windows tray does): the daemon is asked to close each one shown.
+    pub fn clear_notifications() {
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        let ids: Vec<u32> = shown()
+            .lock()
+            .map(|mut shown| {
+                let ids: Vec<u32> = shown.keys().copied().collect();
+                shown.clear();
+                ids
+            })
+            .unwrap_or_default();
+        if let Ok(mut map) = replacements().lock() {
+            map.clear();
+        }
+        if ids.is_empty() {
+            return;
+        }
+        runtime.spawn(async move {
+            let Ok(connection) = connection().await else {
+                return;
+            };
+            for id in ids {
+                let _ = connection
+                    .call_method(
+                        Some("org.freedesktop.Notifications"),
+                        "/org/freedesktop/Notifications",
+                        Some("org.freedesktop.Notifications"),
+                        "CloseNotification",
+                        &(id,),
+                    )
+                    .await;
+            }
+        });
+    }
+
+    /// Wait for a click on one of RustCord's notifications, in the background.
+    fn listen() {
+        let Some(ctx) = CTX.get() else {
+            return;
+        };
+        if LISTENING.set(()).is_err() {
+            return;
+        }
+        let Some(runtime) = RUNTIME.get() else {
+            return;
+        };
+        let ctx = ctx.clone();
+        runtime.spawn(async move {
+            if let Err(e) = watch_clicks(&ctx).await {
+                log::warn!("notification clicks: {e}");
+            }
+        });
+    }
+
+    /// The daemon's signals: a click opens what the notification was about,
+    /// and closed notifications are forgotten.
+    async fn watch_clicks(ctx: &eframe::egui::Context) -> zbus::Result<()> {
+        use zbus::export::ordered_stream::OrderedStreamExt;
+        let connection = connection().await?;
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.freedesktop.Notifications")?
+            .build();
+        let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
+        while let Some(message) = signals.next().await {
+            let message = message?;
+            let header = message.header();
+            let Some(member) = header.member() else {
+                continue;
+            };
+            match member.as_str() {
+                "ActionInvoked" => {
+                    let Ok((id, action)) = message.body().deserialize::<(u32, String)>() else {
+                        continue;
+                    };
+                    if action != "default" {
+                        continue;
+                    }
+                    let Some(target) = shown().lock().ok().and_then(|mut shown| shown.remove(&id)) else {
+                        continue;
+                    };
+                    if let Ok(mut map) = replacements().lock() {
+                        map.retain(|_, value| *value != id);
+                    }
+                    if let Ok(mut clicks) = clicks().lock() {
+                        clicks.push_back(TrayAction::Notification(target));
+                    }
+                    ctx.request_repaint();
+                }
+                "NotificationClosed" => {
+                    if let Ok((id, _reason)) = message.body().deserialize::<(u32, u32)>() {
+                        if let Ok(mut shown) = shown().lock() {
+                            shown.remove(&id);
+                        }
+                        if let Ok(mut map) = replacements().lock() {
+                            map.retain(|_, value| *value != id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 

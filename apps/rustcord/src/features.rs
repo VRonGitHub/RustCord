@@ -616,7 +616,7 @@ pub struct LocalPrefs {
     /// at sign-in is off, for when it's on again.
     pub start_minimized: bool,
     // ---- Notifications ----
-    /// Windows notifications for DMs and mentions while you're elsewhere.
+    /// Desktop notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
     /// The red badge on the taskbar button (mention count, or a dot for unreads).
     pub unread_badge: bool,
