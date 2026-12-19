@@ -193,6 +193,29 @@
   });
   const bytesOf = a => a.base64 ? Uint8Array.from(atob(a.body), c => c.charCodeAt(0)) : new TextEncoder().encode(a.body);
   const textOf = a => a.base64 ? new TextDecoder().decode(bytesOf(a)) : a.body;
+  // A QR login returns an RSA-encrypted token. Match that exact ciphertext to
+  // the page's subsequent decrypt, so no other decrypted data is inspected.
+  let qrCiphertext = null;
+  const qrRoute = url => /\/api\/v\d+\/users\/@me\/remote-auth\/login$/.test(apiPath(url) || "");
+  try {
+    const subtle = crypto.subtle;
+    const decrypt = subtle.decrypt.bind(subtle);
+    subtle.decrypt = function(algorithm, key, data) {
+      let matched = false;
+      const expected = qrCiphertext;
+      try {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        matched = expected !== null && bytes.length === expected.length && bytes.every((b, i) => b === expected[i]);
+      } catch {}
+      return decrypt(algorithm, key, data).then(result => {
+        if (matched && qrCiphertext === expected) {
+          qrCiphertext = null;
+          try { deliver(new TextDecoder("utf-8", { fatal: true }).decode(result), "QR decryption"); } catch {}
+        }
+        return result;
+      });
+    };
+  } catch {}
   // Whether the page goes without an answer: it signed in (RustCord has the
   // login), or the login is RustCord's already. What a sign-in answer that
   // reaches the page says (a 2FA code wanted, a captcha) goes to the log.
@@ -205,7 +228,16 @@
       return true;
     }
     if (delivered) return true;
-    if (!a.error && isAuth(url)) { try { inspectAuth(a.status, textOf(a)); } catch {} }
+    if (!a.error && isAuth(url)) {
+      try {
+        const text = textOf(a);
+        if (qrRoute(url) && a.status >= 200 && a.status < 300) {
+          const encrypted = JSON.parse(text).encrypted_token;
+          if (typeof encrypted === "string" && encrypted.length <= 8192) qrCiphertext = Uint8Array.from(atob(encrypted), c => c.charCodeAt(0));
+        }
+        inspectAuth(a.status, text);
+      } catch {}
+    }
     return delivered;
   };
   const bodiless = method => method === "GET" || method === "HEAD";

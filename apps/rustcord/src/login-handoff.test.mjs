@@ -51,7 +51,7 @@ function makePage() {
   const sandbox = {
     location: { origin: "https://discord.com", href: "https://discord.com/login#x", pathname: "/login" },
     sessionStorage: store(), localStorage: store(),
-    performance, crypto: webcrypto, TextEncoder, TextDecoder, URL, Headers, Request, Response, Blob, FormData, URLSearchParams,
+    performance, crypto: { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), subtle: { digest: webcrypto.subtle.digest.bind(webcrypto.subtle), decrypt: webcrypto.subtle.decrypt.bind(webcrypto.subtle) } }, TextEncoder, TextDecoder, URL, Headers, Request, Response, Blob, FormData, URLSearchParams,
     atob, btoa, setTimeout, clearTimeout, Promise, Event, EventTarget, DOMException, Intl, JSON, Object, Array, Map, Set, WeakMap, Proxy, Reflect, String, Math, Uint8Array,
     ProgressEvent: ProgressEventShim, CloseEvent: CloseEventShim,
     navigator: { languages: ["en-US"], userAgent: "Mozilla/5.0 Chrome/150.0.0.0" },
@@ -370,6 +370,23 @@ await test("a request with the login is held, and the login handed over", async 
   await tick();
   assert.ok(p.posted.includes("CAP:" + "b".repeat(50)));
   assert.equal(p.api().length, 0);
+});
+
+await test("the QR token is handed over only when Discord's exact ciphertext is decrypted", async () => {
+  const p = makePage();
+  const keys = await webcrypto.subtle.generateKey({ name: "RSA-OAEP", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["encrypt", "decrypt"]);
+  const token = "c".repeat(50);
+  const ciphertext = await webcrypto.subtle.encrypt({ name: "RSA-OAEP" }, keys.publicKey, new TextEncoder().encode(token));
+  const x = new p.w.XMLHttpRequest();
+  x.open("POST", "/api/v9/users/@me/remote-auth/login");
+  x.send("{}");
+  await tick();
+  await p.answer(p.api()[0].id, ok(200, JSON.stringify({ encrypted_token: Buffer.from(ciphertext).toString("base64") })));
+  const other = await webcrypto.subtle.encrypt({ name: "RSA-OAEP" }, keys.publicKey, new TextEncoder().encode("d".repeat(50)));
+  await p.w.crypto.subtle.decrypt({ name: "RSA-OAEP" }, keys.privateKey, other);
+  assert.ok(!p.posted.includes("CAP:" + "d".repeat(50)));
+  await p.w.crypto.subtle.decrypt({ name: "RSA-OAEP" }, keys.privateKey, ciphertext);
+  assert.ok(p.posted.includes("CAP:" + token));
 });
 
 await test("log paths name no codes", async () => {
