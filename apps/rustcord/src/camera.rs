@@ -350,9 +350,7 @@ impl RustCord {
         }
         let own = self.golive_ui.own_stage;
         let Some(user) = (if own { self.store.me_id() } else { self.camera.focused }) else { return area };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
-        let strip_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max);
+        let (stage, strip_rect) = self.call_member_strip(ui, area);
         let ctx = ui.ctx().clone();
         let picture = if own { self.own_stream_texture(&ctx) } else { self.camera_picture(&ctx, user) };
         let Some(tex) = picture else {

@@ -156,6 +156,17 @@ fn tile_grid(n: usize, area: Vec2, gap: f32) -> (usize, Vec2) {
     (best.0, best.1 * scale)
 }
 
+/// Keep a restore button below the video even when the member strip is hidden.
+fn member_strip_layout(area: Rect, hidden: bool) -> (Rect, Rect, Rect) {
+    let strip_h = if hidden { 0.0 } else { 118.0_f32.min(area.height() * 0.24) };
+    let gap = 32.0_f32.min(area.height().max(0.0));
+    let split = (area.bottom() - strip_h - gap).max(area.top());
+    let stage = area.with_max_y(split);
+    let button = Rect::from_center_size(pos2(area.center().x, split + gap / 2.0), vec2(60.0_f32.min(area.width().max(0.0)), gap));
+    let strip = if hidden { Rect::NOTHING } else { area.with_min_y(split + gap) };
+    (stage, strip, button)
+}
+
 /// A rounded rectangle with a vertical gradient: a fan mesh over the rounded
 /// outline (the tile's 1px edge stroke smooths the mesh's unfeathered rim).
 fn gradient_rrect(p: &egui::Painter, rect: Rect, r: f32, top: Color32, bottom: Color32) {
@@ -216,6 +227,30 @@ fn round_button(ui: &mut Ui, rect: Rect, id: egui::Id, fill: Color32, hover: Col
 }
 
 impl RustCord {
+    /// The same member-strip control for watched streams, own previews and cameras.
+    pub(crate) fn call_member_strip(&mut self, ui: &mut Ui, area: Rect) -> (Rect, Rect) {
+        let hidden = self.golive_ui.members_hidden;
+        let (_, _, button) = member_strip_layout(area, hidden);
+        let tip = crate::i18n::tr(if hidden { "Show Members" } else { "Hide Members" });
+        let response = ui.interact(button, egui::Id::new("call_member_strip_toggle"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+        if response.clicked() {
+            self.golive_ui.members_hidden = !hidden;
+        }
+        let hidden = self.golive_ui.members_hidden;
+        let (stage, strip, button) = member_strip_layout(area, hidden);
+        let t = &self.theme;
+        let p = ui.painter_at(area);
+        p.rect_filled(button.shrink(2.0), 14.0, if response.hovered() { t.bg_hover } else { t.bg_tertiary });
+        let color = if response.hovered() { t.header_primary } else { t.interactive_normal };
+        p.text(button.center() - vec2(12.0, 0.0), Align2::CENTER_CENTER, super::voice_menu::chevron(hidden), icon_font(12.0), color);
+        p.text(button.center() + vec2(10.0, 0.0), Align2::CENTER_CENTER, icon::PEOPLE, icon_font(18.0), color);
+        (stage, strip)
+    }
+
+
     /// A server voice channel is selected: the main area shows its call view.
     pub fn showing_call_view(&self) -> bool {
         self.current_guild.is_some() && self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| discord::model::channel_kind::is_voice(c.kind))
@@ -524,6 +559,9 @@ impl RustCord {
     /// mute marks.
     #[allow(clippy::too_many_arguments)]
     fn call_tiles(&mut self, ui: &mut Ui, t: &Theme, area: Rect, channel: Id, gid: Option<Id>, can_invite: bool, names: bool) -> bool {
+        if !area.is_positive() {
+            return false;
+        }
         let mut tiles = self.call_tile_data(channel, gid);
         let ctx = ui.ctx().clone();
         let own_stream = self.own_stream_texture(&ctx);
@@ -1271,6 +1309,28 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_members_gives_the_video_more_room_and_keeps_a_restore_button() {
+        for size in [vec2(960.0, 540.0), vec2(300.0, 120.0)] {
+            let area = Rect::from_min_size(pos2(30.0, 40.0), size);
+            let (shown_video, members, hide) = member_strip_layout(area, false);
+            let (hidden_video, hidden_members, show) = member_strip_layout(area, true);
+            assert!(members.is_positive());
+            assert!(!hidden_members.is_positive());
+            assert!(hidden_video.height() > shown_video.height());
+            for (video, button) in [(shown_video, hide), (hidden_video, show)] {
+                assert!(area.contains_rect(video));
+                assert!(area.contains_rect(button));
+                assert!(button.height() > 0.0);
+                assert!(video.bottom() <= button.top());
+            }
+            assert!(hide.bottom() <= members.top());
+        }
+    }
+
+
+
 
     #[test]
     fn grid_fills_the_area_with_16_9_tiles() {
