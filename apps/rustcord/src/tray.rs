@@ -76,7 +76,7 @@ pub struct Notification {
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
-pub use linux::{remove, start};
+pub use linux::{remove, start, system_animations, system_high_contrast, system_light_theme};
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -178,15 +178,15 @@ pub fn add_edit_menu() {
     holder.setSubmenu(Some(&edit));
     bar.addItem(&holder);
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_animations() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_light_theme() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_high_contrast() -> bool {
     false
 }
@@ -310,6 +310,80 @@ mod linux {
         if let Some(handle) = TRAY.get().and_then(|t| t.lock().ok()).and_then(|mut slot| slot.take()) {
             let _ = handle.shutdown();
         }
+    }
+
+    /// What the desktop's Settings portal says about its appearance.
+    #[derive(Clone, Copy)]
+    struct SystemValues {
+        animations: bool,
+        light: bool,
+        contrast: bool,
+    }
+
+    /// The desktop's appearance settings, read from the Settings portal
+    /// (`org.freedesktop.portal.Settings`, the XDG standard desktops expose
+    /// these through). Asked for at most once every few seconds; the defaults
+    /// are RustCord's own.
+    fn system_values() -> SystemValues {
+        use std::time::{Duration, Instant};
+        static CACHE: OnceLock<Mutex<Option<(Instant, SystemValues)>>> = OnceLock::new();
+        static CONNECTION: OnceLock<Option<zbus::blocking::Connection>> = OnceLock::new();
+        let cell = CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cell.lock() {
+            if let Some((at, values)) = *guard {
+                if at.elapsed() < Duration::from_secs(3) {
+                    return values;
+                }
+            }
+        }
+        let conn = CONNECTION.get_or_init(|| zbus::blocking::Connection::session().ok());
+        let read = |key: &str| -> Option<u32> {
+            use zbus::zvariant::{OwnedValue, Value};
+            let conn = conn.as_ref()?;
+            let reply = conn
+                .call_method(
+                    Some("org.freedesktop.portal.Desktop"),
+                    "/org/freedesktop/portal/desktop",
+                    Some("org.freedesktop.portal.Settings"),
+                    "Read",
+                    &("org.freedesktop.appearance", key),
+                )
+                .ok()?;
+            let value: OwnedValue = reply.body().deserialize().ok()?;
+            let inner = match &*value {
+                Value::Value(inner) => &**inner,
+                other => other,
+            };
+            match inner {
+                Value::U32(n) => Some(*n),
+                _ => None,
+            }
+        };
+        let scheme = read("color-scheme");
+        let contrast = read("contrast");
+        let motion = read("reduced-motion");
+        let values = SystemValues { animations: motion != Some(1), light: scheme == Some(2), contrast: contrast == Some(1) };
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some((Instant::now(), values));
+        }
+        values
+    }
+
+    /// Whether the system asks for animations (the portal's reduced-motion
+    /// setting is off or unknown).
+    pub fn system_animations() -> bool {
+        system_values().animations
+    }
+
+    /// Whether the system prefers a light theme (color-scheme 2); dark and
+    /// "no preference" both keep RustCord's dark theme.
+    pub fn system_light_theme() -> bool {
+        system_values().light
+    }
+
+    /// Whether the system asks for more contrast (contrast 1).
+    pub fn system_high_contrast() -> bool {
+        system_values().contrast
     }
 }
 
