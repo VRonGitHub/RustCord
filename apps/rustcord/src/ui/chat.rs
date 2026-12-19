@@ -6838,26 +6838,6 @@ impl RustCord {
         self.slowmode_timer(ui, ch, band);
         let names = self.store.typing_names(ch);
         if !names.is_empty() {
-            let bold = bold_font(12.0);
-            let plain = crate::style::medium(12.0);
-            let mut job = egui::text::LayoutJob::default();
-            let mut push = |s: &str, strong: bool| {
-                let (font, color) = if strong { (bold.clone(), t.text_normal) } else { (plain.clone(), t.text_muted) };
-                job.append(s, 0.0, egui::TextFormat { font_id: font, color, ..Default::default() });
-            };
-            match names.len() {
-                1 => {
-                    push(&names[0], true);
-                    push(crate::i18n::tr(" is typing…"), false);
-                }
-                2 => {
-                    push(&names[0], true);
-                    push(crate::i18n::tr(" and "), false);
-                    push(&names[1], true);
-                    push(crate::i18n::tr(" are typing…"), false);
-                }
-                _ => push(crate::i18n::tr("Several people are typing…"), false),
-            }
             let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("typing", ch.0)))).with_clip_rect(band);
             // The dots bounce only while the window animates (focused, and
             // without Reduced Motion): in the background they stand still and
@@ -6869,8 +6849,81 @@ impl RustCord {
                 let c = pos2(band.left() + 16.0 + 4.0 + k as f32 * 6.0, band.center().y - phase * 2.0);
                 p.circle_filled(c, 2.0, t.text_normal.gamma_multiply(0.5 + 0.5 * phase));
             }
-            let galley = p.layout_job(job);
-            p.galley(pos2(band.left() + 16.0 + 24.0, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
+            // Rencord's TypingTweaks (Vencord's): avatars and role colours
+            // beside the names, and when several people type, who they are.
+            if let Some(plugin) = self.rencord.enabled(rencord::plugins::ui_plugins::TYPING_TWEAKS_ID) {
+                let show_avatars = plugin.settings.bool("showAvatars");
+                let show_colors = plugin.settings.bool("showRoleColors");
+                let alternative = plugin.settings.bool("alternativeFormatting");
+                let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+                let colors_on = show_colors && super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0;
+                let rows: Vec<TypingRow> = self
+                    .store
+                    .typing_users(ch)
+                    .into_iter()
+                    .map(|(user, name)| {
+                        let user_data = self.store.users.get(&user);
+                        let avatar = user_data.map(|u| super::avatar_uri(u, 32, false));
+                        let color = if colors_on {
+                            let roles = guild.and_then(|g| self.store.members.get(&(g, user))).map(|m| m.roles.clone()).unwrap_or_default();
+                            guild
+                                .and_then(|g| self.store.role_color(Some(g), &roles))
+                                .map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+                                .unwrap_or(t.header_primary)
+                        } else {
+                            t.header_primary
+                        };
+                        TypingRow { avatar, name, color }
+                    })
+                    .collect();
+                let n = rows.len();
+                let y = band.center().y;
+                let mut x = band.left() + 16.0 + 24.0;
+                if n <= 2 {
+                    for (i, row) in rows.iter().enumerate() {
+                        if i > 0 {
+                            paint_typing_word(&p, y, &mut x, crate::i18n::tr(" and "), t.text_muted);
+                        }
+                        paint_typing_row(&p, ui.ctx(), show_avatars, y, &mut x, row);
+                    }
+                    paint_typing_word(&p, y, &mut x, crate::i18n::tr(if n == 1 { " is typing…" } else { " are typing…" }), t.text_muted);
+                } else if alternative {
+                    let shown = n - 2;
+                    for (i, row) in rows.iter().take(shown).enumerate() {
+                        if i > 0 {
+                            paint_typing_word(&p, y, &mut x, ", ", t.text_muted);
+                        }
+                        paint_typing_row(&p, ui.ctx(), show_avatars, y, &mut x, row);
+                    }
+                    let tail = crate::i18n::trf(" and {count} others are typing…", &[("count", &(n - shown))]);
+                    paint_typing_word(&p, y, &mut x, &tail, t.text_muted);
+                } else {
+                    paint_typing_word(&p, y, &mut x, crate::i18n::tr("Several people are typing…"), t.text_muted);
+                }
+            } else {
+                let bold = bold_font(12.0);
+                let plain = crate::style::medium(12.0);
+                let mut job = egui::text::LayoutJob::default();
+                let mut push = |s: &str, strong: bool| {
+                    let (font, color) = if strong { (bold.clone(), t.text_normal) } else { (plain.clone(), t.text_muted) };
+                    job.append(s, 0.0, egui::TextFormat { font_id: font, color, ..Default::default() });
+                };
+                match names.len() {
+                    1 => {
+                        push(&names[0], true);
+                        push(crate::i18n::tr(" is typing…"), false);
+                    }
+                    2 => {
+                        push(&names[0], true);
+                        push(crate::i18n::tr(" and "), false);
+                        push(&names[1], true);
+                        push(crate::i18n::tr(" are typing…"), false);
+                    }
+                    _ => push(crate::i18n::tr("Several people are typing…"), false),
+                }
+                let galley = p.layout_job(job);
+                p.galley(pos2(band.left() + 16.0 + 24.0, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
+            }
             if animate {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             }
@@ -7890,4 +7943,44 @@ mod tests {
         }
         assert!((60.0..300.0).contains(&offset), "offset after jumping: {offset}");
     }
+}
+
+/// One typist in the "… is typing…" line painted with Rencord's TypingTweaks:
+/// their avatar (if known), name and colour.
+struct TypingRow {
+    avatar: Option<String>,
+    name: String,
+    color: Color32,
+}
+
+fn paint_typing_word(p: &egui::Painter, y: f32, x: &mut f32, text: &str, color: Color32) {
+    if text.is_empty() {
+        return;
+    }
+    let g = p.layout_no_wrap(text.to_string(), crate::style::medium(12.0), color);
+    p.galley(pos2(*x, y - g.size().y / 2.0), g.clone(), color);
+    *x += g.size().x;
+}
+
+fn paint_typing_row(p: &egui::Painter, ctx: &egui::Context, avatars: bool, y: f32, x: &mut f32, row: &TypingRow) {
+    if avatars {
+        let rect = Rect::from_center_size(pos2(*x + 8.0, y), vec2(16.0, 16.0));
+        let mut painted = false;
+        if let Some(url) = row.avatar.as_deref() {
+            if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ctx, rect.size()) {
+                let options = egui::widgets::ImageOptions { rounding: (rect.width() / 2.0).into(), ..Default::default() };
+                egui::widgets::paint_texture_at(p, rect, &options, &texture);
+                painted = true;
+            }
+        }
+        if !painted {
+            p.circle_filled(rect.center(), rect.width() / 2.0, crate::style::color_for(&row.name));
+            let initial: String = row.name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+            p.text(rect.center(), Align2::CENTER_CENTER, initial, FontId::proportional(rect.width() * 0.55), Color32::WHITE);
+        }
+        *x += 16.0 + 4.0;
+    }
+    let g = p.layout_no_wrap(row.name.clone(), bold_font(12.0), row.color);
+    p.galley(pos2(*x, y - g.size().y / 2.0), g.clone(), row.color);
+    *x += g.size().x;
 }

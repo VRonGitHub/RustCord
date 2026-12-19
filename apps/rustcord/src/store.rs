@@ -3255,12 +3255,18 @@ impl Store {
     }
 
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
+        self.typing_users(channel).into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Who is typing in `channel` right now: (user, shown name), in the order
+    /// the typing events came.
+    pub fn typing_users(&self, channel: Id) -> Vec<(Id, String)> {
         self.typing
             .get(&channel)
             .map(|l| {
                 l.iter()
                     .filter(|t| t.since.elapsed() < TYPING_TIMEOUT)
-                    .map(|t| t.name.clone())
+                    .map(|t| (t.user, t.name.clone()))
                     .collect()
             })
             .unwrap_or_default()

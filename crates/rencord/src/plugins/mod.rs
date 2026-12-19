@@ -55,7 +55,7 @@ pub use silent_typing::SilentTyping;
 pub use spotify_controls::SpotifyControls;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
-pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
+pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
 pub use unindent::Unindent;
 pub use voice_messages::VoiceMessages;
 
@@ -80,6 +80,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ReadAllNotificationsButton),
         Box::new(ShowMeYourName),
         Box::new(TypingIndicator),
+        Box::new(TypingTweaks),
         Box::new(CallTimer),
         Box::new(Dock),
         Box::new(AlwaysTrust),
