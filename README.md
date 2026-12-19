@@ -570,6 +570,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
+| StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
+| ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
+| ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off

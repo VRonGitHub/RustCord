@@ -4495,8 +4495,14 @@ impl RustCord {
     }
 
     /// The author's role colour as a dot beside the name (Accessibility →
-    /// Role Colours → "Show role colours next to names").
+    /// Role Colours → "Show role colours next to names"), after Rencord's
+    /// StaffTag crown.
     fn role_dot(&self, ui: &mut Ui, m: &Message) {
+        if self.rencord.enabled(rencord::plugins::staff_tag::ID).is_some() {
+            if let Some((tag, color)) = self.staff_tag(self.guild_of(m), Some(m.channel_id), m.author.id, &self.author_roles(m)) {
+                ui.add(Label::new(RichText::new(icon::CROWN).font(icon_font(14.0)).color(color)).selectable(false)).on_hover_text(tag);
+            }
+        }
         if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) != 1 {
             return;
         }

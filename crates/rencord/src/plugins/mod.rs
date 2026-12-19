@@ -20,14 +20,17 @@ mod no_reply_mention;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
+pub mod server_details;
 mod show_hidden_channels;
 mod silent_message_toggle;
 mod silent_typing;
 pub mod spotify_controls;
+pub mod staff_tag;
 mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod view_profile_picture;
 pub mod voice_messages;
 
 pub use always_trust::AlwaysTrust;
@@ -49,14 +52,17 @@ pub use no_reply_mention::NoReplyMention;
 pub use platform_indicators::PlatformIndicators;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
+pub use server_details::ServerDetails;
 pub use show_hidden_channels::ShowHiddenChannels;
 pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use spotify_controls::SpotifyControls;
+pub use staff_tag::StaffTag;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
 pub use unindent::Unindent;
+pub use view_profile_picture::ViewProfilePicture;
 pub use voice_messages::VoiceMessages;
 
 use crate::Plugin;
@@ -95,5 +101,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
+        Box::new(StaffTag),
+        Box::new(ServerDetails),
+        Box::new(ViewProfilePicture),
     ]
 }
