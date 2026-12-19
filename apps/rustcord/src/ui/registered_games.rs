@@ -18,9 +18,9 @@ const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 impl RustCord {
     /// Game detection, each frame: started or stopped with the experiment
-    /// (never in the demo), and what its thread found.
+    /// (never in the demo or with Rencord's DoNotTrack), and what its thread found.
     pub fn games_tick(&mut self) {
-        let on = self.prefs.experiments.game_detection && !self.demo;
+        let on = self.prefs.experiments.game_detection && !self.demo && !self.do_not_track();
         if on != self.games.on {
             if on {
                 self.games.start(&self.ctx);
@@ -74,7 +74,10 @@ impl RustCord {
         self.current_game(ui, t);
         ui.add_space(12.0);
         self.add_game(ui, t);
-        if !self.discord_setting("show_current_game", true) {
+        if self.do_not_track() {
+            ui.add_space(8.0);
+            note(ui, t, "The Rencord plugin DoNotTrack is on, so RustCord doesn't look for games.");
+        } else if !self.discord_setting("show_current_game", true) {
             ui.add_space(8.0);
             note(ui, t, "Share my activity is off in Activity Privacy, so the game you're playing isn't shown to others.");
         }

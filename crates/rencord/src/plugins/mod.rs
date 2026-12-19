@@ -8,6 +8,7 @@ pub mod better_gif_picker;
 mod better_nsfw_tag;
 mod clear_urls;
 mod compress_to_fit;
+pub mod do_not_track;
 pub mod fake_nitro;
 mod game_activity_toggle;
 mod member_count;
@@ -37,6 +38,7 @@ pub use better_gif_picker::BetterGifPicker;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
 pub use compress_to_fit::CompressToFit;
+pub use do_not_track::DoNotTrack;
 pub use fake_nitro::FakeNitro;
 pub use game_activity_toggle::GameActivityToggle;
 pub use member_count::MemberCount;
@@ -95,5 +97,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
+        Box::new(DoNotTrack),
     ]
 }

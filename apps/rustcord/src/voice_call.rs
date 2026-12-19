@@ -1002,7 +1002,42 @@ impl RustCord {
     /// account's settings have arrived (READY doesn't carry them), so a game
     /// already running at start-up isn't shown while the answer is on its way.
     pub fn sharing_activity(&self) -> bool {
-        matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+    }
+
+    /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
+    pub fn do_not_track(&self) -> bool {
+        self.rencord.enabled(rencord::plugins::do_not_track::ID).is_some()
+    }
+
+    /// Let games connect for Rich Presence, as the account logged in, or stop it.
+    pub fn serve_rpc(&self) {
+        let Some(me) = &self.store.me else { return };
+        let user = if self.do_not_track() {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({
+                "id": me.id.to_string(), "username": me.username, "discriminator": "0",
+                "global_name": me.global_name, "avatar": me.avatar, "bot": false, "flags": 0,
+                "premium_type": me.premium_type.unwrap_or(0),
+            })
+        };
+        self.backend.send(Command::RpcUser(user));
+    }
+
+    /// DoNotTrack was switched: the pipe closes and what is shown goes, or
+    /// both come back. (Game detection and the badge follow by themselves.)
+    pub fn do_not_track_tick(&mut self) {
+        let on = self.do_not_track();
+        if on == self.do_not_track_was {
+            return;
+        }
+        self.do_not_track_was = on;
+        if on {
+            self.rpc_activities.clear();
+        }
+        self.serve_rpc();
+        self.sync_rpc_presence();
     }
 
     /// Put the games' Rich Presence in your presence, unless "Share your detected

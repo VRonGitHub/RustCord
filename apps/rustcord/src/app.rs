@@ -614,6 +614,8 @@ pub struct RustCord {
     pub voice_ui: crate::voice_call::VoiceUi,
     /// The soundboard picker, the servers' sounds and sounds waiting to play.
     pub soundboard: crate::ui::soundboard::Soundboard,
+    /// Whether Rencord's DoNotTrack was on when last looked at (see `do_not_track_tick`).
+    pub do_not_track_was: bool,
     /// Games' Rich Presence by connection: (application ID, activity).
     pub rpc_activities: std::collections::BTreeMap<u64, (String, serde_json::Value)>,
     /// What RustCord last put in your presence, so it's only re-sent when it changes.
@@ -1089,6 +1091,7 @@ impl RustCord {
             soundboard: Default::default(),
             rpc_activities: Default::default(),
             rpc_sent: None,
+            do_not_track_was: false,
             rpc_sends: Default::default(),
             rpc_due: None,
             settings_retry: None,
@@ -2388,6 +2391,8 @@ impl RustCord {
                     self.games.list_saved();
                 }
             }
+            // (What was on its way when Rencord's DoNotTrack closed the pipe.)
+            Event::Rpc(_) if self.do_not_track() => {}
             Event::Rpc(e) => {
                 match e {
                     crate::rpc::RpcEvent::Activity { socket, client_id, activity: Some(a) } => {
@@ -2483,14 +2488,7 @@ impl RustCord {
                 self.rencord.set_me(self.store.me_id());
                 // Rich Presence: who games talk to, Discord's "share my activity"
                 // setting, and (after a fresh session) the games' activities again.
-                if let Some(me) = &self.store.me {
-                    let user = serde_json::json!({
-                        "id": me.id.to_string(), "username": me.username, "discriminator": "0",
-                        "global_name": me.global_name, "avatar": me.avatar, "bot": false, "flags": 0,
-                        "premium_type": me.premium_type.unwrap_or(0),
-                    });
-                    self.backend.send(crate::backend::Command::RpcUser(user));
-                }
+                self.serve_rpc();
                 self.api_get_once("us:settings", "/users/@me/settings");
                 self.start_registry(false);
                 self.rpc_sent = None;
@@ -3711,6 +3709,11 @@ impl RustCord {
 
     // ---- RustCord registry (the RustCord badge) ---------------------------------
 
+    /// "Show that I use RustCord" is on, and Rencord's DoNotTrack isn't.
+    fn shares_badge(&self) -> bool {
+        self.prefs.share_rustcord && !self.do_not_track()
+    }
+
     /// Start the registry loop for the logged-in account (once per account;
     /// `restart` after the "Show that I use RustCord" setting changed).
     pub fn start_registry(&mut self, restart: bool) {
@@ -3719,7 +3722,7 @@ impl RustCord {
             return;
         }
         self.registry_for = Some(me);
-        let (share, invisible) = (self.prefs.share_rustcord, self.registry_invisible());
+        let (share, invisible) = (self.shares_badge(), self.registry_invisible());
         // Off, the registry is contacted only once: when you switch it off
         // (to take your badge down), never at start-up.
         let switched_off = restart && self.registry_sent.0 && !share;
@@ -3732,7 +3735,7 @@ impl RustCord {
     /// Going Invisible (or coming back) restarts the registry loop: while
     /// Invisible it says nothing, so the badge doesn't show you online.
     pub fn registry_tick(&mut self) {
-        if self.registry_for.is_some() && self.registry_sent != (self.prefs.share_rustcord, self.registry_invisible()) {
+        if self.registry_for.is_some() && self.registry_sent != (self.shares_badge(), self.registry_invisible()) {
             self.start_registry(true);
         }
     }
@@ -3765,7 +3768,7 @@ impl RustCord {
         let mut wanted: Vec<Id> = std::mem::take(&mut *self.registry_wanted.borrow_mut());
         // With "Show that I use RustCord" off, RustCord doesn't contact the
         // registry at all: no lookups either (they'd tell it whose profiles you open).
-        if wanted.is_empty() || self.registry_for.is_none() || !self.prefs.share_rustcord || !(self.demo || crate::registry::url().is_some()) {
+        if wanted.is_empty() || self.registry_for.is_none() || !self.shares_badge() || !(self.demo || crate::registry::url().is_some()) {
             return;
         }
         wanted.sort_unstable();
@@ -5973,6 +5976,7 @@ impl eframe::App for RustCord {
         self.spam_warnings_tick();
         self.saved_tick();
         self.registry_tick();
+        self.do_not_track_tick();
         self.calls_tick();
         self.streams_tick();
         #[cfg(windows)]
