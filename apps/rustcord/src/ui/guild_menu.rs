@@ -9,7 +9,7 @@ use crate::style::{bold, icon, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Id};
 use discord::settings_proto::GuildMove;
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText, ScrollArea,
+    self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Key, Layout, Margin, Order, Pos2, Rect, RichText,
     Sense, Stroke, Ui,
 };
 use reqwest::Method;
@@ -555,10 +555,8 @@ impl RustCord {
                 self.open_discover();
             }
             GuildAct::Leave => self.server_dialog = Some(crate::features::ServerDialog::LeaveServer { guild: g }),
-            GuildAct::CopyId => {
-                self.ctx.copy_text(g.to_string());
-                self.toast(crate::i18n::tr("Server ID copied."), false);
-            }
+            // (Copied without a toast, as on Discord; the same for the links.)
+            GuildAct::CopyId => self.ctx.copy_text(g.to_string()),
             GuildAct::CopyIconLink | GuildAct::CopyBannerLink => {
                 let Some(guild) = self.store.guilds.get(&g).map(|gs| &gs.guild) else { return };
                 // Discord web's links: WebP, animated ones flagged, 1024 px
@@ -570,7 +568,6 @@ impl RustCord {
                 let Some(hash) = hash else { return };
                 let animated = if hash.starts_with("a_") { "&animated=true" } else { "" };
                 self.ctx.copy_text(format!("https://cdn.discordapp.com/{path}/{g}/{hash}.webp?size={size}{animated}"));
-                self.toast(crate::i18n::tr("Link copied."), false);
             }
         }
     }
@@ -707,7 +704,8 @@ impl RustCord {
                         gv["incidents_data"] = v;
                     }
                 }
-                Some(Ok(_)) if tag == "gm:raid" => self.toast(crate::i18n::tr("Raid report submitted"), false),
+                // (Discord only tells a screen reader.)
+                Some(Ok(_)) if tag == "gm:raid" => log::info!("server menu: raid report submitted"),
                 _ => {}
             }
         }
@@ -793,7 +791,7 @@ impl RustCord {
         let mut channel_patch: Option<(Id, Value)> = None;
         let mut done = false;
         let out = dialog(ctx, &t, "Notification Settings", Some(&name), 560.0, |ui| {
-            ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).auto_shrink([false, true]).show(ui, |ui| {
                 let label = crate::i18n::trf("Mute {name}", &[("name", &name)]);
                 if switch(ui, &t, &label, Some("Muting a server prevents unread indicators and notifications from appearing unless you are mentioned."), muted) {
                     acts.push(if muted { GuildAct::Unmute } else { GuildAct::Mute(-1) });
@@ -1101,7 +1099,7 @@ impl RustCord {
             if has_channel {
                 self.api("gm:raid", Method::POST, format!("/guilds/{g}/auto-moderation/report-raid"), None);
             } else {
-                self.toast(crate::i18n::tr("Raid report submitted"), false);
+                log::info!("server menu: raid report not filed (no safety alerts channel)");
             }
         }
         submit || cancel || out
@@ -1130,7 +1128,7 @@ impl RustCord {
                 ui.label(RichText::new(crate::i18n::tr("There are no active threads.")).color(t.text_muted));
                 return;
             }
-            ScrollArea::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(ui.ctx().screen_rect().height() * 0.6).show(ui, |ui| {
                 let mut last = String::new();
                 for (parent, id, name, count) in &threads {
                     if *parent != last {

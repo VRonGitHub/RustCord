@@ -618,6 +618,21 @@ pub struct ProfileMember {
     pub avatar_decoration_data: Option<AvatarDecoration>,
 }
 
+impl ProfileMember {
+    /// This member with a member update's fields (GUILD_MEMBER_UPDATE): the
+    /// ones it carries replace these, an explicit `null` or `[]` included;
+    /// the ones it leaves out stay.
+    pub fn updated(&self, update: &Value) -> Self {
+        let Ok(Value::Object(mut fields)) = serde_json::to_value(self) else { return self.clone() };
+        for (key, value) in update.as_object().into_iter().flatten() {
+            if let Some(field) = fields.get_mut(key) {
+                *field = value.clone();
+            }
+        }
+        Self::deserialize(Value::Object(fields)).unwrap_or_else(|_| self.clone())
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MutualGuild {
@@ -885,6 +900,10 @@ pub struct Role {
     pub id: Id,
     pub name: String,
     pub color: u32,
+    /// Enhanced Role Styles: a gradient or holographic colour (Discord
+    /// sends `color` too, the same as its first colour).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colors: Option<RoleColors>,
     pub position: i32,
     pub permissions: String,
     pub icon: Option<String>,
@@ -898,6 +917,30 @@ pub struct Role {
     /// What kind of managed role it is (`tags`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tags: Option<RoleTags>,
+}
+
+/// A role's `colors`: a solid colour (only `primary_color`), a gradient (with
+/// `secondary_color`) or Discord's holographic style (with `tertiary_color`
+/// as well, always the same three colours).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct RoleColors {
+    #[serde(deserialize_with = "null_default")]
+    pub primary_color: u32,
+    pub secondary_color: Option<u32>,
+    pub tertiary_color: Option<u32>,
+}
+
+impl RoleColors {
+    /// Just one colour (Discord's "Solid").
+    pub const fn solid(color: u32) -> Self {
+        Self { primary_color: color, secondary_color: None, tertiary_color: None }
+    }
+
+    /// A gradient or holographic style: more than one colour.
+    pub fn is_gradient(&self) -> bool {
+        self.secondary_color.is_some()
+    }
 }
 
 /// A role's `tags`: only whether it's the server's booster role, which Discord
@@ -934,11 +977,30 @@ impl Role {
         self.permissions.parse().unwrap_or(0)
     }
 
-    pub fn icon_url(&self) -> Option<String> {
-        self.icon
-            .as_ref()
-            .map(|h| format!("https://cdn.discordapp.com/role-icons/{}/{}.png?size=40", self.id, h))
+    /// The colour its name shows in: `color`, else the first of `colors`
+    /// (Discord sends both, the same; a role with only `colors` still counts).
+    pub fn shown_color(&self) -> u32 {
+        if self.color != 0 {
+            self.color
+        } else {
+            self.colors.map_or(0, |c| c.primary_color)
+        }
     }
+
+    /// Its gradient or holographic colours, if it has them (whether names
+    /// show them depends on the server: see Enhanced Role Styles).
+    pub fn gradient(&self) -> Option<RoleColors> {
+        self.colors.filter(RoleColors::is_gradient)
+    }
+
+    pub fn icon_url(&self) -> Option<String> {
+        self.icon.as_deref().map(|h| role_icon_url(self.id, h))
+    }
+}
+
+/// CDN URL of role `role`'s icon image `hash`.
+pub fn role_icon_url(role: Id, hash: &str) -> String {
+    format!("https://cdn.discordapp.com/role-icons/{role}/{hash}.png?size=40")
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1015,6 +1077,8 @@ pub struct Guild {
     pub unavailable: bool,
     /// Banner hash (shown at the top of the channel list).
     pub banner: Option<String>,
+    /// Invite splash hash (behind onboarding and its blocked page).
+    pub splash: Option<String>,
     /// Boost level 0-3.
     pub premium_tier: Option<u8>,
     pub premium_subscription_count: Option<u32>,
@@ -1053,6 +1117,9 @@ impl Guild {
     pub fn apply_extras(&mut self, v: &Value) {
         if v.get("banner").is_some() {
             self.banner = v["banner"].as_str().map(String::from);
+        }
+        if v.get("splash").is_some() {
+            self.splash = v["splash"].as_str().map(String::from);
         }
         if let Some(n) = v["premium_tier"].as_u64() {
             self.premium_tier = Some(n as u8);
@@ -1167,6 +1234,9 @@ pub struct Channel {
     /// Voice channels: how many people may be in it at once (0 = no limit).
     #[serde(deserialize_with = "null_default")]
     pub user_limit: u32,
+    /// Voice channels: the Region Override (`None`: Discord picks, "Automatic").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rtc_region: Option<String>,
     pub position: i32,
     pub parent_id: Option<Id>,
     pub recipients: Vec<User>,
@@ -1321,6 +1391,9 @@ pub struct EmbedMedia {
     pub height: Option<u32>,
     /// Discord's tiny blurred preview (a base64 ThumbHash).
     pub placeholder: Option<String>,
+    /// Discord's embed media flags (32: an animated picture).
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1923,6 +1996,30 @@ pub struct Upload {
 pub enum UploadData {
     Memory(std::sync::Arc<[u8]>),
     Disk(std::path::PathBuf),
+    /// A file RustCord made for the upload (a compressed copy), deleted once
+    /// the message box and any retry of the message let go of it.
+    Temporary(std::sync::Arc<TempFile>),
+}
+
+/// A file that is deleted when this is dropped.
+#[derive(Debug)]
+pub struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    /// Takes charge of the file at `path`: it goes when this does.
+    pub fn new(path: std::path::PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Upload {
@@ -1931,6 +2028,7 @@ impl Upload {
         match &self.data {
             UploadData::Memory(b) => Ok(b.clone()),
             UploadData::Disk(p) => std::fs::read(p).map(Into::into),
+            UploadData::Temporary(f) => std::fs::read(f.path()).map(Into::into),
         }
     }
 }
@@ -1965,6 +2063,18 @@ pub struct OutgoingMessage {
     pub activity: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub application_id: Option<Id>,
+    /// Set on a voice message: the length and waveform Discord shows for its one audio
+    /// file, sent with that file's `attachments` entry.
+    #[serde(skip)]
+    pub voice: Option<VoiceMessageMeta>,
+}
+
+/// What a voice message says about its recording, besides the file itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VoiceMessageMeta {
+    pub duration_secs: f64,
+    /// Base64 of up to 256 loudness bytes, 0 (silent) to 255.
+    pub waveform: String,
 }
 
 /// A solved captcha, sent back with the request that Discord challenged.
@@ -1982,6 +2092,21 @@ fn is_zero(v: &u64) -> bool {
 }
 
 #[cfg(test)]
+mod member_tests {
+    use super::*;
+
+    #[test]
+    fn a_member_update_keeps_what_it_leaves_out() {
+        let m = ProfileMember { nick: Some("Nick".into()), roles: vec![Id(1)], joined_at: Some("2020".into()), avatar: Some("abc".into()), ..Default::default() };
+        let u = m.updated(&serde_json::json!({ "guild_id": "9", "user": { "id": "5" }, "roles": ["2", "3"], "nick": null }));
+        assert_eq!(u.roles, vec![Id(2), Id(3)]);
+        assert_eq!(u.nick, None, "an explicit null clears");
+        assert_eq!((u.joined_at.as_deref(), u.avatar.as_deref()), (Some("2020"), Some("abc")), "left out: kept");
+        assert!(m.updated(&serde_json::json!({ "roles": [] })).roles.is_empty());
+    }
+}
+
+#[cfg(test)]
 mod poll_tests {
     use super::*;
 
@@ -1996,6 +2121,50 @@ mod poll_tests {
         p.apply_vote(1, false, true);
         assert_eq!(p.votes(1), (1, false));
         assert_eq!(p.total_votes(), 1);
+    }
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn role_styles_come_with_their_colours() {
+        let gradient: Role = serde_json::from_value(serde_json::json!({
+            "id": "1", "color": 10382335,
+            "colors": { "primary_color": 10382335, "secondary_color": 10469887, "tertiary_color": null }
+        }))
+        .unwrap();
+        assert_eq!(gradient.color, 0x9e6bff);
+        assert_eq!(gradient.gradient(), Some(RoleColors { primary_color: 0x9e6bff, secondary_color: Some(0x9fc1ff), tertiary_color: None }));
+        let holographic: Role = serde_json::from_value(serde_json::json!({
+            "id": "2", "color": 11127295,
+            "colors": { "primary_color": 11127295, "secondary_color": 16759788, "tertiary_color": 16761760 }
+        }))
+        .unwrap();
+        assert_eq!(holographic.gradient().and_then(|c| c.tertiary_color), Some(0xffc3a0));
+        // A solid colour in `colors` is no gradient.
+        let solid: Role = serde_json::from_value(serde_json::json!({
+            "id": "3", "color": 3447003, "colors": { "primary_color": 3447003, "secondary_color": null, "tertiary_color": null }
+        }))
+        .unwrap();
+        assert_eq!(solid.colors, Some(RoleColors::solid(0x3498db)));
+        assert_eq!(solid.gradient(), None);
+    }
+
+    #[test]
+    fn roles_without_colors_still_load() {
+        // Older caches and fixtures have only `color`; a null primary reads as 0.
+        let old: Role = serde_json::from_value(serde_json::json!({ "id": "4", "color": 5, "colors": null })).unwrap();
+        assert_eq!((old.color, old.colors), (5, None));
+        let odd: Role = serde_json::from_value(serde_json::json!({ "id": "5", "colors": { "primary_color": null } })).unwrap();
+        assert_eq!(odd.colors, Some(RoleColors::solid(0)));
+        // Saved without `colors` when it has none, and read back the same.
+        let saved = serde_json::to_value(&old).unwrap();
+        assert!(saved.get("colors").is_none());
+        let g = serde_json::json!({ "id": "6", "colors": { "primary_color": 1, "secondary_color": 2 } });
+        let back: Role = serde_json::from_value(serde_json::to_value(serde_json::from_value::<Role>(g).unwrap()).unwrap()).unwrap();
+        assert_eq!(back.gradient(), Some(RoleColors { primary_color: 1, secondary_color: Some(2), tertiary_color: None }));
     }
 }
 

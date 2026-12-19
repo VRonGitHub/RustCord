@@ -25,7 +25,7 @@ use crate::features::StorePage;
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
 use chrono::{DateTime, Datelike, Local, Months, TimeZone};
-use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Mesh, Pos2, Rect, ScrollArea, Sense, Stroke, TextFormat, Ui, UiBuilder};
+use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align2, Color32, FontId, Id, Mesh, Pos2, Rect, Sense, Stroke, TextFormat, Ui, UiBuilder};
 use serde_json::Value;
 
 /// The Orbs the Nitro program gives (the tag it's kept under in `api_results`).
@@ -538,7 +538,7 @@ impl RustCord {
         let page = ui.max_rect();
         ui.painter().rect_filled(page, 0.0, t.bg_primary);
         let mut go = None;
-        let out = ScrollArea::vertical().id_salt("nitro_subscriber").auto_shrink([false, false]).show(ui, |ui| {
+        let out = crate::ui::scroll::vertical().id_salt("nitro_subscriber").auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             let w = ui.available_width();
             let col = (w - 80.0).clamp(320.0, COLUMN);
@@ -793,7 +793,7 @@ fn greeting(ui: &Ui, t: &Theme, me: &discord::model::User, left: f32, top: f32, 
     if let Some(deco) = super::decoration_uri(me, false) {
         picture(ui, &deco, Rect::from_center_size(avatar.center(), vec2(67.2, 67.2)));
     }
-    super::paint_styled_name(ui.painter(), pos2(avatar.right() + 18.0, row + NAME_ROW / 2.0), Align2::LEFT_CENTER, me.display_name(), FontId::proportional(44.0), me, t.header_primary);
+    super::paint_styled_name(ui.painter(), pos2(avatar.right() + 18.0, row + NAME_ROW / 2.0), Align2::LEFT_CENTER, &crate::streamer::name(me), FontId::proportional(44.0), me, t.header_primary);
 }
 
 /// A section's heading: Ginto, uppercase, from `left`.
@@ -815,21 +815,7 @@ fn card_colors(t: &Theme) -> [Color32; 5] {
 /// CSS `cubic-bezier(.36, .35, .1, 1.23)`: how Discord's cards open on
 /// hover, overshooting a little.
 fn card_ease(x: f32) -> f32 {
-    cubic_bezier((0.36, 0.35), (0.1, 1.23), x)
-}
-
-fn cubic_bezier(p1: (f32, f32), p2: (f32, f32), x: f32) -> f32 {
-    let curve = |a: f32, b: f32, s: f32| 3.0 * (1.0 - s) * (1.0 - s) * s * a + 3.0 * (1.0 - s) * s * s * b + s * s * s;
-    let slope = |a: f32, b: f32, s: f32| 3.0 * (1.0 - s) * (1.0 - s) * a + 6.0 * (1.0 - s) * s * (b - a) + 3.0 * s * s * (1.0 - b);
-    let mut s = x.clamp(0.0, 1.0);
-    for _ in 0..8 {
-        let d = slope(p1.0, p2.0, s);
-        if d.abs() < 1e-6 {
-            break;
-        }
-        s = (s - (curve(p1.0, p2.0, s) - x) / d).clamp(0.0, 1.0);
-    }
-    curve(p1.1, p2.1, s)
+    motion::cubic_bezier((0.36, 0.35), (0.1, 1.23), x)
 }
 
 /// How far a card is opened by the pointer (0 to 1, a little past 1 as it

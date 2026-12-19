@@ -1158,8 +1158,9 @@ pub(crate) async fn run(
                 local_activity = if (enabled || waiting) && !control.muted && !control.deafened && !stalled {
                     let energy = latest.as_ref().map_or(0.0, |frame| frame.iter().filter(|s| s.is_finite()).map(|s| s * s).sum());
                     // The speaking indicator follows the send gate's sensitivity; with the
-                    // automatic one, whatever the gate let through (speech) counts.
-                    let threshold = if crate::settings::automatic_sensitivity() && !crate::settings::push_to_talk_on() {
+                    // automatic one, or a soundboard sound through the mic, whatever the gate
+                    // let through counts.
+                    let threshold = if (crate::settings::automatic_sensitivity() && !crate::settings::push_to_talk_on()) || crate::mic_sound::playing() {
                         -80
                     } else {
                         crate::settings::call_threshold_db()
@@ -1360,6 +1361,8 @@ pub(crate) async fn run(
                                     return Err("Required voice transport encryption is unavailable");
                                 }
                                 let socket = UdpSocket::bind(if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.map_err(|_| "Could not bind voice UDP socket")?;
+                                // Cameras' keyframes come in bursts too: room for them as for Go Live.
+                                crate::stream::enlarge_buffers(&socket);
                                 socket.connect(SocketAddr::new(address, port)).await.map_err(|_| "Could not connect voice UDP socket")?;
                                 socket.send(&discovery_request(ssrc)).await.map_err(|_| "Voice UDP discovery failed")?;
                                 udp = Some(socket);

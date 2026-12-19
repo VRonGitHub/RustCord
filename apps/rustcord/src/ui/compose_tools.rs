@@ -13,7 +13,7 @@ use crate::style::{bold_font, icon, icon_font, overlay, POPOUT_SHADOW, Theme};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use discord::model::{channel_kind, Id, Message, Poll};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    self, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Pos2, Rect, RichText, Sense, Stroke,
     TextEdit, Ui,
 };
 use reqwest::Method;
@@ -827,7 +827,10 @@ impl RustCord {
         let content = self.expand_shortcodes(&text, ch);
         let content = self.resolve_mentions(&content, ch);
         let ts =at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
-        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new("sched_label"), schedule_label(&at)));
+        // (What the Inbox notice says once Discord has it, in Discord's words.)
+        let date = crate::dates::format(&at, crate::dates::Format::LongDate);
+        let notice = crate::i18n::trf("Message scheduled for {date} at {time}", &[("date", &date), ("time", &crate::dates::format(&at, crate::dates::Format::Time))]);
+        self.ctx.data_mut(|d| d.insert_temp(egui::Id::new("sched_label"), notice));
         let body = json!({ "channel_id": ch.to_string(), "content": content, "scheduled_timestamp": ts, "flags": 0, "attachments": [] });
         self.api("sched:create", Method::POST, "/users/@me/scheduled-messages", Some(body));
     }
@@ -946,7 +949,7 @@ impl RustCord {
                 ui.add_space(16.0);
                 section_label(ui, t, "Description");
                 Frame::none().fill(t.input_bg).rounding(8.0).inner_margin(10.0).show(ui, |ui| {
-                    ScrollArea::vertical().max_height(112.0).show(ui, |ui| {
+                    crate::ui::scroll::vertical().max_height(112.0).show(ui, |ui| {
                         ui.add(TextEdit::multiline(&mut d.description)
                             .id(egui::Id::new(("upload_alt", &d.uri)))
                             .hint_text(crate::i18n::tr("Enter a description... (optional)"))
@@ -1655,7 +1658,7 @@ impl RustCord {
             // Commands.
             let list = Rect::from_min_max(pos2(rail_rect.right() + 12.0, rect.top() + 8.0), pos2(rect.right() - 12.0, rect.bottom() - 8.0));
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
-            ScrollArea::vertical().auto_shrink([false, false]).show(&mut lui, |ui| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show(&mut lui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if shown.is_empty() {
                     ui.add_space(20.0);
@@ -2107,10 +2110,10 @@ impl RustCord {
         if let Some(r) = self.api_take("sched:create") {
             match r {
                 Ok(_) => {
-                    let when: String = self.ctx.data(|d| d.get_temp(egui::Id::new("sched_label")).unwrap_or_default());
-                    self.toast(crate::i18n::trf("Message scheduled for {when}.", &[("when", &when)]), false);
+                    let text: String = self.ctx.data(|d| d.get_temp(egui::Id::new("sched_label")).unwrap_or_default());
+                    self.inbox_notice(text, super::toast::NoticeIcon::Clock);
                 }
-                Err(e) => self.toast(crate::i18n::trf("Couldn't schedule the message: {error}", &[("error", &e)]), true),
+                Err(e) => self.toast(crate::i18n::trf("Failed to schedule message. {error}", &[("error", &e)]), true),
             }
         }
         // /nick: Discord's answer, in its words.
@@ -2124,9 +2127,12 @@ impl RustCord {
                         Some(n) => crate::i18n::trf("Your nickname on this server has been changed to {nickname}.", &[("nickname", &n)]),
                         None => crate::i18n::tr("Your nickname on this server has been reset.").to_string(),
                     };
-                    self.toast(text, false);
+                    self.toast_success(text);
                 }
-                Err(_) => self.toast(crate::i18n::tr("Your nickname could not be changed on this server."), true),
+                Err(e) => {
+                    log::warn!("/nick: {e}");
+                    self.toast(crate::i18n::tr("Your nickname could not be changed on this server."), true);
+                }
             }
         }
         if let Some(r) = self.api_take("thread:create") {

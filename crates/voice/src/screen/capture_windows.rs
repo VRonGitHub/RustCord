@@ -5,8 +5,9 @@
 //
 // RustCord changes: RustCord's source list (cloaked and desktop windows skipped), frame
 // buffers recycled from the encoder, one-frame thumbnails, a failed system-audio loopback
-// no longer ends the share, the pointer is drawn into frames instead of by Windows, and
-// whole screens go through Desktop Duplication on Windows 10 (duplication_windows.rs).
+// no longer ends the share, the pointer is drawn into frames instead of by Windows, whole
+// screens go through Desktop Duplication on Windows 10 (duplication_windows.rs), and a game
+// whose exclusive fullscreen froze the picture is made capturable (fullscreen_windows.rs).
 //! Windows Graphics Capture of one monitor or window (via `windows-capture`).
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
@@ -39,6 +40,10 @@ mod audio;
 mod cursor;
 #[path = "duplication_windows.rs"]
 mod duplication;
+#[path = "fullscreen_windows.rs"]
+mod fullscreen;
+
+pub(crate) use fullscreen::Watch;
 
 const MAX_SOURCES: usize = 64;
 const MAX_NAME_BYTES: usize = 256;
@@ -190,6 +195,8 @@ struct Flags {
     once: bool,
     /// Draws the mouse pointer into frames, where Windows does not.
     pointer: Option<cursor::Pointer>,
+    /// When the shared picture last changed (not for thumbnails).
+    freshness: Option<Arc<fullscreen::Freshness>>,
 }
 
 impl Flags {
@@ -249,6 +256,10 @@ impl Flags {
         for row in source[..source_len].chunks_exact(stride) {
             data.extend_from_slice(&row[..row_bytes]);
         }
+        // Before the pointer: a pointer moving over a frozen game is no new picture.
+        if let Some(freshness) = &self.freshness {
+            freshness.record(&data, width, height);
+        }
         if let Some(pointer) = &mut self.pointer {
             pointer.draw(&mut data, width, height);
         }
@@ -265,6 +276,22 @@ impl Flags {
             self.pending.store(false, Ordering::Release);
         }
         Ok(())
+    }
+}
+
+/// How many of a frame's rows go out: all of them, but for one or two rows past the 4K
+/// limit. A 4K game's window is one row past it while fullscreen.rs keeps it a pixel taller,
+/// and that row is off its screen.
+fn rows_within_limit(width: u32, height: u32) -> u32 {
+    let row_bytes = width as usize * 4;
+    if row_bytes == 0 {
+        return height;
+    }
+    let fit = u32::try_from(MAX_RAW_BYTES / row_bytes).unwrap_or(u32::MAX);
+    if height > fit && height - fit <= 2 {
+        fit
+    } else {
+        height
     }
 }
 
@@ -300,10 +327,12 @@ struct Staging {
 }
 
 impl Handler {
-    /// Copies the frame into the staging texture and hands it on.
+    /// Copies the frame into the staging texture and hands on its first `rows` rows.
     #[allow(unsafe_code)] // Direct3D 11 calls on the frame's own device and context.
-    fn read(&mut self, frame: &Frame, width: u32, height: u32) -> Result<(), &'static str> {
+    fn read(&mut self, frame: &Frame, rows: u32) -> Result<(), &'static str> {
         const UNREADABLE: &str = "Captured frame could not be read";
+        let (width, height) = (frame.width(), frame.height());
+        let rows = rows.min(height);
         let format = frame.desc().Format.0;
         let reusable = self.staging.as_ref().is_some_and(|staging| {
             (staging.width, staging.height, staging.format) == (width, height, format)
@@ -348,9 +377,9 @@ impl Handler {
             // SAFETY: Map gives `RowPitch` readable bytes for each of the texture's rows,
             // until the Unmap below.
             let source = unsafe {
-                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
+                std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * rows as usize)
             };
-            self.flags.deliver(source, stride, width, height)
+            self.flags.deliver(source, stride, width, rows)
         };
         // SAFETY: mapped above. Then the work is sent on (Direct3D 11 frees what was
         // released only when its context is flushed).
@@ -385,13 +414,14 @@ impl GraphicsCaptureApiHandler for Handler {
         if !self.flags.due() {
             return Ok(());
         }
-        let (width, height) = (frame.width(), frame.height());
-        if let Err(error) = frame_bytes(width, height) {
+        let width = frame.width();
+        let rows = rows_within_limit(width, frame.height());
+        if let Err(error) = frame_bytes(width, rows) {
             self.flags.stop.store(true, Ordering::Release);
             control.stop();
             return Err(error);
         }
-        if let Err(error) = self.read(frame, width, height) {
+        if let Err(error) = self.read(frame, rows) {
             self.flags.stop.store(true, Ordering::Release);
             return Err(error);
         }
@@ -410,6 +440,8 @@ impl GraphicsCaptureApiHandler for Handler {
 pub(crate) struct Capture {
     started: Option<Started>,
     audio: Option<audio::Audio>,
+    /// Until the share takes it: what unfreezes a game in exclusive fullscreen.
+    watch: Option<Watch>,
 }
 
 /// A running capture, through either of Windows' two ways.
@@ -466,6 +498,7 @@ impl Capture {
             pending,
             cancel,
         } = outputs;
+        let freshness = Arc::new(fullscreen::Freshness::new());
         let flags = Flags {
             frames,
             recycle: Some(recycle),
@@ -475,17 +508,25 @@ impl Capture {
             interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
             once: false,
             pointer: None,
+            freshness: Some(freshness.clone()),
         };
-        let started = match settings.source {
+        let (started, target) = match settings.source {
             SourceId::Display(id) => {
-                start_display(find_monitor(id)?, settings.cursor, flags, &cancel)
+                let monitor = find_monitor(id)?;
+                let target = monitor.pointer_target();
+                (start_display(monitor, settings.cursor, flags, &cancel)?, target)
             }
             SourceId::Window(id) => {
-                start_item(find_window(id)?, settings.cursor, flags, &cancel).map(Started::Graphics)
+                let window = find_window(id)?;
+                let target = window.pointer_target();
+                let started = start_item(window, settings.cursor, flags, &cancel)?;
+                (Started::Graphics(started), target)
             }
-            SourceId::Camera(_) => Err("A camera is not a screen source"),
-            SourceId::Portal | SourceId::X11Desktop => Err("That source can't be shared on Windows"),
-        }?;
+            SourceId::Camera(_) => return Err("A camera is not a screen source"),
+            SourceId::Portal | SourceId::X11Desktop => {
+                return Err("That source can't be shared on Windows");
+            }
+        };
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
@@ -496,7 +537,13 @@ impl Capture {
         Ok(Capture {
             started: Some(started),
             audio,
+            watch: Some(Watch::new(target, freshness)),
         })
+    }
+
+    /// What unfreezes a game in exclusive fullscreen, for the share to run (once).
+    pub(crate) fn take_watch(&mut self) -> Option<Watch> {
+        self.watch.take()
     }
 }
 
@@ -634,6 +681,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         interval: Duration::from_millis(1),
         once: true,
         pointer: None,
+        freshness: None,
     };
     let cancel = AtomicBool::new(false);
     let started = match id {
@@ -761,6 +809,7 @@ mod tests {
             interval: Duration::from_secs(1) / fps,
             once,
             pointer: None,
+            freshness: None,
         };
         (flags, received, stop)
     }
@@ -877,5 +926,16 @@ mod tests {
     fn source_names_end_on_utf8_boundaries() {
         let name = bounded_name(format!("{}é", "a".repeat(MAX_NAME_BYTES - 1)));
         assert_eq!(name.len(), MAX_NAME_BYTES - 1);
+    }
+
+    #[test]
+    fn a_4k_game_made_a_pixel_taller_loses_only_that_row() {
+        assert_eq!(rows_within_limit(3840, 2161), 2160);
+        assert_eq!(rows_within_limit(2160, 3841), 3840);
+        assert_eq!(rows_within_limit(2560, 1081), 1081);
+        // Far past the limit stays too big, and ends the share as before.
+        assert_eq!(rows_within_limit(3840, 2200), 2200);
+        assert!(frame_bytes(3840, rows_within_limit(3840, 2200)).is_err());
+        assert_eq!(rows_within_limit(0, 10), 10);
     }
 }

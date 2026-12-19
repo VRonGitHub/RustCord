@@ -37,7 +37,7 @@ pub struct CameraState {
     remote: std::collections::HashMap<u64, (Option<egui::TextureHandle>, u64)>,
     /// The camera on the call's stage (clicking a camera tile, as in Discord).
     pub focused: Option<discord::model::Id>,
-    /// That camera fills the screen.
+    /// The stage's picture (that camera, or your own stream) fills the screen.
     pub fullscreen: bool,
 }
 
@@ -334,20 +334,33 @@ impl RustCord {
             self.camera.focused = Some(user);
             // A stream on the stage makes room (it plays on in its tile).
             self.golive_ui.stream_grid = true;
+            self.golive_ui.own_stage = false;
         }
     }
 
-    /// The focused camera, big, above a strip of the call's tiles (like a watched
-    /// stream's stage). Double-click for full screen, right-click for their menu.
-    /// Someone focused without a picture (camera off, or never on) gets their
-    /// tile there instead. Returns the rect left for the tiles: all of `area`
-    /// with nobody focused.
+    /// The focused camera, or your own stream, big, above a strip of the call's
+    /// tiles (like a watched stream's stage). Double-click for full screen,
+    /// right-click for their menu. Someone focused without a picture (camera
+    /// off, or never on) gets their tile there instead. Returns the rect left
+    /// for the tiles: all of `area` with nothing focused.
     pub fn camera_stage(&mut self, ui: &mut egui::Ui, area: egui::Rect) -> egui::Rect {
-        let Some(user) = self.camera.focused else { return area };
+        if self.golive_ui.own_stage && self.go_live.is_none() {
+            // The stream ended.
+            self.golive_ui.own_stage = false;
+        }
+        let own = self.golive_ui.own_stage;
+        let Some(user) = (if own { self.store.me_id() } else { self.camera.focused }) else { return area };
         let strip = 118.0_f32.min(area.height() * 0.24);
         let stage = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.bottom() - strip - 12.0));
         let strip_rect = egui::Rect::from_min_max(egui::pos2(area.left(), area.bottom() - strip), area.max);
-        let Some(tex) = self.camera_picture(&ui.ctx().clone(), user) else {
+        let ctx = ui.ctx().clone();
+        let picture = if own { self.own_stream_texture(&ctx) } else { self.camera_picture(&ctx, user) };
+        let Some(tex) = picture else {
+            if own {
+                // Live, but no picture yet: the stage stays, black.
+                ui.painter().rect_filled(stage, 12.0, Color32::BLACK);
+                return strip_rect;
+            }
             if self.person_stage(ui, stage, user) {
                 return strip_rect;
             }
@@ -365,7 +378,7 @@ impl RustCord {
         let name = self
             .store
             .nick_in(gid, self.current_channel, user)
-            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| u.display_name().to_string()))
+            .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
@@ -381,18 +394,19 @@ impl RustCord {
         strip_rect
     }
 
-    /// Full screen for the focused camera (or back).
+    /// Full screen for the focused camera or your own stream (or back).
     pub fn toggle_camera_fullscreen(&mut self) {
-        self.camera.fullscreen = !self.camera.fullscreen && self.camera.focused.is_some();
+        self.camera.fullscreen = !self.camera.fullscreen && (self.camera.focused.is_some() || self.golive_ui.own_stage);
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.camera.fullscreen));
     }
 
-    /// Full screen: the focused camera over everything, Esc (or double-click) to leave.
+    /// Full screen: the focused camera (or your own stream) over everything,
+    /// Esc (or double-click) to leave.
     pub fn camera_fullscreen_ui(&mut self, ctx: &egui::Context) {
         if !self.camera.fullscreen {
             return;
         }
-        let tex = self.camera.focused.and_then(|u| self.camera_picture(ctx, u));
+        let tex = if self.golive_ui.own_stage { self.own_stream_texture(ctx) } else { self.camera.focused.and_then(|u| self.camera_picture(ctx, u)) };
         let mut leave = tex.is_none() || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(tex) = tex {
             let screen = ctx.screen_rect();
@@ -402,7 +416,7 @@ impl RustCord {
                 let video = crate::golive::fit(r, tex.size_vec2().x, tex.size_vec2().y);
                 egui::Image::new((tex.id(), video.size())).paint_at(ui, video);
                 if ui.rect_contains_pointer(r) {
-                    ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, "Esc to exit full screen", egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
+                    ui.painter().text(egui::pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), egui::FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
                 }
                 leave |= resp.double_clicked();
             });

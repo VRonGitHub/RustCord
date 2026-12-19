@@ -15,7 +15,7 @@ use crate::backend::Command;
 use crate::captcha_view::Challenge;
 use crate::style::{icon, icon_font, overlay, rgb, Theme};
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Id, Nameplate, PrimaryGuild, ProfileCollectible, ProfileEffectRef, ProfileMeta, User, UserProfile};
-use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -535,7 +535,8 @@ impl RustCord {
             return;
         }
         if self.profile_editor.unsaved() {
-            self.toast(crate::i18n::tr("Careful — you have unsaved changes!"), true);
+            // Discord's save bar shakes and turns red instead.
+            super::server_settings::nag_save_bar(&self.ctx);
             return;
         }
         let owned = self.profile_editor.owned.take();
@@ -737,7 +738,7 @@ impl RustCord {
         if self.profile_editor.failed {
             return;
         }
-        self.toast(crate::i18n::tr("Profile saved."), false);
+        // (No toast: the save bar going away says it, as on Discord.)
         // Fetched again once Discord has it, not when Save is pressed (an
         // earlier answer would hold the old pronouns and bio).
         if let Some(key) = self.profile_editor.key.take() {
@@ -1031,7 +1032,7 @@ impl RustCord {
         let was_set = d.style.is_some();
         let mut style = d.style.take().unwrap_or_else(|| DisplayNameStyle { font_id: 11, effect_id: 1, colors: vec![BRAND] });
         let mut changed = false;
-        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Font")).size(12.0).color(t.header_secondary));
             ui.horizontal_wrapped(|ui| {
                 for (id, name) in FONTS {
@@ -1089,7 +1090,7 @@ impl RustCord {
         };
         let mut pick: Option<Option<Cosmetic>> = None;
         let none = crate::i18n::tr("None");
-        ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+        crate::ui::scroll::vertical().max_height(300.0).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 let (r, resp) = tile(ui, size, none, worn.is_none());

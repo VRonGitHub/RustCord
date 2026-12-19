@@ -202,6 +202,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator-api2"
+version = "0.2.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
+
+[[package]]
 name = "alsa"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1783,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.49"
+version = "0.4.51-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2514,6 +2520,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fxtranslate"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6685923b31c98917c0033e92a0a8f37bda5a7dfb8b55a6bf75e43f9bca044da8"
+dependencies = [
+ "cc",
+ "memmap2",
+]
+
+[[package]]
 name = "gdk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3236,6 +3252,8 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -4406,6 +4424,31 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "nowplaying"
+version = "0.4.51-beta.1"
+dependencies = [
+ "base64 0.22.1",
+ "log",
+ "serde_json",
+ "tokio",
+ "windows 0.58.0",
+ "windows-sys 0.59.0",
+ "x11rb",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "nowplaying-mac-helper"
+version = "0.4.51-beta.1"
+dependencies = [
+ "base64 0.22.1",
+ "block2 0.6.2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5921,7 +5964,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.49"
+version = "0.4.51-beta.1"
 dependencies = [
  "chrono",
  "discord",
@@ -6105,7 +6148,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.49"
+version = "0.4.51-beta.1"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6120,6 +6163,7 @@ dependencies = [
  "embed-resource",
  "env_logger",
  "flate2",
+ "fxtranslate",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
@@ -6134,6 +6178,7 @@ dependencies = [
  "lz4_flex",
  "memmap2",
  "mimalloc",
+ "nowplaying",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -6153,16 +6198,19 @@ dependencies = [
  "ttf-parser",
  "url",
  "voice",
+ "webview2-com",
+ "whatlang",
  "windows 0.58.0",
  "windows-core 0.58.0",
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "zstd",
 ]
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.49"
+version = "0.4.51-beta.1"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
@@ -8585,6 +8633,15 @@ dependencies = [
  "bitflags 2.13.2",
  "js-sys",
  "web-sys",
+]
+
+[[package]]
+name = "whatlang"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f5e8f38b596e2a359b755342473520a99421e43658548c79489ee221b728c107"
+dependencies = [
+ "hashbrown 0.15.5",
 ]
 
 [[package]]

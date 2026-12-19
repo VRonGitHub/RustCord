@@ -1635,8 +1635,10 @@ impl Store {
         self.channels.get(&id).map(|c| self.label(c)).unwrap_or_else(|| "unknown".into())
     }
 
+    /// (A DM's people by their names as Streamer Mode leaves them, as in
+    /// Discord's channel names.)
     pub fn channel_label(c: &Channel) -> String {
-        Self::label_with(c, |u| u.display_name())
+        Self::label_with(c, crate::streamer::name)
     }
 
     /// A channel's name as you see it: [`Self::channel_label`], with your
@@ -1644,14 +1646,14 @@ impl Store {
     /// unnamed group (Discord's channel name: the DM list, the chat header,
     /// "Message @…").
     pub fn label<'a>(&'a self, c: &'a Channel) -> String {
-        Self::label_with(c, |u| self.friend_nickname(u.id).unwrap_or_else(|| u.display_name()))
+        Self::label_with(c, |u| self.friend_nickname(u.id).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
     }
 
-    fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> &'a str) -> String {
+    fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> std::borrow::Cow<'a, str>) -> String {
         if let Some(n) = c.name.as_deref().filter(|n| !n.is_empty()) {
             return n.to_string();
         }
-        let names: Vec<&str> = c.recipients.iter().map(name).collect();
+        let names: Vec<std::borrow::Cow<str>> = c.recipients.iter().map(name).collect();
         if names.is_empty() {
             crate::i18n::tr("Unnamed").into()
         } else {
@@ -1680,9 +1682,10 @@ impl Store {
         channel.filter(|c| self.is_dm_channel(*c)).and_then(|_| self.friend_nickname(user)).map(String::from)
     }
 
-    /// [`Self::nick_in`], else their display name (NicknameUtils.getName).
+    /// [`Self::nick_in`], else their display name (NicknameUtils.getName:
+    /// cut short by Streamer Mode when it's only their username).
     pub fn name_in(&self, guild: Option<Id>, channel: Option<Id>, user: &User) -> String {
-        self.nick_in(guild, channel, user.id).unwrap_or_else(|| user.display_name().to_string())
+        self.nick_in(guild, channel, user.id).unwrap_or_else(|| crate::streamer::name(user).into_owned())
     }
 
     pub fn role_name(&self, guild: Option<Id>, role: Id) -> Option<String> {
@@ -2456,6 +2459,12 @@ impl Store {
         self.members.insert((guild, uid), MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
     }
 
+    /// A fetched profile's member of `guild`: the newest RustCord has of them
+    /// then (the gateway keeps it current from there).
+    pub fn remember_profile_member(&mut self, guild: Id, user: Id, m: &discord::model::ProfileMember) {
+        self.members.insert((guild, user), MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
+    }
+
     /// The display name style `user` set for `guild`, when they set one.
     pub fn member_style(&self, guild: Option<Id>, user: Id) -> Option<&DisplayNameStyle> {
         self.members.get(&(guild?, user))?.styles.as_ref()
@@ -3164,9 +3173,21 @@ impl Store {
         g.guild
             .roles
             .iter()
-            .filter(|r| r.color != 0 && roles.contains(&r.id))
+            .filter(|r| r.shown_color() != 0 && roles.contains(&r.id))
             .max_by_key(|r| r.position)
-            .map(|r| crate::ui::custom_color(r.color))
+            .map(|r| crate::ui::custom_color(r.shown_color()))
+    }
+
+    /// The gradient (or holographic) colours of the role that colours the
+    /// name (the one [`Self::role_color`] takes). Discord paints them only
+    /// in servers with Enhanced Role Styles (ENHANCED_ROLE_COLORS); elsewhere
+    /// the name keeps the first colour.
+    pub fn role_gradient(&self, guild: Option<Id>, roles: &[Id]) -> Option<discord::model::RoleColors> {
+        let g = &self.guilds.get(&guild?)?.guild;
+        if !g.has_feature("ENHANCED_ROLE_COLORS") {
+            return None;
+        }
+        g.roles.iter().filter(|r| r.shown_color() != 0 && roles.contains(&r.id)).max_by_key(|r| r.position)?.gradient()
     }
 
     /// Role icon (image or Unicode emoji) of the highest role that has one.
@@ -3186,24 +3207,15 @@ impl Store {
 
     pub fn reaction_event(&mut self, event: &str, v: &Value) {
         let (Some(ch), Some(mid)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["message_id"])) else { return };
-        let mine = self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id();
-        let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
-        let burst = v["burst"] == true || v["type"] == 1;
-        let Some(m) = self.message_mut(ch, mid) else { return };
-        match event {
-            "MESSAGE_REACTION_ADD" => {
-                count_reaction(m, emoji.clone(), true, mine, burst);
-                // A Super Reaction brings its colours.
-                let colors = v["burst_colors"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>());
-                if let (true, Some(colors), Some(r)) = (burst, colors.filter(|c| !c.is_empty()), m.reactions.iter_mut().find(|r| r.emoji.same(&emoji))) {
-                    r.burst_colors = colors;
-                }
-            }
-            "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst),
-            "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
-            "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
-            _ => {}
+        let mine = self.reaction_is_mine(v);
+        if let Some(m) = self.message_mut(ch, mid) {
+            apply_reaction_event(m, event, v, mine);
         }
+    }
+
+    /// Whether a reaction event is about your own reaction.
+    pub fn reaction_is_mine(&self, v: &Value) -> bool {
+        self.me_id().is_some() && Id::from_value(&v["user_id"]) == self.me_id()
     }
 
     /// Your reaction added or taken away at once, before Discord answers
@@ -3222,13 +3234,14 @@ impl Store {
             return;
         }
         let friend_nick = self.is_dm_channel(ch).then(|| self.friend_nickname(user)).flatten();
+        // (Their name as Streamer Mode leaves it, as Discord's typing line does.)
+        let member_user = User::deserialize(&v["member"]["user"]).ok().filter(|u| !u.username.is_empty());
         let name = v["member"]["nick"]
             .as_str()
             .or(friend_nick)
-            .or_else(|| v["member"]["user"]["global_name"].as_str())
-            .or_else(|| v["member"]["user"]["username"].as_str())
             .map(String::from)
-            .or_else(|| self.users.get(&user).map(|u| u.display_name().to_string()))
+            .or_else(|| member_user.as_ref().map(|u| crate::streamer::name(u).into_owned()))
+            .or_else(|| self.users.get(&user).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_else(|| crate::i18n::tr("Someone").into());
         let list = self.typing.entry(ch).or_default();
         list.retain(|t| t.user != user);
@@ -3251,6 +3264,27 @@ impl Store {
                     .collect()
             })
             .unwrap_or_default()
+    }
+}
+
+/// A reaction event (`event`, Discord's payload `v`) on one copy of its
+/// message: the chat's, or a forum card's.
+pub fn apply_reaction_event(m: &mut Message, event: &str, v: &Value, mine: bool) {
+    let emoji = ReactionEmoji::deserialize(&v["emoji"]).unwrap_or_default();
+    let burst = v["burst"] == true || v["type"] == 1;
+    match event {
+        "MESSAGE_REACTION_ADD" => {
+            count_reaction(m, emoji.clone(), true, mine, burst);
+            // A Super Reaction brings its colours.
+            let colors = v["burst_colors"].as_array().map(|a| a.iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>());
+            if let (true, Some(colors), Some(r)) = (burst, colors.filter(|c| !c.is_empty()), m.reactions.iter_mut().find(|r| r.emoji.same(&emoji))) {
+                r.burst_colors = colors;
+            }
+        }
+        "MESSAGE_REACTION_REMOVE" => count_reaction(m, emoji, false, mine, burst),
+        "MESSAGE_REACTION_REMOVE_ALL" => m.reactions.clear(),
+        "MESSAGE_REACTION_REMOVE_EMOJI" => m.reactions.retain(|r| !r.emoji.same(&emoji)),
+        _ => {}
     }
 }
 
@@ -3296,6 +3330,22 @@ fn count_reaction(m: &mut Message, emoji: ReactionEmoji, add: bool, mine: bool, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_reaction_event_counts_on_any_copy_of_the_message() {
+        // (A forum card keeps its own copy of a post's first message.)
+        let mut m = Message { id: Id(5), channel_id: Id(5), ..Default::default() };
+        let from = |user: &str| json!({"channel_id": "5", "message_id": "5", "user_id": user, "emoji": {"id": null, "name": "\u{2705}"}});
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("9"), false);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        // (Yours, reported twice, counts once.)
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_ADD", &from("10"), true);
+        assert_eq!((m.reactions.len(), m.reactions[0].count, m.reactions[0].me), (1, 2, true));
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE", &from("9"), false);
+        assert_eq!(m.reactions[0].count, 1);
+        apply_reaction_event(&mut m, "MESSAGE_REACTION_REMOVE_ALL", &json!({}), false);
+        assert!(m.reactions.is_empty());
+    }
 
     #[test]
     fn late_echo_replaces_only_the_matching_failed_send() {

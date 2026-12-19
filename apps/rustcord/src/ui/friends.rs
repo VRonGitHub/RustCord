@@ -8,7 +8,7 @@ use crate::style::{bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{Activity, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response,
-    RichText, ScrollArea, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
+    RichText, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
 /// Discord's ChatIcon, filled: a round speech bubble, its bottom-left corner square.
@@ -28,6 +28,13 @@ const ACTIVE_NOW_MIN: f32 = 900.0;
 
 /// Add Friend's note: at most this many characters (Discord's limit).
 const NOTE_MAX: usize = 120;
+
+/// Discord's answer to the last friend request (sent, or why not), shown
+/// under the Add Friend field until the username changes; and the pass
+/// the Add Friend page was last drawn in. Both are updated in place.
+const ADD_FRIEND_RESULT: &str = "add_friend_result";
+const ADD_FRIEND_SEEN: &str = "add_friend_seen";
+type AddFriendResult = Option<(bool, std::sync::Arc<str>)>;
 
 /// The note as Discord web sends it: one line, trimmed, none when empty.
 pub(crate) fn request_note(typed: &str) -> Option<String> {
@@ -255,7 +262,7 @@ impl RustCord {
         if let Some(n) = self.store.friend_nickname(id) {
             return n.to_string();
         }
-        self.store.users.get(&id).map(|u| u.display_name().to_string()).unwrap_or_else(|| crate::i18n::tr("Unknown").into())
+        self.store.users.get(&id).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| crate::i18n::tr("Unknown").into())
     }
 
     fn row_sub(&self, id: Id, status: &str) -> RowSub {
@@ -306,7 +313,7 @@ impl RustCord {
             self.friends_tab = FriendsTab::Online;
         }
         let mut action = None;
-        TopBottomPanel::top("friends_header")
+        let header = TopBottomPanel::top("friends_header")
             .exact_height(48.0)
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(16.0, 0.0)))
             .show_inside(ui, |ui| {
@@ -334,6 +341,8 @@ impl RustCord {
                     }
                 });
             });
+        // Discord keeps toasts under the Friends page's header.
+        self.toasts.keep_below(header.response.rect.bottom());
 
         if ui.available_width() >= ACTIVE_NOW_MIN {
             SidePanel::right("active_now")
@@ -364,7 +373,7 @@ impl RustCord {
                 .friend_suggestions
                 .values()
                 .filter(|s| !self.store.relationships.contains_key(&s.user.id))
-                .map(|s| Row { id: s.user.id, kind: SUGGESTION, name: s.user.display_name().to_string(), user: s.user.clone() })
+                .map(|s| Row { id: s.user.id, kind: SUGGESTION, name: crate::streamer::name(&s.user).into_owned(), user: s.user.clone() })
                 .collect::<Vec<Row>>()
         });
         let mut rows: Vec<Row> = self
@@ -479,7 +488,7 @@ impl RustCord {
                     return;
                 }
                 let mut clear_all = false;
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
@@ -593,17 +602,18 @@ impl RustCord {
         match row.kind {
             1 => {
                 if hovered {
-                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
+                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
                 }
                 self.row_sub(row.id, &status).paint(ui, &painter, sub_pos, t.text_muted);
             }
             // A suggestion: what you call them (a contact's name), as in Discord.
             SUGGESTION => {
-                let sub = self.store.friend_suggestions.get(&row.id).and_then(|s| s.name.as_deref()).unwrap_or(&row.user.username);
+                let username = crate::streamer::username(&row.user);
+                let sub = self.store.friend_suggestions.get(&row.id).and_then(|s| s.name.as_deref()).unwrap_or(&username);
                 painter.text(sub_pos, Align2::LEFT_CENTER, sub, FontId::proportional(14.0), t.text_muted);
             }
             _ => {
-                painter.text(sub_pos, Align2::LEFT_CENTER, &row.user.username, FontId::proportional(14.0), t.text_muted);
+                painter.text(sub_pos, Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
             }
         }
 
@@ -744,10 +754,8 @@ impl RustCord {
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
             FriendAct::Ignore(on) => self.backend.send(crate::backend::Command::Ignore { user, on }),
             FriendAct::Block(on) => self.set_blocked(user, on),
-            FriendAct::CopyId => {
-                ctx.copy_text(user.to_string());
-                self.toast(crate::i18n::tr("User ID copied."), false);
-            }
+            // (Copied without a toast, as on Discord.)
+            FriendAct::CopyId => ctx.copy_text(user.to_string()),
         }
     }
 
@@ -875,7 +883,7 @@ impl RustCord {
         let now = crate::app::now_ms();
         let mut ticking = false;
         let mut shown_parties: Vec<String> = Vec::new();
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for v in &voice {
                 if let Some(a) = self.voice_card(ui, t, v) {
@@ -1080,11 +1088,51 @@ impl RustCord {
         (action, rich && (timer || bar))
     }
 
+    /// Discord's answer to a friend request: on the Add Friend page, under
+    /// its field, like Discord's form; a toast if that page has been left.
+    pub fn friend_request_result(&mut self, result: Result<String, String>) {
+        let (sent, text) = match result {
+            Ok(name) => {
+                self.add_friend_input.clear();
+                self.add_friend_note.clear();
+                (true, crate::i18n::trf("Success! Your friend request to {name} was sent.", &[("name", &name)]))
+            }
+            Err(e) => (false, e),
+        };
+        let seen: u64 = self.ctx.data(|d| d.get_temp(egui::Id::new(ADD_FRIEND_SEEN))).unwrap_or(0);
+        if seen + 1 < self.ctx.cumulative_pass_nr() {
+            if sent {
+                self.toast_success(text.clone());
+            } else {
+                self.toast_failure(text.clone());
+            }
+        }
+        self.ctx.data_mut(|d| *d.get_temp_mut_or_default::<AddFriendResult>(egui::Id::new(ADD_FRIEND_RESULT)) = Some((sent, text.into())));
+    }
+
     /// Friends → Add Friend: send a request by username.
     fn add_friend_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let mut send = false;
         let mut explore = false;
+        let result_id = egui::Id::new(ADD_FRIEND_RESULT);
+        let now = ui.ctx().cumulative_pass_nr();
+        let mut result: AddFriendResult = ui.ctx().data_mut(|d| {
+            let seen = std::mem::replace(d.get_temp_mut_or_default::<u64>(egui::Id::new(ADD_FRIEND_SEEN)), now);
+            let stored = d.get_temp_mut_or_default::<AddFriendResult>(result_id);
+            // (Like Discord's form, the page forgets the answer once it's left.)
+            if seen + 1 < now {
+                *stored = None;
+            }
+            stored.clone()
+        });
+        // Discord's field after a request: a green edge once it went out, a
+        // red one on a red-tinted field when it didn't.
+        let (fill, edge) = match &result {
+            Some((true, _)) => (Color32::from_black_alpha(31), Color32::from_rgb(0x23, 0xa5, 0x5a)),
+            Some((false, _)) => (t.toast.critical_tint.gamma_multiply(0.04), t.toast.critical),
+            None => (Color32::from_black_alpha(31), overlay(0.2)),
+        };
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin::symmetric(30.0, 20.0))).show_inside(ui, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Add Friend")).font(bold_font(20.0)).color(t.header_primary));
             ui.add_space(8.0);
@@ -1092,9 +1140,9 @@ impl RustCord {
             ui.add_space(16.0);
             let full_w = ui.available_width();
             Frame::none()
-                .fill(Color32::from_black_alpha(31))
+                .fill(fill)
                 .rounding(8.0)
-                .stroke(Stroke::new(1.0_f32, overlay(0.2)))
+                .stroke(Stroke::new(1.0_f32, edge))
                 .inner_margin(Margin { left: 12.0, right: 8.0, top: 8.0, bottom: 8.0 })
                 .show(ui, |ui| {
                     ui.set_width(full_w - 20.0);
@@ -1107,6 +1155,9 @@ impl RustCord {
                                 .font(FontId::proportional(16.0)),
                         );
                         send |= field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if field.changed() && result.take().is_some() {
+                            ui.ctx().data_mut(|d| *d.get_temp_mut_or_default::<AddFriendResult>(result_id) = None);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ok = !self.add_friend_input.trim().is_empty();
                             send |= super::button::Button::primary("Send Friend Request").size(super::button::Size::Sm).enabled(ok).show(ui, &t).clicked();
@@ -1131,7 +1182,11 @@ impl RustCord {
                     });
                 });
             ui.add_space(8.0);
-            ui.label(RichText::new(crate::i18n::tr("What you write here will also show up in your DM if you become friends.")).size(14.0).color(t.text_muted));
+            // Discord's answer takes the hint's place.
+            match &result {
+                Some((sent, text)) => ui.label(RichText::new(text.as_ref()).size(14.0).color(if *sent { t.toast.positive } else { t.toast.critical })),
+                None => ui.label(RichText::new(crate::i18n::tr("What you write here will also show up in your DM if you become friends.")).size(14.0).color(t.text_muted)),
+            };
             ui.add_space(24.0);
             let y = ui.cursor().top();
             ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0_f32, t.border_subtle));
@@ -1261,11 +1316,11 @@ impl RustCord {
                 });
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for c in &reqs {
                     let user = c.recipients.first().cloned().unwrap_or_default();
-                    let name = user.display_name().to_string();
+                    let name = crate::streamer::name(&user).into_owned();
                     let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1289,7 +1344,7 @@ impl RustCord {
                     if let Some((tag, badge)) = user.server_tag() {
                         x += 4.0 + paint_tag_chip(ui, &p, x + 4.0, name_y, &tag, badge.as_deref(), &t);
                     }
-                    x = p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, &user.username, FontId::proportional(14.0), t.text_muted).right();
+                    x = p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(14.0), t.text_muted).right();
                     let since = c
                         .is_message_request_timestamp
                         .as_deref()

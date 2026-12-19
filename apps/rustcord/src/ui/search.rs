@@ -405,7 +405,11 @@ impl RustCord {
 
     /// The list's rows for the search box's text.
     fn search_rows(&self, ch: Id, text: &str) -> Vec<Row> {
-        let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) || self.cross_dm_search(ch);
+        // Streamer Mode hiding personal information takes away what names
+        // people and DMs, as Discord's search does: no from: or mentions:,
+        // no in: across DMs, and no history.
+        let hiding = crate::streamer::hides_personal();
+        let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) || (self.cross_dm_search(ch) && !hiding);
         let (_, filter, value) = current(text);
         let q = value.to_lowercase();
         let Some(filter) = filter else {
@@ -417,12 +421,17 @@ impl RustCord {
                 key: filter.key(),
                 hint,
             };
-            let mut rows = vec![row(Filter::From, Some("account"), "From a specific user", "user")];
+            let mut rows = Vec::new();
+            if !hiding {
+                rows.push(row(Filter::From, Some("account"), "From a specific user", "user"));
+            }
             if in_guild {
                 rows.push(row(Filter::In, Some("#"), "Sent in a specific channel", "channel"));
             }
             rows.push(row(Filter::Has, Some("search-has"), "Includes a specific type of data", "link, embed or file"));
-            rows.push(row(Filter::Mentions, Some("search-at"), "Mentions a specific user", "user"));
+            if !hiding {
+                rows.push(row(Filter::Mentions, Some("search-at"), "Mentions a specific user", "user"));
+            }
             let more = [
                 row(Filter::Before, None, "When the message was sent", "specific date"),
                 row(Filter::During, None, "When the message was sent", "specific date"),
@@ -440,13 +449,16 @@ impl RustCord {
                 rows.push(Row::Filter { filter: None, icon: Some("search-more"), title: "More filters", key: "", hint: "dates, author type, and more" });
             }
             // Nothing typed yet: your last searches here come first.
-            if text.trim().is_empty() {
+            if text.trim().is_empty() && !hiding {
                 let history = self.search_history(ch).iter().map(|q| Row::History(q.clone()));
                 rows.splice(0..0, history);
             }
             return rows;
         };
         match filter {
+            // (Streamer Mode: no people to pick, and no DMs.)
+            Filter::From | Filter::Mentions if hiding => Vec::new(),
+            Filter::In if hiding && !in_guild => Vec::new(),
             Filter::From | Filter::Mentions => {
                 let q = q.trim_start_matches('@');
                 let rank = |u: &User, nick: &Option<String>| -> Option<u8> {

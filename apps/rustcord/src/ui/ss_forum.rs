@@ -625,5 +625,6 @@ pub(super) fn take_emoji(ctx: &egui::Context, st: &mut Ss) {
                 insert_at_caret(ctx, &mut e.cur.topic, &picked_text(&pick), 4096);
             }
         }
+        EmojiSlot::RoleIcon => super::role_display::take_icon_emoji(ctx, st, pick),
     }
 }

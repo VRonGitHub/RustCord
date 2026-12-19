@@ -2,6 +2,7 @@
 //! Customize, while Server Guide is only available to new members or for resources.
 
 mod browse;
+pub(crate) mod flow;
 
 use super::button::{Button, Size};
 use super::guild_pages::{page_header, GuildPage};
@@ -10,7 +11,7 @@ use crate::i18n::tr;
 use crate::store::{GuildNotify, Store};
 use crate::style::{bold_font, icon_font, medium, Theme};
 use discord::model::{channel_kind, Id};
-use eframe::egui::{self, pos2, vec2, Align2, CentralPanel, Color32, Frame, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, CentralPanel, Color32, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -79,6 +80,25 @@ pub(super) struct State {
     customizing: Option<Id>,
     browser: browse::Browser,
     follows: HashMap<Id, browse::Edits>,
+    /// A new member's onboarding under way (`flow.rs`).
+    flow: Option<flow::Flow>,
+    /// Servers whose onboarding was finished here (a late member update
+    /// can still say it isn't).
+    finished: HashSet<Id>,
+    /// The server and channel open when onboarding last looked, and
+    /// whether that server wanted it then.
+    seen: Option<(Option<Id>, Option<Id>, bool)>,
+    /// Members per role, by server (an option's "+N people in common").
+    counts: HashMap<Id, HashMap<Id, u64>>,
+    /// The rules onboarding asks agreement to, by server (None: none, or
+    /// they couldn't be fetched; asked for again next time).
+    rules: HashMap<Id, Option<flow::Rules>>,
+    /// Finishes under way, by server: what goes out stays put even when
+    /// the page moves on to another server before Discord answers.
+    sending: HashMap<Id, flow::Sending>,
+    /// The artwork behind onboarding without a splash (Some(None): it
+    /// couldn't be drawn). Dropped when onboarding isn't on screen.
+    art: Option<Option<egui::TextureHandle>>,
 }
 
 #[derive(Deserialize)]
@@ -305,6 +325,13 @@ impl RustCord {
         state.guides.remove(&gid);
         state.saves.remove(&gid);
         state.follows.remove(&gid);
+        state.finished.remove(&gid);
+        state.counts.remove(&gid);
+        state.rules.remove(&gid);
+        state.sending.remove(&gid);
+        if state.flow.as_ref().is_some_and(|f| f.guild == gid) {
+            state.flow = None;
+        }
     }
 
     pub(super) fn onboarding_open(&mut self, gid: Id, page: GuildPage) {
@@ -337,7 +364,12 @@ impl RustCord {
     pub(crate) fn onboarding_result(&mut self, tag: &str, result: Result<Value, String>) {
         let Some((gid, op)) = tag.strip_prefix("onboard:").and_then(|s| s.split_once(':')) else { return };
         let Ok(gid) = gid.parse().map(Id) else { return };
-        if !self.store.guilds.contains_key(&gid) { return }
+        if !self.store.guilds.contains_key(&gid) {
+            if matches!(op, "agree" | "join") {
+                self.onboarding_send_lost(gid);
+            }
+            return;
+        }
         let state = &mut self.guild_pages.onboarding;
         match op {
             "prompts" => {
@@ -351,7 +383,7 @@ impl RustCord {
                 let guide = result.and_then(|v| serde_json::from_value::<Guide>(v).map_err(|e| e.to_string())).map(|mut g| {
                     if let Some(welcome) = &mut g.welcome_message {
                         if let Some(me) = &self.store.me {
-                            welcome.message = welcome.message.replace("[@username]", &format!("@{}", me.display_name()));
+                            welcome.message = welcome.message.replace("[@username]", &format!("@{}", crate::streamer::name(me)));
                         }
                         if let Some(&id) = welcome.author_ids.first() {
                             if !self.store.users.contains_key(&id) && self.store.members_requested.insert((gid, id)) {
@@ -374,6 +406,7 @@ impl RustCord {
             "actions" => {
                 state.progress.insert(gid, result.map(|v| completed(&v)));
             }
+            "counts" | "rules" | "agree" | "join" => self.onboarding_flow_result(gid, op, result),
             "save" => {
                 let Some(Ok(q)) = state.questions.get_mut(&gid) else { return };
                 let Some(sent) = q.sending.take() else { return };
@@ -611,12 +644,12 @@ fn customize(ui: &mut Ui, t: &Theme, store: &Store, gid: Id, q: &Questions) -> O
                 label.push_str(&o.title);
             }
             let width = ui.available_width();
-            egui::ComboBox::from_id_salt(("answers", gid, p.id)).selected_text(label).width(width).show_ui(ui, |ui| {
-                ui.set_width((width - 24.0).max(64.0));
+            // (Discord's select, which scrolls like every other list here.)
+            super::select::Select::from_id_salt(("answers", gid, p.id)).selected_text(label).width(width).height(320.0).show_ui(ui, |ui| {
                 if let Some(a) = choices(ui, t, q, index) {
                     action = Some(a);
                     if p.single_select {
-                        ui.close_menu();
+                        ui.memory_mut(|m| m.close_popup());
                     }
                 }
             });
@@ -755,7 +788,7 @@ impl RustCord {
             let body = if page == GuildPage::Browse {
                 state.browser.show(ui, t, &self.store, gid, state.follows.get(&gid))
             } else {
-                ScrollArea::vertical().id_salt(("onboarding", gid, title)).auto_shrink([false, false]).show(ui, |ui| {
+                crate::ui::scroll::vertical().id_salt(("onboarding", gid, title)).auto_shrink([false, false]).show(ui, |ui| {
                     if page == GuildPage::Customize {
                         match state.questions.get(&gid) {
                             Some(Ok(q)) => customize(ui, t, &self.store, gid, q),

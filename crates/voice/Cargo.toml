@@ -79,6 +79,8 @@ windows = { version = "=0.61.3", features = [
     "Win32_Graphics_Dwm",
     # The Go Live pointer drawn into captured frames.
     "Win32_Graphics_Gdi",
+    # Go Live: whether a game holds a screen in exclusive fullscreen (fullscreen_windows.rs).
+    "Wdk_Graphics_Direct3D",
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
     "Foundation",

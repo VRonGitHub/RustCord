@@ -17,7 +17,7 @@ use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHA
 use discord::model::{channel_kind, permissions, Channel, Id, User};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Key, Label, Layout, Margin, Modifiers, Order, Pos2, Rect, Response,
-    RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    RichText, Sense, Stroke, TextEdit, Ui,
 };
 use eframe::egui::text::{LayoutJob, TextFormat};
 use reqwest::Method;
@@ -155,8 +155,10 @@ enum Op {
     Timeout { guild: Id, user: Id, until: Option<i64>, name: String },
     Kick { guild: Id, user: Id, name: String },
     Ban { guild: Id, user: Id, name: String },
-    /// Server mute / deafen / disconnect, block: only failures are told.
+    /// Server mute / deafen / disconnect / move: only failures are told.
     Quiet(&'static str),
+    /// Blocked or unblocked: a success toast says so, as on Discord.
+    Block { on: bool, name: String },
     PruneCount { guild: Id, days: u32 },
     Prune { guild: Id, count: u64 },
     /// The server handed to `user` (with the emailed `code`, if any).
@@ -651,7 +653,7 @@ impl RustCord {
     /// answered the same way (`delete_seconds` of their messages go with a
     /// ban; `secs` is the timeout's length).
     pub fn mod_command(&mut self, guild: Id, user: Id, cmd: &str, secs: i64, reason: &str) {
-        let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| u.display_name().to_string());
+        let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| crate::streamer::name(u).into_owned());
         let member = format!("/guilds/{guild}/members/{user}");
         match cmd {
             "kick" => self.mod_send(Op::Kick { guild, user, name }, Method::DELETE, member, None, reason),
@@ -741,9 +743,9 @@ impl RustCord {
                 if v.get("user").is_some() {
                     self.store.remember_member(guild, &v);
                 }
+                // (The dialog closing on the new name says it, as on Discord.)
                 let nick = v["nick"].clone();
                 self.mod_edit_search(guild, user, |m| m["nick"] = nick);
-                self.toast(tr("Nickname changed"), false);
             }
             Op::Role { guild, user, role, add } => {
                 self.mod_edit_search(guild, user, |m| {
@@ -761,22 +763,24 @@ impl RustCord {
                 };
                 let iso = until.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.to_rfc3339());
                 self.mod_edit_search(guild, user, |m| m["communication_disabled_until"] = json!(iso));
-                let text = if until.is_some() { trf("{name} timed out", &[("name", &name)]) } else { trf("Removed timeout from {name}", &[("name", &name)]) };
-                self.toast(text, false);
+                let text = if until.is_some() { trf("{user} timed out", &[("user", &name)]) } else { trf("Removed timeout from {name}", &[("name", &name)]) };
+                self.toast_success(text);
             }
+            // (They leave the member list without a toast, as on Discord.)
             Op::Kick { guild, user, name } => {
+                log::info!("moderation: kicked {name}");
                 self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
-                self.toast(trf("Kicked {name}", &[("name", &name)]), false);
             }
             Op::Ban { guild, user, name } => {
                 self.mod_view_left(guild, user);
                 self.mod_drop_from_search(guild, user);
                 // Bans page: fetched again when it next shows.
                 self.api_results.remove(&format!("ss:bans:{guild}"));
-                self.toast(trf("Banned {name}", &[("name", &name)]), false);
+                log::info!("moderation: banned {name}");
             }
             Op::Quiet(_) => {}
+            Op::Block { on, name } => self.toast_success(trf(if on { "{username} blocked" } else { "{username} unblocked" }, &[("username", &name)])),
             Op::PruneCount { guild, days } => {
                 if let Some(Dialog::Prune { guild: g, days: d, count }) = self.moderation.dialog.as_mut() {
                     if *g == guild && *d == days {
@@ -787,7 +791,7 @@ impl RustCord {
             Op::Prune { guild, count } => {
                 // The Members page searches again.
                 self.api_results.remove(&member_search_tag(guild));
-                self.toast(trf(if count == 1 { "Pruned {count} member" } else { "Pruned {count} members" }, &[("count", &count)]), false);
+                log::info!("moderation: pruned {count} members");
             }
             Op::Transfer { guild, user, code } => {
                 if let Some(mfa) = v.get("__mfa") {
@@ -812,7 +816,7 @@ impl RustCord {
             }
             Op::TransferCode { guild, user, resend } => {
                 if resend {
-                    self.toast(tr("Verification code sent."), false);
+                    self.toast_success(tr("Verification code sent."));
                 } else {
                     self.moderation.dialog = Some(Dialog::TransferCode { guild, user, code: String::new(), error: None });
                 }
@@ -850,6 +854,8 @@ impl RustCord {
             Op::Kick { .. } => "kick them",
             Op::Ban { .. } => "ban them",
             Op::Quiet(what) => what,
+            Op::Block { on: true, .. } => "block them",
+            Op::Block { on: false, .. } => "unblock them",
             Op::PruneCount { guild, days } => {
                 if let Some(Dialog::Prune { guild: g, days: d, count }) = self.moderation.dialog.as_mut() {
                     if *g == guild && *d == days {
@@ -943,7 +949,7 @@ impl RustCord {
             "ban" => self.moderation.dialog = Some(Dialog::Ban { guild, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
             "timeout" => self.moderation.dialog = Some(Dialog::Timeout { guild, user, secs: 60, reason: String::new() }),
             "untimeout" => {
-                let op = Op::Timeout { guild, user: uid, until: None, name: user.display_name().to_string() };
+                let op = Op::Timeout { guild, user: uid, until: None, name: crate::streamer::name(&user).into_owned() };
                 self.mod_send(op, Method::PATCH, format!("/guilds/{guild}/members/{uid}"), Some(json!({ "communication_disabled_until": null })), "");
             }
             _ => {}
@@ -1045,7 +1051,7 @@ impl RustCord {
         let has = |p: u64| perms & p != 0;
         let outranks = self.mod_outranks(g, uid);
         // Discord's "Kick {user}" / "Ban {user}" rows name the username.
-        let name = user.username.clone();
+        let name = crate::streamer::username(&user).into_owned();
         let timed_out = self.moderation.timeouts.get(&(g, uid)).is_some_and(|until| *until > now_unix());
         let blocked = self.store.relationships.get(&uid).is_some_and(|r| r.kind == 2);
         let nickname_row = self.friend_nickname_row(uid);
@@ -1230,7 +1236,7 @@ impl RustCord {
                 super::ctx_menu_frame(&t).show(ui, |ui| {
                     ui.set_width(SUB_W - 16.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    crate::ui::scroll::vertical().max_height(360.0).show(ui, |ui| {
                         if which == Sub::MoveTo {
                             for (id, channel_name) in &move_rows {
                                 if channel_pick_row(ui, &t, channel_name).clicked() {
@@ -1288,10 +1294,11 @@ impl RustCord {
     /// Block `user`, or unblock them.
     pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
         let path = format!("/users/@me/relationships/{user}");
+        let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
         if on {
-            self.mod_send(Op::Quiet("block them"), Method::PUT, path, Some(json!({ "type": 2 })), "");
+            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
         } else {
-            self.mod_send(Op::Quiet("unblock them"), Method::DELETE, path, None, "");
+            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
         }
     }
 
@@ -1344,7 +1351,7 @@ impl RustCord {
             }
             Pick::Timeout => self.moderation.dialog = Some(Dialog::Timeout { guild: g, user, secs: 60, reason: String::new() }),
             Pick::RemoveTimeout => {
-                let name = user.display_name().to_string();
+                let name = crate::streamer::name(&user).into_owned();
                 let op = Op::Timeout { guild: g, user: uid, until: None, name };
                 self.mod_send(op, Method::PATCH, member, Some(json!({ "communication_disabled_until": null })), "");
             }
@@ -1378,7 +1385,7 @@ impl RustCord {
                 let mut enter = false;
                 let a = modal(ctx, &t, "Change Nickname", ("Save", Btn::Primary, true), |ui| {
                     label(ui, &t, "Nickname");
-                    let r = text_box(ui, &t, egui::Id::new(("mod_nick", uid.0)), nick, user.display_name(), 1, 32);
+                    let r = text_box(ui, &t, egui::Id::new(("mod_nick", uid.0)), nick, &crate::streamer::name(user), 1, 32);
                     if ui.memory(|m| m.focused().is_none()) {
                         r.request_focus();
                     }
@@ -1400,7 +1407,7 @@ impl RustCord {
             }
             Dialog::Timeout { guild, user, secs, reason } => {
                 let (g, uid) = (*guild, user.id);
-                let name = user.display_name().to_string();
+                let name = crate::streamer::name(user).into_owned();
                 let a = modal(ctx, &t, &trf("Timeout {name}", &[("name", &name)]), ("Timeout", Btn::Critical, true), |ui| {
                     let text = tr("Members in timeout can't send messages, react or join voice and Stage channels until it ends.");
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
@@ -1423,7 +1430,7 @@ impl RustCord {
             }
             Dialog::Kick { guild, user, reason } => {
                 let (g, uid) = (*guild, user.id);
-                let name = user.display_name().to_string();
+                let name = crate::streamer::name(user).into_owned();
                 let a = modal(ctx, &t, &trf("Kick {name} from Server", &[("name", &name)]), ("Kick", Btn::Critical, true), |ui| {
                     let text = trf("Are you sure you want to kick {name} from the server? They will be able to re-join again with a new invite.", &[("name", &name)]);
                     ui.add(Label::new(RichText::new(text).size(15.0).color(t.text_normal)).wrap());
@@ -1439,7 +1446,7 @@ impl RustCord {
             Dialog::Ban { guild, user, reason, other, history, history_open, error } => {
                 let (g, uid) = (*guild, user.id);
                 let mut field: Option<Rect> = None;
-                let a = modal(ctx, &t, &trf("Ban @{name}?", &[("name", &user.username)]), ("Ban", Btn::Critical, true), |ui| {
+                let a = modal(ctx, &t, &trf("Ban @{name}?", &[("name", &crate::streamer::username(user))]), ("Ban", Btn::Critical, true), |ui| {
                     label(ui, &t, "Reason for Ban");
                     for (i, text) in BAN_REASONS.iter().enumerate() {
                         if radio_row(ui, &t, text, *reason == Some(i)) {
@@ -1500,7 +1507,7 @@ impl RustCord {
                     };
                     match why {
                         Some(why) => {
-                            let op = Op::Ban { guild: g, user: uid, name: user.display_name().to_string() };
+                            let op = Op::Ban { guild: g, user: uid, name: crate::streamer::name(user).into_owned() };
                             send = Some((op, Method::PUT, format!("/guilds/{g}/bans/{uid}"), Some(json!({ "delete_message_seconds": *history })), why));
                         }
                         None => *error = true,

@@ -11,7 +11,7 @@ use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::{icon, icon_font, Theme};
 use discord::model::{Attachment, Message};
-use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Galley, Order, Pos2, Rect, Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Galley, Order, Pos2, Rect, Rounding, Sense, Stroke, TextEdit, Ui};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -278,7 +278,7 @@ impl RustCord {
             }
             Some((text, left)) if markdown => {
                 let (head, notice) = shown(text, *left, lines, limit, view.expanded);
-                let out = ScrollArea::vertical().id_salt(("text_preview_md", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
+                let out = crate::ui::scroll::vertical().id_salt(("text_preview_md", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
                     ui.set_width(inner_w);
                     self.render_markdown_sized(ui, &Message::default(), &head, 14.0, t.text_normal, actions);
                     if !notice.trim().is_empty() {
@@ -293,7 +293,7 @@ impl RustCord {
             }
             Some(_) => {
                 let galley = galley.clone().expect("laid out above");
-                let scroll = if view.wrap { ScrollArea::vertical() } else { ScrollArea::both() };
+                let scroll = if view.wrap { crate::ui::scroll::vertical() } else { crate::ui::scroll::both() };
                 scroll.id_salt(("text_preview", a.id)).max_height(code_rect.height() - 8.0).auto_shrink([false, true]).show(&mut child, |ui| {
                     let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
                     ui.painter().galley(r.min, galley, t.syntax.code);
@@ -426,7 +426,7 @@ impl RustCord {
                     ui.set_width(size.x - 48.0);
                     ui.set_height(body_h);
                     let markdown = view.markdown && is_markdown(&view.lang);
-                    let scroll = if view.wrap || markdown { ScrollArea::vertical() } else { ScrollArea::both() };
+                    let scroll = if view.wrap || markdown { crate::ui::scroll::vertical() } else { crate::ui::scroll::both() };
                     scroll.id_salt(("text_preview_full", a.id)).auto_shrink([false, false]).show(ui, |ui| {
                         if markdown {
                             self.render_markdown_sized(ui, &Message::default(), &text, 14.0, t.text_normal, &mut actions);
@@ -518,7 +518,7 @@ fn language_picker(ctx: &egui::Context, t: &Theme, open: egui::Id, at: Pos2, cur
             }
             ui.add_space(4.0);
             let q = query.to_lowercase();
-            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+            crate::ui::scroll::vertical().max_height(240.0).show(ui, |ui| {
                 for lang in EXTENSIONS.iter().filter(|l| q.is_empty() || l.to_lowercase().contains(&q)) {
                     let on = *lang == current;
                     if super::ctx_row(ui, t, None, lang, on.then_some(icon::CHECK), false, true).clicked() {
