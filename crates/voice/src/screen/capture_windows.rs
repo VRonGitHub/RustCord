@@ -16,6 +16,7 @@ use std::sync::{
     mpsc::{Receiver, SyncSender},
 };
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
     frame::Frame,
@@ -76,10 +77,7 @@ fn window_id(window: &Window) -> u64 {
 /// Suspended Store apps and other cloaked windows are "visible" but never drawn.
 #[allow(unsafe_code)]
 fn cloaked(window: &Window) -> bool {
-    use windows::Win32::{
-        Foundation::HWND,
-        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
-    };
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
     let mut cloaked = 0u32;
     // SAFETY: DWM writes at most `size_of::<u32>()` bytes into the local it is given; an
     // invalid (already destroyed) window handle only returns an error.
@@ -94,11 +92,58 @@ fn cloaked(window: &Window) -> bool {
     result.is_ok() && cloaked != 0
 }
 
+/// The window's size, or for a minimized one the size it comes back at: a minimized window
+/// measures 160x28, and a fullscreen game picked from RustCord is minimized by the switch
+/// to RustCord, so a share sized from that would stay 160x28 once the game is back (#409).
 fn window_size(window: &Window) -> Option<(u32, u32)> {
+    if minimized(window) {
+        return restored_size(window);
+    }
     let (Ok(width), Ok(height)) = (window.width(), window.height()) else {
         return None;
     };
     u32::try_from(width).ok().zip(u32::try_from(height).ok())
+}
+
+#[allow(unsafe_code)]
+fn minimized(window: &Window) -> bool {
+    // SAFETY: a destroyed window's handle only makes the call return false.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(window.as_raw_hwnd())) }
+        .as_bool()
+}
+
+/// A minimized window's restored size: its normal placement, or the work area of its
+/// monitor when it comes back maximized.
+#[allow(unsafe_code)]
+fn restored_size(window: &Window) -> Option<(u32, u32)> {
+    use windows::Win32::{
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+        },
+        UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT, WPF_RESTORETOMAXIMIZED},
+    };
+    let hwnd = HWND(window.as_raw_hwnd());
+    let mut placement = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `placement` is a correctly sized WINDOWPLACEMENT; a stale handle only fails.
+    unsafe { GetWindowPlacement(hwnd, &mut placement) }.ok()?;
+    let rect = if placement.flags.contains(WPF_RESTORETOMAXIMIZED) {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a correctly sized MONITORINFO; the nearest monitor always exists.
+        unsafe { GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) }
+            .as_bool()
+            .then_some(info.rcWork)?
+    } else {
+        placement.rcNormalPosition
+    };
+    u32::try_from(rect.right - rect.left)
+        .ok()
+        .zip(u32::try_from(rect.bottom - rect.top).ok())
 }
 
 /// Monitors first, then visible titled windows, as Windows enumerates them.
@@ -165,6 +210,12 @@ pub(crate) fn source_size(id: SourceId) -> Result<(u32, u32), &'static str> {
     };
     size.filter(|&(width, height)| width > 0 && height > 0)
         .ok_or("Selected source dimensions are unavailable")
+}
+
+/// Whether the source is a minimized window, which Windows sends no frames for until it is
+/// restored.
+pub(crate) fn source_minimized(id: SourceId) -> bool {
+    matches!(id, SourceId::Window(id) if find_window(id).is_ok_and(|window| minimized(&window)))
 }
 
 fn find_monitor(id: u64) -> Result<Monitor, &'static str> {
@@ -920,6 +971,75 @@ mod tests {
         assert!(count >= 1);
         assert!(stopping.elapsed() < Duration::from_millis(500));
         assert!(!stop.load(Ordering::Acquire), "the share ended by itself");
+    }
+
+    /// A minimized window is shared at the size it comes back at, not at its 160x28 icon.
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_minimized_window_keeps_its_restored_size() {
+        use windows::Win32::{
+            Graphics::Gdi::{
+                GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+            },
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, ShowWindow,
+                WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            },
+        };
+        // SAFETY: a plain window of the system's STATIC class, owned by this test's thread
+        // and destroyed at its end.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                windows::core::w!("STATIC"),
+                windows::core::w!("RustCord minimized window test"),
+                WS_OVERLAPPEDWINDOW,
+                100,
+                100,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let window = Window::from_raw_hwnd(hwnd.0);
+        // SAFETY: the window above, still alive.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        }
+        assert!(minimized(&window));
+        assert_ne!(
+            window.width().unwrap(),
+            800,
+            "Windows measures the minimized window's icon"
+        );
+        assert_eq!(window_size(&window), Some((800, 600)));
+
+        // Maximized, then minimized: it comes back filling its monitor's work area.
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the window above; `info` is a correctly sized MONITORINFO.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWMAXIMIZED);
+            let _ = ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+            assert!(
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info)
+                    .as_bool()
+            );
+        }
+        let work = info.rcWork;
+        let expected = (
+            (work.right - work.left) as u32,
+            (work.bottom - work.top) as u32,
+        );
+        assert_eq!(window_size(&window), Some(expected));
+        // SAFETY: the window above, destroyed once.
+        unsafe { DestroyWindow(hwnd) }.unwrap();
     }
 
     #[test]
