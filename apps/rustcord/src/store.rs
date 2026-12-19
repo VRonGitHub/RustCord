@@ -3635,6 +3635,33 @@ mod tests {
         assert_eq!(rows(&store, Id(500)), ["general"]);
     }
 
+    /// `gateway::parse_ready` keeps guild `threads` for live `READY` and cached
+    /// snapshots so `load_ready` lists joined threads under their channel.
+    #[test]
+    fn threads_from_parsed_ready_stay_listed() {
+        let raw = json!({
+            "user": { "id": "1", "username": "me" },
+            "guilds": [{
+                "id": "500", "properties": { "name": "S" }, "roles": [],
+                "channels": [{ "id": "11", "type": 0, "name": "general", "position": 0 }],
+                "threads": [
+                    {
+                        "id": "20", "type": 11, "name": "active thread", "parent_id": "11",
+                        "thread_metadata": { "archived": false },
+                        "member": { "flags": 1, "muted": false, "join_timestamp": "2026-12-06T05:00:00+00:00" },
+                    },
+                    { "id": "21", "type": 11, "name": "not joined", "parent_id": "11" },
+                ],
+            }],
+        });
+        let parsed = discord::gateway::parse_ready(&raw.to_string()).unwrap();
+        let snapshot = discord::gateway::parse_ready(&parsed.to_string()).unwrap();
+        let mut store = Store::default();
+        store.load_ready(&snapshot);
+        assert!(store.joined_threads.contains(&Id(20)) && !store.joined_threads.contains(&Id(21)));
+        assert_eq!(rows(&store, Id(500)), ["general", "  active thread (last)"]);
+    }
+
     /// Your own activities come from your sessions, as in Discord web (no
     /// presence update is sent about yourself): what this session shares,
     /// then the other active session's (its custom status aside), one game.
