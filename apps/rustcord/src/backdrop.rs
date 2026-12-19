@@ -82,6 +82,40 @@ pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool) -> bool {
     false
 }
 
+/// Gives the window its system menu (Alt+Space) back, or takes it away.
+///
+/// With the frame extended over the whole window, Windows draws its own
+/// minimize, maximize and close buttons in the top right corner, and they
+/// show through RustCord's see-through title bar beside its own (#474).
+/// Windows draws them only for a window with a system menu, so a frameless
+/// see-through window goes without one. Alt+F4 still closes it. winit puts
+/// the menu back whenever it sets the window's styles again (maximizing,
+/// for one), so this is called every frame; it changes the style only when
+/// it has to.
+#[cfg(windows)]
+pub fn window_menu(hwnd: isize, on: bool) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_SYSMENU,
+    };
+    if hwnd == 0 {
+        return;
+    }
+    let hwnd = hwnd as HWND;
+    // SAFETY: the window is RustCord's own, alive while it draws.
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let wanted = if on { style | WS_SYSMENU } else { style & !WS_SYSMENU };
+        if wanted != style {
+            SetWindowLongW(hwnd, GWL_STYLE, wanted as i32);
+            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn window_menu(_hwnd: isize, _on: bool) {}
+
 /// The window accent's effect.
 #[cfg(windows)]
 #[derive(Clone, Copy)]

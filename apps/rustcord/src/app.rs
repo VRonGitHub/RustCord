@@ -5033,11 +5033,23 @@ impl RustCord {
     /// see-through while another window is active.
     fn sync_backdrop(&mut self) {
         let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
-        if self.hwnd == 0 || self.backdrop_asked == Some(asked) {
+        if self.hwnd == 0 {
+            return;
+        }
+        // Windows' own window buttons would show through RustCord's title
+        // bar (see `backdrop::window_menu`). With Windows' title bar they are
+        // the buttons, and winit gives the menu back when it switches to it.
+        if self.see_through && !self.native_frame {
+            crate::backdrop::window_menu(self.hwnd, false);
+        }
+        if self.backdrop_asked == Some(asked) {
             return;
         }
         self.backdrop_asked = Some(asked);
         let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
+        if !on && self.see_through {
+            crate::backdrop::window_menu(self.hwnd, true);
+        }
         match (asked.0, on) {
             (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
             (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
