@@ -821,6 +821,27 @@ impl RustCord {
         self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
     }
 
+    /// Whether this click on a voice channel joins it: always, unless
+    /// Rencord's VoiceChatDoubleClick waits for a second one. It doesn't in
+    /// the channel you're in (that only opens the call), nor for the keyboard
+    /// or a screen reader, which have no double click.
+    fn voice_click_joins(&self, row: &Response, channel: Id) -> bool {
+        use rencord::plugins::voice_chat_double_click::{is_second, ID};
+        if self.rencord.enabled(ID).is_none() || self.voice.as_ref().is_some_and(|v| v.channel == channel) || !row.clicked_by(egui::PointerButton::Primary) {
+            return true;
+        }
+        let (clicked_at, now) = (egui::Id::new(("voice_click", channel.0)), row.ctx.input(|i| i.time));
+        row.ctx.data_mut(|d| {
+            let second = is_second(d.get_temp(clicked_at), now);
+            if second {
+                d.remove::<f64>(clicked_at);
+            } else {
+                d.insert_temp(clicked_at, now);
+            }
+            second
+        })
+    }
+
     /// Discord's Pending Applications folder, under Favourites: an hourglass
     /// tile that opens on the servers you applied to and aren't in (each
     /// once its name and icon have loaded; a denied one marked with a red
@@ -2251,7 +2272,9 @@ impl RustCord {
                         // selecting it shows the lock screen; never connect.
                         select = Some(*id);
                     } else if out.resp.clicked() && channel_kind::is_voice(*kind) {
-                        join_voice = Some(*id);
+                        if self.voice_click_joins(&out.resp, *id) {
+                            join_voice = Some(*id);
+                        }
                     } else if out.resp.clicked() {
                         select = Some(*id);
                     }
