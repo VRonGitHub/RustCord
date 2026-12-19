@@ -119,6 +119,14 @@ fn main() -> eframe::Result<()> {
     {
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    if app::single_instance()
+        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !autostart::started_minimized()
+        && linux::ask_other_to_show()
+    {
+        return Ok(());
+    }
     diagnostics::tune_allocator();
     diagnostics::init();
     #[cfg(target_os = "linux")]

@@ -143,19 +143,27 @@ pub fn open_url(url: &str) -> bool {
 
 /// Another launch asked this RustCord to quit (see `replace_running`).
 static QUIT_ASKED: AtomicBool = AtomicBool::new(false);
+static SHOW_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// The UI to wake when one does: the window may be hidden in the tray.
 static UI: OnceLock<eframe::egui::Context> = OnceLock::new();
 
 /// What a launch sends the RustCord already running.
 const QUIT: &[u8] = b"quit\n";
+const SHOW: &[u8] = b"show\n";
 
-/// A second launch replaces the RustCord already running, as on Windows
-/// (`diagnostics::close_other_instances`), so only one ever runs: launching
-/// RustCord from the app menu while it was in the tray opened a second one
-/// (issue #206). The launch asks the one running to quit as the tray's Quit
-/// does, with its settings saved, waits for it to go, and from then on
-/// answers such requests itself.
+/// Ask a compatible running instance to restore its window.
+pub fn ask_other_to_show() -> bool {
+    let uid = unsafe { libc::getuid() };
+    let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return false };
+    let Ok(mut stream) = UnixStream::connect_addr(&name) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let mut reply = [0; 2];
+    stream.write_all(SHOW).is_ok() && stream.read_exact(&mut reply).is_ok() && reply == *b"ok"
+}
+
+/// Replace an older instance when explicitly restarting or when it cannot
+/// restore its window, then listen for quit and show requests.
 pub fn replace_running() {
     // SAFETY: getuid has no preconditions and can't fail.
     let uid = unsafe { libc::getuid() };
@@ -186,9 +194,14 @@ pub fn replace_running() {
         }
     };
     let spawned = std::thread::Builder::new().name("rustcord-instance".into()).spawn(move || loop {
-        wait_for_quit_request(&listener, uid);
-        log::info!("RustCord was launched again: closing this one");
-        QUIT_ASKED.store(true, Ordering::Relaxed);
+        let quit = wait_for_request(&listener, uid);
+        if quit {
+            log::info!("RustCord was launched again: closing this one");
+            QUIT_ASKED.store(true, Ordering::Relaxed);
+        } else {
+            log::info!("RustCord was launched again: showing the running window");
+            SHOW_ASKED.store(true, Ordering::Relaxed);
+        }
         if let Some(ui) = UI.get() {
             ui.request_repaint();
         }
@@ -210,6 +223,10 @@ pub fn quit_asked() -> bool {
     QUIT_ASKED.swap(false, Ordering::Relaxed)
 }
 
+pub fn show_asked() -> bool {
+    SHOW_ASKED.swap(false, Ordering::Relaxed)
+}
+
 /// Ask the RustCord listening on `name` to quit. `false` when none is.
 fn ask_to_quit(name: &SocketAddr) -> bool {
     UnixStream::connect_addr(name).and_then(|mut running| running.write_all(QUIT)).is_ok()
@@ -229,9 +246,8 @@ fn take(name: &SocketAddr, wait: Duration) -> std::io::Result<UnixListener> {
     }
 }
 
-/// Blocks until a program of this user's sends `QUIT`. Other users'
-/// programs can reach an abstract socket too, and are ignored.
-fn wait_for_quit_request(listener: &UnixListener, uid: u32) {
+/// Wait for a quit or show request from this user; ignore other users.
+fn wait_for_request(listener: &UnixListener, uid: u32) -> bool {
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
@@ -246,8 +262,11 @@ fn wait_for_quit_request(listener: &UnixListener, uid: u32) {
         }
         let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
         let mut word = [0; QUIT.len()];
-        if stream.read_exact(&mut word).is_ok() && word[..] == *QUIT {
-            return;
+        if stream.read_exact(&mut word).is_ok() {
+            if word[..] == *QUIT { return true; }
+            if word[..] == *SHOW && crate::app::single_instance() && stream.write_all(b"ok").is_ok() {
+                return false;
+            }
         }
     }
 }
@@ -294,7 +313,7 @@ mod tests {
         // The name is held while it runs.
         assert!(take(&name, Duration::from_millis(100)).is_err());
         let answered = std::thread::spawn(move || {
-            wait_for_quit_request(&running, uid);
+            assert!(wait_for_request(&running, uid));
             // Exiting lets go of the name.
             drop(running);
         });
