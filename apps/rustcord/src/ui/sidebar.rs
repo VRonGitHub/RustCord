@@ -821,6 +821,22 @@ impl RustCord {
         self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
     }
 
+    /// Rencord's ServerListIndicators: the lines under Home.
+    fn server_list_indicators(&self) -> Vec<String> {
+        use rencord::plugins::vencord_ui::{indicators, SERVER_LIST_INDICATORS_ID};
+        let Some(plugin) = self.rencord.enabled(SERVER_LIST_INDICATORS_ID) else { return Vec::new() };
+        let (friends, servers) = indicators(&plugin.settings);
+        let mut lines = Vec::new();
+        if friends {
+            let online = self.store.relationships.values().filter(|r| r.kind == 1 && self.store.status_of(r.id) != "offline").count();
+            lines.push(crate::i18n::trf("{n} online", &[("n", &online)]));
+        }
+        if servers {
+            lines.push(crate::i18n::trf("{n} servers", &[("n", &self.store.guilds.len())]));
+        }
+        lines
+    }
+
     /// Discord's Pending Applications folder, under Favourites: an hourglass
     /// tile that opens on the servers you applied to and aren't in (each
     /// once its name and icon have loaded; a denied one marked with a red
@@ -930,6 +946,8 @@ impl RustCord {
         let mut rows: Vec<_> = loose.into_iter().map(|g| (None, None, None, vec![g])).collect();
         rows.append(&mut layout);
 
+        let indicators = self.server_list_indicators();
+
         // Like Discord's, the list ends 16 px under the user panel's top edge
         // (hidden behind it), so no icon shows beside or below the panel.
         let list_h = if axis.horizontal { super::GUILD_BAR } else { (ui.available_height() - self.lists_bottom_gap()).max(0.0) };
@@ -969,6 +987,19 @@ impl RustCord {
                 );
                 if rail_tip(home, &t, crate::i18n::tr("Direct Messages")).clicked() {
                     clicked = Some(None);
+                }
+                // Rencord's ServerListIndicators, under Home (beside it, along the top).
+                if !indicators.is_empty() {
+                    let size = vec2(72.0, if axis.horizontal { 60.0 } else { 16.0 * indicators.len() as f32 });
+                    let (rect, _) = rail_row(ui, size, Sense::hover());
+                    let drawn = dock.map_or(rect, |d| d.icon(rect));
+                    super::dock::scaled(ui, rect, drawn, |ui| {
+                        let top = rect.center().y - 8.0 * (indicators.len() - 1) as f32;
+                        for (i, line) in indicators.iter().enumerate() {
+                            ui.painter().text(pos2(rect.center().x, top + 16.0 * i as f32), Align2::CENTER_CENTER, line, crate::style::medium(11.0), t.text_muted);
+                        }
+                    });
+                    axis.gap(ui, 6.0);
                 }
                 // DMs with unread mentions, newest first, each with its count.
                 for id in self.store.dm_list().into_iter().filter(|c| self.store.mentions(*c) > 0) {

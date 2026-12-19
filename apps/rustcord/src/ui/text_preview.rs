@@ -205,10 +205,17 @@ fn footer_icon(ui: &mut Ui, t: &Theme, id: egui::Id, at: Pos2, kind: &str, tip: 
     let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
     let r = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let color = if r.hovered() { t.interactive_hover } else { t.interactive_normal };
-    if kind == "more" {
-        ui.painter().text(at, Align2::CENTER_CENTER, icon::MORE, icon_font(18.0), color);
-    } else {
-        paint_glyph(ui, at, kind, color);
+    let glyph = match kind {
+        "more" => Some((icon::MORE, 18.0)),
+        "copy" => Some((icon::COPY, 16.0)),
+        "check" => Some((icon::CHECK, 16.0)),
+        _ => None,
+    };
+    match glyph {
+        Some((glyph, size)) => {
+            ui.painter().text(at, Align2::CENTER_CENTER, glyph, icon_font(size), color);
+        }
+        None => paint_glyph(ui, at, kind, color),
     }
     r.on_hover_text(tip)
 }
@@ -332,7 +339,25 @@ impl RustCord {
         let full = ready.as_ref().map(|_| footer_icon(ui, t, view_id.with("full"), full_c, "full", tr("View whole file")));
         let lang_c = pos2(if full.is_some() { full_c.x - 34.0 } else { full_c.x }, cy);
         let lang = footer_icon(ui, t, view_id.with("lang"), lang_c, "code", tr("Change language"));
-        let name_w = (lang_c.x - 9.0 - 16.0 - x).max(40.0);
+        // Rencord's CopyFileContents, left of those.
+        let copy = self.rencord.enabled(rencord::plugins::vencord_ui::COPY_FILE_CONTENTS_ID).and(ready.as_ref());
+        let copy_c = pos2(lang_c.x - 34.0, cy);
+        if let Some((text, left)) = copy {
+            let copied_id = view_id.with("copied_at");
+            let now = ui.input(|i| i.time);
+            let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| now - at < 2.0);
+            let tip = match (copied, *left) {
+                (true, _) => tr("Copied!"),
+                (false, 0) => tr("Copy file contents"),
+                (false, _) => tr("Copy the first 50 KB"),
+            };
+            if footer_icon(ui, t, view_id.with("copy"), copy_c, if copied { "check" } else { "copy" }, tip).clicked() {
+                ui.ctx().copy_text(text.to_string());
+                ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            }
+        }
+        let name_w = (if copy.is_some() { copy_c.x } else { lang_c.x } - 9.0 - 16.0 - x).max(40.0);
         let name = ui.painter().layout(a.filename.clone(), FontId::proportional(14.0), t.text_normal, f32::INFINITY);
         let name = if name.size().x > name_w {
             let mut job = egui::text::LayoutJob::simple_singleline(a.filename.clone(), FontId::proportional(14.0), t.text_normal);

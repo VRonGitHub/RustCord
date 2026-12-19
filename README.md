@@ -570,6 +570,14 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
+| CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
+| CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
+| FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
+| ImageFilename | ImageFilename | A picture's file name (or its whole address) when you hover over it. |
+| RelationshipNotifier | RelationshipNotifier | A notice when a friend, a friend request, a group or a server is gone, also for what went while RustCord was closed. The list it compares with stays on your PC, beside RustCord's other cached account data. |
+| ReplyTimestamp | ReplyTimestamp | When the message someone replied to was sent, in the line above the reply. |
+| ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
+| ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off

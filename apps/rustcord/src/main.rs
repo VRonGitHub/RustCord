@@ -14,6 +14,7 @@ mod rtc_regions;
 mod soundcloud;
 mod saved;
 mod sensitive;
+mod social_watch;
 mod tray;
 mod voice_call;
 mod voice_message;

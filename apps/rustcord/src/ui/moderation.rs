@@ -1293,6 +1293,7 @@ impl RustCord {
 
     /// Block `user`, or unblock them.
     pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
+        self.social_own(user);
         let path = format!("/users/@me/relationships/{user}");
         let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
         if on {

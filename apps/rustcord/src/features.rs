@@ -1785,6 +1785,9 @@ impl RustCord {
         if self.relationship_busy.len() == 3 {
             self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
         }
+        if !add {
+            self.social_own(user);
+        }
         self.show_relationship(user, add);
         self.backend.send(Command::Relationship { user, add, location });
     }

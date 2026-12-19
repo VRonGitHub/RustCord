@@ -28,6 +28,7 @@ mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod vencord_ui;
 pub mod voice_messages;
 
 pub use always_trust::AlwaysTrust;
@@ -57,6 +58,9 @@ pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator};
 pub use unindent::Unindent;
+pub use vencord_ui::{
+    CharacterCounter, CopyFileContents, FriendsSince, ImageFilename, RelationshipNotifier, ReplyTimestamp, ServerListIndicators, ShowTimeoutDuration,
+};
 pub use voice_messages::VoiceMessages;
 
 use crate::Plugin;
@@ -95,5 +99,13 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
+        Box::new(CharacterCounter),
+        Box::new(CopyFileContents),
+        Box::new(FriendsSince),
+        Box::new(ImageFilename),
+        Box::new(RelationshipNotifier),
+        Box::new(ReplyTimestamp),
+        Box::new(ServerListIndicators),
+        Box::new(ShowTimeoutDuration),
     ]
 }

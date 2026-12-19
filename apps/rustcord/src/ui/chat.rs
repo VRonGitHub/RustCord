@@ -2103,7 +2103,10 @@ impl RustCord {
                 }
             }
             UiAction::Relationship { user, add } => self.relationship(user, add, "DM Channel"),
-            UiAction::Block(user) => self.api("block-user", reqwest::Method::PUT, format!("/users/@me/relationships/{user}"), Some(serde_json::json!({ "type": 2 }))),
+            UiAction::Block(user) => {
+                self.social_own(user);
+                self.api("block-user", reqwest::Method::PUT, format!("/users/@me/relationships/{user}"), Some(serde_json::json!({ "type": 2 })))
+            }
             UiAction::Retry(ch) => self.retry_load(ch),
             UiAction::RetrySend(ch, msg) => self.retry_message(ch, msg),
             UiAction::DiscardSend(ch, msg) => {
@@ -4134,7 +4137,10 @@ impl RustCord {
                 actions.push(open(a));
             }
             self.gif_star(ui, r.rect, r.id, || super::gif_star::StarGif::of_attachment(a), actions);
-            r.on_hover_cursor(CursorIcon::PointingHand);
+            let r = r.on_hover_cursor(CursorIcon::PointingHand);
+            if let Some(tip) = self.filename_tip(a) {
+                r.on_hover_text(tip);
+            }
         } else if super::text_preview::previewable(a) && self.text_preview_ui(ui, a, actions) {
             // Discord's plaintext preview (a file card when it can't be read).
         } else {
@@ -4204,6 +4210,9 @@ impl RustCord {
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
+                }
+                if let Some(tip) = self.filename_tip(a) {
+                    resp.clone().on_hover_text(tip);
                 }
                 self.gif_star(ui, rect, resp.id, || super::gif_star::StarGif::of_attachment(a), actions);
             }
@@ -4595,6 +4604,7 @@ impl RustCord {
                         super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
                     }
                 }
+                self.timeout_mark(ui, m);
             }
             ui.vertical(|ui| {
                 ui.set_max_width((ui.available_width() - 24.0).max(100.0));
@@ -4602,6 +4612,31 @@ impl RustCord {
                 self.message_body(ui, m, color, forced, editing, actions);
             });
         });
+    }
+
+    /// Rencord's ShowTimeoutDuration: a clock beside the name of someone in a
+    /// timeout, and how long it still lasts.
+    fn timeout_mark(&self, ui: &mut Ui, m: &Message) {
+        let Some(plugin) = self.rencord.enabled(rencord::plugins::vencord_ui::SHOW_TIMEOUT_DURATION_ID) else { return };
+        let Some(left) = self.store.timeout_left(self.guild_of(m), m.author.id, chrono::Utc::now().timestamp()) else { return };
+        let time = rencord::plugins::vencord_ui::time_left(left);
+        let inline = plugin.settings.text("displayStyle") != "tooltip";
+        let mut job = egui::text::LayoutJob::default();
+        let format = |font| egui::TextFormat { font_id: font, color: self.theme.danger, valign: Align::Center, ..Default::default() };
+        job.append(icon::TIMER, 0.0, format(icon_font(14.0)));
+        if inline {
+            job.append(&time, 3.0, format(crate::style::medium(12.0)));
+        }
+        ui.add(Label::new(job).selectable(false)).on_hover_text(crate::i18n::trf("Timed out for another {time}", &[("time", &time)]));
+        // The time counts down: by the second in the last hour, else by the minute.
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(if left < 3600 { 1 } else { 60 }));
+    }
+
+    /// Rencord's ImageFilename: what a picture's hover says, if anything.
+    fn filename_tip<'a>(&self, a: &'a Attachment) -> Option<&'a str> {
+        let plugin = self.rencord.enabled(rencord::plugins::vencord_ui::IMAGE_FILENAME_ID)?;
+        let tip = if plugin.settings.bool("showFullUrl") { &a.url } else { &a.filename };
+        (!tip.is_empty()).then_some(tip.as_str())
     }
 
     /// Discord's row for a folded run: the reason's icon in the avatar
@@ -4727,6 +4762,10 @@ impl RustCord {
                             if let (Some(pos), Some(guild)) = (self.tag_chip(ui, &tag, badge), r.author.server_tag_guild()) {
                                 actions.push(UiAction::OpenTag { guild, pos });
                             }
+                        }
+                        // Rencord's ReplyTimestamp: when the quoted message was sent.
+                        if self.rencord.enabled(rencord::plugins::vencord_ui::REPLY_TIMESTAMP_ID).is_some() && !r.timestamp.is_empty() {
+                            ui.add(Label::new(RichText::new(&*format_timestamp(&r.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted)).selectable(false));
                         }
                         // A GIF / picture link (hidden in the message itself), an
                         // attachment or a sticker: Discord's italic placeholder and
@@ -4860,6 +4899,7 @@ impl RustCord {
                                 super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
                             }
                         }
+                        self.timeout_mark(ui, m);
                         ui.add_space(2.0);
                         ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                     });
@@ -6835,7 +6875,8 @@ impl RustCord {
         // the line moves up above that bar instead of drawing through it.
         let band_bottom = stack_top.min(composer_frame.top());
         let band = Rect::from_min_max(pos2(composer_frame.left(), band_bottom - 24.0), pos2(composer_frame.right(), band_bottom));
-        self.slowmode_timer(ui, ch, band);
+        let right = self.slowmode_timer(ui, ch, band);
+        self.character_counter(ui, ch, band, right);
         let names = self.store.typing_names(ch);
         if !names.is_empty() {
             let bold = bold_font(12.0);
@@ -6879,12 +6920,14 @@ impl RustCord {
 
     /// Discord's slowmode timer at the right end of the typing line: the
     /// wait left after your last message, "Slowmode is enabled." when there
-    /// is none, or "Slowmode Immune"; the interval in its tooltip.
-    fn slowmode_timer(&mut self, ui: &mut Ui, ch: Id, band: Rect) {
-        let Some(channel) = self.store.channels.get(&ch) else { return };
+    /// is none, or "Slowmode Immune"; the interval in its tooltip. Returns
+    /// where it begins: what else goes on the line ends there.
+    fn slowmode_timer(&mut self, ui: &mut Ui, ch: Id, band: Rect) -> f32 {
+        let end = band.right() - 16.0;
+        let Some(channel) = self.store.channels.get(&ch) else { return end };
         let interval = channel.rate_limit_per_user;
         if interval == 0 {
-            return;
+            return end;
         }
         let t = &self.theme;
         let immune = self.store.bypasses_slowmode(channel);
@@ -6923,6 +6966,26 @@ impl RustCord {
         } else if self.slowmode_flash.is_some_and(|(c, _)| c == ch) {
             self.slowmode_flash = None;
         }
+        hit.left() - 12.0
+    }
+
+    /// Rencord's CharacterCounter: the message's length and Discord's limit,
+    /// ending at `right` on the typing line. Nothing for an empty box.
+    fn character_counter(&self, ui: &Ui, ch: Id, band: Rect, right: f32) {
+        use rencord::plugins::vencord_ui::{fill, Fill, CHARACTER_COUNTER_ID};
+        let Some(plugin) = self.rencord.enabled(CHARACTER_COUNTER_ID) else { return };
+        let Some(text) = self.drafts.get(&ch).map(|d| d.trim()).filter(|d| !d.is_empty()) else { return };
+        let (len, limit) = message_length(text, self.store.me.as_ref().and_then(|u| u.premium_type));
+        let t = &self.theme;
+        let color = match fill(len, limit) {
+            _ if !plugin.settings.bool("colorEffects") => t.text_muted,
+            Fill::Low => t.text_muted,
+            Fill::Half => Color32::from_rgb(0xf0, 0xb2, 0x32),
+            Fill::High => Color32::from_rgb(0xf2, 0x7b, 0x32),
+            Fill::Full => t.danger,
+        };
+        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("character_counter", ch.0)))).with_clip_rect(band);
+        p.text(pos2(right, band.center().y), Align2::RIGHT_CENTER, format!("{len}/{limit}"), crate::style::medium(12.0), color);
     }
 
     // ---- context menu -------------------------------------------------------
@@ -7675,14 +7738,17 @@ fn chat_blocker(ui: &mut Ui, t: &crate::style::Theme, id: &'static str, glyph: O
     clicked
 }
 
-/// (length, limit) when `text` is over Discord's message limit. Discord web
-/// allows 4,000 with Nitro (premium type 2; Classic and Basic don't get it)
-/// and 2,000 otherwise, and counts as JavaScript does: UTF-16 units, so an
-/// emoji outside the basic plane counts as 2.
+/// `text`'s length and Discord's message limit. Discord web allows 4,000
+/// with Nitro (premium type 2; Classic and Basic don't get it) and 2,000
+/// otherwise, and counts as JavaScript does: UTF-16 units, so an emoji
+/// outside the basic plane counts as 2.
+fn message_length(text: &str, premium_type: Option<u8>) -> (usize, usize) {
+    (text.encode_utf16().count(), if premium_type == Some(2) { 4000 } else { 2000 })
+}
+
+/// [`message_length`] when `text` is over the limit.
 fn over_limit(text: &str, premium_type: Option<u8>) -> Option<(usize, usize)> {
-    let limit = if premium_type == Some(2) { 4000 } else { 2000 };
-    let len = text.encode_utf16().count();
-    (len > limit).then_some((len, limit))
+    Some(message_length(text, premium_type)).filter(|(len, limit)| len > limit)
 }
 
 /// A plugin message action's icon (the Rencord puzzle piece if it has none).

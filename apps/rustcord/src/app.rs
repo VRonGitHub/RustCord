@@ -667,6 +667,8 @@ pub struct RustCord {
     anything_unread: bool,
     /// What the tray icon and its menu show.
     tray_state: crate::tray::TrayState,
+    /// Rencord's RelationshipNotifier: what you had when last looked at.
+    pub(crate) social: crate::social_watch::SocialWatch,
     /// Windows' light / dark mode, looked at every few seconds while followed.
     device_theme_at: Option<Instant>,
     /// The RGB colour choice's place on the hue wheel (see `rgb.rs`).
@@ -1133,6 +1135,7 @@ impl RustCord {
             badge_button: false,
             anything_unread: false,
             tray_state: Default::default(),
+            social: Default::default(),
             device_theme_at: None,
             rgb: Default::default(),
             tray,
@@ -2447,6 +2450,7 @@ impl RustCord {
     fn handle_dispatch(&mut self, name: &str, d: Value) {
         match name {
             "READY" => {
+                self.social_loading();
                 self.gateway_session = d["session_id"].as_str().map(String::from);
                 self.auth_session = d["auth_session_id_hash"].as_str().map(String::from);
                 // A preview ends with the session that started it.
@@ -2569,6 +2573,7 @@ impl RustCord {
                     self.store.channel_info_asked.remove(&g);
                 }
                 self.store.upsert_guild(&d);
+                self.social_check();
             }
             "GUILD_DELETE" => {
                 if let Some(g) = Id::from_value(&d["id"]) {
@@ -2585,8 +2590,14 @@ impl RustCord {
                 } else if let Some(id) = Id::from_value(&d["id"]) {
                     self.store.unavailable_guilds.insert(id);
                 }
+                self.social_check();
             }
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" => self.store.upsert_channel(&d),
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" => {
+                self.store.upsert_channel(&d);
+                if d["type"].as_u64() == Some(u64::from(discord::model::channel_kind::GROUP_DM)) {
+                    self.social_check();
+                }
+            }
             // A thread made with you in it (Favorites' auto-add), or one
             // archived (Favorites' pruning).
             "THREAD_CREATE" | "THREAD_UPDATE" => {
@@ -2611,6 +2622,9 @@ impl RustCord {
             "CHANNEL_DELETE" | "THREAD_DELETE" => {
                 if let Some(id) = Id::from_value(&d["id"]) {
                     self.remove_channel_and_navigate(id, Id::from_value(&d["parent_id"]));
+                }
+                if name == "CHANNEL_DELETE" {
+                    self.social_check();
                 }
             }
             "THREAD_LIST_SYNC" => self.store.thread_list_sync(&d),
@@ -2864,10 +2878,12 @@ impl RustCord {
                 for c in d["lazy_private_channels"].as_array().into_iter().flatten() {
                     self.store.add_private_channel(c);
                 }
+                self.social_ready();
             }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
                 self.store.relationship_add(&d);
                 self.voice_warning_watch();
+                self.social_check();
             }
             "FRIEND_SUGGESTION_CREATE" => {
                 if self.store.friend_suggestion_add(&d["suggestion"]) {
@@ -2882,6 +2898,7 @@ impl RustCord {
             "RELATIONSHIP_REMOVE" => {
                 self.store.relationship_remove(&d);
                 self.voice_warning_watch();
+                self.social_check();
             }
             "USER_GUILD_SETTINGS_UPDATE" => {
                 self.store.apply_guild_settings(&d);
