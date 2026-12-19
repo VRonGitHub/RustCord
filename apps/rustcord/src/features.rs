@@ -147,6 +147,11 @@ pub struct ComposeTools {
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
     pub command: Option<CommandDraft>,
+    /// The suggestion list of a slash command option being typed.
+    pub command_pick: CommandPick,
+    /// Put the caret in the command bar's first field next frame (a command
+    /// was just chosen: the keyboard can fill it in without the mouse).
+    pub command_focus: bool,
     /// Commands with files, waiting for them to be stored: the store
     /// request's tag and the interaction to send then.
     pub command_files: Vec<(String, serde_json::Value)>,
@@ -295,6 +300,21 @@ pub struct CommandDraft {
     pub path: Vec<String>,
     /// Option name → typed value.
     pub values: Vec<(String, String)>,
+}
+
+/// The suggestion list under a slash command option being typed: which
+/// option it is for, its text when the list last closed (Escape, or a pick),
+/// the row highlighted and the arrow presses since the last frame.
+#[derive(Default)]
+pub struct CommandPick {
+    pub field: String,
+    pub text: String,
+    pub sel: usize,
+    pub nav: i32,
+    pub follow: bool,
+    /// The field's text the list was closed at; it stays closed, and for
+    /// another word, until the text changes.
+    pub closed: Option<String>,
 }
 
 pub struct EmojiPicker {
