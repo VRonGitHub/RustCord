@@ -6119,7 +6119,10 @@ impl eframe::App for RustCord {
                 // window runs with (see `linux::prefer_x11`).
                 #[cfg(target_os = "linux")]
                 let opened = dry_run || crate::linux::open_url(&u.url);
-                #[cfg(not(target_os = "linux"))]
+                // (A middle click asks for the browser, also with Rencord's OpenInApp.)
+                #[cfg(windows)]
+                let opened = dry_run || (!middle && self.open_app_link(&u.url));
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let opened = dry_run;
                 if !opened {
                     ctx.output_mut(|o| o.open_url = Some(u));

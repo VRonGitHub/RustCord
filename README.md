@@ -570,6 +570,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
+| OpenInApp | OpenInApp | On Windows, Spotify, Steam and TIDAL links open in their apps when those are installed, each with its own switch. A middle click still opens the browser. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off

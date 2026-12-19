@@ -3,6 +3,8 @@
 mod accounts;
 mod apex;
 mod app;
+#[cfg(windows)]
+mod app_links;
 mod cache;
 mod clipboard;
 mod i18n;
