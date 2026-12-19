@@ -141,9 +141,12 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice and video calls, Go Live and nearly everything else. Spell checking,
-  keybinds that work in other apps, the game overlay, the startup settings and video quests are
-  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
+  work in other apps, the game overlay, the startup settings and video quests are Windows-only for
+  now. On a Wayland desktop RustCord runs through XWayland.
+- **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
+  `hunspell-en_us`), found for your system language plus English; words added with "Add to
+  Dictionary" are kept in RustCord's config folder (`dictionary.txt`).
 - **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
 
   ```sh
