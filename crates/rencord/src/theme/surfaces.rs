@@ -114,10 +114,130 @@ struct Root<'a> {
     filter: Option<Decided<Backdrop>>,
 }
 
+/// `border-radius` and `margin` of the rules for the panels RustCord draws as
+/// cards (see [`Region`]): a theme's own, over what `--gap` gives them.
+fn boxes(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Translation, modules: &Modules) {
+    use super::{Box4, Region};
+    let region = |slot: &str| match slot {
+        "bg_tertiary" => Some(Region::Guilds),
+        "bg_secondary" => Some(Region::Sidebar),
+        "bg_primary" => Some(Region::Chat),
+        "bg_secondary_alt" => Some(Region::UserPanel),
+        "input_bg" => Some(Region::Composer),
+        _ => None,
+    };
+    // `1px 2px` / `0 12px 12px` ... as top, right, bottom, left.
+    let sides = |value: &str| -> Option<[f32; 4]> {
+        let words: Vec<f32> = super::eval_calcs(value).split_whitespace().map(super::parse_px).collect::<Option<_>>()?;
+        match words.as_slice() {
+            [a] => Some([*a; 4]),
+            [v, h] => Some([*v, *h, *v, *h]),
+            [t, h, b] => Some([*t, *h, *b, *h]),
+            [t, r, b, l] => Some([*t, *r, *b, *l]),
+            _ => None,
+        }
+    };
+    let mut found = [Box4::default(); 7];
+    // Elements that are no card: their class alone picks the region.
+    const BY_CLASS: [(Region, &[Class]); 2] = [
+        (Region::Button, &[class("button"), class("lookFilled"), class("lookOutlined"), class("lookBlank")]),
+        (Region::Menu, &[class("menu"), class("popout"), class("tooltip"), class("tooltipPrimary"), class("contextMenu")]),
+    ];
+    each_rule(css, |selector, body| {
+        if !["border-radius", "margin", "padding"].iter().any(|p| body.contains(p)) {
+            return;
+        }
+        let local = declarations(body).any(|(name, _)| name.starts_with("--")).then(|| {
+            let mut local = vars.clone();
+            local.extend(declarations(body).filter(|(name, _)| name.starts_with("--")).map(|(name, value)| (name.to_string(), value.to_string())));
+            local
+        });
+        let vars = local.as_ref().unwrap_or(vars);
+        for alt in split_top(selector, |c| c == ',').into_iter().map(str::trim) {
+            let by_class = || {
+                let parts = compounds(alt)?;
+                let (last, outer) = parts.split_last()?;
+                let c = compound(last);
+                if !for_theme(alt, theme) || !outer.iter().all(|p| is_page(&compound(p))) || c.hover || c.before || c.other || c.name.is_some() || c.id.is_some() {
+                    return None;
+                }
+                let [token] = c.classes.as_slice() else { return None };
+                BY_CLASS.iter().find(|(_, ks)| ks.iter().any(|k| k.is(token, modules))).map(|(r, _)| *r)
+            };
+            let Some(r) = targets(alt, theme, modules)
+                .into_iter()
+                .find_map(|t| match t {
+                    Target::Surface(i, 0, false) => region(SURFACES[i].0),
+                    _ => None,
+                })
+                .or_else(by_class)
+            else {
+                continue;
+            };
+            let b = &mut found[r as usize];
+            for (name, value) in declarations(body) {
+                let resolved = resolve(value, vars, 0);
+                match name.to_ascii_lowercase().as_str() {
+                    "border-radius" => {
+                        if let Some(top_left) = resolved.split('/').next().and_then(|v| v.split_whitespace().next()).and_then(super::parse_px) {
+                            b.radius = Some(top_left.clamp(0.0, 32.0));
+                        }
+                    }
+                    "margin" if r.radius_only() => {}
+                    "padding" | "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if r.radius_only() => {}
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if r.radius_only() => {}
+                    "margin" => {
+                        if let Some(m) = sides(&resolved) {
+                            b.margin = Some(m.map(|v| v.clamp(0.0, 48.0)));
+                        }
+                    }
+                    "padding" => {
+                        if let Some(p) = sides(&resolved) {
+                            b.padding = Some(p.map(|v| v.clamp(0.0, 48.0)));
+                        }
+                    }
+                    "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                        let lower = name.to_ascii_lowercase();
+                        let i = ["padding-top", "padding-right", "padding-bottom", "padding-left"].iter().position(|n| *n == lower).unwrap_or(0);
+                        if let Some(v) = super::parse_px(resolved.trim()) {
+                            let mut p = b.padding.unwrap_or([0.0; 4]);
+                            p[i] = v.clamp(0.0, 48.0);
+                            b.padding = Some(p);
+                        }
+                    }
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+                        let i = ["margin-top", "margin-right", "margin-bottom", "margin-left"].iter().position(|n| *n == name.to_ascii_lowercase()).unwrap_or(0);
+                        if let Some(v) = super::parse_px(resolved.trim()) {
+                            let mut m = b.margin.unwrap_or(t.layout.margin(r));
+                            m[i] = v.clamp(0.0, 48.0);
+                            b.margin = Some(m);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    for r in Region::ALL {
+        let b = found[r as usize];
+        t.layout.boxes[r as usize] = b;
+        if let Some(v) = b.radius {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "border-radius", value: super::fmt_px(v) });
+        }
+        if let Some(m) = b.margin {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "margin", value: m.map(super::fmt_px).join(" / ") });
+        }
+        if let Some(p) = b.padding {
+            t.layout.applied.push(super::LayoutToken { label: r.label(), variable: "padding", value: p.map(super::fmt_px).join(" / ") });
+        }
+    }
+}
+
 /// Read what `css` paints on Discord's elements into `t`. `theme`: the base
 /// theme's class (`theme-darker`, …); `vars`: the theme's variables.
 pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, t: &mut Translation) {
     let modules = modules(css);
+    boxes(css, theme, vars, t, &modules);
     let mut roots: Vec<Root> = Vec::new();
     // Each surface's layers: their own colour and their `::before`'s.
     let mut surfaces: Vec<Vec<[Option<Decided<Rgba>>; 2]>> = SURFACES.iter().map(|(_, layers, _)| layers.iter().map(|_| [None, None]).collect()).collect();
@@ -148,7 +268,7 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
             let (colour, picture) = (prop == "background" || prop == "background-color", prop == "background" || prop == "background-image");
             let paint = colour.then(|| if picture { shorthand_color(&resolved) } else { plain_color(&resolved) });
             for (alt, targets) in &matched {
-                if paint == Some(None) && targets.iter().any(|t| !matches!(t, Target::Backdrop(_))) {
+                if paint == Some(None) && !super::keeps_discords(value, &resolved, vars) && targets.iter().any(|t| !matches!(t, Target::Backdrop(_))) {
                     warnings.push(format!("{alt}: couldn't read \"{value}\" as a color"));
                 }
                 for target in targets {
@@ -662,7 +782,7 @@ mod tests {
         assert_eq!(shorthand_color("url(https://a.example/b.png) center / cover no-repeat"), Some(CLEAR));
         assert_eq!(shorthand_color("rgba(255,255,255, 0.125)"), Some([255, 255, 255, 32]));
         assert_eq!(shorthand_color("linear-gradient(red, blue), #102030 url(x.png)"), Some([0x10, 0x20, 0x30, 255]));
-        assert_eq!(shorthand_color("color-mix(in srgb, red, blue)"), None);
+        assert_eq!(shorthand_color("color-mix(in srgb, red, blue)"), Some([128, 0, 128, 255]));
         assert_eq!(plain_color("initial"), Some(CLEAR));
         assert_eq!(plain_color("inherit"), None);
         let b = backdrop("blur(6px) saturate(150%) brightness(1.1)");

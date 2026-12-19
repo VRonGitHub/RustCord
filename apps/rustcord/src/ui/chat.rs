@@ -1498,7 +1498,7 @@ impl RustCord {
             None => channel.recipients.first().filter(|_| is_dm).map_or_else(|| name.clone(), |u| crate::streamer::username(u).into_owned()),
         };
         let header = TopBottomPanel::top("chat_header")
-            .exact_height(super::HEADER)
+            .exact_height(self.theme.layout.header_height)
             // Discord: 15 px in on the left, 8 px on the right.
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 15.0, right: 8.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
@@ -1957,7 +1957,7 @@ impl RustCord {
         let mut close = false;
         ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg_primary);
         let header = TopBottomPanel::top("vc_chat_header")
-            .exact_height(if post { super::HEADER } else { 44.0 })
+            .exact_height(if post { self.theme.layout.header_height } else { 44.0 })
             .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: if post { 16.0 } else { 14.0 }, right: 14.0, top: 0.0, bottom: 0.0 }))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -6141,6 +6141,9 @@ impl RustCord {
 
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
+        let input_h = t.layout.composer_height;
+        let composer_round = t.layout.radius(rencord::theme::Region::Composer, 8.0);
+        let text_pad = ((input_h - 22.0) / 2.0).max(8.0);
         super::ui_theme::keep_as_is(ui);
         // Where the composer's stack starts (the reply / command / schedule
         // bars sit on top of the box): "… is typing…" goes above all of it.
@@ -6362,7 +6365,7 @@ impl RustCord {
         let resp = Frame::none()
             .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .rounding(if replying { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
+            .rounding(if replying { Rounding { nw: 0.0, ne: 0.0, sw: composer_round, se: composer_round } } else { Rounding::same(composer_round) })
             .inner_margin(Margin { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 })
             .show(ui, |ui| {
                 // Pending uploads tray.
@@ -6397,7 +6400,7 @@ impl RustCord {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     // "+" upload button: a plain 20 px plus in a 32 px button, 12 px in.
                     ui.add_space(11.0);
-                    let (row, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                    let (row, b) = ui.allocate_exact_size(vec2(32.0, input_h), Sense::click());
                     let r = Rect::from_center_size(row.center(), vec2(32.0, 32.0));
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -6455,7 +6458,7 @@ impl RustCord {
                         .desired_width(w)
                         .font(FontId::proportional(text_px()))
                         .text_color(t.text_normal)
-                        .margin(vec2(4.0, 17.0))
+                        .margin(vec2(4.0, text_pad))
                         .layouter(&mut layouter)
                         .lock_focus(true)
                         .show(ui);
@@ -6558,7 +6561,7 @@ impl RustCord {
                         if !first {
                             ui.add_space(8.0);
                         }
-                        let (r, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                        let (r, b) = ui.allocate_exact_size(vec2(32.0, input_h), Sense::click());
                         (r, b.on_hover_cursor(egui::CursorIcon::PointingHand))
                     };
 
@@ -6624,7 +6627,7 @@ impl RustCord {
                         // The strip takes the text's place (with its margins, the row's full
                         // height) and the buttons up to here, which stay hidden, as on mobile.
                         ui.set_clip_rect(clip);
-                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, 17.0)).with_max_x(r.right()));
+                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, text_pad)).with_max_x(r.right()));
                     }
                     if mic {
                         self.voice_message_button(ui, ch);
@@ -6661,7 +6664,7 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         self.composer_menu(ui.ctx(), ch, id, &mut draft);
-        if let Some(shapes) = super::theme_surface_shapes(ui.ctx(), composer_frame, 8.0, super::surface::INPUT, &t) {
+        if let Some(shapes) = super::theme_surface_shapes(ui.ctx(), composer_frame, composer_round, super::surface::INPUT, &t) {
             ui.painter().set(bg_slot, egui::Shape::Vec(shapes));
         }
         if apps {

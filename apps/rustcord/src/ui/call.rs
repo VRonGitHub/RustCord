@@ -4,7 +4,7 @@
 //! a Join button. Discord's look (its call view is always in the Midnight
 //! theme: black), without Activities.
 
-use super::{paint_avatar, paint_cover, paint_text_emoji, HEADER};
+use super::{paint_avatar, paint_cover, paint_text_emoji};
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, overlay, rgb, rgba, Theme};
 use crate::voice_call::{HANG_UP, VOICE_GREEN};
@@ -235,7 +235,7 @@ impl RustCord {
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut invite = false;
 
-        let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER));
+        let header = Rect::from_min_size(full.min, vec2(full.width(), self.theme.layout.header_height));
         // Discord's bar: 50 px tall, 16 px off the bottom.
         let bar_h: f32 = if in_call { 82.0 } else { 0.0 };
         // The voice channel's text chat, on the right.

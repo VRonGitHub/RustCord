@@ -9,10 +9,12 @@
 //! (`--background-image`, or a picture on the page's root), which the app
 //! lays behind see-through panels. What a theme paints on Discord's own
 //! elements through their class names is read too (see `surfaces`).
-//! Layout rules (sizes, positions) can't be translated.
+//! The layout sizes with a native RustCord equivalent (bars, panel gap, server
+//! rail, window controls, DMs icon) are read too; other layout rules still warn.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+mod color;
 mod surfaces;
 
 pub type Rgba = [u8; 4];
@@ -74,7 +76,11 @@ pub struct Translation {
     pub mapped: Vec<Mapped>,
     pub variables_found: usize,
     pub warnings: Vec<String>,
+    /// Sizes that only Discord's page rules use: not applied, and no failure.
+    pub unused_sizes: Vec<String>,
     pub fonts: Fonts,
+    /// Sizes the theme asks for that RustCord maps onto its own layout.
+    pub layout: Layout,
     /// The picture the theme lays behind everything (an https:// link).
     pub wallpaper: Option<String>,
     /// The theme puts its wallpaper on the page's root and lays its own
@@ -87,6 +93,364 @@ pub struct Translation {
     /// What the theme's `backdrop-filter` does to the wallpaper behind its
     /// panels.
     pub backdrop: Backdrop,
+}
+
+/// A size a theme gives for an icon or background: a percentage of its tile
+/// (`Factor`, 0.9 = 90%) or CSS pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IconSize {
+    Factor(f32),
+    Px(f32),
+}
+
+/// The panels of RustCord a theme's rules can shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Guilds,
+    Sidebar,
+    Chat,
+    UserPanel,
+    Composer,
+    /// Buttons and inputs drawn by the toolkit (`border-radius` only).
+    Button,
+    /// Menus, pop-ups and tooltips (`border-radius` only).
+    Menu,
+}
+
+impl Region {
+    pub const ALL: [Region; 7] = [Region::Guilds, Region::Sidebar, Region::Chat, Region::UserPanel, Region::Composer, Region::Button, Region::Menu];
+
+    /// Whether only the corner radius of the region is translated.
+    pub fn radius_only(self) -> bool {
+        matches!(self, Region::Button | Region::Menu)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Region::Guilds => "Server list",
+            Region::Sidebar => "Channel list",
+            Region::Chat => "Chat",
+            Region::UserPanel => "User panel",
+            Region::Composer => "Message box",
+            Region::Button => "Buttons",
+            Region::Menu => "Menus and pop-ups",
+        }
+    }
+}
+
+/// What a theme's rules for one region set: the corner radius (CSS
+/// `border-radius`, top-left value) and the margin around it as `[top, right,
+/// bottom, left]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Box4 {
+    pub radius: Option<f32>,
+    pub margin: Option<[f32; 4]>,
+    /// CSS `padding`, `[top, right, bottom, left]`: room kept inside the card.
+    pub padding: Option<[f32; 4]>,
+}
+
+/// One layout measurement translated from a theme, shown in the Settings
+/// theme report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutToken {
+    pub label: &'static str,
+    pub variable: &'static str,
+    pub value: String,
+}
+
+/// Native measurements a CSS theme can change. Defaults are RustCord's own
+/// layout (Discord's visual refresh), so a theme that sets none changes
+/// nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// `--custom-app-top-bar-height` / `--top-bar-height`.
+    pub title_bar_height: f32,
+    /// `--custom-channel-textarea-text-area-height` / `--chatbar-height`.
+    pub composer_height: f32,
+    /// `--gap`: space between panels and inset of the floating user panel.
+    pub panel_gap: f32,
+    /// `--custom-guild-list-width`.
+    pub guild_bar_width: f32,
+    /// `--custom-channel-header-height`: the chat's header bar.
+    pub header_height: f32,
+    /// `--custom-member-list-width` / `--members-width`: the member list.
+    pub members_width: f32,
+    /// `--custom-guild-list-padding` (top and bottom of the server rail).
+    pub guild_list_padding: f32,
+    /// `--window-control-size`: the caption glyph's box.
+    pub window_control_size: f32,
+    /// Width of each title-bar window button.
+    pub window_button_width: f32,
+    /// `--window-controls-padding`: inset from the window's right edge.
+    pub window_controls_padding: f32,
+    /// `--dms-icon-svg-size`: logo size inside the Home tile.
+    pub dms_icon_size: IconSize,
+    /// What the theme's own rules for each [`Region`] set.
+    pub boxes: [Box4; 7],
+    /// Translated measurements, in display order.
+    pub applied: Vec<LayoutToken>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            title_bar_height: 32.0,
+            composer_height: 56.0,
+            panel_gap: 0.0,
+            guild_bar_width: 72.0,
+            header_height: 48.0,
+            members_width: 264.0,
+            guild_list_padding: 0.0,
+            window_control_size: 10.0,
+            window_button_width: 46.0,
+            window_controls_padding: 0.0,
+            dms_icon_size: IconSize::Factor(0.6),
+            boxes: [Box4::default(); 7],
+            applied: Vec::new(),
+        }
+    }
+}
+
+impl Layout {
+    /// Inset of the floating user panel from the window's bottom and left/right
+    /// edges: RustCord's usual 8 px inside the cards, which a theme's `--gap`
+    /// moves in from the window.
+    pub fn panel_inset(&self) -> f32 {
+        self.panel_gap + 8.0
+    }
+
+    /// The corner radius of a region's card: the theme's, else `fallback`.
+    pub fn radius(&self, r: Region, fallback: f32) -> f32 {
+        self.boxes[r as usize].radius.unwrap_or(fallback)
+    }
+
+    /// The margin around a region as `[top, right, bottom, left]`: the
+    /// theme's own rule, else what `--gap` gives it (the server list and the
+    /// panels beside it each leave a gap right and below).
+    pub fn margin(&self, r: Region) -> [f32; 4] {
+        let g = self.panel_gap;
+        self.boxes[r as usize].margin.unwrap_or(match r {
+            Region::Guilds => [0.0, g, g, g],
+            _ => [0.0, g, g, 0.0],
+        })
+    }
+
+    /// The padding inside a region's card as `[top, right, bottom, left]`.
+    pub fn padding(&self, r: Region) -> [f32; 4] {
+        self.boxes[r as usize].padding.unwrap_or([0.0; 4])
+    }
+
+    /// The Home tile logo's size in points for a tile `tile` points wide.
+    pub fn dms_icon_size(&self, tile: f32) -> f32 {
+        match self.dms_icon_size {
+            IconSize::Factor(f) => tile * f,
+            IconSize::Px(px) => px,
+        }
+        .clamp(8.0, tile)
+    }
+
+    /// Read the supported layout variables from `vars` and return the
+    /// measurements plus the variable names that were consumed (so they are
+    /// not also reported as untranslatable layout).
+    fn from_vars(vars: &HashMap<String, String>) -> (Self, Vec<&'static str>) {
+        let mut layout = Layout::default();
+        let mut consumed: Vec<&'static str> = Vec::new();
+        let present = |name: &str| vars.contains_key(name);
+        let resolved = |name: &str| vars.get(name).map(|raw| resolve(raw, vars, 0).trim().to_string());
+        let mark = |consumed: &mut Vec<&'static str>, name: &'static str| {
+            if !consumed.contains(&name) {
+                consumed.push(name);
+            }
+        };
+
+        // Title bar height: derived variable first, then its source.
+        let title_vars = ["--custom-app-top-bar-height", "--top-bar-height"];
+        let mut title = None;
+        for name in title_vars {
+            if title.is_none() && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    title = Some((name, v.clamp(24.0, 48.0)));
+                }
+            }
+        }
+        if let Some((var, v)) = title {
+            for name in title_vars {
+                if present(name) {
+                    mark(&mut consumed, name);
+                }
+            }
+            layout.title_bar_height = v;
+            layout.applied.push(LayoutToken { label: "Title bar height", variable: var, value: fmt_px(v) });
+        }
+
+        // Composer row height: derived variable first, then its source.
+        let composer_vars = ["--custom-channel-textarea-text-area-height", "--chatbar-height"];
+        let mut composer = None;
+        for name in composer_vars {
+            if composer.is_none() && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    composer = Some((name, v.clamp(40.0, 96.0)));
+                }
+            }
+        }
+        if let Some((var, v)) = composer {
+            for name in composer_vars {
+                if present(name) {
+                    mark(&mut consumed, name);
+                }
+            }
+            layout.composer_height = v;
+            layout.applied.push(LayoutToken { label: "Composer height", variable: var, value: fmt_px(v) });
+        }
+
+        if present("--gap") {
+            if let Some(v) = resolved("--gap").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 24.0);
+                layout.panel_gap = v;
+                mark(&mut consumed, "--gap");
+                layout.applied.push(LayoutToken { label: "Space between panels", variable: "--gap", value: fmt_px(v) });
+            }
+        }
+
+        if present("--custom-guild-list-width") {
+            mark(&mut consumed, "--custom-guild-list-width");
+            let parsed = resolved("--custom-guild-list-width").as_deref().and_then(parse_px);
+            let (v, value) = match parsed {
+                Some(v) => {
+                    let v = v.clamp(56.0, 96.0);
+                    (v, fmt_px(v))
+                }
+                // midnight/system24 refer to Discord's --guildbar-avatar-size,
+                // which themes don't ship, so their calc() is incomplete here.
+                None => (72.0, "72 px (fallback)".to_string()),
+            };
+            layout.guild_bar_width = v;
+            layout.applied.push(LayoutToken { label: "Server rail width", variable: "--custom-guild-list-width", value });
+        }
+
+        // Discord's header: its own variable first. Built from a Discord size the
+        // theme doesn't ship (midnight's `calc(var(--guildbar-avatar-size) + …)`),
+        // it is Discord's own 48 px.
+        {
+            let name = "--custom-channel-header-height";
+            if present(name) {
+                mark(&mut consumed, name);
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    layout.header_height = v.clamp(36.0, 72.0);
+                    layout.applied.push(LayoutToken { label: "Chat header height", variable: name, value: fmt_px(layout.header_height) });
+                } else if undefined_var(vars.get(name).map_or("", String::as_str), vars, 0, &mut MAX_SUBSTITUTIONS.clone()) {
+                    layout.applied.push(LayoutToken { label: "Chat header height", variable: name, value: "48 px (Discord's own)".to_string() });
+                }
+            }
+        }
+
+        for name in ["--custom-member-list-width", "--members-width"] {
+            if layout.members_width == 264.0 && present(name) {
+                if let Some(v) = resolved(name).as_deref().and_then(parse_px) {
+                    layout.members_width = v.clamp(200.0, 400.0);
+                    layout.applied.push(LayoutToken { label: "Member list width", variable: name, value: fmt_px(layout.members_width) });
+                    for n in ["--custom-member-list-width", "--members-width"] {
+                        if present(n) {
+                            mark(&mut consumed, n);
+                        }
+                    }
+                }
+            }
+        }
+
+        if present("--custom-guild-list-padding") {
+            if let Some(v) = resolved("--custom-guild-list-padding").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 32.0);
+                layout.guild_list_padding = v;
+                mark(&mut consumed, "--custom-guild-list-padding");
+                layout.applied.push(LayoutToken { label: "Server rail padding", variable: "--custom-guild-list-padding", value: fmt_px(v) });
+            }
+        }
+
+        if present("--window-control-size") {
+            if let Some(v) = resolved("--window-control-size").as_deref().and_then(parse_px) {
+                let size = v.clamp(8.0, 18.0);
+                layout.window_control_size = size;
+                layout.window_button_width = (size * 2.0).clamp(24.0, 46.0);
+                mark(&mut consumed, "--window-control-size");
+                layout.applied.push(LayoutToken { label: "Window control size", variable: "--window-control-size", value: fmt_px(size) });
+            }
+        }
+
+        if present("--window-controls-padding") {
+            if let Some(v) = resolved("--window-controls-padding").as_deref().and_then(parse_px) {
+                let v = v.clamp(0.0, 16.0);
+                layout.window_controls_padding = v;
+                mark(&mut consumed, "--window-controls-padding");
+                layout.applied.push(LayoutToken { label: "Window controls padding", variable: "--window-controls-padding", value: fmt_px(v) });
+            }
+        }
+
+        if present("--dms-icon-svg-size") {
+            if let Some(v) = resolved("--dms-icon-svg-size").as_deref().and_then(parse_icon_size) {
+                layout.dms_icon_size = v;
+                mark(&mut consumed, "--dms-icon-svg-size");
+                layout.applied.push(LayoutToken { label: "Direct Messages icon size", variable: "--dms-icon-svg-size", value: fmt_icon_size(v) });
+            }
+        }
+
+        (layout, consumed)
+    }
+}
+
+fn parse_px(value: &str) -> Option<f32> {
+    let mut s = value.trim().to_ascii_lowercase();
+    if s.is_empty() || s.len() > 256 {
+        return None;
+    }
+    if s.contains("calc(") {
+        s = eval_calcs(&s);
+    }
+    let s = s.trim();
+    let number = if let Some(px) = s.strip_suffix("px") {
+        px.trim()
+    } else if s.ends_with('%') || s.ends_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    } else {
+        s
+    };
+    let v: f64 = number.parse().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    Some(v as f32)
+}
+
+fn parse_icon_size(value: &str) -> Option<IconSize> {
+    let mut s = value.trim().to_ascii_lowercase();
+    if s.contains("calc(") {
+        s = eval_calcs(&s);
+    }
+    let s = s.trim();
+    if let Some(pct) = s.strip_suffix('%') {
+        let v: f64 = pct.trim().parse().ok()?;
+        if !v.is_finite() {
+            return None;
+        }
+        Some(IconSize::Factor(((v / 100.0) as f32).clamp(0.35, 1.0)))
+    } else {
+        Some(IconSize::Px(parse_px(s)?.clamp(8.0, 48.0)))
+    }
+}
+
+fn fmt_px(v: f32) -> String {
+    if (v - v.round()).abs() < 0.05 {
+        format!("{} px", v.round() as i32)
+    } else {
+        format!("{v:.2} px")
+    }
+}
+
+fn fmt_icon_size(v: IconSize) -> String {
+    match v {
+        IconSize::Factor(f) => format!("{}%", (f * 100.0).round() as i32),
+        IconSize::Px(px) => fmt_px(px),
+    }
 }
 
 /// A `backdrop-filter`'s share RustCord can copy: the wallpaper behind the
@@ -208,7 +572,8 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
     // Discord's own `:root` sets it (Accessibility → Saturation), and themes
     // scale their colours' saturation by it without a fallback.
     vars.entry("--saturation-factor".into()).or_insert_with(|| "1".into());
-    let mut t = Translation { variables_found, fonts: collect_fonts(&css, &vars), wallpaper: wallpaper(&vars), ..Default::default() };
+    let (layout, consumed) = Layout::from_vars(&vars);
+    let mut t = Translation { variables_found, fonts: collect_fonts(&css, &vars), wallpaper: wallpaper(&vars), layout, ..Default::default() };
 
     for (slot, label, candidates) in SLOTS {
         for var in *candidates {
@@ -220,31 +585,140 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
                     t.mapped.push(Mapped { slot, label, variable: var.to_string(), color });
                     break;
                 }
+                None if keeps_discords(raw, &resolved, &vars) => {}
                 None => t.warnings.push(format!("{var}: couldn't read \"{}\" as a color", raw.trim())),
             }
         }
     }
     surfaces::translate(&css, class, &vars, &mut t);
-    layout_warnings(&vars, &mut t.warnings);
+    t.unused_sizes = unused_sizes(&vars, &consumed);
     t
 }
 
+/// Whether `value` uses a variable nothing defines (and gives no fallback):
+/// one of Discord's own that isn't in the theme, so the colour it would make
+/// is Discord's, which the base theme already has.
+fn undefined_var(value: &str, vars: &HashMap<String, String>, depth: u8, budget: &mut u32) -> bool {
+    // (`Var(` is one too, and ASCII lower-casing keeps every index.)
+    let lower = value.to_ascii_lowercase();
+    lower.match_indices("var(").any(|(at, _)| {
+        if depth > 12 || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let Some(end) = matching_paren(value, at + 4) else { return false };
+        let inner = &value[at + 4..end];
+        let (name, fallback) = inner.split_once(',').map_or((inner, None), |(n, f)| (n, Some(f)));
+        match vars.get(name.trim()) {
+            Some(v) => undefined_var(v, vars, depth + 1, budget),
+            // `var(--a, var(--b))` is as undefined as its fallback.
+            None => fallback.is_none_or(|f| undefined_var(f, vars, depth + 1, budget)),
+        }
+    })
+}
+
+/// Whether an unreadable colour is no failure: the page would show Discord's
+/// own there, which the base theme already has.
+fn keeps_discords(raw: &str, resolved: &str, vars: &HashMap<String, String>) -> bool {
+    no_colour(resolved) || not_css(resolved) || not_css(raw) || undefined_var(raw, vars, 0, &mut MAX_SUBSTITUTIONS.clone())
+}
+
+/// Values that name no colour: a browser drops the declaration and shows
+/// Discord's own.
+fn no_colour(resolved: &str) -> bool {
+    let value = resolved.trim().to_ascii_lowercase();
+    // Channel numbers meant for `rgb()`, used on their own.
+    let bare = value.split(|c: char| c == ',' || c.is_whitespace()).filter(|w| !w.is_empty()).collect::<Vec<_>>();
+    matches!(value.as_str(), "" | "none" | "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "currentcolor")
+        || value.contains("currentcolor")
+        || (!bare.is_empty() && bare.iter().all(|w| w.parse::<f64>().is_ok()))
+        || value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).any(|w| w == "default")
+        // A picture (the slot is a `background` shorthand), or a relative colour
+        // whose origin is no colour: invalid in a browser too.
+        || value.contains("url(")
+        || (value.contains("(from ") && parse_color(&value).is_none())
+}
+
+/// Text no browser reads as a colour either (a typo, another tool's
+/// placeholder, a system colour), so the declaration is dropped and Discord's
+/// own colour shows: `transperent`, `@bg1`, `$surface`, `--name` without
+/// `var()`, `#` or `##fff`, `rgba(#abc)`, `hsl(hueAmount ...)`, `calc(` with a
+/// comma, unbalanced brackets, `var--x`, `Highlight`.
+fn not_css(value: &str) -> bool {
+    const FUNCS: [&str; 4] = ["rgb(", "rgba(", "hsl(", "hsla("];
+    const WORDS: [&str; 22] = ["none", "from", "calc", "deg", "turn", "rad", "grad", "var", "min", "max", "clamp", "e", "pi", "infinity", "nan", "in", "srgb", "hsl", "rgb", "hwb", "lab", "lch"];
+    let v = value.trim();
+    let first = v.chars().next();
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    if matches!(first, Some('@' | '$')) || v.starts_with("--") || v.contains("var--") || v.to_ascii_lowercase().contains("key(") {
+        return true;
+    }
+    if v.starts_with('#') && !(v.len() >= 4 && v[1..].chars().take_while(|c| c.is_ascii_hexdigit()).count() == v.len() - 1 && matches!(v.len() - 1, 3 | 4 | 6 | 8)) && !v.contains(char::is_whitespace) {
+        return true;
+    }
+    if !v.is_empty() && v.chars().all(word) && v.chars().any(|c| c.is_ascii_alphabetic()) && !v.starts_with(char::is_numeric) && parse_color(v).is_none() {
+        // One word that is no colour (a typo, a system colour...).
+        return true;
+    }
+    if v.matches('(').count() != v.matches(')').count() {
+        return true;
+    }
+    if let Some(i) = v.find("calc(") {
+        let mut depth = 0;
+        for c in v[i + 4..].chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                ',' if depth == 1 => return true,
+                _ => {}
+            }
+        }
+    }
+    for f in FUNCS {
+        let mut rest = v;
+        while let Some(i) = rest.find(f) {
+            let inner = rest[i + f.len()..].trim_start();
+            if inner.starts_with('#') || FUNCS.iter().any(|g| inner.starts_with(g)) || inner.starts_with("color(") {
+                return true;
+            }
+            // Placeholders such as `hueAmount` where a number belongs.
+            let end = matching_paren(rest, i + f.len()).unwrap_or(rest.len());
+            let args = &rest[i + f.len()..end.min(rest.len())];
+            if args.split(|c: char| !(c.is_ascii_alphabetic())).any(|w| w.len() > 1 && !w.is_empty() && !WORDS.contains(&w)) {
+                return true;
+            }
+            rest = &rest[i + f.len()..];
+        }
+    }
+    false
+}
+
 /// A theme's own settings for sizes (`--app-margin: 24px`,
-/// `--message-radius: 18px`): listed with what couldn't be translated, as
-/// RustCord draws its own layout.
-fn layout_warnings(vars: &HashMap<String, String>, warnings: &mut Vec<String>) {
+/// `--message-radius: 18px`) that RustCord has no native equivalent for: they
+/// feed the theme's rules for Discord's page. Variables consumed by [`Layout`]
+/// are left out.
+fn unused_sizes(vars: &HashMap<String, String>, consumed: &[&'static str]) -> Vec<String> {
     const WORDS: [&str; 5] = ["margin", "radius", "padding", "spacing", "gap"];
     const ENDS: [&str; 3] = ["-width", "-height", "-size"];
-    let mut found: Vec<(&String, String)> = vars
+    let consumed: HashSet<&str> = consumed.iter().copied().collect();
+    let mut found: Vec<String> = vars
         .iter()
+        .filter(|(name, _)| !consumed.contains(name.as_str()))
         .filter(|(name, _)| WORDS.iter().any(|w| name.contains(w)) || ENDS.iter().any(|e| name.ends_with(e)))
         .map(|(name, value)| (name, resolve(value, vars, 0)))
-        .filter(|(_, value)| !value.trim().is_empty() && parse_color(value).is_none())
+        .filter(|(_, value)| !no_colour(value) && parse_color(value).is_none())
+        // (A size built from a Discord variable the theme doesn't define is
+        // Discord's own size: nothing to apply, nothing to list.)
+        .filter(|(name, _)| !undefined_var(&vars[name.as_str()], vars, 0, &mut MAX_SUBSTITUTIONS.clone()))
+        .map(|(name, value)| format!("{name}: {}", value.trim()))
         .collect();
     found.sort();
-    for (name, value) in found {
-        warnings.push(format!("{name}: \"{}\" is layout, which RustCord draws its own way", value.trim()));
-    }
+    found
 }
 
 fn strip_comments(css: &str) -> String {
@@ -309,9 +783,23 @@ fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
 /// [`declarations`], each with whether it is `!important`.
 fn declarations_flagged(body: &str) -> impl Iterator<Item = (&str, &str, bool)> {
     body.split(';').filter_map(|decl| decl.split_once(':')).map(|(name, value)| {
-        let value = value.trim();
-        (name.trim(), value.trim_end_matches("!important").trim(), value.ends_with("!important"))
+        let (value, important) = split_important(value.trim());
+        (name.trim(), value, important)
     })
+}
+
+/// `value` without its `!important` (`! important` and a lone `!` count: a
+/// browser reads the first, and a theme's placeholder leaves the second).
+fn split_important(value: &str) -> (&str, bool) {
+    let value = value.trim_end();
+    let lower = value.to_ascii_lowercase();
+    if let Some(at) = lower.strip_suffix("important").and_then(|r| r.trim_end().strip_suffix('!')).map(str::len) {
+        return (value[..at].trim_end(), true);
+    }
+    match value.strip_suffix('!') {
+        Some(v) => (v.trim_end(), false),
+        None => (value, false),
+    }
 }
 
 /// The class Discord's web client gives the page for a RustCord base theme
@@ -463,7 +951,8 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
         return String::new();
     }
     let mut out = value.to_string();
-    while let Some(pos) = out.find("var(") {
+    // (CSS function names don't care about case: `Var(--x)`.)
+    while let Some(pos) = out.to_ascii_lowercase().find("var(") {
         if out.len() > MAX_RESOLVED || *budget == 0 {
             return String::new();
         }
@@ -499,7 +988,11 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
             }
             None => fallback.map(|f| resolve_in(f, vars, depth + 1, stack, budget)).unwrap_or_default(),
         };
-        out.replace_range(pos..=end, &replacement);
+        // The tokens stay apart, as in a browser: `var(--a)100%` is two.
+        let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '%' || c == '.' || c == '#');
+        let before = if glued(out[..pos].chars().next_back()) { " " } else { "" };
+        let after = if glued(out[end + 1..].chars().next()) { " " } else { "" };
+        out.replace_range(pos..=end, &format!("{before}{replacement}{after}"));
     }
     out
 }
@@ -507,6 +1000,24 @@ fn resolve_in<'a>(value: &str, vars: &'a HashMap<String, String>, depth: u8, sta
 /// Evaluate every `calc(...)` in `s` to a plain number (keeping `%`/`deg`).
 fn eval_calcs(s: &str) -> String {
     let mut out = s.to_string();
+    // `clamp(min, value, max)`, `min()` and `max()` of plain numbers.
+    for func in ["clamp(", "min(", "max("] {
+        while let Some(pos) = out.find(func) {
+            let Some(end) = matching_paren(&out, pos + func.len()) else { break };
+            let args: Vec<(f64, &str)> = out[pos + func.len()..end].split(',').filter_map(|a| Calc::new(a.trim()).eval()).collect();
+            let want = if func == "clamp(" { 3 } else { 2 };
+            let picked = (args.len() == want).then(|| match func {
+                "clamp(" => (args[1].0.max(args[0].0).min(args[2].0), args[1].1),
+                "min(" => args.iter().fold((f64::INFINITY, args[0].1), |a, b| if b.0 < a.0 { *b } else { a }),
+                _ => args.iter().fold((f64::NEG_INFINITY, args[0].1), |a, b| if b.0 > a.0 { *b } else { a }),
+            });
+            let replacement = match picked {
+                Some((v, unit)) => format!("{v}{unit}"),
+                None => break,
+            };
+            out.replace_range(pos..=end, &replacement);
+        }
+    }
     while let Some(pos) = out.find("calc(") {
         let Some(end) = matching_paren(&out, pos + 5) else { break };
         let inner = out[pos + 5..end].to_string();
@@ -514,7 +1025,11 @@ fn eval_calcs(s: &str) -> String {
             Some((v, unit)) => format!("{v}{unit}"),
             None => inner,
         };
-        out.replace_range(pos..=end, &replacement);
+        // The tokens stay apart, as in a browser: `var(--a)100%` is two.
+        let glued = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '%' || c == '.' || c == '#');
+        let before = if glued(out[..pos].chars().next_back()) { " " } else { "" };
+        let after = if glued(out[end + 1..].chars().next()) { " " } else { "" };
+        out.replace_range(pos..=end, &format!("{before}{replacement}{after}"));
     }
     out
 }
@@ -579,6 +1094,10 @@ impl<'a> Calc<'a> {
 
     fn factor(&mut self) -> Option<(f64, &'static str)> {
         self.ws();
+        // `calc()` inside `calc()` is only parentheses.
+        if self.s[self.i..].starts_with(b"calc(") {
+            self.i += 4;
+        }
         if self.s.get(self.i) == Some(&b'(') {
             // No real theme nests this far; a hostile one mustn't run the
             // stack out.
@@ -631,6 +1150,22 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
         return None;
     }
     let lower = input.trim().to_ascii_lowercase();
+    if let Some(layered) = color::layers(&lower, depth) {
+        return Some(layered);
+    }
+    // These take whole colours as arguments, which `calc()` has no part in.
+    if let Some((func, rest)) = lower.split_once('(') {
+        let args = rest.strip_suffix(')');
+        if func == "color" {
+            return color::color(args?);
+        }
+        if func == "color-mix" {
+            return color::mix(args?, depth);
+        }
+        if func.ends_with("-gradient") {
+            return color::gradient(args?, depth);
+        }
+    }
     if let Some(relative) = relative_color(&lower, depth) {
         return relative;
     }
@@ -640,14 +1175,11 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if s == "transparent" {
+        return Some([0, 0, 0, 0]);
     }
+    let Some(open) = s.find('(') else { return color::named(s) };
 
-    let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
     let args: Vec<&str> = s[open + 1..close]
@@ -682,7 +1214,7 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
             let (r, g, b) = hsl_to_rgb(h, pct(args[1])?, pct(args[2])?);
             Some([r, g, b, alpha])
         }
-        _ => None,
+        _ => color::function(func, &args, alpha),
     }
 }
 
@@ -693,7 +1225,7 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
 fn relative_color(s: &str, depth: u8) -> Option<Option<Rgba>> {
     let open = s.find('(')?;
     let func = s[..open].trim();
-    if !matches!(func, "hsl" | "hsla" | "rgb" | "rgba") {
+    if !matches!(func, "hsl" | "hsla" | "rgb" | "rgba" | "lab" | "lch" | "oklab" | "oklch") {
         return None;
     }
     let close = matching_paren(s, open + 1)?;
@@ -713,8 +1245,12 @@ fn relative_color(s: &str, depth: u8) -> Option<Option<Rgba>> {
         let channels: [(&str, f64); 4] = if func.starts_with("hsl") {
             let (h, sat, l) = rgb_to_hsl(r, g, b);
             [("h", h), ("s", sat * 100.0), ("l", l * 100.0), ("alpha", alpha)]
-        } else {
+        } else if func.starts_with("rgb") {
             [("r", r as f64), ("g", g as f64), ("b", b as f64), ("alpha", alpha)]
+        } else {
+            let [x, y, z] = color::Space::named(func)?.channels([r, g, b, a]);
+            let names = if func.ends_with("lab") { ["l", "a", "b"] } else { ["l", "c", "h"] };
+            [(names[0], x), (names[1], y), (names[2], z), ("alpha", alpha)]
         };
         let mut filled = fill_channels(&rest[origin_end..], &channels);
         // (Without its own alpha, the colour keeps the one it started from.)
@@ -736,7 +1272,7 @@ fn fill_channels(s: &str, channels: &[(&str, f64)]) -> String {
             let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(rest.len());
             let word = &rest[..end];
             match channels.iter().find(|(name, _)| *name == word) {
-                Some((_, v)) => out.push_str(&format!("{}", (v * 1000.0).round() / 1000.0)),
+                Some((_, v)) => out.push_str(&format!("{}", (v * 100000.0).round() / 100000.0)),
                 None => out.push_str(word),
             }
             rest = &rest[end..];
@@ -1090,7 +1626,7 @@ mod tests {
         let sidebar = t.mapped.iter().find(|m| m.slot == "bg_secondary").map(|m| m.variable.as_str());
         assert_eq!(sidebar, Some(".sidebar_pog62O"));
         // Its sizes are listed as layout; nothing is left unreadable.
-        assert!(t.warnings.iter().any(|w| w.starts_with("--app-margin: \"24px\"")), "{:?}", t.warnings);
+        assert!(t.unused_sizes.iter().any(|w| w == "--app-margin: 24px"), "{:?}", t.warnings);
         assert!(!t.warnings.iter().any(|w| w.contains("as a color")), "{:?}", t.warnings);
     }
 
@@ -1131,7 +1667,7 @@ mod tests {
         assert_eq!(t.palette.get("input_bg"), Some([0, 0, 0, 153]));
         assert_eq!(t.palette.get("accent"), Some([67, 181, 129, 255]));
         assert!(t.backdrop.is_plain(), "only the user panel is blurred");
-        assert!(t.warnings.iter().any(|w| w.starts_with("--server-listing-width:")));
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--server-listing-width:")));
     }
 
     #[test]
@@ -1162,8 +1698,194 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_font_a_theme_names() {
-        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    fn translates_layout_sizes() {
+        // system24 over midnight: the variables that used to end up as layout
+        // warnings, including a derived size whose source variable is missing.
+        let css = r#"
+            :root {
+              --gap: 12px;
+              --top-bar-height: var(--gap);
+              --custom-app-top-bar-height: var(--top-bar-height);
+              --chatbar-height: 56px !important;
+              --custom-channel-textarea-text-area-height: var(--chatbar-height);
+              --custom-guild-list-padding: 12px;
+              --custom-guild-list-width: calc(var(--guildbar-avatar-size) + var(--custom-guild-list-padding) * 2 + 2px * 2);
+              --window-control-size: 14px;
+              --window-controls-padding: calc(var(--gap) - (var(--window-control-size) / 2) + 1px);
+              --dms-icon-svg-size: 90%;
+              --dms-background-image-size: cover;
+              --app-margin: 24px;
+            }
+        "#;
+        let t = translate(css);
+        let l = &t.layout;
+        assert_eq!(l.title_bar_height, 24.0, "12 px is clamped to a usable title bar");
+        assert_eq!(l.composer_height, 56.0);
+        assert_eq!(l.panel_gap, 12.0);
+        assert_eq!(l.guild_bar_width, 72.0, "incomplete calc() falls back to the default rail");
+        assert_eq!(l.header_height, 48.0);
+        // midnight's header is built from a Discord size the theme doesn't ship.
+        let m = translate(":root { --custom-channel-header-height: calc(var(--guildbar-avatar-size) + 12px) }");
+        assert_eq!(m.layout.header_height, 48.0);
+        assert!(m.unused_sizes.is_empty() && m.warnings.is_empty(), "{:?}", m.unused_sizes);
+        let own = translate(":root { --custom-channel-header-height: 56px; --members-width: 300px }");
+        assert_eq!((own.layout.header_height, own.layout.members_width), (56.0, 300.0));
+        assert!(own.unused_sizes.is_empty() && own.warnings.is_empty());
+        assert_eq!(l.guild_list_padding, 12.0);
+        assert_eq!(l.window_control_size, 14.0);
+        assert_eq!(l.window_button_width, 28.0);
+        assert_eq!(l.window_controls_padding, 6.0);
+        assert_eq!(l.dms_icon_size, IconSize::Factor(0.9));
+        // Nothing in RustCord draws a background on the Home tile: still warned.
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--dms-background-image-size:")), "{:?}", t.unused_sizes);
+        // The user panel stays 8 px inside the cards, level with the message box.
+        assert_eq!(l.panel_inset(), 20.0);
+        assert_eq!(Layout::default().panel_inset(), 8.0);
+        assert_eq!(l.applied.len(), 8, "{:?}", l.applied);
+        assert!(l.applied.iter().any(|a| a.variable == "--custom-app-top-bar-height" && a.value == "24 px"));
+        assert!(l.applied.iter().any(|a| a.variable == "--custom-guild-list-width" && a.value == "72 px (fallback)"));
+        // Supported variables are no longer warned about; an unsupported one is.
+        assert!(!t.warnings.iter().any(|w| w.contains("--gap:") || w.contains("--dms-icon-svg-size:")), "{:?}", t.warnings);
+        assert!(t.unused_sizes.iter().any(|w| w.starts_with("--app-margin:")), "{:?}", t.unused_sizes);
+        assert_eq!(translate(":root { --app-margin: 24px }").layout, Layout::default());
+    }
+
+    #[test]
+    fn what_a_browser_drops_is_no_warning() {
+        let t = translate(
+            ":root { --accentcolor_v: var(--accentcolor_s, var(--accentcolor)); --brand-500: rgb(var(--accentcolor_v)); --background-primary: transparent ! important; --background-secondary: transperent; --background-tertiary: @bg3; --background-floating: $overlay; --text-link: ##ffffea; --background-secondary-alt: #09090f !; --background-modifier-hover: rgba(var(--alt), .2); --alt: 1, 2, 3 !important; --interactive-active: Highlight; --bg-brand: hsl(hueAmount saturationAmount 50%); --background-modifier-selected: rgba(#b3020211); --background-mentioned: 0 0; }",
+        );
+        assert!(t.warnings.is_empty(), "{:?}", t.warnings);
+        assert_eq!(t.palette.0.get("bg_primary"), Some(&[0, 0, 0, 0]));
+        assert_eq!(t.palette.0.get("bg_secondary_alt"), Some(&[9, 9, 15, 255]));
+        assert_eq!(t.palette.0.get("bg_hover"), Some(&[1, 2, 3, 51]));
+        // ... but a colour a browser would read still warns.
+        assert!(!translate(":root { --background-primary: color(nope 1 2 3) }").warnings.is_empty());
+    }
+
+    #[test]
+    fn rules_for_the_panels_shape_their_cards() {
+        use super::Region::*;
+        let t = translate(
+            r#":root { --r: 16px; --gap: 12px }
+            .sidebar_pog62O { margin: 0 var(--gap) var(--gap) var(--gap); border-radius: var(--r) }
+            .chat_f75fb0 { border-radius: 8px 0 0 8px / 4px; margin-left: 5px }
+            .channelTextArea_f75fb0 { border-radius: 99px; padding: 4px 8px }
+            .guilds_pog62O:hover { border-radius: 3px }"#,
+        );
+        let l = &t.layout;
+        assert_eq!(l.radius(Sidebar, 0.0), 16.0);
+        assert_eq!(l.margin(Sidebar), [0.0, 12.0, 12.0, 12.0]);
+        assert_eq!(l.radius(Chat, 0.0), 8.0, "top-left corner");
+        assert_eq!(l.margin(Chat), [0.0, 12.0, 12.0, 5.0], "one side over what --gap gives");
+        assert_eq!(l.radius(Composer, 8.0), 32.0, "clamped");
+        assert_eq!(l.padding(Composer), [4.0, 8.0, 4.0, 8.0]);
+        assert_eq!(l.padding(Chat), [0.0; 4]);
+        assert_eq!(l.radius(Guilds, 0.0), 0.0, "a :hover rule is not the card");
+        let t = translate(".button_dd4f85 { border-radius: 14px; margin: 3px } .menu_pog62O { border-radius: 2px }");
+        assert_eq!(t.layout.radius(Button, 0.0), 14.0);
+        assert_eq!(t.layout.radius(Menu, 8.0), 2.0);
+        assert_eq!(t.layout.margin(Button), [0.0; 4], "only the radius counts");
+        assert_eq!(Layout::default().margin(Guilds), [0.0, 0.0, 0.0, 0.0]);
+        assert!(l.applied.iter().any(|a| a.label == "Channel list" && a.variable == "margin" && a.value == "0 px / 12 px / 12 px / 12 px"), "{:?}", l.applied);
+    }
+
+    #[test]
+    fn layout_sizes_are_clamped() {
+        let l = translate(
+            r#":root {
+                --custom-app-top-bar-height: 8px;
+                --chatbar-height: 300px;
+                --gap: 100px;
+                --custom-guild-list-width: 20px;
+                --custom-guild-list-padding: 80px;
+                --window-control-size: 3px;
+                --window-controls-padding: 50px;
+                --dms-icon-svg-size: 600%;
+            }"#,
+        )
+        .layout;
+        assert_eq!(l.title_bar_height, 24.0);
+        assert_eq!(l.composer_height, 96.0);
+        assert_eq!(l.panel_gap, 24.0);
+        assert_eq!(l.guild_bar_width, 56.0);
+        assert_eq!(l.guild_list_padding, 32.0);
+        assert_eq!(l.window_control_size, 8.0);
+        assert_eq!(l.window_button_width, 24.0);
+        assert_eq!(l.window_controls_padding, 16.0);
+        assert_eq!(l.dms_icon_size, IconSize::Factor(1.0));
+
+        let px = translate(":root { --dms-icon-svg-size: 33px }").layout;
+        assert_eq!(px.dms_icon_size, IconSize::Px(33.0));
+        assert_eq!(translate(":root { --dms-icon-svg-size: 10% }").layout.dms_icon_size, IconSize::Factor(0.35));
+    }
+
+    #[test]
+    fn modern_css_colours() {
+        let is = |css: &str, want: [u8; 4]| {
+            let got = parse_color(css).unwrap_or_else(|| panic!("{css}"));
+            assert!(got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1), "{css}: {got:?}, not {want:?}");
+        };
+        is("red", [255, 0, 0, 255]);
+        is("linear-gradient(rgba(255, 255, 255, 0.06), rgba(255, 255, 255, 0.06)), #110d12", [31, 27, 32, 255]);
+        is("rgb(24 24 37 / clamp(0, 1 - 2.54 * 0.2, 1))", [24, 24, 37, 125]);
+        is("rgb(1 2 3 / min(2, 0.5))", [1, 2, 3, 128]);
+        // Flashbang writes whites brighter than white, in display-p3.
+        is("color(display-p3 1.35 1.35 1.35)", [255, 255, 255, 255]);
+        is("color(srgb 1 0 0 / 50%)", [255, 0, 0, 128]);
+        is("color(display-p3 calc(1 * 1.35) calc(1 * 1.35) calc(1 * 1.35))", [255, 255, 255, 255]);
+        is("color(display-p3 1 0 0)", [255, 0, 0, 255]);
+        assert_eq!(resolve("Var(--a)50% 50%/cover", &HashMap::from([("--a".to_string(), "url(x)".to_string())]), 0), "url(x) 50% 50%/cover");
+        is("rebeccapurple", [102, 51, 153, 255]);
+        is("oklch(0.628 0.2577 29.23)", [255, 0, 0, 255]);
+        is("oklch(62.8% 0.2577 29.23 / 50%)", [255, 0, 0, 128]);
+        is("oklab(0.628 0.2249 0.1258)", [255, 0, 0, 255]);
+        is("lab(54.29% 80.8 69.89)", [255, 0, 0, 255]);
+        is("lch(54.29% 106.84 40.85)", [255, 0, 0, 255]);
+        is("hwb(0 0% 0%)", [255, 0, 0, 255]);
+        is("color-mix(in srgb, red, blue)", [128, 0, 128, 255]);
+        is("color-mix(in srgb, white 25%, black)", [64, 64, 64, 255]);
+        is("color-mix(in srgb, red, transparent 97%)", [255, 0, 0, 8]);
+        is("color-mix(in oklab, #ff0000 100%, #000 0%)", [255, 0, 0, 255]);
+        is("color-mix( in oklch,  red 40%, red )", [255, 0, 0, 255]);
+        is("color-mix(in lch, white, white 25%)", [255, 255, 255, 255]);
+        is("oklch(from red l c h)", [255, 0, 0, 255]);
+        // Discord Dark+ nests them.
+        is("hsla(320, calc(calc(1 * 1) * 50%), calc(1 * 2.5%), calc(0.8 * 100%))", [10, 3, 8, 204]);
+        is("linear-gradient(180deg, rgba(0,0,0,.5) 10%, rgba(255,255,255,1) 65%)", [128, 128, 128, 192]);
+        assert_eq!(parse_color("color-mix(in srgb, , red)"), None);
+    }
+
+    #[test]
+    fn values_a_browser_ignores_are_not_warnings() {
+        // FVUI sets `none`, Synthesis `inherit`, Spotify mixes a Discord token
+        // no theme file defines: the browser shows Discord's colour, so does RustCord.
+        let t = translate(
+            r#":root {
+                --background-primary: none;
+                --text-muted: inherit;
+                --text-normal: color-mix(in oklab, var(--neutral-9) 100%, var(--x, #000) var(--y, 0%));
+                --background-secondary: var(--primary-630);
+            }"#,
+        );
+        assert_eq!(t.warnings, Vec::<String>::new());
+        assert!(t.mapped.is_empty(), "{:?}", t.mapped);
+        // Synthesis paints bare channel numbers, Shine mixes `default`: no
+        // browser reads either.
+        assert!(translate(":root { --c: 20 6 36; --text-normal: var(--c) }").warnings.is_empty());
+        assert!(translate(":root { --text-normal: color-mix(in oklab, default, white 85%) }").warnings.is_empty());
+        assert!(translate(":root { --background-floating: linear-gradient(red, blue), url(https://a.example/b.png) 50% 50%/cover }").warnings.is_empty());
+        assert!(translate(":root { --o: 100%; --background-primary: hsl(from var(--o) h s l) }").warnings.is_empty());
+        // A value that is really wrong still warns.
+        assert_eq!(translate(":root { --text-normal: 12px }").warnings.len(), 1);
+        // Sizes for Discord's page are listed apart, not as failures.
+        let t = translate(":root { --app-margin: 24px }");
+        assert!(t.warnings.is_empty());
+        assert_eq!(t.unused_sizes, vec!["--app-margin: 24px".to_string()]);
+    }
+
+    #[test]
+    fn reads_the_font_a_theme_names() {        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // The QuickCSS of issue #45.
         let t = translate(r#"* { font-family: "FreeSerif", Helvetica, Arial, sans-serif; }"#);
         assert_eq!(t.fonts.text, list(&["FreeSerif", "Helvetica", "Arial", "sans-serif"]));

@@ -418,9 +418,9 @@ impl RustCord {
     /// header leaves the button's rect in egui's temp data) and load its pins.
     pub(super) fn open_pins(&mut self, ch: Id) {
         let button: Option<Rect> = self.ctx.data(|d| d.get_temp(pins_button_id()));
-        let at = button.map(pins_anchor).unwrap_or_else(|| {
+        let at = button.map(|b| pins_anchor(b, self.theme.layout.header_height)).unwrap_or_else(|| {
             let s = self.ctx.screen_rect();
-            pos2(s.right() - 8.0, s.top() + super::HEADER + 40.0)
+            pos2(s.right() - 8.0, s.top() + self.theme.layout.header_height + 40.0)
         });
         self.pins = Some((ch, at, None));
         self.pins_opened = self.ctx.cumulative_pass_nr();
@@ -437,7 +437,7 @@ impl RustCord {
         // While the question is up, its clicks and keys aren't the popout's.
         let asking = self.pin_confirm.is_some();
         // Follows the button when the window is resized.
-        let anchor = ctx.data(|d| d.get_temp::<Rect>(pins_button_id())).map_or(anchor, pins_anchor);
+        let anchor = ctx.data(|d| d.get_temp::<Rect>(pins_button_id())).map_or(anchor, |b| pins_anchor(b, self.theme.layout.header_height));
         let can_unpin = self.can_pin(ch);
         let in_dm = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_none());
         // (56: the header above the list.)
@@ -1296,8 +1296,8 @@ pub(super) fn pins_button_id() -> egui::Id {
 
 /// The pins popout's top-right corner: Discord puts its right edge 5 px
 /// right of the pin button's and its top 8 px below the header.
-fn pins_anchor(button: Rect) -> egui::Pos2 {
-    pos2(button.right() + 5.0, button.center().y + super::HEADER / 2.0 + 8.0)
+fn pins_anchor(button: Rect, header: f32) -> egui::Pos2 {
+    pos2(button.right() + 5.0, button.center().y + header / 2.0 + 8.0)
 }
 
 /// "Jump" (60 × 32) or, without a label, the ✕ that unpins (32 × 32) at the

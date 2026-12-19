@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex};
 /// RustCord's logo (assets/rustcord.svg).
 const LOGO: &[u8] = include_bytes!("../../assets/rustcord.svg");
 
-/// The logo's box on the 40 px tile (Discord's logo is 24 px there too).
-const LOGO_SIZE: f32 = 24.0;
+// The logo's box on the 40 px tile is 24 px by default (Discord's is too);
+// a CSS theme's --dms-icon-svg-size can change it (see `Layout`).
 
 /// The tiles behind the logo RustCord can use. ([`TILE`] picks one; the
 /// others stay to swap in.)
@@ -97,8 +97,8 @@ fn logo(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
 /// The size the logo is drawn at, in pixels: `scale` (how much the Dock
 /// grows the tile) in quarter steps, so the few sizes it passes through are
 /// each rasterised once and never scaled up.
-fn logo_px(pixels_per_point: f32, scale: f32) -> u32 {
-    (LOGO_SIZE * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
+fn logo_px(pixels_per_point: f32, scale: f32, size: f32) -> u32 {
+    (size * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
 }
 
 /// Paint the Home tile at `rest` (as laid out; the Dock's transform, if any,
@@ -109,8 +109,9 @@ pub fn paint(ui: &Ui, t: &Theme, rest: Rect, scale: f32, hot: bool) {
     if let Some(edge) = TILE.edge(t, hot) {
         ui.painter().add(egui::Shape::closed_line(super::squircle(rest.shrink(0.5)), egui::Stroke::new(1.0_f32, edge)));
     }
-    let Some(tex) = logo(ui.ctx(), logo_px(ui.ctx().pixels_per_point(), scale)) else { return };
-    let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(LOGO_SIZE, LOGO_SIZE)));
+    let size = t.layout.dms_icon_size(rest.width());
+    let Some(tex) = logo(ui.ctx(), logo_px(ui.ctx().pixels_per_point(), scale, size)) else { return };
+    let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(size, size)));
     ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
@@ -163,14 +164,21 @@ mod tests {
     /// smaller than drawn.
     #[test]
     fn logo_sizes() {
-        assert_eq!(logo_px(1.0, 1.0), 24);
-        assert_eq!(logo_px(1.25, 1.0), 30);
-        assert_eq!(logo_px(1.0, 1.1), 30);
-        assert_eq!(logo_px(1.0, 1.5), 36);
-        assert_eq!(logo_px(2.0, 1.5), 72);
+        assert_eq!(logo_px(1.0, 1.0, 24.0), 24);
+        assert_eq!(logo_px(1.25, 1.0, 24.0), 30);
+        assert_eq!(logo_px(1.0, 1.1, 24.0), 30);
+        assert_eq!(logo_px(1.0, 1.5, 24.0), 36);
+        assert_eq!(logo_px(2.0, 1.5, 24.0), 72);
+        // A CSS theme's --dms-icon-svg-size (90 % of a 40 px tile = 36 px).
+        assert_eq!(logo_px(1.0, 1.0, 36.0), 36);
         for s in [1.0, 1.01, 1.2, 1.26, 1.49, 1.5] {
-            assert!(logo_px(1.5, s) as f32 >= 24.0 * 1.5 * s - 0.5, "{s}");
+            assert!(logo_px(1.5, s, 24.0) as f32 >= 24.0 * 1.5 * s - 0.5, "{s}");
         }
+        // The tile's default is still Discord's 24 px logo.
+        assert_eq!(rencord::theme::Layout::default().dms_icon_size(40.0), 24.0);
+        let mut sys24 = rencord::theme::Layout::default();
+        sys24.dms_icon_size = rencord::theme::IconSize::Factor(0.9);
+        assert_eq!(sys24.dms_icon_size(40.0), 36.0);
     }
 
     /// The logo rasterises: orange face, a black eye, transparent corners.

@@ -1844,7 +1844,7 @@ impl RustCord {
 impl RustCord {
     fn ss_overlay(&self, ctx: &egui::Context, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, now: f64) {
         let screen = ctx.screen_rect();
-        let rect = Rect::from_min_max(pos2(screen.left(), screen.top() + super::TITLE_BAR), screen.max);
+        let rect = Rect::from_min_max(pos2(screen.left(), screen.top() + t.layout.title_bar_height), screen.max);
         // Discord: sidebar `flex: 1 0 218px`, content `flex: 1 1 800px`.
         let side_w = 218.0 + ((rect.width() - 1018.0) / 2.0).max(0.0);
         let side = Rect::from_min_max(rect.min, pos2(rect.left() + side_w, rect.bottom()));
