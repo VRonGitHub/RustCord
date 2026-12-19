@@ -15,6 +15,7 @@ mod soundcloud;
 mod saved;
 mod sensitive;
 mod tray;
+mod typing_signal;
 mod voice_call;
 mod voice_message;
 mod camera;
