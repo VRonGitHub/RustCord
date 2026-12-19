@@ -6343,6 +6343,8 @@ impl RustCord {
             crate::i18n::trf("Message @{name}", &[("name", &name)])
         };
 
+        let scheduled = self.compose.schedule.is_some_and(|(c, _)| c == ch);
+        let command = self.compose.command.as_ref().is_some_and(|d| d.channel == ch);
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
         let mic = self.voice_message_button_shown(ch, channel, has_uploads);
         let translate = self.translate_button_shown();
@@ -6631,8 +6633,7 @@ impl RustCord {
                     }
                     if self.prefs.send_button {
                         let (r, b) = button(ui, false);
-                        // (Attachments alone can be sent too, #385.)
-                        let ready = !draft.trim().is_empty() || has_uploads;
+                        let ready = send_button_ready(&draft, has_uploads, scheduled || command);
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
                         ui.painter().rect_filled(sq, 8.0, if !ready { t.accent.gamma_multiply(0.4) } else if b.hovered() { t.accent_hover() } else { t.accent });
                         let c = r.center();
@@ -6692,7 +6693,7 @@ impl RustCord {
             }
         }
         let send = send || send_clicked;
-        if send && self.compose.command.as_ref().is_some_and(|d| d.channel == ch) {
+        if send && command {
             self.submit_command(ch);
         } else if send {
             let text = draft.trim().to_string();
@@ -6704,7 +6705,7 @@ impl RustCord {
                 self.compose.too_long = Some((len, limit, upload));
             } else if self.hold_for_translation(ch, &text) {
                 // (Auto Translate: the translation goes in the box first, see translate_send.)
-            } else if self.compose.schedule.is_some_and(|(c, _)| c == ch) {
+            } else if scheduled {
                 if !text.is_empty() {
                     draft.clear();
                     self.send_scheduled(ch, text);
@@ -7675,6 +7676,10 @@ fn chat_blocker(ui: &mut Ui, t: &crate::style::Theme, id: &'static str, glyph: O
     clicked
 }
 
+fn send_button_ready(draft: &str, has_uploads: bool, text_only: bool) -> bool {
+    (has_uploads && !text_only) || !draft.trim().is_empty()
+}
+
 /// (length, limit) when `text` is over Discord's message limit. Discord web
 /// allows 4,000 with Nitro (premium type 2; Classic and Basic don't get it)
 /// and 2,000 otherwise, and counts as JavaScript does: UTF-16 units, so an
@@ -7804,6 +7809,16 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_send_button_accepts_attachments_without_a_caption() {
+        assert!(send_button_ready("", true, false));
+        assert!(send_button_ready("  ", true, false));
+        assert!(!send_button_ready("  ", false, false));
+        assert!(!send_button_ready("", true, true));
+        assert!(send_button_ready("caption", false, false));
+        assert!(send_button_ready("text", false, true));
+    }
 
     #[test]
     fn pictures_lay_out_like_discords_mosaic() {
