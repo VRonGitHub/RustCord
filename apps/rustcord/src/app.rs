@@ -101,6 +101,7 @@ pub const REPLACE_RUNNING: &str = "--replace";
 /// demo (`--demo`), a test window (`RUSTCORD_KEEP_OTHERS`) or a developer
 /// build (`cargo run`) neither hands a launch over to a running RustCord nor
 /// takes one over from a launch: they start, and are replaced, as before.
+#[cfg(windows)]
 pub fn single_instance() -> bool {
     !cfg!(debug_assertions)
         && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none()
