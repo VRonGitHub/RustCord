@@ -177,6 +177,17 @@ fn after_last_space(text: &str) -> usize {
 /// The part of the text being typed (a word, or a filter and its value so
 /// far) and what's before it: `(before, filter, value)`.
 fn current(text: &str) -> (&str, Option<Filter>, &str) {
+    for (quote, _) in text.rmatch_indices('"').take(2) {
+        let key = text[..quote].trim_end();
+        let start = after_last_space(key);
+        if let Some((filter, "")) = Filter::split(&key[start..]) {
+            let value = &text[quote + 1..];
+            return (&text[..start], Some(filter), value.strip_suffix('"').unwrap_or(value));
+        }
+        if quote + 1 != text.len() {
+            break;
+        }
+    }
     let trimmed = text.trim_end();
     let typing = trimmed.len() == text.len();
     let last_start = after_last_space(trimmed);
@@ -775,6 +786,15 @@ mod tests {
         // A name with spaces in quotes, as a pick from the list writes it.
         assert_eq!(words(&format!("in:{} hi", filter_value("Road Trip"))), vec![(Some(Filter::In), "Road Trip".into()), (None, "hi".into())]);
         assert_eq!(words("in: \"a b\""), vec![(Some(Filter::In), "a b".into())]);
+    }
+
+    #[test]
+    fn suggestions_keep_the_whole_quoted_filter_value() {
+        assert_eq!(current(r#"hi in:"Road Tr"#), ("hi ", Some(Filter::In), "Road Tr"));
+        assert_eq!(current(r#"hi in: "Road Trip""#), ("hi ", Some(Filter::In), "Road Trip"));
+        assert_eq!(current(r#"from:"Jane D"#), ("", Some(Filter::From), "Jane D"));
+        assert_eq!(current(r#"in:"Road Trip" has:im"#), (r#"in:"Road Trip" "#, Some(Filter::Has), "im"));
+        assert_eq!(current(r#"in:"Road Trip" "#), (r#"in:"Road Trip" "#, None, ""));
     }
 
     #[test]
