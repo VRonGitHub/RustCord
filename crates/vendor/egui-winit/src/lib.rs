@@ -330,7 +330,15 @@ impl State {
 
             WindowEvent::Ime(ime) => {
                 if cfg!(target_os = "linux") {
-                    // We ignore IME events on linux, because of https://github.com/emilk/egui/issues/5008
+                    // We ignore the IME's state on linux, because of https://github.com/emilk/egui/issues/5008
+                    // (an `Enabled` left text boxes in IME mode, where Backspace and the arrows do nothing).
+                    //
+                    // RustCord: but the text it commits is typed as ordinary text. With an input method
+                    // running (IBus on GNOME), letters such as ğ, ş, ç and dead-key accents arrive only as a
+                    // commit, never as a key press with text, so ignoring commits typed nothing at all.
+                    if let Some(text) = linux_committed_text(ime) {
+                        self.egui_input.events.push(egui::Event::Text(text.to_owned()));
+                    }
                 } else {
                     // on Mac even Cmd-C is pressed during ime, a `c` is pushed to Preedit.
                     // So no need to check is_mac_cmd.
@@ -1036,6 +1044,15 @@ fn is_printable_char(chr: char) -> bool {
         || '\u{100000}' <= chr && chr <= '\u{10fffd}';
 
     !is_in_private_use_area && !chr.is_ascii_control()
+}
+
+/// RustCord: the text an input method committed on linux, to be typed as ordinary text; `None` for
+/// its other events and for a commit with nothing printable (Enter, which arrives as a key press too).
+fn linux_committed_text(ime: &winit::event::Ime) -> Option<&str> {
+    match ime {
+        winit::event::Ime::Commit(text) if !text.is_empty() && text.chars().all(is_printable_char) => Some(text),
+        _ => None,
+    }
 }
 
 fn is_cut_command(modifiers: egui::Modifiers, keycode: egui::Key) -> bool {
@@ -1904,4 +1921,29 @@ mod profiling_scopes {
         };
     }
     pub(crate) use profile_scope;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linux_committed_text;
+    use winit::event::Ime;
+
+    #[test]
+    fn a_commit_is_typed_as_text() {
+        let typed = |text: &str| linux_committed_text(&Ime::Commit(text.to_owned())).map(str::to_owned);
+        assert_eq!(typed("ğ").as_deref(), Some("ğ"));
+        assert_eq!(typed("İş").as_deref(), Some("İş"));
+        assert_eq!(typed("ã").as_deref(), Some("ã"));
+        assert_eq!(typed("你好").as_deref(), Some("你好"));
+    }
+
+    #[test]
+    fn nothing_printable_and_the_other_events_type_nothing() {
+        assert_eq!(linux_committed_text(&Ime::Commit(String::new())), None);
+        assert_eq!(linux_committed_text(&Ime::Commit("\n".to_owned())), None);
+        assert_eq!(linux_committed_text(&Ime::Commit("\r".to_owned())), None);
+        assert_eq!(linux_committed_text(&Ime::Preedit("ğ".to_owned(), Some((0, 2)))), None);
+        assert_eq!(linux_committed_text(&Ime::Enabled), None);
+        assert_eq!(linux_committed_text(&Ime::Disabled), None);
+    }
 }
