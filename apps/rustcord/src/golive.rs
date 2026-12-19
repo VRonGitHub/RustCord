@@ -717,11 +717,21 @@ impl RustCord {
             self.toast(crate::i18n::tr("Join the voice channel to watch."), true);
             return;
         };
+        let me = self.store.me_id();
+        // Watching our own stream would send op 20 for the stream being sent.
+        // Use the local preview instead, without opening or deleting a watch.
+        if me == Some(streamer) {
+            if self.go_live.as_ref().is_some_and(|g| g.channel == channel) {
+                self.golive_ui.own_stage = true;
+                self.golive_ui.stream_grid = true;
+                self.camera.focused = None;
+            }
+            return;
+        }
         if self.watching.iter().any(|w| w.streamer == streamer) {
             self.focus_stream(Some(streamer));
             return;
         }
-        let me = self.store.me_id();
         let live = self.store.voice.get(&channel).map_or(0, |users| {
             users.iter().filter(|u| Some(**u) != me && self.store.voice_flags_in(channel, **u).streaming).count()
         });
