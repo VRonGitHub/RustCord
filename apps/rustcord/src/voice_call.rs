@@ -172,6 +172,10 @@ pub fn ping_color(ms: Option<u32>) -> Color32 {
     }
 }
 
+fn wait_for_voice_update(reason: &str) -> bool {
+    reason.ends_with("disconnected this device from the call") || reason.ends_with("(4022)")
+}
+
 /// Disconnect reasons that come back identically on every attempt, so an automatic rejoin
 /// only costs time: the channel runs without DAVE end-to-end encryption (RustCord joins
 /// only encrypted calls), Discord refused the credentials, or the endpoint was unusable.
@@ -1639,7 +1643,7 @@ impl RustCord {
                     // Close 4014: moved or disconnected by a moderator, or the channel was
                     // deleted. Send nothing, as Discord's client: a move brings a new voice
                     // server, anything else a voice state with no channel.
-                    Some(r) if r.ends_with("disconnected this device from the call") => {
+                    Some(r) if wait_for_voice_update(&r) => {
                         v.started = false;
                         v.connected = false;
                         v.dropped = true;
@@ -2046,6 +2050,15 @@ mod tests {
         assert_eq!(endpoint_name("wss://rotterdam1234.discord.media"), "rotterdam1234");
         assert_eq!(ping_color(Some(23)), VOICE_GREEN);
         assert_eq!(ping_color(Some(400)), VOICE_RED);
+    }
+
+    #[test]
+    fn a_voice_move_waits_for_the_gateway_instead_of_rejoining() {
+        assert!(wait_for_voice_update("Discord disconnected this device from the call"));
+        assert!(wait_for_voice_update("Discord voice call was terminated (4022)"));
+        assert!(!wait_for_voice_update("Discord voice disconnected this device: rate limited (4021)"));
+        assert!(!wait_for_voice_update("Discord voice session is no longer valid; rejoin the call (4006)"));
+        assert!(!wait_for_voice_update("Voice connection timed out"));
     }
 
     #[test]
