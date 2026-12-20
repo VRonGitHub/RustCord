@@ -17,6 +17,7 @@ pub mod mic_soundboard;
 mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
+pub mod open_in_app;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
@@ -47,6 +48,7 @@ pub use mic_soundboard::MicSoundboard;
 pub use no_blocked_messages::NoBlockedMessages;
 pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
+pub use open_in_app::OpenInApp;
 pub use platform_indicators::PlatformIndicators;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
@@ -97,6 +99,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
+        Box::new(OpenInApp),
         Box::new(VoiceChatDoubleClick),
     ]
 }

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Mutex, OnceLock};
 
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Job {
     Check(String),
     Suggest(String),
