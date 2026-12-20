@@ -1,5 +1,11 @@
 # Third-party notices
 
+## WebAssembly plugins
+
+Rencord uses [wasmi](https://github.com/wasmi-labs/wasmi) (MIT or Apache-2.0)
+and [wasmparser](https://github.com/bytecodealliance/wasm-tools) (Apache-2.0
+with LLVM exceptions) to validate and interpret external plugins.
+
 ## Serein
 
 Parts of RustCord are adapted from [Serein](https://github.com/ViceVerse-cz/Serein)

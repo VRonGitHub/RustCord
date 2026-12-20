@@ -1082,6 +1082,7 @@ pub struct Guild {
     pub banner: Option<String>,
     /// Invite splash hash (behind onboarding and its blocked page).
     pub splash: Option<String>,
+    pub preferred_locale: Option<String>,
     /// Boost level 0-3.
     pub premium_tier: Option<u8>,
     pub premium_subscription_count: Option<u32>,
@@ -1118,6 +1119,9 @@ impl Guild {
     /// Take the banner / boost fields from a guild object, READY's
     /// `properties` or GUILD_UPDATE (only the keys that are present).
     pub fn apply_extras(&mut self, v: &Value) {
+        if let Some(locale) = v["preferred_locale"].as_str() {
+            self.preferred_locale = Some(locale.to_string());
+        }
         if v.get("banner").is_some() {
             self.banner = v["banner"].as_str().map(String::from);
         }

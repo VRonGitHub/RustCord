@@ -141,9 +141,12 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice and video calls, Go Live and nearly everything else. Spell checking,
-  keybinds that work in other apps, the game overlay, the startup settings and video quests are
-  Windows-only for now. On a Wayland desktop RustCord runs through XWayland.
+- **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
+  work in other apps, the game overlay, the startup settings and video quests are Windows-only for
+  now. On a Wayland desktop RustCord runs through XWayland.
+- **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
+  `hunspell-en_us`), found for your system language plus English; words added with "Add to
+  Dictionary" are kept in RustCord's config folder (`dictionary.txt`).
 - **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
 
   ```sh
@@ -558,6 +561,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
+| TypingTweaks | TypingTweaks | Avatars and role colours in the “… is typing…” line above the message box, and who is typing when several people are. |
 | CallTimer | CallTimer | "Connected for 1:02:03" in the Voice Connected panel. |
 | Dock | (none) | The server list magnifies under the pointer like macOS's Dock, in any UI theme (the macOS UI theme has it on already). |
 | AlwaysTrust | AlwaysTrust | Links to other sites open without the "Leaving RustCord" prompt. Off unless you switch it on. |
@@ -570,11 +574,69 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ShowHiddenChannels | ShowHiddenChannels | Channels you can't see stay in the channel list with a lock; opening one shows a lock screen. Only what Discord already sent is used, nothing is fetched. |
 | FakeNitro | FakeNitro | Server emoji and stickers you can't use go out as links to their pictures (animated stickers as a GIF made on your PC; Lottie ones can't be faked), and such links are drawn as the real thing. Every Go Live resolution and frame rate can be picked; Discord still sets the bitrate. Others see links. |
 | CompressToFit | (none) | A file over your upload limit (10 MB without Nitro, more with Nitro or in a boosted server) is compressed on your PC to fit before it is sent, with a Cancel button: still pictures become JPEGs (transparent parts turn white) and, on Windows, videos become MP4s through Windows' own codecs. The file on disk stays as it is. |
+| OpenInApp | OpenInApp | Spotify, Steam and TIDAL links open in their apps when those are installed, each with its own switch. A middle click still opens the browser. |
+| StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
+| ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
+| ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
+| CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
+| FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
+| ImageFilename | ImageFilename | A picture's file name (or its whole address) when you hover over it. |
+| RelationshipNotifier | RelationshipNotifier | A notice when a friend, a friend request, a group or a server is gone, also for what went while RustCord was closed. The list it compares with stays on your PC, beside RustCord's other cached account data. |
+| ReplyTimestamp | ReplyTimestamp | When the message someone replied to was sent, in the line above the reply. |
+| ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
+| ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**, which has a search box.
 MessageLogger and ClearURLs start on; the rest start off. A plugin that crashes is turned off
 instead of taking RustCord down.
+
+#### External WebAssembly plugins
+
+Put a folder containing `manifest.json` and `plugin.wasm` under `plugins/` next to
+`rencord.json`. The original WASM plugin contribution is by ZroIsHere. Open
+**Rencord Plugins → External plugins** and choose **Reload** to rescan. Reload
+turns off all external plugins, as do logout, switching accounts and restarting.
+Discovery reads only manifests. **Enable** shows the module's SHA-256. Compare
+it with a trusted copy before confirming. Confirmation checks the bytes again.
+The running copy stays in memory until disabled or reloaded. Files are never
+watched, unpacked or automatically updated.
+
+**Only enable trusted code.** Plugins can read and rewrite text before sending
+or editing it, including DMs. A plugin can remember private text and insert it
+into a later message. There are no imports, WASI, start functions, host actions,
+incoming events, attachments or account data in the API.
+
+Version 1 uses a manifest such as `{"api_version":1,"id":"example"}`. Use only
+these two fields. IDs are 1–48 lowercase ASCII letters, digits, underscores or
+hyphens. Duplicate IDs are skipped. Plugins run in ID order after built-ins.
+Export one wasm32 memory named `memory` and at least one of `before_send` and
+`before_edit`. Both receive the byte count as i32. Reserve the first 16 KiB of
+memory for raw UTF-8 input at offset zero, without a terminator. Return i64
+zero to leave it alone, or `(offset << 32) | byte_count` for replacement UTF-8.
+For example, this module replaces the first ASCII lowercase a at the start of
+a message with an uppercase A. Compile the WAT to a binary before installing.
+
+```wat
+(module
+  (memory (export "memory") 1)
+  (func (export "before_send") (param $len i32) (result i64)
+    (if (i32.eq (i32.load8_u (i32.const 0)) (i32.const 97))
+      (then (i32.store8 (i32.const 0) (i32.const 65))
+            (return (i64.extend_i32_u (local.get $len)))))
+    (i64.const 0)))
+```
+
+The scan accepts up to 64 directory entries, 64 KiB per manifest and 1 MiB
+per module. Four guests can run, each with 16 MiB linear memory, one table
+of up to 4,096 elements, 128 call levels and 100,000 fuel per call. The host
+applies wasmi strict limits and caps types at 1,024, functions at 2,048, globals
+at 256, exports at 64, data and element segments at 128 each, locals at 16,384
+total and each function body at 64 KiB. Empty inputs and inputs above 16 KiB
+are skipped. Output must fit 16 KiB and 2,000 UTF-16 units and contain
+non-whitespace text. Bad results and traps leave the previous text intact.
+Three failures disable the plugin.
 
 **Themes:** ⚙ → **Themes** takes a Vencord/BetterDiscord theme URL or a local `.css` file, plus
 QuickCSS, and lists the `.css` files in RustCord's themes folder (Open Themes Folder, Add a Theme
@@ -649,7 +711,13 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 <details>
 <summary><b>Everything RustCord connects to</b></summary>
 
-- discord.com and Discord's CDN
+- discord.com and Discord's CDN. The API, gateway and image downloads use proxy
+  environment variables and can use a manual proxy set in Windows or macOS.
+  With no proxy set they connect directly. Automatic proxy scripts and discovery
+  aren't supported by these connections. Windows bypass rules have limited
+  support (no `<local>`), and the API and gateway ignore the macOS bypass list.
+  The login browser uses its own system settings, so its route may differ.
+  Voice sockets and UDP traffic connect directly.
 - Discord's voice latency test, as Discord's desktop app runs it: 1–31 s after RustCord connects
   and every 6 hours, it asks latency.discord.media for the nearest voice regions and pings the
   test servers listed there (a few dozen small UDP packets), so calls start in the region that

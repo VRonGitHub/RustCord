@@ -1290,8 +1290,19 @@ impl RustCord {
             Some(e) => e.banner.map(str::to_string),
             None => profile.and_then(|p| p.banner_url()),
         };
-        if let Some(url) = banner_url {
-            super::paint_cover(ui, banner, &super::anim(&url), top);
+        if let Some(url) = &banner_url {
+            super::paint_cover(ui, banner, &super::anim(url), top);
+        }
+        // Rencord's ViewProfilePicture: the avatar and the banner at full size.
+        if edit.is_none() && self.rencord.enabled(rencord::plugins::view_profile_picture::ID).is_some() {
+            let banner_link = banner_url.map(|url| url.replace("size=600", "size=4096"));
+            for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.avatar_animated(4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
+                let Some(link) = link else { continue };
+                let rect = Rect::from_min_size(banner.min + vec2(offset, 8.0), vec2(32.0, 32.0));
+                if banner_button(ui, rect, egui::Id::new((hint, user.id.0, kind as u8)), Some(glyph), hint).clicked() {
+                    out.view = Some(crate::features::MediaView { image: link.clone(), video: None, link, size: None, file: None });
+                }
+            }
         }
         // Round buttons in the banner's corner: Friend / Add Friend (other
         // people's small cards) and More (copy ID / username).
@@ -1502,6 +1513,13 @@ impl RustCord {
                 if let Some(right) = super::paint_bot_badge(ui.painter(), beside, name_rect.center().y, &user, t) {
                     beside = right + 4.0;
                 }
+            }
+            // Rencord's StaffTag.
+            if let Some((tag, color)) = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default()) {
+                let badge = Rect::from_min_size(pos2(beside, name_rect.center().y - 8.0), vec2(16.0, 16.0));
+                ui.painter().text(badge.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(15.0), color);
+                ui.interact(badge, ui.id().with(("staff", user.id)), Sense::hover()).on_hover_text(tag);
+                beside += 20.0;
             }
             // Discord's note button (web module 243166) sits beside the name
             // while the pointer is on the profile: a paper with a plus, or
@@ -2051,10 +2069,11 @@ impl RustCord {
             }
 
             // The full profile's Friends Since: after Member Since, before Roles.
-            if kind == CardKind::Full {
+            // (Rencord's FriendsSince: in the popout and beside a DM too.)
+            if kind == CardKind::Full || (kind != CardKind::Account && self.rencord.enabled(rencord::plugins::vencord_ui::FRIENDS_SINCE_ID).is_some()) {
                 let since = self.store.relationships.get(&user.id).filter(|r| r.kind == 1).and_then(|r| r.since.as_deref()).and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
                 if let Some(since) = since {
-                    ui.add_space(24.0);
+                    ui.add_space(if kind == CardKind::Popout { 12.0 } else { 24.0 });
                     heading(ui, t, crate::i18n::tr("Friends Since"));
                     ui.add_space(8.0);
                     value(ui, t, &short_date(since.timestamp_millis().max(0) as u64));

@@ -135,6 +135,9 @@ pub struct ComposeTools {
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
     /// Ctrl+V went down this frame (see `crate::clipboard`).
     pub paste_key: bool,
+    /// The composer whose input method is composing a word (preedit text
+    /// showing): its Enter confirms the word instead of sending (#383).
+    pub ime_channel: Option<Id>,
     pub upload_edit: Option<UploadEdit>,
     /// Channel, message and attachment awaiting confirmation.
     pub remove_attachment: Option<(Id, Id, Id)>,
@@ -150,6 +153,13 @@ pub struct ComposeTools {
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
     pub command: Option<CommandDraft>,
+    /// The suggestion list of a slash command being filled in.
+    pub command_pick: CommandPick,
+    /// What apps suggested for options that ask them (autocomplete).
+    pub command_auto: CommandAuto,
+    /// Where the bar above the composer was drawn this frame (the list goes
+    /// above it).
+    pub command_bar_rect: Option<egui::Rect>,
     /// Commands with files, waiting for them to be stored: the store
     /// request's tag and the interaction to send then.
     pub command_files: Vec<(String, serde_json::Value)>,
@@ -157,6 +167,8 @@ pub struct ComposeTools {
     pub composer_rect: Option<(Id, egui::Rect)>,
     /// Escape closed the command list for this draft.
     pub apps_dismissed: Option<(Id, String)>,
+    /// The draft the command list was up for last frame (see `slash_listing`).
+    pub apps_listing: Option<(Id, String)>,
     /// Highlighted command, pending arrow presses, Enter/Tab pressed.
     pub apps_sel: usize,
     pub apps_nav: i32,
@@ -288,16 +300,114 @@ pub enum SchedulePurpose {
     Reschedule(Id),
 }
 
-/// A slash command being filled in above the composer.
+/// A slash command being filled in, in the composer as Discord shows it:
+/// its name, then a pill per option (see `ui/slash.rs`).
 pub struct CommandDraft {
     pub channel: Id,
     /// The command as the index gave it, and its app.
     pub cmd: serde_json::Value,
     pub app_name: String,
+    /// The app's icon, shown where the "+" button was.
+    pub app_icon: Option<String>,
     /// The chosen subcommand path ("group sub"), if it has those.
     pub path: Vec<String>,
-    /// Option name → typed value.
-    pub values: Vec<(String, String)>,
+    /// The option pills, in the order they were added (the required ones
+    /// first, as Discord starts them).
+    pub options: Vec<CommandOption>,
+    /// What's typed after the last pill: the start of an option to add.
+    pub tail: String,
+    /// The pill the caret is in (None: after the pills), as of last frame.
+    pub at: Option<usize>,
+    /// Put the caret at the end of this pill (Some(None): after the pills)
+    /// on the next frame.
+    pub focus: Option<Option<usize>>,
+    /// Sending was stopped by this option (its name) and message.
+    pub error: Option<(String, String)>,
+}
+
+/// One option pill of a slash command being filled in.
+#[derive(Default)]
+pub struct CommandOption {
+    pub name: String,
+    /// What's typed in the pill.
+    pub text: String,
+    /// What a pick from the suggestions stands for. Typed text goes with it.
+    pub pick: Option<OptionPick>,
+    /// Why the option's value can't be sent (checked when the caret leaves it).
+    pub error: Option<String>,
+}
+
+/// A suggestion picked for a command option: the value sent (a member's,
+/// role's or channel's ID, a choice's value, a file's path), and how the
+/// pill shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionPick {
+    pub value: serde_json::Value,
+    pub label: String,
+    pub kind: PickKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickKind {
+    /// A mention chip: "@name" for a member or role, "#name" for a channel.
+    Mention,
+    /// A choice, shown as its name.
+    Choice,
+    /// A file, its name in the brand colour.
+    File,
+}
+
+/// The suggestion list of a slash command being filled in: where it is (an
+/// option's name, or "" after the pills), the text it was made for, the row
+/// highlighted and the keys pressed since the last frame.
+#[derive(Default)]
+pub struct CommandPick {
+    pub field: String,
+    pub text: String,
+    /// The highlighted row (None: none yet, as in Discord's option list).
+    pub sel: Option<usize>,
+    pub nav: i32,
+    /// Enter or Tab picks the highlighted row.
+    pub pick: bool,
+    pub follow: bool,
+    /// Rows the list showed last frame (keys go to it while there are some).
+    pub rows: usize,
+    /// The text the list was closed at (Escape, or a pick); it stays closed
+    /// until the text changes.
+    pub closed: Option<String>,
+    /// Where the list (or the upload box) was last frame: a press there takes
+    /// the focus from the field, which keeps its place until the press ends,
+    /// so the click still picks.
+    pub list: Option<egui::Rect>,
+}
+
+/// Suggestions an app gave for the options of the command being filled in,
+/// kept per option as Discord's web client keeps them.
+#[derive(Default)]
+pub struct CommandAuto {
+    /// The command they're for: another one starts afresh.
+    pub command: String,
+    pub options: std::collections::HashMap<String, OptionAuto>,
+}
+
+/// One option's suggestions (see [`CommandAuto`]).
+#[derive(Default)]
+pub struct OptionAuto {
+    /// The other options' values they were asked with: a change starts afresh.
+    pub context: String,
+    /// The app's answers by what was typed: (name shown, value).
+    pub answers: std::collections::HashMap<String, Vec<(String, serde_json::Value)>>,
+    /// The last answer the list showed (typing one of its names exactly
+    /// sends its value).
+    pub shown: Option<Vec<(String, serde_json::Value)>>,
+    /// The request out: its nonce, its query and when it went.
+    pub pending: Option<(String, String, std::time::Instant)>,
+    /// The query the app didn't answer.
+    pub failed: Option<String>,
+    /// The text typed and when it last changed.
+    pub typed: Option<(String, std::time::Instant)>,
+    /// When the typed text is to be asked about (see slash.rs).
+    pub due: Option<std::time::Instant>,
 }
 
 pub struct EmojiPicker {
@@ -619,7 +729,7 @@ pub struct LocalPrefs {
     /// at sign-in is off, for when it's on again.
     pub start_minimized: bool,
     // ---- Notifications ----
-    /// Windows notifications for DMs and mentions while you're elsewhere.
+    /// Desktop notifications for DMs and mentions while you're elsewhere.
     pub desktop_notifications: bool,
     /// The red badge on the taskbar button (mention count, or a dot for unreads).
     pub unread_badge: bool,
@@ -1257,17 +1367,30 @@ impl RustCord {
                     PickedEmoji::Unicode(e) => e.clone(),
                     PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
                 };
-                // At the message box's caret, which moves past it, as in Discord
-                // (at the end when the box has no caret yet).
-                let (ctx, id) = (self.ctx.clone(), egui::Id::new(("composer", channel.0)));
-                let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
-                let draft = self.drafts.entry(*channel).or_default();
-                let len = draft.chars().count();
-                let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
-                let byte = draft.char_indices().nth(at).map_or(draft.len(), |(b, _)| b);
-                draft.insert_str(byte, &text);
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
-                st.store(&ctx, id);
+                // While a command is filled in: into the pill the caret is in
+                // (or after the pills).
+                if let Some(d) = self.compose.command.as_mut().filter(|d| d.channel == *channel) {
+                    match d.at.and_then(|i| d.options.get_mut(i)) {
+                        Some(opt) => {
+                            opt.text.push_str(&text);
+                            opt.pick = None;
+                        }
+                        None => d.tail.push_str(&text),
+                    }
+                    d.focus = Some(d.at);
+                } else {
+                    // At the message box's caret, which moves past it, as in Discord
+                    // (at the end when the box has no caret yet).
+                    let (ctx, id) = (self.ctx.clone(), egui::Id::new(("composer", channel.0)));
+                    let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                    let draft = self.drafts.entry(*channel).or_default();
+                    let len = draft.chars().count();
+                    let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
+                    let byte = draft.char_indices().nth(at).map_or(draft.len(), |(b, _)| b);
+                    draft.insert_str(byte, &text);
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
+                    st.store(&ctx, id);
+                }
             }
         }
         if let PickedEmoji::Unicode(e) = &picked {
@@ -1543,6 +1666,7 @@ impl RustCord {
             }
         }
         self.toast_success(crate::i18n::tr("Message forwarded!"));
+        self.notify_plugin_failure();
     }
 
     pub fn destination_name(&self, channel: Id) -> String {
@@ -1790,6 +1914,9 @@ impl RustCord {
         }
         if self.relationship_busy.len() == 3 {
             self.toast(crate::i18n::tr("Sending friend requests one at a time, so Discord doesn't flag your account."), false);
+        }
+        if !add {
+            self.social_own(user);
         }
         self.show_relationship(user, add);
         self.backend.send(Command::Relationship { user, add, location });
@@ -2081,6 +2208,10 @@ impl RustCord {
             return;
         }
         if self.onboarding_covers_chat() {
+            return;
+        }
+        // A slash command's file option takes one.
+        if self.command_take_drop(&dropped) {
             return;
         }
         let Some(channel) = self.current_channel else { return };
