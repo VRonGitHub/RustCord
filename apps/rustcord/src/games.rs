@@ -14,6 +14,7 @@
 //! when OBS or another streaming program runs (Discord's "Automatically
 //! enable Streamer Mode"). While the experiment is off there is no thread,
 //! no download and no file written.
+//! Linux also keeps Windows executables for games running under Wine or Proton.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -31,20 +32,22 @@ const LIST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const LIST_RETRY: Duration = Duration::from_secs(60 * 60);
 /// How often the running programs are looked at.
 const SCAN_EVERY: Duration = Duration::from_secs(15);
-/// The cache folder's copy of the list (this system's executables only).
+/// The cache folder's copy of the list ([`SYSTEMS`]' executables only).
 const LIST_FILE: &str = "detectable-games.tsv";
 /// The config folder's Registered Games.
 const GAMES_FILE: &str = "games.json";
 /// The list file's first line starts with this.
 const LIST_HEADER: &str = "RustCord detectable games";
 
-/// Discord's name for this system in the list's executables.
-const OS: &str = if cfg!(windows) {
-    "win32"
+/// Discord's names for the systems whose executables are kept from the
+/// list, this system's own first. On Linux the Windows ones too, for the
+/// Windows games run by Wine or Proton.
+const SYSTEMS: &[&str] = if cfg!(windows) {
+    &["win32"]
 } else if cfg!(target_os = "macos") {
-    "darwin"
+    &["darwin"]
 } else {
-    "linux"
+    &["linux", "win32"]
 };
 
 /// The game being played now.
@@ -120,7 +123,7 @@ fn unix_now() -> Duration {
 
 // ---- Discord's list ---------------------------------------------------------
 
-/// Discord's list, as RustCord keeps it: this system's games in one text, a
+/// Discord's list, as RustCord keeps it: [`SYSTEMS`]' games in one text, a
 /// line each ("id\tname\texecutable\t…", the executables lowercase with `/`
 /// between folders), and the executables sorted by file name.
 #[derive(Debug, Default)]
@@ -136,6 +139,7 @@ struct Exe {
     at: u32,
     len: u32,
     line: u32,
+    wine: bool,
 }
 
 /// The part of a list entry RustCord reads (the rest is skipped unread).
@@ -200,7 +204,7 @@ fn tsv_field(s: &str) -> String {
 }
 
 impl Catalog {
-    /// Discord's list (its JSON), keeping this system's games: entries are
+    /// Discord's list (its JSON), keeping [`SYSTEMS`]' games: entries are
     /// read one at a time, so the whole list is never held parsed.
     fn from_discord(json: &[u8]) -> serde_json::Result<Self> {
         struct Entries<'a>(&'a mut Catalog);
@@ -228,7 +232,7 @@ impl Catalog {
     fn add(&mut self, game: Detectable) {
         let line = self.text.len() as u32;
         let mut kept = false;
-        for e in game.executables.iter().filter(|e| e.os == OS && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()) {
+        for e in game.executables.iter().filter(|e| SYSTEMS.contains(&e.os.as_str()) && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()) {
             if !kept {
                 self.text.push_str(&tsv_field(&game.id));
                 self.text.push('\t');
@@ -236,9 +240,14 @@ impl Catalog {
                 kept = true;
             }
             self.text.push('\t');
+            // Linux stores both platforms. Keep their provenance on disk too.
+            let wine = cfg!(target_os = "linux") && e.os == "win32";
+            if cfg!(target_os = "linux") {
+                self.text.push(if wine { 'w' } else { 'l' });
+            }
             let at = self.text.len();
             self.text.push_str(&tsv_field(&list_form(&e.name)));
-            self.exes.push(Exe { at: at as u32, len: (self.text.len() - at) as u32, line });
+            self.exes.push(Exe { at: at as u32, len: (self.text.len() - at) as u32, line, wine });
         }
         if kept {
             self.text.push('\n');
@@ -257,12 +266,15 @@ impl Catalog {
         self.exes = exes;
     }
 
-    /// The list file: a first line (header, ETag, when it was downloaded), then the games.
+    /// The list file: a first line (header, ETag, when it was downloaded,
+    /// whose executables it holds), then the games.
     fn to_tsv(&self, etag: Option<&str>, fetched: u64) -> String {
-        format!("{LIST_HEADER}\t{}\t{fetched}\n{}", tsv_field(etag.unwrap_or("")), self.text)
+        format!("{LIST_HEADER}\t{}\t{fetched}\t{}\n{}", tsv_field(etag.unwrap_or("")), SYSTEMS.join(","), self.text)
     }
 
-    /// The list file back: the list, its ETag, and when it was downloaded (Unix seconds).
+    /// The list file back: the list, its ETag, and when it was downloaded
+    /// (Unix seconds). A file holding other systems' executables than
+    /// [`SYSTEMS`] reads as nothing, so the whole list is downloaded again.
     fn from_tsv(mut file: String) -> Option<(Self, Option<String>, u64)> {
         let head_len = file.find('\n')? + 1;
         let head: String = file.drain(..head_len).collect();
@@ -272,6 +284,12 @@ impl Catalog {
         }
         let etag = head.next().filter(|e| !e.is_empty()).map(String::from);
         let fetched = head.next()?.parse().ok()?;
+        // (A file written before the systems were named holds this system's
+        // own only: still right on Windows and macOS, short of the Windows
+        // games on Linux.)
+        if !head.next().unwrap_or(SYSTEMS[0]).split(',').eq(SYSTEMS.iter().copied()) {
+            return None;
+        }
         let mut catalog = Catalog { text: file, ..Default::default() };
         let mut line = 0;
         for l in catalog.text.split_inclusive('\n') {
@@ -279,7 +297,17 @@ impl Catalog {
             let before = catalog.exes.len();
             for (i, field) in l.trim_end_matches('\n').split('\t').enumerate() {
                 if i >= 2 && !field.is_empty() {
-                    catalog.exes.push(Exe { at: at as u32, len: field.len() as u32, line: line as u32 });
+                    let (wine, exe) = if cfg!(target_os = "linux") {
+                        match field.as_bytes().first()? {
+                            b'w' => (true, field.get(1..)?),
+                            b'l' => (false, field.get(1..)?),
+                            _ => return None,
+                        }
+                    } else {
+                        (false, field)
+                    };
+                    let start = at + field.len() - exe.len();
+                    catalog.exes.push(Exe { at: start as u32, len: exe.len() as u32, line: line as u32, wine });
                 }
                 at += field.len() + 1;
             }
@@ -297,10 +325,11 @@ impl Catalog {
     /// The game a running program is, (Discord's ID, name): by its file name
     /// (lowercase), asking for its whole path (in the list's form) only when
     /// an executable of that name names folders too.
-    fn find(&self, name: &str, path: &mut impl FnMut() -> Option<String>) -> Option<(&str, &str)> {
+    fn find(&self, wine: bool, name: &str, path: &mut impl FnMut() -> Option<String>) -> Option<(&str, &str)> {
         let from = self.exes.partition_point(|e| file_name(self.exe(e)) < name);
         let mut full: Option<Option<String>> = None;
         for e in self.exes[from..].iter().take_while(|e| file_name(self.exe(e)) == name) {
+            if e.wine != wine { continue; }
             let exe = self.exe(e);
             if exe.len() == name.len() || full.get_or_insert_with(&mut *path).as_deref().is_some_and(|p| path_is(p, exe)) {
                 let mut fields = self.text[e.line as usize..].splitn(3, '\t');
@@ -316,9 +345,16 @@ fn list_path() -> Option<PathBuf> {
     crate::paths::cache_dir().map(|d| d.join(LIST_FILE))
 }
 
+fn read_list(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path).ok()?.take(LIST_MAX_BYTES as u64 + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= LIST_MAX_BYTES).then_some(text)
+}
+
 /// The saved list, its ETag and when it was downloaded (nothing saved: an empty list, never).
 fn load_list() -> (Catalog, Option<String>, u64) {
-    let file = list_path().and_then(|p| std::fs::read_to_string(p).ok());
+    let file = list_path().and_then(|p| read_list(&p));
     file.and_then(Catalog::from_tsv).unwrap_or_default()
 }
 
@@ -336,7 +372,7 @@ pub fn save_list(answer: Option<(&[u8], Option<&str>)>) -> Result<usize, String>
         // (Not changed, but the saved list is gone, say the cache folder was
         // cleared: nothing to keep. The next try asks without the ETag.)
         None => {
-            let (catalog, etag, _) = std::fs::read_to_string(&path).ok().and_then(Catalog::from_tsv).ok_or("the saved list is gone")?;
+            let (catalog, etag, _) = read_list(&path).and_then(Catalog::from_tsv).ok_or("the saved list is gone")?;
             (catalog, etag)
         }
     };
@@ -362,10 +398,19 @@ pub struct Program {
 
 /// One running process: its file name (lowercase), and how to get its path.
 struct Process {
+    wine: bool,
     name: String,
     /// The path, when listing the processes gave it.
     path: Option<String>,
     pid: u32,
+}
+
+impl Process {
+    fn listed<'a>(&self, catalog: &'a Catalog) -> Option<(&'a str, &'a str)> {
+        catalog.find(self.wine, &self.name, &mut || {
+            self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s)))
+        })
+    }
 }
 
 /// Whether the game was switched off in Registered Games.
@@ -379,7 +424,12 @@ fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: 
     // The game still running: its own process, or (when that one closed)
     // another of the same program.
     if let Some(b) = before.filter(|b| !switched_off(games, &b.exe, b.application_id.as_deref())) {
-        let mine = processes.iter().find(|p| p.pid == b.pid && p.name == b.exe).or_else(|| processes.iter().find(|p| p.name == b.exe));
+        // A namesake on another platform (or in another folder) must
+        // not inherit a game that has just exited.
+        let same = |p: &&Process| p.name == b.exe && b.application_id.as_deref().is_none_or(|id| {
+            p.listed(catalog).is_some_and(|(found, _)| found == id)
+        });
+        let mine = processes.iter().find(|p| p.pid == b.pid && same(p)).or_else(|| processes.iter().find(same));
         if let Some(p) = mine {
             return Some(Playing { pid: p.pid, ..b.clone() });
         }
@@ -392,8 +442,7 @@ fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: 
             }
             return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), pid: p.pid, since_ms });
         }
-        let mut path = || p.path.as_deref().map(list_form).or_else(|| os::path(p.pid).map(|s| list_form(&s)));
-        if let Some((id, name)) = catalog.find(&p.name, &mut path) {
+        if let Some((id, name)) = p.listed(catalog) {
             if switched_off(games, &p.name, Some(id)) {
                 continue;
             }
@@ -427,7 +476,8 @@ fn system_folders() -> Vec<String> {
     } else if cfg!(target_os = "macos") {
         ["/system/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].map(String::from).to_vec()
     } else {
-        ["/usr/sbin/", "/sbin/", "/usr/libexec/", "/usr/lib/systemd/", "/lib/systemd/"].map(String::from).to_vec()
+        // (`c:/windows/`: Wine's own Windows programs, seen by their Windows paths.)
+        ["/usr/sbin/", "/sbin/", "/usr/libexec/", "/usr/lib/systemd/", "/lib/systemd/", "c:/windows/"].map(String::from).to_vec()
     }
 }
 
@@ -454,6 +504,53 @@ fn programs() -> Vec<Program> {
     out
 }
 
+/// Whether a program is Wine's loader (what `/proc/<pid>/exe` names for
+/// every Windows program Wine or Proton runs).
+#[cfg(any(target_os = "linux", test))]
+fn is_wine_loader(name: &str) -> bool {
+    matches!(name, "wine" | "wine64" | "wine-preloader" | "wine64-preloader")
+}
+
+/// The Windows program a process of Wine's loader runs, (its file name,
+/// lowercase; its path), from the process's command line: Wine puts the
+/// program's path first, as it was started (`C:\…`, `Z:\…` or a Unix path),
+/// then the arguments, each ended by a NUL. None while the loader's own
+/// path is still first (the process is starting) and when there's nothing.
+#[cfg(any(target_os = "linux", test))]
+fn wine_program(cmdline: &[u8]) -> Option<(String, String)> {
+    let end = cmdline.iter().take(4096).position(|&b| b == 0)?;
+    let path = String::from_utf8_lossy(cmdline.get(..end)?).into_owned();
+    let form = list_form(&path);
+    let name = file_name(&form);
+    if name.is_empty() || is_wine_loader(name) || form.starts_with("c:/windows/")
+        || form.contains("/drive_c/windows/") || form.contains("/dosdevices/c:/windows/")
+        || matches!(name.strip_suffix(".exe").unwrap_or(name),
+            "start" | "winedevice" | "services" | "explorer" | "plugplay" | "rpcss" | "svchost"
+            | "conhost" | "wineboot" | "winemenubuilder" | "wineserver" | "winedbg" | "winecfg"
+            | "rundll32" | "regsvr32" | "tabtip" | "wineconsole" | "winemenubuilder64" | "winepath"
+            | "installinf-x86" | "installinf-x86_64" | "msiexec" | "cmd" | "regedit")
+    {
+        return None;
+    }
+    Some((name.to_owned(), path))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_wine_program(mut input: impl std::io::Read) -> Option<(String, String)> {
+    let mut buf = [0; 4096];
+    let mut used = 0;
+    while used < buf.len() {
+        let tail = buf.get_mut(used..)?;
+        let n = input.read(tail).ok()?;
+        if n == 0 { break; }
+        used += n;
+        if tail.get(..n)?.contains(&0) {
+            return wine_program(buf.get(..used)?);
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 mod os {
     use super::Process;
@@ -478,7 +575,7 @@ mod os {
             while more != 0 {
                 if e.th32ProcessID != 0 && e.th32ProcessID != me {
                     let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-                    out.push(Process { name: String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase(), path: None, pid: e.th32ProcessID });
+                    out.push(Process { wine: false, name: String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase(), path: None, pid: e.th32ProcessID });
                 }
                 more = Process32NextW(snap, &mut e);
             }
@@ -511,7 +608,8 @@ mod os {
 mod os {
     use super::Process;
 
-    /// The running processes this user may look at, with their paths (`/proc/<pid>/exe`).
+    /// The running processes this user may look at, with their paths
+    /// (`/proc/<pid>/exe`; for a Windows program run by Wine, its Windows path).
     pub fn processes() -> Vec<Process> {
         let me = std::process::id();
         let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -522,7 +620,15 @@ mod os {
                 let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?.to_string_lossy().into_owned();
                 // (A program replaced while running reads "… (deleted)".)
                 let path = path.strip_suffix(" (deleted)").unwrap_or(&path).to_string();
-                Some(Process { name: super::file_name(&path).to_lowercase(), path: Some(path), pid })
+                let name = super::file_name(&path);
+                // Every Windows program Wine runs is Wine's loader here: the
+                // one it runs is on its command line, read for these only.
+                if super::is_wine_loader(name) {
+                    let file = std::fs::File::open(format!("/proc/{pid}/cmdline")).ok()?;
+                    let (name, path) = super::read_wine_program(file)?;
+                    return Some(Process { wine: true, name, path: Some(path), pid });
+                }
+                Some(Process { wine: false, name: name.to_lowercase(), path: Some(path), pid })
             })
             .collect()
     }
@@ -558,7 +664,7 @@ mod os {
             let len = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
             if len > 0 {
                 let path = String::from_utf8_lossy(&buf[..(len as usize).min(buf.len())]).into_owned();
-                out.push(Process { name: super::file_name(&path).to_lowercase(), path: Some(path), pid: pid as u32 });
+                out.push(Process { wine: false, name: super::file_name(&path).to_lowercase(), path: Some(path), pid: pid as u32 });
             }
         }
         out
@@ -705,6 +811,10 @@ pub struct Polled {
 }
 
 impl Games {
+    pub fn enabled(opted_in: bool, demo: bool) -> bool {
+        opted_in && !demo
+    }
+
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
         self.on = true;
         self.registered = load_registered();
@@ -799,27 +909,30 @@ mod tests {
         }
     }
 
-    /// The list keeps this system's games, launchers and argument-only
-    /// executables left out, and matches by file name, a folder-naming
-    /// executable by its path's end only.
+    /// The list keeps this system's games (on Linux with their Windows
+    /// executables too), launchers and argument-only executables left out,
+    /// and matches by file name, a folder-naming executable by its path's
+    /// end only.
     #[test]
     fn the_list_matches_programs() {
         let catalog = Catalog::from_discord(LIST.as_bytes()).unwrap();
         assert_eq!(catalog.len(), 2, "{catalog:?}");
+        assert_eq!(catalog.exes.len(), if cfg!(target_os = "linux") { 4 } else { 2 }, "{catalog:?}");
         let no_path = &mut || None;
+        assert_eq!(catalog.find(cfg!(target_os = "linux"), "solo.exe", no_path).is_some(), !cfg!(target_os = "macos"));
         if cfg!(target_os = "macos") {
             let mut solo = || Some("/applications/solo.app/contents/macos/solo".to_string());
-            assert_eq!(catalog.find("solo", &mut solo), Some(("1", "Solo Game")));
+            assert_eq!(catalog.find(false, "solo", &mut solo), Some(("1", "Solo Game")));
         } else {
-            assert_eq!(catalog.find(&exe("solo"), no_path), Some(("1", "Solo Game")));
+            assert_eq!(catalog.find(false, &exe("solo"), no_path), Some(("1", "Solo Game")));
         }
-        assert_eq!(catalog.find(&exe("launcher"), no_path), None);
+        assert_eq!(catalog.find(false, &exe("launcher"), no_path), None);
         // "game" names folders: the path decides.
-        assert_eq!(catalog.find(&exe("game"), no_path), None);
+        assert_eq!(catalog.find(false, &exe("game"), no_path), None);
         let mut deep = || Some(format!("c:/games/deep/bin/{}", exe("game")));
-        assert_eq!(catalog.find(&exe("game"), &mut deep), Some(("2", "Deep Game")));
+        assert_eq!(catalog.find(false, &exe("game"), &mut deep), Some(("2", "Deep Game")));
         let mut elsewhere = || Some(format!("c:/games/notdeep/bin/{}", exe("game")));
-        assert_eq!(catalog.find(&exe("game"), &mut elsewhere), None);
+        assert_eq!(catalog.find(false, &exe("game"), &mut elsewhere), None);
         assert!(path_is("c:/x/deep/bin/game.exe", "deep/bin/game.exe"));
         assert!(!path_is("c:/x/undeep/bin/game.exe", "deep/bin/game.exe"));
         assert_eq!(list_form(r"C:\Games\Deep\Bin\Game.exe"), "c:/games/deep/bin/game.exe");
@@ -837,12 +950,111 @@ mod tests {
         assert!(Catalog::from_discord(b"{\"not\": \"a list\"}").is_err());
     }
 
+    /// A list file from before it named its systems holds this system's own
+    /// executables only: still read on Windows and macOS, but not on Linux,
+    /// where the Windows ones are wanted too (so it's downloaded again, with
+    /// no ETag). A file for other systems reads as nothing anywhere.
+    #[test]
+    fn an_older_list_file_is_downloaded_again_on_linux() {
+        let older = "RustCord detectable games\t\"abc\"\t1700000000\n1\tSolo Game\tsolo\n";
+        assert_eq!(Catalog::from_tsv(older.into()).is_none(), cfg!(target_os = "linux"));
+        assert!(Catalog::from_tsv("RustCord detectable games\t\"abc\"\t1700000000\tnintendo\n".into()).is_none());
+        let tsv = Catalog::default().to_tsv(None, 1_700_000_000);
+        assert!(tsv.starts_with(&format!("RustCord detectable games\t\t1700000000\t{}\n", SYSTEMS.join(","))), "{tsv}");
+    }
+
+    /// A process of Wine's loader is the Windows program first on its
+    /// command line (as Wine 9, Wine 11 and Proton show them), or still the
+    /// loader while the loader's own path is first.
+    #[test]
+    fn wine_processes_are_their_windows_program() {
+        let unix = b"/home/u/My Games/Game Folder/Win64/Game.exe\0-some\0arg\0\0\0\0";
+        assert_eq!(wine_program(unix), Some(("game.exe".into(), "/home/u/My Games/Game Folder/Win64/Game.exe".into())));
+        let windows = b"Z:\\home\\u\\My Games\\Game Folder\\Other\\Child.exe\0-some\0arg\0\0\0";
+        assert_eq!(wine_program(windows), Some(("child.exe".into(), r"Z:\home\u\My Games\Game Folder\Other\Child.exe".into())));
+        let own = b"C:\\windows\\system32\\explorer.exe\0/desktop\0\0\0";
+        assert_eq!(wine_program(own), None);
+        assert_eq!(wine_program(b"start.exe\0/exec\0/home/u/Game.exe\0"), None);
+        assert_eq!(wine_program(b"C:\\Games\\Last.exe"), None);
+        let accented = "/home/u/Jeu é/Accent.exe\0\0".as_bytes();
+        assert_eq!(wine_program(accented), Some(("accent.exe".into(), "/home/u/Jeu é/Accent.exe".into())));
+        assert_eq!(wine_program(b"/home/u/Jeu \xe9/Latin.exe\0"), Some(("latin.exe".into(), "/home/u/Jeu \u{fffd}/Latin.exe".into())));
+        // Starting: the loader's path (or the preloader's), then the program.
+        assert_eq!(wine_program(b"/usr/lib/wine/wine64\0C:\\windows\\system32\\services.exe\0"), None);
+        assert_eq!(wine_program(b"/opt/wine-stable/lib/wine/i386-unix/wine\0/home/u/Game.exe\0-some\0arg\0\0"), None);
+        assert_eq!(wine_program(b"/opt/proton/files/lib/wine/i386-unix/wine64-preloader\0/opt/proton/files/lib/wine/i386-unix/wine64\0C:\\windows\\system32\\tabtip.exe\0"), None);
+        assert_eq!(wine_program(b""), None);
+        assert_eq!(wine_program(b"\0\0"), None);
+        assert!(is_wine_loader("wine64-preloader") && !is_wine_loader("wineserver"));
+    }
+
+    /// On Linux a Windows game run by Wine or Proton is found in the list by
+    /// the program Wine runs, a folder-naming executable by its Windows path.
+    #[test]
+    fn wine_games_match_the_list() {
+        let list = br#"[{"id": "9", "name": "Counter-Strike 2", "executables": [{"os": "win32", "name": "win64/cs2.exe", "is_launcher": false}]}]"#;
+        let catalog = Catalog::from_discord(list).unwrap();
+        assert_eq!(catalog.len(), usize::from(!cfg!(target_os = "macos")));
+        let cmdline = b"Z:\\home\\u\\Steam\\steamapps\\common\\Counter-Strike Global Offensive\\game\\bin\\win64\\cs2.exe\0-steam\0\0\0";
+        let (name, path) = wine_program(cmdline).unwrap();
+        let mut path = || Some(list_form(&path));
+        let found = catalog.find(cfg!(target_os = "linux"), &name, &mut path);
+        assert_eq!(found, (!cfg!(target_os = "macos")).then_some(("9", "Counter-Strike 2")));
+        let mut elsewhere = || Some("z:/home/u/games/cs2.exe".to_string());
+        assert_eq!(catalog.find(cfg!(target_os = "linux"), "cs2.exe", &mut elsewhere), None);
+    }
+
+    #[test]
+    fn bounded_first_argument_and_helpers() {
+        let mut input = std::io::Cursor::new(vec![b'x'; 9000]);
+        assert!(read_wine_program(&mut input).is_none());
+        assert_eq!(input.position(), 4096);
+        assert_eq!(read_wine_program(&b"game.exe\0-other\0"[..]).unwrap().0, "game.exe");
+        for helper in ["START.EXE", "winedevice.exe", "services.exe", "explorer.exe", "plugplay.exe",
+            "rpcss.exe", "svchost.exe", "conhost.exe", "wineboot", "winemenubuilder.exe"] {
+            assert!(wine_program(format!("{helper}\0").as_bytes()).is_none());
+        }
+        assert!(wine_program(b"/prefix/drive_c/Windows/system32/other.exe\0").is_none());
+        assert!(wine_program(b"C:\\windows\\system32\\other.exe\0").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_name_different_platforms_after_cache_reload() {
+        let json = br#"[{"id":"1","name":"Native","executables":[{"os":"linux","name":"game.exe"}]},
+            {"id":"2","name":"Wine","executables":[{"os":"win32","name":"game.exe"}]}]"#;
+        let tsv = Catalog::from_discord(json).unwrap().to_tsv(None, 1);
+        let (catalog, _, _) = Catalog::from_tsv(tsv).unwrap();
+        let process = |wine| Process { wine, name: "game.exe".into(), path: None, pid: 1 };
+        let first = scan(&[process(true)], &catalog, &[], None).unwrap();
+        assert_eq!(first.name, "Wine");
+        assert_eq!(scan(&[process(false)], &catalog, &[], Some(&first)).unwrap().name, "Native");
+    }
+
+    #[test]
+    fn stopping_detection_drops_pending_streamer_reports() {
+        assert!(!Games::enabled(false, false));
+        assert!(!Games::enabled(true, true));
+        assert!(Games::enabled(true, false));
+        let (asks, asked) = mpsc::channel();
+        let (report, reports) = mpsc::channel();
+        let mut games = Games { on: true, detector: Some(Detector { asks, reports }), ..Default::default() };
+        report.send(Report::StreamerTools(true)).unwrap();
+        assert_eq!(games.poll().streamer_tools, Some(true));
+        report.send(Report::StreamerTools(false)).unwrap();
+        games.stop();
+        games.ask_programs();
+        assert!(!games.on && games.detector.is_none());
+        assert_eq!(games.poll().streamer_tools, None);
+        assert!(matches!(asked.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+
     /// Streaming programs are known by their file name, the folder before
     /// it where one is named, or (macOS) their app bundle.
     #[test]
     fn streaming_programs_are_found() {
         let tools = ["obs/obs.exe", "obs64.exe", "obs.app"];
-        let process = |name: &str, path: Option<&str>| Process { name: name.into(), path: path.map(String::from), pid: 0 };
+        let process = |name: &str, path: Option<&str>| Process { wine: false, name: name.into(), path: path.map(String::from), pid: 0 };
         assert!(is_streamer_tool(&tools, &process("obs64.exe", None)));
         assert!(is_streamer_tool(&tools, &process("obs.exe", Some("C:\\Program Files\\OBS\\obs.exe"))));
         assert!(!is_streamer_tool(&tools, &process("obs.exe", Some("C:\\Games\\Other\\obs.exe"))), "another program with that name");

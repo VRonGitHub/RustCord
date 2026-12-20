@@ -672,7 +672,7 @@ pub(crate) async fn run_stream(
                 if !secure && !waiting {
                     deadline.get_or_insert(now + Duration::from_secs(30));
                 }
-                if secure && let Some(video) = &video && let Some(target) = rate.tick(now) {
+                if secure && let Some(video) = &video && let Some(target) = rate.tick_stream(now) {
                     video.bitrate.store(target, Ordering::Release);
                 }
                 if secure && !announced {
