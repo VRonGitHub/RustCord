@@ -2512,7 +2512,7 @@ impl RustCord {
                 self.spotify_at = None;
                 self.soundcloud_sent = None;
                 self.sync_rpc_presence();
-                let still_exists = self.current_channel.is_some_and(|c| self.store.channels.contains_key(&c));
+                let still_exists = place_still_there(self.current_guild, self.current_channel, self.friends_open, |c| self.store.channels.contains_key(&c));
                 if crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref() == Ok("home") && self.current_channel.is_none() {
                     self.select_guild(None);
                 } else if !still_exists && !self.restore_saved_nav() {
@@ -6213,4 +6213,34 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+/// At READY: whether what is on screen is still a place to stay on (else
+/// the saved place is reopened, or the first server): a channel still
+/// there, or Home's Friends page, which has none (#456).
+fn place_still_there(guild: Option<Id>, channel: Option<Id>, friends_open: bool, channel_exists: impl Fn(Id) -> bool) -> bool {
+    match channel {
+        Some(c) => channel_exists(c),
+        None => guild.is_none() && friends_open,
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn home_on_the_friends_page_stays_open_when_discord_answers() {
+        let exists = |c: Id| c == Id(7);
+        // #456: Home's Friends page (no channel) shown from the cache.
+        assert!(place_still_there(None, None, true, exists));
+        // Nothing shown yet (no cache): the saved place, or the first server.
+        assert!(!place_still_there(None, None, false, exists));
+        // A channel still there, or one that is gone.
+        assert!(place_still_there(Some(Id(3)), Some(Id(7)), false, exists));
+        assert!(place_still_there(None, Some(Id(7)), false, exists));
+        assert!(!place_still_there(Some(Id(3)), Some(Id(8)), false, exists));
+        // A server with no channel open is not Home.
+        assert!(!place_still_there(Some(Id(3)), None, true, exists));
+    }
 }
