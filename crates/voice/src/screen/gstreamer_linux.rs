@@ -3,8 +3,8 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: RustCord's 5 s keyframe interval; a preview at most 1280 wide and 15
-// pictures a second, delivered as RGBA; the software encoder receives I420 from GStreamer
+// RustCord changes: RustCord's 5 s keyframe interval; a preview at most 1280 wide at the
+// selected stream rate, delivered as RGBA; the software encoder receives I420 from GStreamer
 // instead of BGRA; GStreamer older than 1.22 (no `videoconvertscale`) scales, then converts;
 // stream statistics name the encoder; cameras (`camera_linux.rs`) as a source.
 //! Bounded capture/scale/encode pipeline; also exercised with an offline video source.
@@ -25,8 +25,6 @@ use std::sync::{
 const INVALID: &str = "Screen capture returned an unsupported frame";
 const UNAVAILABLE: &str = "Screen capture or encoder is unavailable";
 const MAX_SOURCE_BYTES: usize = 7680 * 4320 * 4;
-/// The local preview's rate, as the Windows preview's 66 ms interval.
-const PREVIEW_FPS: u32 = 15;
 
 /// The hardware encoder family the installed GPU can drive. It decides which mode is tried
 /// first: xdg-desktop-portal-cosmic offers only DMA-BUF, and a stream whose first attempt
@@ -240,7 +238,12 @@ impl Capture {
         };
         let encoder = match mode {
             Mode::Va | Mode::VaCopy => format!(
-                "vah264enc name=encoder rate-control=cbr bitrate={} key-int-max={keyframe_interval} b-frames=0",
+                "vah264enc name=encoder {}rate-control=cbr bitrate={} key-int-max={keyframe_interval} b-frames=0",
+                if matches!(settings.source, SourceId::Camera(_)) {
+                    ""
+                } else {
+                    "target-usage=1 "
+                },
                 bitrate / 1000
             ),
             Mode::VaLegacy => format!(
@@ -260,6 +263,12 @@ impl Capture {
                 "{encoder} ! h264parse config-interval=-1 ! video/x-h264,stream-format=byte-stream,alignment=au,profile=constrained-baseline !"
             )
         };
+        // Camera previews retain their existing cap. The screen branch already has a rate filter.
+        let preview_rate = if matches!(settings.source, SourceId::Camera(_)) {
+            "videorate drop-only=true ! video/x-raw(ANY),framerate=15/1 ! "
+        } else {
+            ""
+        };
         // Raw queues discard stale pictures. The encoded sink blocks upstream instead of
         // discarding reference pictures; pressure then reaches the raw queue.
         // Some portals (xdph 1.4.1) send no pixel aspect; listing 1/1 first stops pipewiresrc
@@ -271,7 +280,7 @@ impl Capture {
             split. ! queue max-size-buffers=1 max-size-bytes={MAX_RAW_BYTES} max-size-time=0 leaky=downstream ! \
             identity name=gate ! {encode} appsink name=frames sync=false async=false max-buffers=1 enable-last-sample=false wait-on-eos=false \
             split. ! queue max-size-buffers=1 max-size-bytes={MAX_RAW_BYTES} max-size-time=0 leaky=downstream ! \
-            valve name=preview-gate ! videorate drop-only=true ! video/x-raw(ANY),framerate={PREVIEW_FPS}/1 ! {preview_scale} ! \
+            valve name=preview-gate ! {preview_rate}{preview_scale} ! \
             appsink name=preview sync=false async=false max-buffers=1 drop=true enable-last-sample=false wait-on-eos=false",
             fps = settings.fps,
         );
@@ -704,6 +713,48 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires VA-API H264 hardware"]
+    fn stream_va_quality() {
+        gst::init().unwrap();
+        let source = gst::ElementFactory::make("videotestsrc")
+            .property("is-live", true)
+            .build()
+            .unwrap();
+        let cfg = Settings {
+            width: 2560,
+            height: 1080,
+            fps: 60,
+            ..settings()
+        };
+        let capture = Capture::new(
+            cfg,
+            Mode::Va,
+            3_300_000,
+            source,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(true)),
+            || true,
+        )
+        .unwrap();
+        let encoder = capture.pipeline.by_name("encoder").unwrap();
+        for _ in 0..60 {
+            let sample = capture
+                .frames
+                .try_pull_sample(gst::ClockTime::from_seconds(2))
+                .unwrap();
+            let caps = sample.caps().unwrap().structure(0).unwrap();
+            assert_eq!(
+                caps.get::<String>("profile").unwrap(),
+                "constrained-baseline"
+            );
+        }
+        assert_eq!(encoder.property::<u32>("target-usage"), 1);
+        assert!(capture.set_bitrate(4_000_000));
+        assert_eq!(encoder.property::<u32>("bitrate"), 4000);
+    }
+
     fn capture(source: gst::Element, ready: bool) -> Capture {
         let settings = settings();
         Capture::new(
@@ -756,6 +807,14 @@ mod tests {
             preview = capture.preview.try_pull_sample(wait);
         }
         let preview = preview.expect("a preview picture");
+        let rate = preview
+            .caps()
+            .unwrap()
+            .structure(0)
+            .unwrap()
+            .get::<gst::Fraction>("framerate")
+            .unwrap();
+        assert_eq!(rate, gst::Fraction::new(settings.fps as i32, 1));
         let picture = Preview::of(&preview, settings).unwrap();
         assert_eq!((picture.width, picture.height), (1280, 720));
         let mut rgba = vec![0; picture.width * picture.height * 4];

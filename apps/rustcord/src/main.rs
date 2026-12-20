@@ -3,6 +3,7 @@
 mod accounts;
 mod apex;
 mod app;
+mod app_links;
 mod cache;
 mod clipboard;
 mod i18n;
@@ -117,6 +118,14 @@ fn main() -> eframe::Result<()> {
         && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
         && !autostart::started_minimized()
         && tray::ask_other_to_show()
+    {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if app::single_instance()
+        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !autostart::started_minimized()
+        && linux::ask_other_to_show()
     {
         return Ok(());
     }
