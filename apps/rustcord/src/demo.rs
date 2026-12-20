@@ -1951,8 +1951,32 @@ fn main() {
     }
 }
 ";
-/// The demo's application-command-index: Rencord Bot's commands.
+/// The demo's application-command-index: Rencord Bot's commands, and with
+/// RUSTCORD_DEV_BOTS=n, n more bots of 40 commands each (a server full of
+/// bots, #460).
 fn demo_command_index() -> Value {
+    let mut index = rencord_bot_index();
+    let bots: u64 = crate::diagnostics::dev_var_os("RUSTCORD_DEV_BOTS").and_then(|v| v.to_str()?.parse().ok()).unwrap_or(0);
+    for b in 0..bots.min(200) {
+        let app = (1_600_000_000_000_000_000 + b * 1000).to_string();
+        index["applications"].as_array_mut().into_iter().for_each(|a| a.push(json!({ "id": app, "name": format!("Bot {}", b + 1), "icon": null, "description": "A pretend bot" })));
+        for c in 0..40u64 {
+            let id = (1_600_000_000_000_000_000 + b * 1000 + c + 1).to_string();
+            let opt = |kind: u8, name: &str, required: bool| json!({ "type": kind, "name": name, "description": format!("The {name}"), "required": required });
+            let options = if c % 4 == 0 {
+                // A command with sub-commands, as moderation bots have.
+                json!(["add", "remove", "list"].iter().map(|s| json!({ "type": 1, "name": s, "description": format!("{s} things"), "options": [opt(6, "user", true), opt(3, "reason", false)] })).collect::<Vec<_>>())
+            } else {
+                json!([opt(3, "text", true), opt(4, "count", false), opt(5, "silent", false), opt(7, "channel", false)])
+            };
+            let command = json!({ "id": id, "application_id": app, "version": "1", "type": 1, "name": format!("bot{}-command{}", b + 1, c + 1), "description": "Does something useful for the server", "options": options });
+            index["application_commands"].as_array_mut().into_iter().for_each(|a| a.push(command.clone()));
+        }
+    }
+    index
+}
+
+fn rencord_bot_index() -> Value {
     let app = "1500000000000000001";
     let cmd = |id: &str, kind: u8, name: &str, desc: &str| json!({ "id": id, "application_id": app, "version": "1", "type": kind, "name": name, "description": desc });
     json!({

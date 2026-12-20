@@ -323,6 +323,11 @@ fn reaction_image(e: &discord::model::ReactionEmoji) -> Option<String> {
     }
 }
 
+/// The apps' commands as last built, with what they were built from
+/// ([`index_fingerprint`]); kept in egui's memory while the list is open.
+type AppCommands = std::sync::Arc<(u64, Vec<CommandEntry>)>;
+const APP_COMMANDS: &str = "app_commands";
+
 /// A slash command (or one of its subcommands) as the launcher lists it.
 struct CommandEntry {
     app: String,
@@ -377,6 +382,51 @@ fn command_entries(index: &Value) -> Vec<CommandEntry> {
                 }
             } else {
                 out.push(entry(vec![name], &s["description"]));
+            }
+        }
+    }
+    out
+}
+
+/// What the command list is built from: each application-command-index
+/// (None while it loads), its apps, and each command's ID, version and
+/// name (Discord gives a command a new version whenever it changes). The
+/// list is built again only when this changes (#460): in a server with many
+/// bots, building it took most of a frame.
+fn index_fingerprint<'a>(replies: impl IntoIterator<Item = Option<&'a Result<Value, String>>>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for reply in replies {
+        match reply {
+            None => 0u8.hash(&mut h),
+            Some(Err(e)) => (1u8, e).hash(&mut h),
+            Some(Ok(v)) => {
+                2u8.hash(&mut h);
+                let apps = v["applications"].as_array().map_or(&[][..], Vec::as_slice);
+                apps.len().hash(&mut h);
+                for a in apps {
+                    (a["id"].as_str(), a["name"].as_str(), a["icon"].as_str(), a["description"].as_str()).hash(&mut h);
+                }
+                let commands = v["application_commands"].as_array().map_or(&[][..], Vec::as_slice);
+                commands.len().hash(&mut h);
+                for c in commands {
+                    (c["id"].as_str(), c["version"].as_str(), c["name"].as_str()).hash(&mut h);
+                }
+            }
+        }
+    }
+    h.finish()
+}
+
+/// The commands of every index, a command in more than one (an app on the
+/// server and on your account) once.
+fn app_entries<'a>(indexes: impl IntoIterator<Item = &'a Value>) -> Vec<CommandEntry> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for index in indexes {
+        for e in command_entries(index) {
+            if seen.insert((e.cmd["id"].to_string(), e.path.clone())) {
+                out.push(e);
             }
         }
     }
@@ -665,13 +715,14 @@ fn leaf_options<'a>(cmd: &'a Value, path: &[String]) -> &'a [Value] {
 /// the best matches first, then the ones you use most (`frequent`, best
 /// first), then by name; at most 20. A linked account's command keeps all
 /// its words ("/spotify playlist Crab Rave").
-fn search_commands<'a>(entries: &'a [CommandEntry], text: &str, frequent: &[String]) -> Vec<&'a CommandEntry> {
+fn search_commands<'a, E: std::borrow::Borrow<CommandEntry>>(entries: &'a [E], text: &str, frequent: &[String]) -> Vec<&'a CommandEntry> {
+    let entries: Vec<&'a CommandEntry> = entries.iter().map(std::borrow::Borrow::borrow).collect();
     let lower = text.to_lowercase();
-    let account = text.contains(' ') && entries.iter().any(|e| e.cmd["connection"].is_string() && e.label()[1..].to_lowercase().starts_with(&lower));
+    let account = text.contains(' ') && entries.iter().copied().any(|e| e.cmd["connection"].is_string() && e.label()[1..].to_lowercase().starts_with(&lower));
     let (words, ended) = if account { (text, false) } else { command_query(text) };
     let q = words.to_lowercase();
     let used = |e: &CommandEntry| super::emoji_frecency::command_key(&e.cmd, &e.path, None).and_then(|k| frequent.iter().position(|f| *f == k)).unwrap_or(usize::MAX);
-    let mut found: Vec<(u8, usize, String, &CommandEntry)> = entries.iter().filter_map(|e| Some((command_score(e, &q)?, used(e), e.label().to_lowercase(), e))).collect();
+    let mut found: Vec<(u8, usize, String, &CommandEntry)> = entries.iter().copied().filter_map(|e| Some((command_score(e, &q)?, used(e), e.label().to_lowercase(), e))).collect();
     // After a space: that command and its sub-commands only.
     if ended {
         let t = words.trim();
@@ -687,14 +738,14 @@ fn search_commands<'a>(entries: &'a [CommandEntry], text: &str, frequent: &[Stri
 
 /// The command "/name " picks by itself, as Discord does: the only command
 /// (sub-commands counted) that goes by exactly that name.
-fn typed_command<'a>(entries: &'a [CommandEntry], draft: &str) -> Option<&'a CommandEntry> {
+fn typed_command<'a, E: std::borrow::Borrow<CommandEntry>>(entries: &'a [E], draft: &str) -> Option<&'a CommandEntry> {
     let text = draft.strip_prefix('/')?;
     let t = text.trim_end();
     if t.is_empty() || t.len() == text.len() || t.contains(':') || command_query(text).0 != t {
         return None;
     }
     let sub = format!("{t} ");
-    let mut hits = entries.iter().filter(|e| {
+    let mut hits = entries.iter().map(std::borrow::Borrow::borrow).filter(|e: &&CommandEntry| {
         let label = e.label();
         label[1..] == *t || label[1..].starts_with(&sub)
     });
@@ -1632,7 +1683,10 @@ impl RustCord {
     }
 
     pub(super) fn app_launcher_ui(&mut self, ctx: &egui::Context) {
-        let Some((ch, composer)) = self.compose.composer_rect else { return };
+        let Some((ch, composer)) = self.compose.composer_rect else {
+            ctx.data_mut(|d| d.remove::<AppCommands>(egui::Id::new(APP_COMMANDS)));
+            return;
+        };
         if Some(ch) != self.current_channel || self.compose.command.is_some() {
             self.compose.apps_listing = None;
             return;
@@ -1656,6 +1710,8 @@ impl RustCord {
         }
         let dismissed = self.compose.apps_dismissed.as_ref().is_some_and(|(c, d)| *c == ch && *d == draft);
         if !draft.starts_with('/') || draft.contains('\n') || dismissed {
+            // The list is shut: what it was built from goes.
+            ctx.data_mut(|d| d.remove::<AppCommands>(egui::Id::new(APP_COMMANDS)));
             self.compose.apps_nav = 0;
             self.compose.apps_pick = false;
             self.compose.apps_listing = None;
@@ -1673,23 +1729,23 @@ impl RustCord {
         for (tag, path) in &tags {
             self.api_get_once(tag, path.clone());
         }
-        let mut entries: Vec<CommandEntry> = self.connection_entries();
-        let mut loading = false;
-        let mut error = None;
-        for (tag, _) in &tags {
-            match self.api_result(tag) {
-                Some(Ok(v)) => {
-                    for e in command_entries(v) {
-                        if !entries.iter().any(|o| o.cmd["id"] == e.cmd["id"] && o.path == e.path) {
-                            entries.push(e);
-                        }
-                    }
-                }
-                Some(Err(e)) => error = Some(e.clone()),
-                None => loading = true,
+        // The apps' commands: built once for what the indexes hold, kept
+        // while the list is open (#460).
+        let replies: Vec<Option<&Result<Value, String>>> = tags.iter().map(|(tag, _)| self.api_result(tag)).collect();
+        let key = index_fingerprint(replies.iter().copied());
+        let apps = match ctx.data(|d| d.get_temp::<AppCommands>(egui::Id::new(APP_COMMANDS))).filter(|c| c.0 == key) {
+            Some(cached) => cached,
+            None => {
+                let built: AppCommands = std::sync::Arc::new((key, app_entries(replies.iter().filter_map(|r| r.and_then(|r| r.as_ref().ok())))));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::new(APP_COMMANDS), built.clone()));
+                built
             }
-        }
-        entries.extend(builtin_commands(self, ch));
+        };
+        let loading = replies.iter().any(Option::is_none);
+        let error = replies.iter().rev().find_map(|r| r.and_then(|r| r.as_ref().err()).cloned());
+        let connections = self.connection_entries();
+        let builtin = builtin_commands(self, ch);
+        let entries: Vec<&CommandEntry> = connections.iter().chain(apps.1.iter()).chain(builtin.iter()).collect();
         if self.compose.frecency.is_none() {
             self.want_frecency();
         }
@@ -1704,7 +1760,7 @@ impl RustCord {
         let frequent: Vec<&CommandEntry> = match browsing {
             true => frequent_keys
                 .iter()
-                .filter_map(|key| entries.iter().find(|e| super::emoji_frecency::command_key(&e.cmd, &e.path, None).as_deref() == Some(key.as_str())))
+                .filter_map(|key| entries.iter().copied().find(|e| super::emoji_frecency::command_key(&e.cmd, &e.path, None).as_deref() == Some(key.as_str())))
                 .take(5)
                 .collect(),
             false => Vec::new(),
@@ -1715,7 +1771,7 @@ impl RustCord {
                 .iter()
                 .filter(|_| app_filter.is_none())
                 .map(|e| (*e, true))
-                .chain(entries.iter().filter(|e| e.cmd["alias"].as_bool() != Some(true)).filter(|e| app_filter.as_ref().is_none_or(|a| *a == e.app)).map(|e| (e, false)))
+                .chain(entries.iter().copied().filter(|e| e.cmd["alias"].as_bool() != Some(true)).filter(|e| app_filter.as_ref().is_none_or(|a| *a == e.app)).map(|e| (e, false)))
                 .collect(),
             false => search_commands(&entries, &draft[1..], &frequent_keys).into_iter().map(|e| (e, false)).collect(),
         };
@@ -1841,7 +1897,7 @@ impl RustCord {
                         if active || resp.hovered() {
                             ui.painter().rect_filled(r.expand(3.0), 8.0, overlay(if active { 0.16 } else { 0.08 }));
                         }
-                        let first = entries.iter().find(|e| e.app == *app);
+                        let first = entries.iter().copied().find(|e| e.app == *app);
                         app_icon(ui, first, icon_url, app, if builtin { r.shrink(4.0) } else { r });
                         if resp.on_hover_text(crate::i18n::tr(app)).clicked() {
                             app_filter = if active { None } else { Some(app.clone()) };
@@ -1878,6 +1934,8 @@ impl RustCord {
                             // The app's heading: its 16 px icon and name, 32 px tall.
                             last_section = Some(section);
                             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                            // (Out of sight, nothing to draw: #460.)
+                            if ui.is_rect_visible(head) {
                             let ic = Rect::from_min_size(head.min + vec2(8.0, 8.0), vec2(16.0, 16.0));
                             if frecent {
                                 egui::Image::from_bytes("bytes://rail-clock.svg", super::guild_menu::CLOCK_SVG).tint(t.interactive_normal).paint_at(ui, ic);
@@ -1885,6 +1943,7 @@ impl RustCord {
                                 app_icon(ui, Some(e), &e.app_icon, &e.app, ic);
                             }
                             ui.painter().text(pos2(ic.right() + 8.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr(section), bold_font(14.0), t.text_normal);
+                            }
                         }
                         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1898,6 +1957,12 @@ impl RustCord {
                             }
                         }
                         // Searching: each row has its app's 32 px icon.
+                        if !ui.is_rect_visible(row) {
+                            if resp.clicked() {
+                                chosen = Some((e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone()));
+                            }
+                            continue;
+                        }
                         let left = if browsing {
                             row.left() + 8.0
                         } else {
@@ -2337,6 +2402,34 @@ mod tests {
         assert_eq!(labels(&list, "role "), ["/role add"]);
         // The app's name counts for all its commands.
         assert_eq!(labels(&list, "dyn").len(), 9);
+    }
+
+    fn index(commands: &[(&str, &str)]) -> Value {
+        let list: Vec<Value> = commands.iter().map(|(id, version)| json!({ "id": id, "version": version, "application_id": "7", "type": 1, "name": format!("c{id}"), "description": "" })).collect();
+        json!({ "applications": [{ "id": "7", "name": "Bot" }], "application_commands": list })
+    }
+
+    #[test]
+    fn the_command_list_is_built_again_only_when_an_index_changes() {
+        let one: Result<Value, String> = Ok(index(&[("1", "10"), ("2", "20")]));
+        let same: Result<Value, String> = Ok(index(&[("1", "10"), ("2", "20")]));
+        let updated: Result<Value, String> = Ok(index(&[("1", "10"), ("2", "21")]));
+        let more: Result<Value, String> = Ok(index(&[("1", "10"), ("2", "20"), ("3", "30")]));
+        let key = |replies: &[Option<&Result<Value, String>>]| index_fingerprint(replies.iter().copied());
+        assert_eq!(key(&[Some(&one), None]), key(&[Some(&same), None]));
+        // A command changed (Discord gives it a new version), one more, or an index arrived.
+        assert_ne!(key(&[Some(&one), None]), key(&[Some(&updated), None]));
+        assert_ne!(key(&[Some(&one), None]), key(&[Some(&more), None]));
+        assert_ne!(key(&[Some(&one), None]), key(&[Some(&one), Some(&same)]));
+    }
+
+    #[test]
+    fn a_command_in_two_indexes_is_listed_once() {
+        // An app installed on the server and on your account.
+        let server = index(&[("1", "10"), ("2", "20")]);
+        let account = index(&[("2", "20"), ("3", "30")]);
+        let ids: Vec<String> = app_entries([&server, &account]).iter().map(|e| e.cmd["id"].as_str().unwrap_or("").to_string()).collect();
+        assert_eq!(ids, ["1", "2", "3"]);
     }
 
     #[test]

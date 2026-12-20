@@ -638,7 +638,9 @@ impl RustCord {
         self.schedule_dialog_ui(ctx);
         self.translate_modal_ui(ctx);
         self.expression_picker_ui(ctx);
+        let start = std::time::Instant::now();
         self.app_launcher_ui(ctx);
+        self.perf.add("commands", start);
         self.mention_list_ui(ctx);
         self.emoji_picker_ui(ctx);
         self.picker_favorites_menu_ui(ctx);
