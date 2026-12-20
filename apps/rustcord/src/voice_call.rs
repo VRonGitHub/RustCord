@@ -157,6 +157,86 @@ pub struct VoiceSession {
     pub gateway_session: Option<String>,
     /// The outgoing bitrate last handed to the call (`voice_bitrate`).
     pub bitrate_sent: Option<u32>,
+    /// Your mute / deafen on their way to Discord.
+    pub self_state: SelfStateSender,
+}
+
+/// Your mute / deafen voice states go out at most one per this long; the newest
+/// waits and replaces any other waiting one. Discord can keep a state from the
+/// middle of a burst of toggles while you see the last one (#501), and after
+/// twenty in ten seconds (two a second) it took 17 s to answer the next join.
+const SELF_STATE_GAP: Duration = Duration::from_secs(2);
+/// This long after the last one went out, Discord's view of you is compared with
+/// yours; while it differs, yours is sent again, this many times at most.
+const SELF_STATE_CHECK: Duration = Duration::from_secs(3);
+const SELF_STATE_RETRIES: u8 = 3;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Resend {
+    /// The gap after the previous one is over.
+    Held,
+    /// Discord still shows another state.
+    NotShown,
+}
+
+/// When your mute / deafen goes out to Discord (op 4), and whether Discord took it.
+#[derive(Default)]
+pub struct SelfStateSender {
+    last: Option<Instant>,
+    /// A change held back by the gap, and when it may go.
+    due: Option<Instant>,
+    /// When to compare Discord's view with yours.
+    check: Option<Instant>,
+    retries: u8,
+}
+impl SelfStateSender {
+    /// Your mute or deafen changed: whether it goes out now (else `tick` sends it).
+    fn changed(&mut self, now: Instant) -> bool {
+        self.retries = 0;
+        match self.last.map(|last| last + SELF_STATE_GAP).filter(|next| now < *next) {
+            Some(next) => {
+                self.due = Some(next);
+                false
+            }
+            None => {
+                self.sent(now);
+                true
+            }
+        }
+    }
+    fn sent(&mut self, now: Instant) {
+        self.last = Some(now);
+        self.due = None;
+        self.check = Some(now + SELF_STATE_CHECK);
+    }
+    /// Whether your current mute / deafen should go out now, and why. `discord_agrees`:
+    /// your own voice state from Discord shows it.
+    fn tick(&mut self, now: Instant, discord_agrees: bool) -> Option<Resend> {
+        if self.due.is_some_and(|due| now >= due) {
+            self.sent(now);
+            return Some(Resend::Held);
+        }
+        if !self.check.is_some_and(|check| now >= check) {
+            return None;
+        }
+        if discord_agrees || self.retries >= SELF_STATE_RETRIES {
+            self.check = None;
+            return None;
+        }
+        self.retries += 1;
+        self.sent(now);
+        Some(Resend::NotShown)
+    }
+    /// When `tick` next has something to do.
+    fn next(&self) -> Option<Instant> {
+        self.due.or(self.check)
+    }
+}
+
+/// Whether your voice state as Discord last sent it (`flags`) shows your mute
+/// and deafen; a moderator's mute or deafen shows whatever yours are.
+fn discord_agrees(flags: crate::store::VoiceFlags, mute: bool, deaf: bool) -> bool {
+    flags.muted == (mute || flags.server_mute || flags.server_deaf) && flags.deafened == (deaf || flags.server_deaf)
 }
 
 /// The most a voice channel's bitrate counts for at each server boost level, in bit/s
@@ -905,6 +985,7 @@ impl RustCord {
                 phase: "",
                 gateway_session: None,
                 bitrate_sent: None,
+                self_state: SelfStateSender::default(),
             });
         }
         if let (Ok(kind), Some(channel), Some(me)) = (crate::diagnostics::dev_var("RUSTCORD_DEV_CALL"), self.current_channel.filter(|_| self.current_guild.is_none()), self.store.me_id()) {
@@ -1178,6 +1259,7 @@ impl RustCord {
             phase: "",
             gateway_session: self.store.session_id.clone(),
             bitrate_sent: None,
+            self_state: SelfStateSender::default(),
         });
         // Who's there already isn't news to a "Leave voice?".
         self.voice_warning_watch();
@@ -1338,7 +1420,11 @@ impl RustCord {
         if self.voice.is_some() {
             // Deafening mutes too, as in Discord's own voice states.
             log::info!("voice: self mute {} deaf {}", self.self_mute || self.self_deaf, self.self_deaf);
-            self.backend.send(Command::VoiceSelfState { mute: self.self_mute || self.self_deaf, deaf: self.self_deaf });
+            let announce = self.voice.as_mut().is_some_and(|v| v.self_state.changed(Instant::now()));
+            self.backend.send(Command::VoiceSelfState { mute: self.self_mute || self.self_deaf, deaf: self.self_deaf, announce });
+            if !announce {
+                self.ctx.request_repaint_after(SELF_STATE_GAP);
+            }
         }
     }
 
@@ -1536,6 +1622,20 @@ impl RustCord {
             }
         }
         let mut wake: Option<Duration> = None;
+        // Your mute / deafen: one held back by the gap, or Discord still showing another.
+        let (mute, deaf) = (self.self_mute || self.self_deaf, self.self_deaf);
+        // (Discord's view is looked up only when it is to be compared.)
+        let me = self.store.me_id().filter(|_| self.voice.as_ref().and_then(|v| v.self_state.next()).is_some_and(|at| now >= at));
+        let agrees = self.voice.as_ref().zip(me).is_some_and(|(v, me)| discord_agrees(self.store.voice_flags_in(v.channel, me), mute, deaf));
+        if let Some(v) = self.voice.as_mut().filter(|v| v.connected && v.rejoin.is_none()) {
+            if let Some(why) = v.self_state.tick(now, agrees) {
+                if why == Resend::NotShown {
+                    log::warn!("voice: Discord doesn't show your mute {mute} deaf {deaf}; sending it again");
+                }
+                self.backend.send(Command::VoiceSelfState { mute, deaf, announce: true });
+            }
+            wake = v.self_state.next().map(|at| at.saturating_duration_since(now));
+        }
         let mut timed_out = false;
         let mut unheard = false;
         if let Some(v) = self.voice.as_mut() {
@@ -2007,6 +2107,67 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
 
 #[cfg(test)]
 mod tests {
+    /// A burst of 24 mute / deafen toggles 120 ms apart, as in #501: what goes out to
+    /// Discord, and when (ms from the first toggle).
+    fn burst(sender: &mut SelfStateSender, start: Instant) -> Vec<u64> {
+        let mut sent = Vec::new();
+        for step in 0..600u64 {
+            let now = start + Duration::from_millis(step * 10);
+            if step % 12 == 0 && step < 24 * 12 && sender.changed(now) {
+                sent.push(step * 10);
+            }
+            if sender.tick(now, true).is_some() {
+                sent.push(step * 10);
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn mute_toggles_reach_discord_spaced_out_and_the_last_one_always() {
+        let start = Instant::now();
+        let mut sender = SelfStateSender::default();
+        let sent = burst(&mut sender, start);
+        assert_eq!(sent.first(), Some(&0), "the first toggle goes out at once");
+        for pair in sent.windows(2) {
+            assert!(pair[1] - pair[0] >= SELF_STATE_GAP.as_millis() as u64, "{sent:?}");
+        }
+        // The last toggle (at 2760 ms) is sent at most one gap later.
+        let last = *sent.last().unwrap();
+        assert!((2760..=2760 + SELF_STATE_GAP.as_millis() as u64).contains(&last), "{sent:?}");
+        assert!(sent.len() <= 3, "{sent:?}");
+        // A lone toggle later on goes out at once.
+        assert!(sender.changed(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_state_discord_did_not_take_is_sent_again_a_few_times() {
+        let start = Instant::now();
+        let mut sender = SelfStateSender::default();
+        assert!(sender.changed(start));
+        // Discord shows it: nothing more.
+        assert!((1..1000).all(|ms| sender.tick(start + Duration::from_millis(ms * 10), true).is_none()));
+        // Discord keeps showing the old one: sent again, a few times, then left.
+        assert!(sender.changed(start + Duration::from_secs(20)));
+        let resent = (2000..6000).filter(|ms| sender.tick(start + Duration::from_millis(ms * 10), false) == Some(Resend::NotShown)).count();
+        assert_eq!(resent, usize::from(SELF_STATE_RETRIES));
+        // A new toggle starts over.
+        assert!(sender.changed(start + Duration::from_secs(70)));
+        assert!((7000..9000).any(|ms| sender.tick(start + Duration::from_millis(ms * 10), false).is_some()));
+    }
+
+    #[test]
+    fn discord_agrees_when_its_flags_match_yours_or_a_moderators() {
+        let flags = |muted, deafened, server_mute, server_deaf| crate::store::VoiceFlags { muted, deafened, server_mute, server_deaf, ..Default::default() };
+        assert!(discord_agrees(flags(false, false, false, false), false, false));
+        assert!(discord_agrees(flags(true, true, false, false), true, true));
+        assert!(!discord_agrees(flags(true, true, false, false), false, false), "#501: stuck deafened");
+        assert!(!discord_agrees(flags(true, false, false, false), true, true));
+        // A moderator's mute shows as muted whatever yours says.
+        assert!(discord_agrees(flags(true, false, true, false), false, false));
+        assert!(discord_agrees(flags(true, true, false, true), false, false));
+    }
+
     use super::*;
 
     #[test]

@@ -175,7 +175,8 @@ pub enum Command {
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
-    VoiceSelfState { mute: bool, deaf: bool },
+    /// `announce`: also tell Discord now (else only the call, Discord later).
+    VoiceSelfState { mute: bool, deaf: bool, announce: bool },
     /// You're in a Stage's audience (suppressed): nothing is sent from the
     /// mic, whatever your own mute says. Not a voice state: Discord sets it.
     VoiceSuppress(bool),
@@ -1658,7 +1659,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     log::info!("voice: a soundboard sound for the mic was dropped (no call audio, or too many waiting)");
                 }
             }
-            Command::VoiceSelfState { mute, deaf } => {
+            Command::VoiceSelfState { mute, deaf, announce } => {
                 // The device gates first (what you hear and send changes at once), then one
                 // voice state update tells Discord and everyone else.
                 if let Some(c) = &call {
@@ -1667,7 +1668,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 if let (Some((guild, channel, _, _)), Some(g)) = (voice_where, &gateway) {
                     voice_where = Some((guild, channel, mute, deaf));
-                    let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    if announce {
+                        let _ = g.send(GatewayCommand::Send(voice_state(guild, Some(channel), mute, deaf, video_on)));
+                    }
                 } else {
                     log::warn!("voice: mute/deafen changed but no voice channel is known to the backend");
                 }
