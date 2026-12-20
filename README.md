@@ -40,9 +40,10 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a id="downloads"></a>
 ## 📦 Downloads
 
-Everything is on the [Releases](https://github.com/VRonGitHub/RustCord/releases) page.
-Only download RustCord from there. **RustCord has no official website yet:** sites that offer
-it, such as rustcord.net, are fakes, and that one spreads malware.
+Download RustCord from its website, **[rustcord.app](https://rustcord.app/download)**, or
+from the [Releases](https://github.com/VRonGitHub/RustCord/releases) page, which has every
+file and checksum. Only download it from those two: other sites that offer it, such as
+rustcord.net, are fakes, and that one spreads malware.
 
 Releases from 0.4.48 on can't be changed once published and come with GitHub's release
 attestation, so with the [GitHub CLI](https://cli.github.com) you can check that a file is
