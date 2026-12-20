@@ -527,6 +527,8 @@ impl Backend {
                     .build()
                     .expect("tokio runtime");
                 rt.block_on(async move {
+                    #[cfg(target_os = "linux")]
+                    tokio::spawn(crate::tray::watch_appearance(emitter.clone()));
                     if demo {
                         crate::demo::run(cmd_rx, emitter).await
                     } else {
