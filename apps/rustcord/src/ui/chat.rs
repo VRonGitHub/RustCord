@@ -1812,19 +1812,32 @@ impl RustCord {
         // A call in this DM: Discord's call area above the messages.
         if channel.guild_id.is_none() && self.dm_call_visible(ch) {
             let watching = self.voice.as_ref().is_some_and(|v| v.channel == ch) && self.watching.iter().any(|w| w.channel == ch);
-            let height = if watching {
-                let max_h = (ui.available_height() - 150.0).max(320.0);
-                (ui.available_height() * 0.68).clamp(320.0, max_h)
+            let available = ui.available_height();
+            let default = if watching {
+                let max_h = (available - 150.0).max(320.0);
+                (available * 0.68).clamp(320.0, max_h)
             } else if self.dm_call_has_video(ch) {
-                (ui.available_height() * 0.50).clamp(260.0, 380.0)
+                (available * 0.50).clamp(260.0, 380.0)
             } else {
-                (ui.available_height() * 0.42).clamp(200.0, 300.0)
+                (available * 0.42).clamp(200.0, 300.0)
             };
-            TopBottomPanel::top("dm_call_area")
+            let height = super::call::dm_call_height(self.prefs.dm_call_height, default, available);
+            let area = TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
                 .frame(Frame::none().fill(Color32::BLACK))
-                .show_inside(ui, |ui| self.dm_call_panel(ui, ch));
+                .show_inside(ui, |ui| self.dm_call_panel(ui, ch))
+                .response
+                .rect;
+            // As in Discord, its bottom edge drags (#382); the height is kept.
+            let edge = Rect::from_min_max(pos2(area.left(), area.bottom() - 6.0), pos2(area.right(), area.bottom() + 2.0));
+            let drag = ui.interact(edge, egui::Id::new("dm_call_resize"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeVertical);
+            if drag.dragged() {
+                self.prefs.dm_call_height = Some(super::call::dm_call_height(Some(height + drag.drag_delta().y), default, available).round());
+            }
+            if drag.drag_stopped() {
+                crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+            }
         }
 
         // Forum and media channels: their posts.
