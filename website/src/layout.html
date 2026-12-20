@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="{{v:lang}}" data-os="windows">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{v:title}}</title>
+  <meta name="description" content="{{v:description}}">
+  <meta name="theme-color" content="#0c0b0a">
+  <meta name="color-scheme" content="dark">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{asset:/styles.css}}">
+  <link rel="canonical" href="{{v:canonical}}">
+  {{raw:alternates}}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="RustCord">
+  <meta property="og:title" content="{{v:title}}">
+  <meta property="og:description" content="{{v:ogDescription}}">
+  <meta property="og:url" content="{{v:canonical}}">
+  <meta property="og:locale" content="{{v:ogLocale}}">
+  <meta property="og:image" content="https://rustcord.app/og.jpg">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <script src="{{asset:/app.js}}" defer></script>
+</head>
+<body data-page="{{v:page}}">
+  <a class="skip" href="#main">{{t:nav.skip}}</a>
+
+  <header class="nav">
+    <div class="container nav-inner">
+      <a class="brand" href="{{href:/}}" aria-label="{{a:nav.home}}">
+        <img src="/favicon.svg" width="26" height="26" alt="">
+        <span>RustCord</span>
+      </a>
+      <nav class="nav-right" aria-label="{{a:nav.main}}">
+        {{raw:languageMenu}}
+        <a class="nav-link hide-sm" href="{{href:/#features}}">{{t:nav.features}}</a>
+        <a class="nav-link" href="{{href:/download}}">{{t:nav.download}}</a>
+        <a class="nav-link nav-stars" href="https://github.com/VRonGitHub/RustCord" data-stars-label="{{a:nav.starsLabel}}">
+          <svg class="star" width="14" height="14" aria-hidden="true"><use href="/icons.svg#star"/></svg>
+          <span>{{t:nav.stars}}</span>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+{{raw:content}}
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="{{href:/}}" aria-label="{{a:nav.home}}">
+          <img src="/favicon.svg" width="22" height="22" alt="">
+          <span>RustCord</span>
+        </a>
+        <p class="footer-legal">{{t:footer.legal}}</p>
+        <p class="footer-legal">{{t:footer.inspired}}</p>
+      </div>
+      <nav class="footer-links" aria-label="{{a:footer.label}}">
+        <a href="https://github.com/VRonGitHub/RustCord">GitHub</a>
+        <a href="{{href:/download}}">{{t:nav.download}}</a>
+        <a href="https://github.com/VRonGitHub/RustCord/releases">{{t:footer.releases}}</a>
+        <a href="https://github.com/VRonGitHub/RustCord/issues">{{t:footer.issues}}</a>
+        <a href="https://buymeacoffee.com/vr_official">Buy Me a Coffee</a>
+        <a href="https://github.com/VRonGitHub/RustCord/blob/main/LICENSE">{{t:footer.license}}</a>
+        <a href="/terms">{{t:footer.terms}}</a>
+        <a href="/privacy">{{t:footer.privacy}}</a>
+        <a href="/security">{{t:footer.security}}</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

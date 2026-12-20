@@ -1,0 +1,172 @@
+    <section class="hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <!-- Real screens of RustCord, spinning in around the headline. -->
+      <div class="hero-float" aria-hidden="true">
+        <span class="mark m-spotify"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-spotify.webp}}" width="433" height="136" alt=""></span></span>
+        <span class="mark m-process"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-process.webp}}" width="838" height="254" alt=""></span></span>
+        <span class="mark m-plugins"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-plugins.webp}}" width="862" height="632" alt=""></span></span>
+        <span class="mark m-profile"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-profile.webp}}" width="362" height="488" alt=""></span></span>
+        <span class="mark m-emoji"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-emoji.webp}}" width="599" height="583" alt=""></span></span>
+        <span class="mark m-call"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-call.webp}}" width="1022" height="586" alt=""></span></span>
+      </div>
+
+      <div class="container hero-inner">
+        <h1 class="hero-title">
+          <span class="rise">{{t:home.title1}}</span><br>
+          <span class="rise d1">{{t:home.title2}}</span>
+        </h1>
+        <p class="hero-sub rise d2">{{t:home.sub}}</p>
+        <div class="hero-actions rise d3">
+          <a class="btn btn-primary btn-lg" href="/download/windows" data-download
+             data-label-windows="{{a:home.downloadWindows}}" data-label-linux="{{a:home.downloadLinux}}"
+             data-label-macos="{{a:home.downloadMacos}}" data-label-other="{{a:home.downloadOther}}"
+             data-page="{{href:/download}}">
+            <svg class="os-icon os-windows" width="16" height="16" aria-hidden="true"><use href="/icons.svg#windows"/></svg>
+            <svg class="os-icon os-macos" width="16" height="16" aria-hidden="true"><use href="/icons.svg#macos"/></svg>
+            <svg class="os-icon os-linux" width="16" height="16" aria-hidden="true"><use href="/icons.svg#linux"/></svg>
+            <svg class="os-icon os-other" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            <span data-download-label>{{t:home.downloadWindows}}</span>
+          </a>
+          <a class="source-link" href="https://github.com/VRonGitHub/RustCord">
+            <svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#github"/></svg>
+            <span>{{t:home.steal}}</span>
+            <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg>
+          </a>
+          <p class="hero-also">{{t:home.alsoFor}}</p>
+        </div>
+        <div class="rise d4">
+          <figure class="hero-shot">
+            <div class="shot-frame">
+              <img src="{{asset:/img/chat.webp}}" width="1900" height="1050" alt="{{a:home.shotAlt}}" fetchpriority="high">
+            </div>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="light">
+      <div class="container">
+        <h2 class="reveal">{{t:home.lightTitle}}</h2>
+        <p class="lede reveal">{{t:home.lightLede}}</p>
+        <dl class="stats reveal">
+          <div class="stat">
+            <dt>{{t:home.statProcesses}}</dt>
+            <dd>1</dd>
+            <p>{{t:home.statProcessesNote}}</p>
+          </div>
+          <div class="stat">
+            <dt>{{t:home.statRam}}</dt>
+            <dd>~50<small>MB</small></dd>
+            <p>{{t:home.statRamNote}}</p>
+          </div>
+          <div class="stat">
+            <dt>{{t:home.statCpu}}</dt>
+            <dd>0.2&ndash;1<small>%</small></dd>
+            <p>{{t:home.statCpuNote}}</p>
+          </div>
+          <div class="stat">
+            <dt>{{t:home.statStart}}</dt>
+            <dd>0.35<small>s</small></dd>
+            <p>{{t:home.statStartNote}}</p>
+          </div>
+        </dl>
+        <p class="footnote">{{t:home.statFootnote}}</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container split">
+        <div class="split-text reveal">
+          <h2>{{t:home.viewerTitle}}</h2>
+          <p class="lede">{{t:home.viewerLede}}</p>
+          <ul class="checks">
+            <li>{{t:home.viewerCheck1}}</li>
+            <li>{{t:home.viewerCheck2}}</li>
+            <li>{{t:home.viewerCheck3}}</li>
+          </ul>
+        </div>
+        <figure class="split-shot reveal">
+          <img src="{{asset:/img/process-viewer.webp}}" width="862" height="676" alt="{{a:home.viewerAlt}}" loading="lazy">
+        </figure>
+      </div>
+    </section>
+
+    <section class="band">
+      <div class="container band-head reveal">
+        <h2>{{t:home.looksTitle}}</h2>
+        <p class="lede">{{t:home.looksLede}}</p>
+      </div>
+      <figure class="band-shot reveal">
+        <img src="{{asset:/img/call.webp}}" width="1900" height="1050" alt="{{a:home.looksAlt}}" loading="lazy">
+      </figure>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <h2 class="reveal">{{t:home.featuresTitle}}</h2>
+        <ol class="index">
+          <li class="reveal"><span class="index-n">01</span><h3>{{t:home.f1Title}}</h3><p>{{t:home.f1Text}}</p></li>
+          <li class="reveal"><span class="index-n">02</span><h3>{{t:home.f2Title}}</h3><p>{{t:home.f2Text}}</p></li>
+          <li class="reveal"><span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p></li>
+          <li class="reveal"><span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p></li>
+          <li class="reveal"><span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="section" id="privacy">
+      <div class="container">
+        <h2 class="center reveal">{{t:home.privacyTitle1}}<br>{{t:home.privacyTitle2}}</h2>
+        <div class="privacy">
+          <div class="term reveal" role="img" aria-label="{{a:home.termLabel}}">
+            <div class="term-bar"><i></i><i></i><i></i><span>~/Downloads</span></div>
+            <pre><code><span class="p">$</span> gh release verify-asset v0.4.51 \
+    RustCordSetup-0.4.51.exe -R VRonGitHub/RustCord
+<span class="d">Calculated digest for RustCordSetup-0.4.51.exe:
+  sha256:9cc055c17e807366a67e12f0db1d8acc23…
+Resolved tag v0.4.51 to sha1:53bab1d4b399…
+Loaded attestation from GitHub API</span>
+
+<span class="ok">✓ Verification succeeded!</span> RustCordSetup-0.4.51.exe
+  is present in release v0.4.51
+<span class="p">$</span> <span class="cursor"></span></code></pre>
+          </div>
+          <div class="privacy-card reveal">
+            <ul class="checks">
+              <li>{{t:home.check1}}</li>
+              <li>{{t:home.check2}}</li>
+              <li>{{t:home.check3}}</li>
+              <li>{{t:home.check4}}</li>
+            </ul>
+            <p class="mono-meta">{{t:home.licenseLine}}</p>
+            <div class="row">
+              <a class="btn btn-ghost" href="https://github.com/VRonGitHub/RustCord">
+                <svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#github"/></svg>
+                {{t:home.viewSource}}
+              </a>
+              <a class="text-link" href="https://github.com/VRonGitHub/RustCord#privacy">{{t:home.connections}} <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="cta">
+      <div class="container center">
+        <h2 class="cta-title reveal">{{t:home.ctaTitle1}}<br>{{t:home.ctaTitle2}}</h2>
+        <p class="lede reveal">{{t:home.ctaLede}}</p>
+        <div class="cta-actions reveal">
+          <a class="btn btn-primary btn-lg" href="/download/windows" data-download
+             data-label-windows="{{a:home.downloadWindows}}" data-label-linux="{{a:home.downloadLinux}}"
+             data-label-macos="{{a:home.downloadMacos}}" data-label-other="{{a:home.downloadOther}}"
+             data-page="{{href:/download}}">
+            <svg class="os-icon os-windows" width="16" height="16" aria-hidden="true"><use href="/icons.svg#windows"/></svg>
+            <svg class="os-icon os-macos" width="16" height="16" aria-hidden="true"><use href="/icons.svg#macos"/></svg>
+            <svg class="os-icon os-linux" width="16" height="16" aria-hidden="true"><use href="/icons.svg#linux"/></svg>
+            <svg class="os-icon os-other" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            <span data-download-label>{{t:home.downloadWindows}}</span>
+          </a>
+          <a class="btn btn-ghost btn-lg" href="{{href:/download}}">{{t:home.otherPlatforms}}</a>
+        </div>
+      </div>
+    </section>

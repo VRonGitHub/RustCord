@@ -1,0 +1,43 @@
+    <article class="container legal">
+      <header class="legal-head rise">
+        <p class="legal-kicker">Legal</p>
+        <h1>Security policy</h1>
+        <p class="legal-date">Last updated 20 December 2026</p>
+      </header>
+
+      <div class="legal-body rise d1">
+        <p class="legal-lead">If you find something in RustCord or on this site that could put someone at risk, report it privately, not in a public issue.</p>
+        <p><a class="btn btn-primary" href="https://github.com/VRonGitHub/RustCord/security/advisories/new"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#shield"/></svg>Report a security problem</a></p>
+        <p>The report goes through GitHub's private vulnerability reporting: only you and the maintainer can see it until it's fixed and published.</p>
+
+        <h2>What belongs here</h2>
+        <ul>
+          <li>a way to read or leak someone's Discord token or other login data</li>
+          <li>a message, embed, link or file that makes RustCord run code, open something it shouldn't, or crash for everyone who sees it</li>
+          <li>a Rencord plugin or theme that can reach beyond what it's allowed to</li>
+          <li>anything another program on the same computer can abuse through RustCord, such as the Rich Presence connection</li>
+          <li>a problem with rustcord.app itself, or with how releases are built and published</li>
+        </ul>
+        <p>Please include the RustCord version, your operating system and the steps that trigger it. Ordinary bugs go in the <a href="https://github.com/VRonGitHub/RustCord/issues">issues</a>.</p>
+
+        <h2>Supported versions</h2>
+        <p>Fixes go into the newest release (and the newest beta, when there is one), so please update before reporting. RustCord updates itself unless you've turned that off.</p>
+
+        <h2>Check that a download is genuine</h2>
+        <p>Download RustCord only from <a href="/download">rustcord.app/download</a> or its <a href="https://github.com/VRonGitHub/RustCord/releases">GitHub releases</a>. From 0.4.48 on, a published release can't be changed, and every file carries GitHub's attestation of the build that made it. With the <a href="https://cli.github.com">GitHub CLI</a>:</p>
+        <pre class="legal-code"><code>gh release verify-asset v0.4.51 RustCordSetup-0.4.51.exe -R VRonGitHub/RustCord</code></pre>
+        <p>Each file also has a <code>.sha256</code> checksum beside it:</p>
+        <pre class="legal-code"><code>sha256sum -c RustCord-0.4.51-linux-x86_64.tar.gz.sha256        # Linux
+shasum -a 256 -c RustCord-0.4.51-macos-universal.dmg.sha256    # macOS
+Get-FileHash RustCordSetup-0.4.51.exe                          # Windows (PowerShell)</code></pre>
+        <p>RustCord's automatic updates check every download against its checksum and its Ed25519 signature (the <code>.sig</code> file beside it) with a key built into RustCord, and install nothing that doesn't match.</p>
+
+        <h2>Fake download sites</h2>
+        <p>Sites that offer RustCord elsewhere, such as rustcord.net, aren't connected to the project. That one served malware next to the real installer. If you find another one, report it in the <a href="https://github.com/VRonGitHub/RustCord/issues">issues</a> so others are warned.</p>
+
+        <h2>This site</h2>
+        <p>rustcord.app loads nothing from other sites and sends a strict Content Security Policy. Its security contact is also published at <a href="/.well-known/security.txt">/.well-known/security.txt</a>.</p>
+
+        <p class="legal-see">See also: <a href="/terms">Terms of use</a> · <a href="/privacy">Privacy notice</a></p>
+      </div>
+    </article>

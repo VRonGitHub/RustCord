@@ -1,0 +1,131 @@
+    <div class="dl" id="dl" data-channel="stable" data-releases="{{v:releases}}"
+         data-text-beta-age="{{a:download.betaAge}}" data-text-no-beta="{{a:download.noBeta}}"
+         data-text-unavailable="{{a:download.unavailable}}" data-text-copy="{{a:download.copy}}"
+         data-text-copied="{{a:download.copied}}">
+      <header class="dl-head">
+        <div class="sky" aria-hidden="true"></div>
+        <div class="dl-title rise">
+          <span class="dl-icon">
+            <img class="icon-stable" src="/favicon.svg" width="64" height="64" alt="">
+            <img class="icon-beta" src="/icon-beta.svg" width="64" height="64" alt="">
+          </span>
+          <h1>{{t:download.heading}}</h1>
+        </div>
+        <div class="channels rise d1" role="tablist" aria-label="{{a:download.channelLabel}}">
+          <span class="channel-thumb" aria-hidden="true"></span>
+          <button type="button" role="tab" data-channel="stable" aria-selected="true">{{t:download.stable}}</button>
+          <button type="button" role="tab" data-channel="beta" aria-selected="false" tabindex="-1">{{t:download.beta}}</button>
+        </div>
+        <p class="dl-meta rise d2">
+          <a class="release-link" data-release-link href="https://github.com/VRonGitHub/RustCord/releases/tag/{{v:tag}}"><span data-release-label>{{v:tag}}</span><svg class="arrow" width="12" height="12" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+        </p>
+        <p class="dl-note rise d2"><span class="for-stable">{{t:download.stableNote}}</span><span class="for-beta">{{t:download.betaNote}}</span></p>
+      </header>
+
+      <div class="container dl-body">
+        <div class="dl-platforms">
+          <section class="dl-os rise d3" id="windows" data-os="windows">
+            <div class="dl-os-head">
+              <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#windows"/></svg>
+              <h2>Windows</h2>
+            </div>
+            <a class="dl-card" href="/download/windows" data-asset="windows">
+              <span class="card-icon"><img class="icon-stable" src="/favicon.svg" width="28" height="28" alt=""><img class="icon-beta" src="/icon-beta.svg" width="28" height="28" alt=""></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.windowsCard}}</span>
+                <span class="card-format">.exe · x64</span>
+              </span>
+              <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            </a>
+            <p class="dl-file"><code data-file="windows">{{v:fileWindows}}</code></p>
+            <p class="dl-os-note">{{t:download.windowsNote}}</p>
+          </section>
+
+          <section class="dl-os rise d3" id="macos" data-os="macos">
+            <div class="dl-os-head">
+              <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#macos"/></svg>
+              <h2>macOS</h2>
+              <span class="tag">{{t:download.experimental}}</span>
+            </div>
+            <a class="dl-card" href="/download/macos" data-asset="macos">
+              <span class="card-icon"><img class="icon-stable" src="/favicon.svg" width="28" height="28" alt=""><img class="icon-beta" src="/icon-beta.svg" width="28" height="28" alt=""></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.macCard}}</span>
+                <span class="card-format">.dmg · {{t:download.macFormat}}</span>
+              </span>
+              <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            </a>
+            <p class="dl-file"><code data-file="macos">{{v:fileMacos}}</code></p>
+            <p class="dl-os-note">{{t:download.macNote}}</p>
+          </section>
+
+          <section class="dl-os rise d3" id="linux" data-os="linux">
+            <div class="dl-os-head">
+              <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#linux"/></svg>
+              <h2>Linux</h2>
+              <span class="tag">{{t:download.experimental}}</span>
+            </div>
+            <a class="dl-card" href="/download/linux" data-asset="linux">
+              <span class="card-icon"><img class="icon-stable" src="/favicon.svg" width="28" height="28" alt=""><img class="icon-beta" src="/icon-beta.svg" width="28" height="28" alt=""></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.linuxCard}}</span>
+                <span class="card-format">.tar.gz · x86_64</span>
+              </span>
+              <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            </a>
+            <a class="dl-card for-stable" href="https://aur.archlinux.org/packages/rustcord-bin">
+              <span class="card-icon card-icon-mono"><svg width="20" height="20" aria-hidden="true"><use href="/icons.svg#linux"/></svg></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.aurCard}}</span>
+                <span class="card-format">{{t:download.aurFormat}}</span>
+              </span>
+              <svg class="card-go" width="14" height="14" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg>
+            </a>
+            <p class="dl-file"><code data-file="linux">{{v:fileLinux}}</code></p>
+            <p class="dl-os-note">{{t:download.linuxNote}}</p>
+          </section>
+        </div>
+
+        <section class="dl-terminal rise d4" id="terminal">
+          <div class="dl-os-head">
+            <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#terminal"/></svg>
+            <h2>{{t:download.terminal}}</h2>
+          </div>
+          <div class="cli-grid">
+            <div class="cli for-stable">
+              <p>{{t:download.scoop}}</p>
+              <div class="cli-line"><code>scoop bucket add rustcord https://github.com/VRonGitHub/RustCord</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+              <div class="cli-line"><code>scoop install rustcord/rustcord</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+            </div>
+            <div class="cli for-stable">
+              <p>{{t:download.arch}}</p>
+              <div class="cli-line"><code>yay -S rustcord-bin</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+            </div>
+            <div class="cli">
+              <p>{{t:download.linuxInstall}}</p>
+              <div class="cli-line"><code>tar -xzf <span data-file="linux">{{v:fileLinux}}</span></code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+              <div class="cli-line"><code>cd RustCord-<span data-version>{{v:version}}</span>-linux-x86_64 &amp;&amp; ./install.sh</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+            </div>
+            <div class="cli">
+              <p>{{t:download.macQuarantine}}</p>
+              <div class="cli-line"><code>xattr -dr com.apple.quarantine /Applications/RustCord.app</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+            </div>
+            <div class="cli cli-wide">
+              <p>{{t:download.verify}}</p>
+              <div class="cli-line"><code>gh release verify-asset <span data-tag>{{v:tag}}</span> <span data-file="windows">{{v:fileWindows}}</span> -R VRonGitHub/RustCord</code><button type="button" class="copy" aria-label="{{a:download.copy}}"><svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#copy"/></svg></button></div>
+            </div>
+          </div>
+          <p class="cli-note for-beta">{{t:download.managersNote}}</p>
+        </section>
+
+        <p class="dl-all rise d4">{{t:download.allBuilds}}</p>
+
+        <div class="warn rise d4">
+          <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#shield"/></svg>
+          <div>
+            <p>{{t:download.warnFake}}</p>
+            <p>{{t:download.warnTos}}</p>
+          </div>
+        </div>
+      </div>
+    </div>

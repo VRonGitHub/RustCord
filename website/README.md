@@ -1,0 +1,58 @@
+# RustCord's website
+
+The site at [rustcord.app](https://rustcord.app): static pages on Cloudflare Pages, built by
+`build.mjs` (Node 18 or newer, no packages), plus three small Pages Functions.
+
+```
+src/layout.html      the frame every page shares (nav, language menu, footer)
+src/pages/*.html     home, download, terms, privacy, security, 404
+src/i18n/*.json      the strings, one file per language, keyed like en.json
+static/              copied as is: styles, script, fonts, icons, screenshots, _headers
+lib/github.js        reads releases and stars from GitHub (used by the build and the Functions)
+functions/           /download/<os>, /api/releases, /api/stars
+```
+
+The home and download pages come in 11 languages (English at `/`, the others under `/de/`,
+`/ja/` and so on). Terms, privacy and security are English only. A translation whose
+`[links]`, `**bold**` or `{placeholders}` don't match English falls back to English, and the
+build says so.
+
+## Releases and stars
+
+- `/download/windows`, `/download/macos` and `/download/linux` redirect to that file of the
+  newest full release; `?channel=beta` picks the newest beta instead (the newest release if
+  no beta is newer).
+- `/api/releases` returns both channels' tags and dates, and `/api/stars` the star count.
+
+They read GitHub's `releases.atom` feed and its API, and keep each answer for 5 minutes (in
+the isolate and in Cloudflare's edge cache). Without the feed, stable comes from where
+`releases/latest` redirects; with no answer at all, downloads go to the releases page. So a new release needs no redeploy:
+the build only bakes in the numbers a page shows before its script has fetched fresh ones.
+
+The pages load nothing from other sites: the font (Inter, SIL Open Font License, see
+`static/fonts/OFL.txt`) and the screenshots (RustCord's demo mode) are served from here, and
+there are no analytics or cookies.
+
+## Run it locally
+
+```sh
+cd website
+node build.mjs
+npx wrangler pages dev dist
+```
+
+`node build.mjs --offline` reuses the release and star numbers from the last build.
+
+## Deploy
+
+```sh
+cd website
+node build.mjs
+npx wrangler pages deploy --branch main
+```
+
+Every static file a page links (`/styles.css?v=…`, `/img/…?v=…`) carries a hash of its
+content, so browsers can keep them for a year and still get each new version.
+
+The design follows [T3 Code's site](https://t3.codes); see `THIRD-PARTY.md` for its licence
+and the others.
