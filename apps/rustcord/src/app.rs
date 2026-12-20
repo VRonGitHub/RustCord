@@ -101,6 +101,7 @@ pub const REPLACE_RUNNING: &str = "--replace";
 /// demo (`--demo`), a test window (`RUSTCORD_KEEP_OTHERS`) or a developer
 /// build (`cargo run`) neither hands a launch over to a running RustCord nor
 /// takes one over from a launch: they start, and are replaced, as before.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn single_instance() -> bool {
     !cfg!(debug_assertions)
         && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none()
@@ -268,7 +269,7 @@ pub struct RustCord {
     /// A message held back by slowmode: the timer shows red for a second.
     pub slowmode_flash: Option<(Id, Instant)>,
     pub reply: Option<ReplyTarget>,
-    pub last_typing_sent: Option<(Id, Instant)>,
+    pub typing_signal: crate::typing_signal::TypingSignal,
     pub editing: Option<EditState>,
     pub context_menu: Option<ContextMenu>,
     pub revealed: HashSet<(Id, usize)>,
@@ -912,7 +913,7 @@ impl RustCord {
             slowmode_ends: HashMap::new(),
             slowmode_flash: None,
             reply: None,
-            last_typing_sent: None,
+            typing_signal: Default::default(),
             editing: None,
             context_menu: None,
             revealed: HashSet::new(),
@@ -1860,6 +1861,7 @@ impl RustCord {
         self.channel_scroll.clear();
         self.channel_scroll_restored.clear();
         self.drafts.clear();
+        self.typing_signal = Default::default();
         self.slowmode_ends.clear();
         self.reply = None;
         self.editing = None;
@@ -4399,7 +4401,7 @@ impl RustCord {
             ..Default::default()
         };
         self.store.insert_message(local);
-        self.last_typing_sent = None;
+        self.typing_signal.message_sent(channel);
         // (Counts towards Frequently Used, as Discord counts emoji you send.)
         self.track_emoji(used.unwrap_or_else(|| crate::ui::emoji_frecency::keys_in_text(&out.content)), false);
         self.backend.send(Command::Send(out));
@@ -4448,15 +4450,20 @@ impl RustCord {
     }
 
     pub fn maybe_send_typing(&mut self, channel: Id) {
-        let fresh = self
-            .last_typing_sent
-            .is_some_and(|(c, t)| c == channel && t.elapsed() < Duration::from_secs(8));
-        if fresh {
-            return;
+        self.typing_signal.typed(channel, Instant::now());
+    }
+
+    /// Say you're typing once the signal is due (see `typing_signal`), and
+    /// draw a frame then.
+    fn typing_tick(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if let Some(channel) = self.typing_signal.due(now) {
+            if self.rencord.typing(channel) {
+                self.backend.send(Command::Typing(channel));
+            }
         }
-        self.last_typing_sent = Some((channel, Instant::now()));
-        if self.rencord.typing(channel) {
-            self.backend.send(Command::Typing(channel));
+        if let Some(at) = self.typing_signal.next() {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
         }
     }
 
@@ -5009,12 +5016,17 @@ impl RustCord {
     /// Appearance → "Same as Device Theme": light with Windows' light mode,
     /// your dark theme otherwise.
     fn follow_device_theme(&mut self) {
-        if !self.prefs.theme_follow_device || self.device_theme_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+        if !self.prefs.theme_follow_device || !cfg!(target_os = "linux") && self.device_theme_at.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
             return;
         }
-        self.device_theme_at = Some(Instant::now());
+        if !cfg!(target_os = "linux") {
+            self.device_theme_at = Some(Instant::now());
+        }
         let light = crate::tray::system_light_theme();
         let current = if self.rencord.theme.base.is_empty() { "dark" } else { self.rencord.theme.base.as_str() };
+        if light && current == "light" {
+            return;
+        }
         let want = if light {
             "light".to_string()
         } else if current == "light" {
@@ -5031,23 +5043,44 @@ impl RustCord {
     /// away when it changes (no restart), again when the colours turn light
     /// or dark (the backdrop's tint follows them) or it is asked to stay
     /// see-through while another window is active.
-    fn sync_backdrop(&mut self) {
-        let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
-        if self.hwnd == 0 || self.backdrop_asked == Some(asked) {
+    fn sync_backdrop(&mut self, ctx: &egui::Context) {
+        if self.hwnd == 0 {
             return;
         }
-        self.backdrop_asked = Some(asked);
-        let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
-        match (asked.0, on) {
-            (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
-            (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
-            (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
-            _ => {}
+        let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
+        if self.backdrop_asked != Some(asked) {
+            self.backdrop_asked = Some(asked);
+            let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
+            match (asked.0, on) {
+                (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
+                (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
+                (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
+                _ => {}
+            }
+            if on != self.see_through {
+                // No longer see-through: the menu (and its buttons) is back.
+                if !on {
+                    crate::backdrop::window_menu(self.hwnd, true);
+                }
+                self.see_through = on;
+                crate::style::set_see_through_text(on);
+                self.apply_theme();
+            }
         }
-        if on != self.see_through {
-            self.see_through = on;
-            crate::style::set_see_through_text(on);
-            self.apply_theme();
+        // Windows' own window buttons would show through RustCord's title
+        // bar (see `backdrop::window_menu`), from the frame it turns
+        // see-through. With Windows' title bar they are the buttons, and
+        // winit gives the menu back when it switches to it.
+        if self.see_through && !self.native_frame {
+            // (Kept while the window menu shows: checked again soon.)
+            if !crate::backdrop::window_menu(self.hwnd, false) {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            // Alt+Space opens the window menu, as on any window.
+            if ctx.input(|i| i.modifiers.alt && !i.modifiers.ctrl && i.key_pressed(egui::Key::Space)) {
+                crate::backdrop::open_window_menu(self.hwnd);
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
         }
     }
 
@@ -5857,9 +5890,12 @@ impl eframe::App for RustCord {
             let embed_live = self.embed_view.as_ref().is_some_and(|v| v.idle().is_none_or(|idle| idle < Duration::from_secs(3)));
             let web_page_open = self.login_view.is_some() || self.retired_login_view.is_some() || self.captcha.as_ref().is_some_and(|c| c.view.is_some()) || embed_live;
             crate::linux::pump(ctx, web_page_open);
-            // RustCord was launched again: that one replaces this one.
+            // A restart replaces this instance; a normal launch shows it.
             if crate::linux::quit_asked() {
                 self.quit(ctx);
+            }
+            if crate::linux::show_asked() {
+                self.show_window(ctx);
             }
         }
         self.tray_actions(ctx);
@@ -5949,7 +5985,8 @@ impl eframe::App for RustCord {
             Screen::Main => self.main_ui(ctx),
         }
         self.check_window_frame(ctx);
-        self.sync_backdrop();
+        self.typing_tick(ctx);
+        self.sync_backdrop(ctx);
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();
         if !wanted.is_empty() {
@@ -6117,10 +6154,9 @@ impl eframe::App for RustCord {
                 // On Linux RustCord starts the browser itself, so that it gets
                 // the desktop's environment rather than the X11 one RustCord's
                 // window runs with (see `linux::prefer_x11`).
+                let opened = dry_run || (!middle && self.open_app_link(&u.url));
                 #[cfg(target_os = "linux")]
-                let opened = dry_run || crate::linux::open_url(&u.url);
-                #[cfg(not(target_os = "linux"))]
-                let opened = dry_run;
+                let opened = opened || crate::linux::open_url(&u.url);
                 if !opened {
                     ctx.output_mut(|o| o.open_url = Some(u));
                 }
