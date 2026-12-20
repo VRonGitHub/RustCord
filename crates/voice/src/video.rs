@@ -130,6 +130,7 @@ pub(crate) struct Rate {
     maximum: u32,
     at: Instant,
     last_congestion: Instant,
+    clean_reports: u8,
     loss: Option<u8>,
     limit: Option<(u32, Instant)>,
     estimate: Option<u32>,
@@ -141,6 +142,7 @@ impl Rate {
             maximum,
             at: now,
             last_congestion: now,
+            clean_reports: 0,
             loss: None,
             limit: None,
             estimate: None,
@@ -152,24 +154,42 @@ impl Rate {
         }
         if let Some(estimate) = estimate {
             // REMB describes the wire rate; leave room for RTP/AEAD and bounded repairs.
-            let estimate = (u64::from(estimate) * 4 / 5) as u32;
             self.estimate = Some(self.estimate.map_or(estimate, |old| old.min(estimate)));
         }
     }
     pub fn tick(&mut self, now: Instant) -> Option<u32> {
+        self.update(now, false)
+    }
+    pub fn tick_stream(&mut self, now: Instant) -> Option<u32> {
+        self.update(now, true)
+    }
+    fn update(&mut self, now: Instant, stream: bool) -> Option<u32> {
         if now.duration_since(self.at) < Duration::from_secs(1) {
             return None;
         }
+        let timely = now.duration_since(self.at) < Duration::from_secs(2);
         self.at = now;
         let loss = self.loss.take();
         let estimate = self.estimate.take();
+        // Keep raw REMB so a missing report can immediately restore repair headroom.
+        let falling = matches!((estimate, self.limit), (Some(new), Some((old, _))) if new < old);
+        let clean = stream && timely && !falling && loss == Some(0) && estimate.is_some();
+        self.clean_reports = if clean { self.clean_reports.saturating_add(1) } else { 0 };
         if let Some(estimate) = estimate {
             self.limit = Some((estimate, now));
         }
         let ceiling = self
             .limit
             .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(5))
-            .map_or(self.maximum, |(limit, _)| limit.min(self.maximum))
+            .map_or(self.maximum, |(limit, _)| {
+                let raw = u64::from(limit);
+                let budget = if self.clean_reports >= 5 {
+                    raw * 7 / 8
+                } else {
+                    raw * 4 / 5
+                };
+                (budget as u32).min(self.maximum)
+            })
             .max(250_000.min(self.maximum));
         let mut target = self.target.min(ceiling);
         // Fraction lost is /256. Reduce at >=5%, recover only below 2% for two seconds.
@@ -178,14 +198,27 @@ impl Rate {
             self.last_congestion = now;
         } else if target < self.target {
             self.last_congestion = now;
-        } else if (loss.is_some_and(|loss| loss <= 5) || (loss.is_none() && estimate.is_some()))
+        } else if (clean || (!stream && (loss.is_some_and(|loss| loss <= 5)
+            || (loss.is_none() && estimate.is_some()))))
             && now.duration_since(self.last_congestion) >= Duration::from_secs(2)
         {
+            // Probe faster only with both a clean report and fresh bandwidth headroom.
+            let divisor = if clean { 10 } else { 20 };
             target = target
-                .saturating_add((target / 20).max(25_000))
+                .saturating_add((target / divisor).max(25_000))
                 .min(ceiling);
         }
         target = target.clamp(250_000.min(self.maximum), self.maximum);
+        if stream && target != self.target {
+            log::debug!(
+                "go live rate: target {} -> {} kbps, ceiling {} kbps, REMB kbps {:?}, loss /256 {:?}",
+                self.target / 1000,
+                target / 1000,
+                ceiling / 1000,
+                estimate.map(|n| n / 1000),
+                loss
+            );
+        }
         if target == self.target {
             return None;
         }
@@ -434,6 +467,77 @@ fn nalus(frame: &[u8]) -> Result<Vec<&[u8]>, &'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_headroom_requires_consistent_clean_reports() {
+        let start = Instant::now();
+        let mut rate = Rate::new(20_000_000, start);
+        let mut step = |sec, loss, estimate, stream| {
+            rate.observe(loss, estimate);
+            let now = start + Duration::from_secs(sec);
+            if stream {
+                rate.tick_stream(now);
+            } else {
+                rate.tick(now);
+            }
+            rate.target
+        };
+        let cap = Some(4_200_000);
+        for sec in 1..5 {
+            assert_eq!(step(sec, Some(0), cap, true), 3_360_000);
+        }
+        assert_eq!(step(5, Some(0), cap, true), 3_675_000);
+        assert_eq!(step(6, None, None, true), 3_360_000);
+        for sec in 7..=11 {
+            step(sec, Some(0), cap, true);
+        }
+        assert_eq!(step(12, Some(1), cap, true), 3_360_000);
+        for sec in 13..=17 {
+            step(sec, Some(0), cap, true);
+        }
+        assert_eq!(step(18, Some(0), Some(3_000_000), true), 2_400_000);
+        for sec in 19..=25 {
+            assert_eq!(step(sec, Some(0), Some(3_000_000), false), 2_400_000);
+        }
+    }
+
+    #[test]
+    fn poor_stream_feedback_cannot_raise_a_reduced_target() {
+        for (second, loss, estimate) in [
+            (4, Some(0), 9_000_000),
+            (3, Some(0), 8_000_000),
+            (3, Some(1), 9_000_000),
+            (3, None, 9_000_000),
+        ] {
+            let start = Instant::now();
+            let mut rate = Rate::new(10_000_000, start);
+            for (sec, cap) in [(1, 4_000_000), (2, 9_000_000)] {
+                rate.observe(Some(0), Some(cap));
+                rate.tick_stream(start + Duration::from_secs(sec));
+            }
+            rate.observe(loss, Some(estimate));
+            assert_eq!(rate.tick_stream(start + Duration::from_secs(second)), None);
+            assert_eq!(rate.target, 3_200_000);
+            assert_eq!(rate.clean_reports, 0);
+        }
+    }
+
+    #[test]
+    fn stream_recovers_with_clean_feedback_only() {
+        let start = Instant::now();
+        let mut rate = Rate::new(10_000_000, start);
+        let mut step = |sec, loss, estimate| {
+            rate.observe(loss, estimate);
+            rate.tick_stream(start + Duration::from_secs(sec));
+            rate.target
+        };
+        assert_eq!(step(1, Some(0), Some(4_000_000)), 3_200_000);
+        assert_eq!(step(2, Some(0), Some(9_000_000)), 3_200_000);
+        assert_eq!(step(3, Some(0), Some(9_000_000)), 3_520_000);
+        assert_eq!(step(4, None, None), 3_520_000);
+        assert_eq!(step(5, Some(13), None), 2_816_000);
+        assert_eq!(step(6, Some(0), Some(2_000_000)), 1_600_000);
+    }
+
     use super::*;
     use crate::{crypto::Dave, test_mls::Delivery};
 

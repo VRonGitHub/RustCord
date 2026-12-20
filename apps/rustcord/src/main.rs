@@ -3,6 +3,7 @@
 mod accounts;
 mod apex;
 mod app;
+mod app_links;
 mod cache;
 mod clipboard;
 mod i18n;
