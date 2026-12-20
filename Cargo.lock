@@ -6205,6 +6205,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "zbus 5.19.0",
  "zstd",
 ]
 
@@ -9415,6 +9416,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "sync_wrapper",
+ "system-configuration",
  "tokio",
  "tokio-btls",
  "tokio-tungstenite 0.29.0",
@@ -9423,6 +9425,7 @@ dependencies = [
  "tower-http",
  "url",
  "webpki-root-certs",
+ "windows-registry",
  "wreq-proto",
  "wreq-rt",
 ]
