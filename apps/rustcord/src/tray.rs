@@ -79,6 +79,11 @@ pub struct Notification {
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_badge, set_quitting, set_tray_state, taskbar_restarted, set_window_icons, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
 pub use linux::{remove, set_tray_state, start};
+#[cfg(target_os = "linux")]
+mod appearance;
+#[cfg(target_os = "linux")]
+pub use appearance::{watch_appearance, system_animations, system_high_contrast, system_light_theme};
+
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub fn start(_: eframe::egui::Context) -> Option<Receiver<TrayAction>> {
@@ -180,15 +185,15 @@ pub fn add_edit_menu() {
     holder.setSubmenu(Some(&edit));
     bar.addItem(&holder);
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_animations() -> bool {
     true
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_light_theme() -> bool {
     false
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn system_high_contrast() -> bool {
     false
 }
