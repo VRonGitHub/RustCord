@@ -446,6 +446,9 @@ pub struct PendingUpload {
     pub name: String,
     pub description: String,
     pub spoiler: bool,
+    /// AnonymiseFileNames' button on the attachment: rename it or keep its
+    /// name (None: the plugin's default).
+    pub anonymise: Option<bool>,
     /// Pictures are in memory (for the preview); other files stay on disk
     /// until they are sent.
     pub data: discord::model::UploadData,
@@ -456,11 +459,13 @@ pub struct PendingUpload {
 }
 
 impl PendingUpload {
-    pub fn into_upload(self) -> discord::model::Upload {
+    /// The file as it is sent (the data is shared, not copied).
+    pub fn to_upload(&self) -> discord::model::Upload {
         discord::model::Upload {
-            filename: if self.spoiler { format!("SPOILER_{}", self.name) } else { self.name },
-            description: (!self.description.is_empty()).then_some(self.description),
-            data: self.data,
+            filename: if self.spoiler { format!("SPOILER_{}", self.name) } else { self.name.clone() },
+            description: (!self.description.is_empty()).then(|| self.description.clone()),
+            data: self.data.clone(),
+            anonymise: self.anonymise,
         }
     }
 }
@@ -1538,6 +1543,7 @@ impl RustCord {
             spoiler: name.starts_with("SPOILER_"),
             name: name.trim_start_matches("SPOILER_").to_owned(),
             description: String::new(),
+            anonymise: None,
             data,
             size,
         });
@@ -2328,6 +2334,28 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::merge_changed;
+    use super::PendingUpload;
+
+    #[test]
+    fn a_file_in_the_message_box_goes_out_with_its_choices_and_stays_until_sent() {
+        let u = PendingUpload {
+            name: "me.png".into(),
+            description: String::new(),
+            spoiler: true,
+            anonymise: Some(false),
+            data: discord::model::UploadData::Memory(std::sync::Arc::from(&b"x"[..])),
+            size: 1,
+            is_image: true,
+            uri: "bytes://me".into(),
+        };
+        let sent = u.to_upload();
+        assert_eq!((sent.filename.as_str(), sent.description, sent.anonymise), ("SPOILER_me.png", None, Some(false)));
+        // (The box's copy is still there, sharing the bytes, if a plugin blocks the message.)
+        match (&sent.data, &u.data) {
+            (discord::model::UploadData::Memory(a), discord::model::UploadData::Memory(b)) => assert!(std::sync::Arc::ptr_eq(a, b)),
+            _ => unreachable!(),
+        }
+    }
     use serde_json::json;
 
     #[test]

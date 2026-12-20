@@ -1914,7 +1914,7 @@ mod tests {
     fn stored_attachments_include_only_supplied_metadata() {
         let mut file = Upload {
             filename: "cat.png".into(), description: None,
-            data: UploadData::Disk("original.png".into()),
+            data: UploadData::Disk("original.png".into()), anonymise: None,
         };
         assert_eq!(stored_attachment(0, &file, "cloud/key"), json!({
             "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key"
@@ -1938,7 +1938,7 @@ mod tests {
             voice: Some(VoiceMessageMeta { duration_secs: 3.48, waveform: "AAB/".into() }),
             ..Default::default()
         };
-        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()) };
+        let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()), anonymise: None };
         let mut attachments = vec![stored_attachment(0, &file, "cloud/voice-message.ogg")];
         describe_voice_message(&mut attachments, msg.voice.as_ref().unwrap());
         let mut body = serde_json::to_value(&msg).unwrap();
