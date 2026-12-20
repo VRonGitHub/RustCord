@@ -776,7 +776,7 @@ fn demo_ready() -> Value {
         ],
         "private_channels": [
             { "id": DM_FERRIS.to_string(), "type": 1, "recipients": [user(FERRIS)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string() },
-            { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "recipients": [user(FERRIS), user(CORRO)],
+            { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "recipients": group_recipients(),
               "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 120_000).0.to_string() },
             { "id": DM_CLIPPY.to_string(), "type": 1, "recipients": [user(CLIPPY)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 600_000).0.to_string() },
             { "id": DM_SYSTEM.to_string(), "type": 1, "recipients": [user(SYSTEM)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 86_400_000).0.to_string() },
@@ -1076,6 +1076,37 @@ const FILLER: &[(u64, &str)] = &[
     (CLIPPY, "have you considered adding more lifetimes"),
 ];
 
+/// The group DM's members: Ferris and Corro, and with RUSTCORD_DEV_CALL (a
+/// pretend group call, for looking at a fuller one) Clippy, the bot and the
+/// suggested friend too.
+fn group_recipients() -> Value {
+    let mut people = vec![user(FERRIS), user(CORRO)];
+    if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+        people.extend([user(CLIPPY), user(BOT), user(SUGGESTED)]);
+    }
+    Value::Array(people)
+}
+
+/// With RUSTCORD_DEV_CALL: a call running in the group DM, Ferris and Corro
+/// (deafened) in it, ringing the bot; Clippy joins and leaves it every 10 s.
+async fn group_call(em: Emitter) {
+    let state = |id: u64, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": DM_GROUP.to_string(), "guild_id": null, "self_mute": deaf, "self_deaf": deaf });
+    dispatch(&em, "CALL_CREATE", json!({
+        "channel_id": DM_GROUP.to_string(), "message_id": "1", "region": "rotterdam",
+        "ringing": [BOT.to_string()], "voice_states": [state(FERRIS, false), state(CORRO, true)],
+    }));
+    let mut here = false;
+    loop {
+        sleep(Duration::from_secs(10)).await;
+        here = !here;
+        let mut v = state(CLIPPY, false);
+        if !here {
+            v["channel_id"] = Value::Null;
+        }
+        dispatch(&em, "VOICE_STATE_UPDATE", v);
+    }
+}
+
 /// Who's in Hangout: Clippy, and with RUSTCORD_DEV_CALL (a pretend call, for
 /// looking at a fuller one) Ferris (muted), Corro (deafened) and the bot too.
 fn hangout_voice() -> Value {
@@ -1328,6 +1359,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 if !started {
                     started = true;
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
+                    if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+                        tokio::spawn(group_call(em.clone()));
+                    }
                 }
             }
             Command::FetchMessages { channel, page } => {
