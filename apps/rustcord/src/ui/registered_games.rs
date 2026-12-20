@@ -20,7 +20,7 @@ impl RustCord {
     /// Game detection, each frame: started or stopped with the experiment
     /// (never in the demo), and what its thread found.
     pub fn games_tick(&mut self) {
-        let on = self.prefs.experiments.game_detection && !self.demo;
+        let on = crate::games::Games::enabled(self.prefs.experiments.game_detection, self.demo);
         if on != self.games.on {
             if on {
                 self.games.start(&self.ctx);

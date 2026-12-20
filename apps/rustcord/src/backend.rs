@@ -183,8 +183,8 @@ pub enum Command {
     /// mono 48 kHz samples, volume applied.
     VoiceMicSound(std::sync::Arc<[f32]>),
     /// Look at what your Spotify is playing and put it in (or take it out of) your
-    /// presence. `share`: "Share your detected activities" is on.
-    SpotifyPoll { share: bool, user: Id, fresh: bool },
+    /// presence (when the Spotify connection's "Display Spotify as your status" is on).
+    SpotifyPoll { user: Id, fresh: bool },
     /// "Listening to SoundCloud" (`crate::soundcloud`): `share` is whether
     /// to (online, sharing activity, the switch on). Sent when that changes
     /// and after each new session; the system says when the song changes.
@@ -527,6 +527,8 @@ impl Backend {
                     .build()
                     .expect("tokio runtime");
                 rt.block_on(async move {
+                    #[cfg(target_os = "linux")]
+                    tokio::spawn(crate::tray::watch_appearance(emitter.clone()));
                     if demo {
                         crate::demo::run(cmd_rx, emitter).await
                     } else {
@@ -551,6 +553,23 @@ impl Backend {
     pub fn commands(&self) -> UnboundedSender<Command> {
         self.tx.clone()
     }
+}
+
+/// One session's bulk acks (Mark as Read, Read All), sent one at a time.
+#[derive(Default)]
+struct AckQueue {
+    /// When Discord answered the last one.
+    last: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    /// The session is over: the lists still waiting aren't sent.
+    ended: std::sync::atomic::AtomicBool,
+}
+
+/// A new session starts with its own ack queue and no ack token: the last
+/// session's waiting acks are dropped, and its token isn't this one's.
+fn new_ack_session(queue: &mut std::sync::Arc<AckQueue>, token: &mut std::sync::Arc<tokio::sync::Mutex<Option<String>>>) {
+    queue.ended.store(true, std::sync::atomic::Ordering::Relaxed);
+    *queue = Default::default();
+    *token = Default::default();
 }
 
 /// One friend-list change waiting its turn in [`relationship_queue`].
@@ -913,7 +932,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // The voice channel's bitrate, applied to every call (64 kbit/s until the app says).
     let mut voice_bitrate: Option<u32> = None;
     // Discord hands back a token with each ack; the next ack sends it.
-    let ack_token: std::sync::Arc<tokio::sync::Mutex<Option<String>>> = Default::default();
+    let mut ack_token: std::sync::Arc<tokio::sync::Mutex<Option<String>>> = Default::default();
+    let mut ack_queue: std::sync::Arc<AckQueue> = Default::default();
     // Your presence, and the check of whether you're away (see `presence`).
     let presence: crate::presence::Shared = Default::default();
     tokio::spawn(crate::presence::watch(presence.clone()));
@@ -975,6 +995,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 em = base.for_session(session);
                 http = Http::new(Some(token.clone()));
+                new_ack_session(&mut ack_queue, &mut ack_token);
                 // The last account's Spotify token and track aren't this one's,
                 // nor are the games' activities still being looked up for it.
                 spotify_login.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1476,7 +1497,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::SoundCloud { share } => {
                 let _ = soundcloud.send(crate::soundcloud::Msg::Share { on: share, http: http.clone() });
             }
-            Command::SpotifyPoll { share, user, fresh } => {
+            Command::SpotifyPoll { user, fresh } => {
                 use std::sync::atomic::Ordering::SeqCst;
                 // (A new gateway session knows nothing of what was sent before.)
                 if fresh {
@@ -1493,9 +1514,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let same_login = move || login.load(SeqCst) == started;
                 tokio::spawn(async move {
                     let now = async {
-                        if !share {
-                            return None;
-                        }
                         // The token lasts an hour; "no Spotify here" is asked again every ten minutes.
                         let cached = cache.lock().ok().and_then(|c| c.clone()).filter(|(token, at)| at.elapsed().as_secs() < if token.is_some() { 45 * 60 } else { 10 * 60 });
                         let token = match cached {
@@ -1725,12 +1743,26 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::AckBulk(lists) => {
-                let (http, em) = (http.clone(), em.clone());
+                let (http, em, queue) = (http.clone(), em.clone(), ack_queue.clone());
                 tokio::spawn(async move {
                     // (All at once, Discord answered "too many requests" to the later ones.)
+                    // Back to back as well: this route has a limit its headers don't show
+                    // (429s 1.2 s apart, each asking to wait ~0.7 s). So every bulk ack,
+                    // from this Mark as Read or another one clicked meanwhile, takes its
+                    // turn and goes a second after the last one was answered, as on
+                    // Discord web.
                     for read_states in lists {
+                        let mut last = queue.last.lock().await;
+                        if let Some(at) = *last {
+                            tokio::time::sleep_until(at + std::time::Duration::from_secs(1)).await;
+                        }
+                        if queue.ended.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         let body = serde_json::json!({ "read_states": read_states });
                         let result = http.request(reqwest::Method::POST, "/read-states/ack-bulk", Some(body)).await.map_err(|e| format!("{e:#}"));
+                        *last = Some(tokio::time::Instant::now());
+                        drop(last);
                         let failed = result.is_err();
                         em.emit(Event::Api { tag: "gm:ack".into(), result });
                         if failed {
@@ -1940,6 +1972,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.stop();
                 }
                 tokio::spawn(end_session(std::mem::replace(&mut http, Http::new(None)), done));
+                new_ack_session(&mut ack_queue, &mut ack_token);
                 if let Some(h) = registry.take() {
                     h.abort();
                 }
@@ -1953,6 +1986,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     p.stop();
                 }
                 http = Http::new(None);
+                new_ack_session(&mut ack_queue, &mut ack_token);
                 if let Some(h) = registry.take() {
                     h.abort();
                 }
@@ -2425,11 +2459,25 @@ async fn account_request(http: &Http, method: reqwest::Method, path: &str, body:
 
 #[cfg(test)]
 mod tests {
-    use super::not_a_theme;
+    use super::{new_ack_session, not_a_theme, AckQueue};
     use reqwest::StatusCode;
 
     /// The start of what GitHub Pages answers for a mistyped link.
     const GITHUB_404: &[u8] = b"\n\n\n\n\n<!DOCTYPE html>\n<html>\n  <head>\n    <meta http-equiv=\"Content-type\" content=\"text/html; charset=utf-8\">\n    <title>Page not found &middot; GitHub Pages</title>";
+
+    #[test]
+    fn a_new_session_drops_the_last_ones_acks_and_token() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut queue: std::sync::Arc<AckQueue> = Default::default();
+        let mut token = std::sync::Arc::new(tokio::sync::Mutex::new(Some("last".to_string())));
+        let (old_queue, old_token) = (queue.clone(), token.clone());
+        new_ack_session(&mut queue, &mut token);
+        // The old session's waiting lists stop; the new session starts clean.
+        assert!(old_queue.ended.load(Relaxed));
+        assert!(!queue.ended.load(Relaxed));
+        assert!(token.try_lock().unwrap().is_none());
+        assert_eq!(old_token.try_lock().unwrap().as_deref(), Some("last"));
+    }
 
     #[test]
     fn a_theme_link_that_failed_is_no_theme() {

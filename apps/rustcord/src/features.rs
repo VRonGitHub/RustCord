@@ -132,6 +132,9 @@ pub struct ComposeTools {
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
     /// Ctrl+V went down this frame (see `crate::clipboard`).
     pub paste_key: bool,
+    /// The composer whose input method is composing a word (preedit text
+    /// showing): its Enter confirms the word instead of sending (#383).
+    pub ime_channel: Option<Id>,
     pub upload_edit: Option<UploadEdit>,
     /// Channel, message and attachment awaiting confirmation.
     pub remove_attachment: Option<(Id, Id, Id)>,
