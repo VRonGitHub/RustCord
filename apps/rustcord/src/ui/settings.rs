@@ -3621,7 +3621,10 @@ impl RustCord {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
-                    ui.data_mut(|d| if recording { d.remove::<Toggle>(rec_id) } else { d.insert_temp(rec_id, which) });
+                    ui.data_mut(|d| {
+                        d.remove::<(u32, u32)>(rec_id.with("buttons"));
+                        if recording { d.remove::<Toggle>(rec_id) } else { d.insert_temp(rec_id, which) }
+                    });
                 }
                 if combo.is_some() && !recording {
                     ui.add_space(8.0);
@@ -3652,9 +3655,20 @@ impl RustCord {
         if recording {
             note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key or a side mouse button.");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            // (Mouse buttons are kept until all are let go: a second can join the first.)
+            let buttons_id = rec_id.with("buttons");
+            let mut buttons = ui.data(|d| d.get_temp::<(u32, u32)>(buttons_id));
+            let pressed = crate::hotkey::record_step(&mut buttons, crate::hotkey::toggle_combo_pressed());
+            ui.data_mut(|d| match buttons {
+                Some(b) => d.insert_temp(buttons_id, b),
+                None => d.remove::<(u32, u32)>(buttons_id),
+            });
             if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| d.remove::<Toggle>(rec_id));
-            } else if let Some(c) = crate::hotkey::toggle_combo_pressed().filter(|(key, _)| *key != 0x1b) {
+                ui.data_mut(|d| {
+                    d.remove::<Toggle>(rec_id);
+                    d.remove::<(u32, u32)>(buttons_id);
+                });
+            } else if let Some(c) = pressed.filter(|(key, _)| *key != 0x1b) {
                 // (Another toggle's shortcut can't be this one's too, nor one
                 // that a press of it would also set off.)
                 if Toggle::ALL.into_iter().filter(|o| *o != which).all(|o| self.voice_ui.prefs.toggle_key(o).is_none_or(|other| !crate::hotkey::combos_overlap(other, c))) {
