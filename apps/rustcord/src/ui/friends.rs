@@ -752,7 +752,14 @@ impl RustCord {
             FriendAct::Nickname => self.open_friend_nickname(user),
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
-            FriendAct::Ignore(on) => self.backend.send(crate::backend::Command::Ignore { user, on }),
+            FriendAct::Ignore(on) => {
+                // (Ignoring someone's request takes it off the list: no
+                // RelationshipNotifier notice for that.)
+                if on {
+                    self.social_own(user);
+                }
+                self.backend.send(crate::backend::Command::Ignore { user, on })
+            }
             FriendAct::Block(on) => self.set_blocked(user, on),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),

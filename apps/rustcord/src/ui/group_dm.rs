@@ -760,6 +760,7 @@ impl RustCord {
         });
         if confirm {
             log::info!("group dm: leaving {} (silent={})", dialog.channel, dialog.silent);
+            self.social_own(dialog.channel);
             self.backend.send(crate::backend::Command::LeaveGroup { channel: dialog.channel, silent: dialog.silent });
         } else if !cancel {
             self.group_leave = Some(dialog);

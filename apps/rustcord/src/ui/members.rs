@@ -162,11 +162,13 @@ impl RustCord {
                         if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, &t) {
                             x = right;
                         }
-                        if crowned == Some(user.id) {
+                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
+                        if staff.is_some() || crowned == Some(user.id) {
+                            let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
-                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), super::group_dm::CROWN);
+                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
                             if ui.rect_contains_pointer(crown) {
-                                resp.clone().on_hover_text(crate::i18n::tr("Server Owner"));
+                                resp.clone().on_hover_text(label);
                             }
                             x = crown.right();
                         }

@@ -6203,6 +6203,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "spellbook",
  "thumbhash",
  "tiny-skia",
  "tokio",
@@ -6216,6 +6217,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "zbus 5.19.0",
  "zstd",
 ]
 
@@ -6931,6 +6933,16 @@ dependencies = [
  "gobject-sys 0.18.0",
  "libc",
  "system-deps 6.2.2",
+]
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -9541,6 +9553,7 @@ dependencies = [
  "serde_json",
  "socket2",
  "sync_wrapper",
+ "system-configuration",
  "tokio",
  "tokio-btls",
  "tokio-tungstenite 0.29.0",
@@ -9549,6 +9562,7 @@ dependencies = [
  "tower-http",
  "url",
  "webpki-root-certs",
+ "windows-registry",
  "wreq-proto",
  "wreq-rt",
 ]

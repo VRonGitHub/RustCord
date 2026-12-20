@@ -1847,7 +1847,7 @@ impl RustCord {
     fn notifications_tab(&mut self, ui: &mut Ui, t: &Theme) {
         let ready = self.settings_ready(ui, t);
         section(ui, t, 0, "Overview");
-        if let Some(v) = toggle_row(ui, t, "Enable Desktop Notifications", "A Windows notification for direct messages and mentions while you're not looking at them. If you're looking for per-channel or per-server notifications, right-click the desired server icon and select Notification Settings.", self.prefs.desktop_notifications) {
+        if let Some(v) = toggle_row(ui, t, "Enable Desktop Notifications", "A desktop notification for direct messages and mentions while you're not looking at them. If you're looking for per-channel or per-server notifications, right-click the desired server icon and select Notification Settings.", self.prefs.desktop_notifications) {
             self.prefs.desktop_notifications = v;
             self.save_prefs();
             if v {
@@ -2407,7 +2407,7 @@ impl RustCord {
         let ready = matches!(self.api_results.get("us:settings"), Some(Ok(_)));
         section(ui, t, 0, "Theme");
         let current = if self.rencord.theme.base.is_empty() { "dark".to_string() } else { self.rencord.theme.base.clone() };
-        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", "Match Windows' light or dark mode: the Light theme in light mode, your dark theme otherwise.", self.prefs.theme_follow_device) {
+        if let Some(v) = toggle_row(ui, t, "Same as Device Theme", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Match Windows' light or dark mode: the Light theme in light mode, your dark theme otherwise." }, self.prefs.theme_follow_device) {
             self.prefs.theme_follow_device = v;
             if v && current != "light" {
                 self.prefs.theme_dark = current.clone();
@@ -2596,7 +2596,14 @@ impl RustCord {
         if ready {
             self.discord_toggle(ui, t, "convert_emoticons", "Automatically convert emoticons in your messages to emojis", "For example, when you type :) Discord will convert it to 🙂", false, true);
         }
-        if let Some(v) = toggle_row(ui, t, "Spellcheck", "Underline misspelled words as you type; right-click one for corrections. Uses your Windows dictionaries.", self.prefs.spellcheck) {
+        let spell_note = if cfg!(target_os = "linux") {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your system's Hunspell dictionaries."
+        } else if cfg!(target_os = "macos") {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your Mac's dictionaries."
+        } else {
+            "Underline misspelled words as you type; right-click one for corrections. Uses your Windows dictionaries."
+        };
+        if let Some(v) = toggle_row(ui, t, "Spellcheck", spell_note, self.prefs.spellcheck) {
             self.prefs.spellcheck = v;
             self.save_prefs();
         }
@@ -2797,7 +2804,7 @@ impl RustCord {
             self.save_prefs();
             self.apply_theme();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", "Follow Windows' contrast themes (Settings → Accessibility → Contrast themes).", self.prefs.contrast_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync contrast settings", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Follow Windows' contrast themes (Settings → Accessibility → Contrast themes)." }, self.prefs.contrast_sync) {
             self.prefs.contrast_sync = v;
             self.save_prefs();
             self.apply_theme();
@@ -2832,7 +2839,7 @@ impl RustCord {
             self.prefs.reduced_motion = v;
             self.save_prefs();
         }
-        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", "Follow Windows' \"Animation effects\" switch (Settings → Accessibility → Visual effects).", self.prefs.reduced_motion_sync) {
+        if let Some(v) = toggle_row(ui, t, "Sync with computer setting", if cfg!(target_os = "linux") { "Use desktop settings." } else { "Follow Windows' \"Animation effects\" switch (Settings → Accessibility → Visual effects)." }, self.prefs.reduced_motion_sync) {
             self.prefs.reduced_motion_sync = v;
             self.save_prefs();
         }

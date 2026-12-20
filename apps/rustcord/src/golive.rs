@@ -175,6 +175,8 @@ pub struct GoLiveUi {
     /// Discord's grid view: no stage, every tile the same size, the streams
     /// you watch playing in theirs.
     pub stream_grid: bool,
+    /// Hide the member strip below a focused stream or camera.
+    pub members_hidden: bool,
     /// Your own stream on the stage (its tile clicked, as in Discord). It
     /// shares the stage, and its full screen, with a focused camera.
     pub own_stage: bool,
@@ -1139,8 +1141,11 @@ impl RustCord {
             return area;
         }
         let Some(focused) = self.focused_watch().map(|w| w.streamer) else { return area };
-        let strip = 118.0_f32.min(area.height() * 0.24);
-        let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - strip - 12.0));
+        let (stage, strip_rect, button) = self.call_member_strip(area);
+        if !stage.is_positive() {
+            self.member_strip_button(ui, button);
+            return strip_rect;
+        }
         let cell = self.paint_stream(ui, t, stage, focused, self.watching.len() > 1);
         self.golive_ui.stream_shown_pass = ctx.cumulative_pass_nr();
         if cell.double_clicked {
@@ -1155,7 +1160,8 @@ impl RustCord {
         if cell.toggle_mute {
             self.toggle_watch_mute(focused);
         }
-        Rect::from_min_max(pos2(area.left(), area.bottom() - strip), area.max)
+        self.member_strip_button(ui, button);
+        strip_rect
     }
 
     /// One watched stream in `rect`: its picture (or how far it got), Stream Info

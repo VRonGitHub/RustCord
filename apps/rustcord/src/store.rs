@@ -442,6 +442,9 @@ pub struct Store {
     pub member_lists: HashMap<(Id, String), MemberList>,
     /// Known server members by (guild, user).
     pub members: HashMap<(Id, Id), MemberInfo>,
+    /// When a member's timeout ends (unix seconds), by (guild, user), for
+    /// Rencord's ShowTimeoutDuration. May be over: compare with the time.
+    pub timeouts: HashMap<(Id, Id), i64>,
     /// Members already asked for (op 8), so RustCord doesn't ask twice.
     pub members_requested: HashSet<(Id, Id)>,
     /// Who's in which voice channel: channel → users.
@@ -2456,6 +2459,7 @@ impl Store {
     /// Remember a member object (`{user, nick, roles}`) from any event.
     pub fn remember_member(&mut self, guild: Id, m: &Value) {
         let Some(uid) = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"])) else { return };
+        self.note_timeout(guild, uid, m);
         self.members.insert((guild, uid), MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
     }
 
@@ -2463,6 +2467,21 @@ impl Store {
     /// then (the gateway keeps it current from there).
     pub fn remember_profile_member(&mut self, guild: Id, user: Id, m: &discord::model::ProfileMember) {
         self.members.insert((guild, user), MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
+    }
+
+    /// Keep a member object's timeout. One that doesn't mention it changes
+    /// nothing; `null` ends it.
+    fn note_timeout(&mut self, guild: Id, user: Id, m: &Value) {
+        let Some(until) = m.get("communication_disabled_until") else { return };
+        match until.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
+            Some(t) => self.timeouts.insert((guild, user), t.timestamp()),
+            None => self.timeouts.remove(&(guild, user)),
+        };
+    }
+
+    /// Seconds left of `user`'s timeout in `guild` at `now` (unix), if any.
+    pub fn timeout_left(&self, guild: Option<Id>, user: Id, now: i64) -> Option<i64> {
+        self.timeouts.get(&(guild?, user)).map(|until| until - now).filter(|left| *left > 0)
     }
 
     /// The display name style `user` set for `guild`, when they set one.
@@ -3255,12 +3274,18 @@ impl Store {
     }
 
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
+        self.typing_users(channel).into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// Who is typing in `channel` right now: (user, shown name), in the order
+    /// the typing events came.
+    pub fn typing_users(&self, channel: Id) -> Vec<(Id, String)> {
         self.typing
             .get(&channel)
             .map(|l| {
                 l.iter()
                     .filter(|t| t.since.elapsed() < TYPING_TIMEOUT)
-                    .map(|t| t.name.clone())
+                    .map(|t| (t.user, t.name.clone()))
                     .collect()
             })
             .unwrap_or_default()
@@ -4378,5 +4403,22 @@ mod tests {
         }));
         assert_eq!(store.members[&(Id(500), Id(1))].nick.as_deref(), Some("alice"));
         assert_eq!(store.members[&(Id(500), Id(2))].nick.as_deref(), Some("bobby"));
+    }
+
+    /// A timeout comes with any member object, ends with `null` or by itself,
+    /// and one that doesn't mention it changes nothing.
+    #[test]
+    fn a_members_timeout_is_followed() {
+        let mut store = Store::default();
+        let (g, u) = (Id(500), Id(1));
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [], "communication_disabled_until": "2026-12-19T12:00:00+00:00" }));
+        let end = chrono::DateTime::parse_from_rfc3339("2026-12-19T12:00:00Z").unwrap().timestamp();
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), Some(90));
+        assert_eq!(store.timeout_left(Some(g), u, end), None, "over");
+        assert_eq!(store.timeout_left(None, u, end - 90), None, "no server, no timeout");
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [] }));
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), Some(90));
+        store.remember_member(g, &json!({ "user": { "id": "1" }, "roles": [], "communication_disabled_until": null }));
+        assert_eq!(store.timeout_left(Some(g), u, end - 90), None);
     }
 }

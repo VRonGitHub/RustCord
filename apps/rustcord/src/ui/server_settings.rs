@@ -1582,6 +1582,7 @@ impl RustCord {
             }
             Act::DeleteGuild => {
                 let Some(g) = guild else { return };
+                self.social_own(g);
                 self.ss_send(st, Pending::DeleteGuild, Method::DELETE, format!("/guilds/{g}"), None);
             }
             Act::AddOverwrite(id, kind) => {
