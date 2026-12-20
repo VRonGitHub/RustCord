@@ -6206,6 +6206,15 @@ impl RustCord {
         // VoiceMessages: while its button is held, the keyboard leaves the draft alone.
         let recording = self.voice_message_frame(ui, ch);
         let focused = focused && !recording;
+        // An input method's Enter picks its word; it doesn't send (#383).
+        // (Only this composer's state changes: a thread's is drawn beside it.)
+        let was_composing = self.compose.ime_channel == Some(ch);
+        let composing = focused && ui.input_mut(|i| i.focused && filter_ime_enter(&mut i.events, was_composing));
+        if composing {
+            self.compose.ime_channel = Some(ch);
+        } else if was_composing {
+            self.compose.ime_channel = None;
+        }
         // While the command list is up, arrows move in it and Enter/Tab pick.
         let listing = {
             let d = self.drafts.get(&ch).map(String::as_str).unwrap_or("");
@@ -7685,6 +7694,32 @@ fn over_limit(text: &str, premium_type: Option<u8>) -> Option<(usize, usize)> {
     (len > limit).then_some((len, limit))
 }
 
+/// Drop this frame's Enter presses while an input method composes a word, or
+/// commits one (the Enter that confirms it). `composing`: it was composing
+/// at the end of the last frame; returns whether it still is.
+fn filter_ime_enter(events: &mut Vec<egui::Event>, mut composing: bool) -> bool {
+    use egui::{Event, ImeEvent};
+    let mut confirming = composing;
+    for event in events.iter() {
+        match event {
+            Event::Ime(ImeEvent::Preedit(text)) => {
+                composing = !text.is_empty();
+                confirming |= composing;
+            }
+            Event::Ime(ImeEvent::Commit(_)) => {
+                confirming = true;
+                composing = false;
+            }
+            Event::Ime(ImeEvent::Disabled) => composing = false,
+            _ => {}
+        }
+    }
+    if confirming {
+        events.retain(|e| !matches!(e, Event::Key { key: Key::Enter, pressed: true, .. }));
+    }
+    composing
+}
+
 /// A plugin message action's icon (the Rencord puzzle piece if it has none).
 fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
     match icon {
@@ -7836,6 +7871,29 @@ mod tests {
         assert!((h - (280.0 + 4.0 + 2.0 * square + 4.0)).abs() < 0.01, "{h}");
         // Nine: three rows of three.
         assert_eq!(cells(9).0[8], r(2.0 * (square + 4.0), 2.0 * (square + 4.0), square, square));
+    }
+
+    #[test]
+    fn enter_confirms_the_ime_before_it_sends() {
+        use egui::{Event, ImeEvent};
+        let enter = Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let preedit = Event::Ime(ImeEvent::Preedit("ㄓ".into()));
+        let commit = Event::Ime(ImeEvent::Commit("中".into()));
+        let mut events = vec![preedit.clone()];
+        let composing = filter_ime_enter(&mut events, false);
+        let mut events = vec![enter.clone()];
+        let composing = filter_ime_enter(&mut events, composing);
+        assert!(events.is_empty());
+        let mut events = vec![enter.clone(), commit.clone(), Event::Ime(ImeEvent::Disabled)];
+        assert!(!filter_ime_enter(&mut events, composing));
+        assert_eq!(events, [commit.clone(), Event::Ime(ImeEvent::Disabled)]);
+        let mut events = vec![enter.clone()];
+        assert!(!filter_ime_enter(&mut events, false));
+        assert_eq!(events, [enter.clone()]);
+        let mut events = vec![preedit.clone(), commit.clone(), enter];
+        assert!(!filter_ime_enter(&mut events, false));
+        assert_eq!(events, [preedit, commit]);
+        assert!(!filter_ime_enter(&mut vec![Event::Ime(ImeEvent::Disabled)], true));
     }
 
     #[test]
