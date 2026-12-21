@@ -5988,6 +5988,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rencord-chat-exporter"
+version = "0.1.0"
+source = "git+https://github.com/Qssaf/rencord-chat-exporter?rev=70face3f2769a2b1a6c4c2133eaf076ee26c9f8c#70face3f2769a2b1a6c4c2133eaf076ee26c9f8c"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "regex",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "rencord-gif-cache"
+version = "0.1.0"
+source = "git+https://github.com/Qssaf/rencord-gif-cache?rev=110c1ed151e17da88c653380973be8b3ad5d075d#110c1ed151e17da88c653380973be8b3ad5d075d"
+dependencies = [
+ "url",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6201,6 +6222,8 @@ dependencies = [
  "rand 0.8.8",
  "raw-window-handle",
  "rencord",
+ "rencord-chat-exporter",
+ "rencord-gif-cache",
  "reqwest",
  "resvg",
  "rfd",
@@ -6209,9 +6232,11 @@ dependencies = [
  "serde_json",
  "sha2",
  "spellbook",
+ "tempfile",
  "thumbhash",
  "tiny-skia",
  "tokio",
+ "tokio-util",
  "ttf-parser",
  "url",
  "voice",

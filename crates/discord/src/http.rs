@@ -1017,6 +1017,12 @@ impl Http {
     /// The request behind `request_with`; `held` is how long the caller
     /// already waited before it (history pacing), for the Request Log.
     async fn send_json(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)], held: Duration) -> Result<Value> {
+        self.send_json_with_limits(method, path, body, extra, held).await.map(|(value, _)| value)
+    }
+
+    /// Report only this request's 429s. Unrelated routes have their own limits.
+    async fn send_json_with_limits(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)], held: Duration) -> Result<(Value, bool)> {
+        let mut limited = false;
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&method, path);
         guard::note(&method, path, body.as_ref());
@@ -1062,13 +1068,14 @@ impl Http {
             ratelimit::update(&route, resp.headers());
 
             if status == StatusCode::TOO_MANY_REQUESTS {
+                limited = true;
                 let wait = rate_limited(&route, resp).await;
                 Sent::done(&mut trace, Some(429), 0, Some(wait));
                 continue;
             }
             if status == StatusCode::NO_CONTENT {
                 Sent::done(&mut trace, Some(204), 0, None);
-                return Ok(Value::Null);
+                return Ok((Value::Null, limited));
             }
 
             let text = match resp.text().await {
@@ -1100,11 +1107,12 @@ impl Http {
                 }
                 return Err(ApiError { status: status.as_u16(), code, message }.into());
             }
-            return Ok(if text.is_empty() {
+            let value = if text.is_empty() {
                 Value::Null
             } else {
                 serde_json::from_str(&text)?
-            });
+            };
+            return Ok((value, limited));
         }
         Err(anyhow!("rate limited too many times on {}", log_path(path)))
     }
@@ -1212,8 +1220,6 @@ impl Http {
         Ok(serde_json::from_value(self.send_json(Method::GET, &path, None, &[], held).await?)?)
     }
 
-    /// A page of messages around `around` (the Inbox's unread previews, which
-    /// Discord web loads around your last read message), paced like history.
     /// A page of messages after `after` (newer than the history a jump
     /// loaded), paced like history.
     pub async fn messages_after(&self, channel: Id, after: Id, limit: u8) -> Result<Vec<Message>> {
@@ -1221,6 +1227,23 @@ impl Http {
         Ok(serde_json::from_value(self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&after={after}"), None, &[], held).await?)?)
     }
 
+    /// A page of 100 messages for a chat export (Rencord's ChatExporter): raw
+    /// JSON with every field, and not held back by [`ratelimit::history_page`]
+    /// (the exporter paces its own requests). 429s are waited out as for every
+    /// request; the flag says whether one came while this page was asked for.
+    pub async fn export_page(&self, channel: Id, after: Option<Id>, before: Option<Id>) -> Result<(Value, bool)> {
+        let mut path = format!("/channels/{channel}/messages?limit=100");
+        if let Some(a) = after {
+            path.push_str(&format!("&after={a}"));
+        }
+        if let Some(b) = before {
+            path.push_str(&format!("&before={b}"));
+        }
+        self.send_json_with_limits(Method::GET, &path, None, &[], Duration::ZERO).await
+    }
+
+    /// A page of messages around `around` (the Inbox's unread previews, which
+    /// Discord web loads around your last read message), paced like history.
     pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Value> {
         let held = ratelimit::history_page().await;
         self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&around={around}"), None, &[], held).await
@@ -2331,4 +2354,3 @@ fn pin_times_read_like_javascript() {
     assert_eq!(js_iso("2026-12-14T18:48:00.5Z"), "2026-12-14T18:48:00.500Z");
     assert_eq!(js_iso("2026-12-14T19:48:00+01:00"), "2026-12-14T19:48:00+01:00");
 }
-

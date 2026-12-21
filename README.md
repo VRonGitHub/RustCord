@@ -7,6 +7,13 @@
 **A lightweight, native Discord client for Windows, Linux and macOS, written in Rust.**<br>
 No Electron, no browser engine: one small program that looks and feels like Discord.
 
+> **This is a fork** (branch `rencord-ports`) of [VRonGitHub/RustCord](https://github.com/VRonGitHub/RustCord).
+> It adds Rencord ports of **PinDMs** and two Vencord userplugins, **ChatExporter**
+> and **GifCache** (see [Rencord](#rencord)), and a converter from Vencord settings
+> (`cargo run -p rencord --example from_vencord`). There are no release downloads for it: build it with
+> [`packaging/linux/install-from-source.sh`](packaging/linux/install-from-source.sh), which also
+> turns off self-updates so an official release doesn't replace it.
+
 <a href="#downloads">📦 Downloads</a> •
 <a href="#highlights">⚡ Highlights</a> •
 <a href="#showcase">✨ Showcase</a> •
@@ -595,6 +602,9 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
 | ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
+| PinDMs | PinDMs | Right-click DMs and group DMs to pin them into colour-coded categories above Direct Messages (last-message or custom order, collapsible sections). Local per-account settings matching Vencord's format; native Discord pins remain independent. Fork only. |
+| ChatExporter | ChatExporter (userplugin) | "Export Chat" in a channel's, thread's or DM's menu saves its history as HTML (dark or light), JSON, CSV or plain text, with a date range, a message limit and a bots switch. History is fetched in parallel, several parts of the channel at once, with the pace adjusted to Discord's rate limits; a progress bar shows the speed and has a Cancel button. Hyper-Speed fetches harder and risks a temporary block from Discord. Forums aren't supported yet. Fork only: [Qssaf/rencord-chat-exporter](https://github.com/Qssaf/rencord-chat-exporter). |
+| GifCache | GifCache (userplugin) | GIFs (Tenor, Giphy, Klipy, GIF attachments and GIF videos), and if you like every picture people send, kept in the disk cache so they download once instead of after every restart. Sets the disk cache's size. Pictures on disk aren't encrypted. Fork only: [Qssaf/rencord-gif-cache](https://github.com/Qssaf/rencord-gif-cache). |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,
@@ -656,7 +666,8 @@ File…, or drop one onto the page), one switched on at a time. Rencord follows 
 its colours onto RustCord. A wallpaper the theme names (`--background-image`, https only) shows
 behind see-through panels, with a Transparency slider. The font a theme names (`font-family` on
 `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
-PC; layout rules don't carry over.
+PC; layout rules don't carry over, except `display: none` on `[class*="replyAvatar"]`, which
+leaves out the avatar in replies' quote lines (this fork).
 
 <details>
 <summary><b>Writing a plugin</b></summary>

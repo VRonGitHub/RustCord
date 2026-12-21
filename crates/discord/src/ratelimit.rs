@@ -124,6 +124,13 @@ pub fn update(route: &str, headers: &HeaderMap) {
         let now = Instant::now();
         routes.retain(|_, r| r.reset_at > now);
     }
+    // A parallel response may predate a 429. Never let it reopen a held route.
+    if let Some(r) = routes.get_mut(route).filter(|r| r.remaining == 0 && r.reset_at > Instant::now()) {
+        if remaining == 0.0 {
+            r.reset_at = r.reset_at.max(reset_at);
+        }
+        return;
+    }
     routes.insert(route.to_string(), Route { remaining: remaining as u32, reset_at });
 }
 
@@ -136,7 +143,10 @@ pub fn limited(route: &str, retry_after: f64, global: bool) {
         let mut g = GLOBAL_UNTIL.lock().unwrap();
         *g = Some(g.map_or(until, |t| t.max(until)));
     } else {
-        ROUTES.lock().unwrap().insert(route.to_string(), Route { remaining: 0, reset_at: until });
+        let mut routes = ROUTES.lock().unwrap();
+        let r = routes.entry(route.to_string()).or_insert(Route { remaining: 0, reset_at: until });
+        r.reset_at = if r.remaining == 0 { r.reset_at.max(until) } else { until };
+        r.remaining = 0;
     }
 }
 
@@ -224,6 +234,18 @@ mod tests {
         // Asking again counted nothing: still held, not "over the limit twice".
         assert!(held(route) > Duration::from_secs(25));
         assert_eq!(held("GET/test/never-limited"), Duration::ZERO);
+    }
+
+    #[test]
+    fn late_pages_do_not_shorten_a_retry_after() {
+        let route = "GET/test/parallel-pages";
+        limited(route, 30.0, false);
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", "2".parse().unwrap());
+        headers.insert("x-ratelimit-reset-after", "1".parse().unwrap());
+        update(route, &headers);
+        limited(route, 1.0, false);
+        assert!(held(route) > Duration::from_secs(25));
     }
 
     #[test]

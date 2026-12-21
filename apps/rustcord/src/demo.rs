@@ -1493,6 +1493,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let id = 3000 + user.0;
                 em.emit(Event::DmOpened(json!({ "id": id.to_string(), "type": 1, "recipients": [crate::demo::user(user.0)] })));
             }
+            // (The demo has no Discord to fetch a channel's history from.)
+            Command::ExportChat(req) => crate::ui::chat_export::finish(&req.state, Err("The demo has no history to export".into()), em.ctx()),
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),

@@ -6,13 +6,13 @@
 //! to be started on the UI thread and given its events every frame.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static GTK_READY: AtomicBool = AtomicBool::new(false);
@@ -156,6 +156,50 @@ static UI: OnceLock<eframe::egui::Context> = OnceLock::new();
 /// What a launch sends the RustCord already running.
 const QUIT: &[u8] = b"quit\n";
 const SHOW: &[u8] = b"show\n";
+const OPEN_PREFIX: &[u8] = b"open ";
+const MAX_URI_LEN: usize = 2048;
+
+static PENDING_URI: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn queue_open_uri(uri: String) {
+    if let Ok(mut pending) = PENDING_URI.lock() {
+        *pending = Some(uri);
+    }
+}
+
+pub fn take_open_uri() -> Option<String> {
+    PENDING_URI.lock().ok()?.take()
+}
+
+/// Ask a compatible running instance to show its window and open a `discord://` link.
+pub fn ask_other_to_open(uri: &str) -> bool {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return false };
+    ask_to_open(&name, uid, uri, Duration::from_secs(3))
+}
+
+fn ask_to_open(name: &SocketAddr, uid: u32, uri: &str, timeout: Duration) -> bool {
+    if crate::ui::leaving::discord_uri_to_web(uri).is_none() {
+        return false;
+    }
+    let Ok(mut stream) = UnixStream::connect_addr(name) else { return false };
+    if peer_uid(&stream) != Some(uid) {
+        return false;
+    }
+    let mut payload = Vec::with_capacity(OPEN_PREFIX.len() + uri.len() + 1);
+    payload.extend_from_slice(OPEN_PREFIX);
+    payload.extend_from_slice(uri.as_bytes());
+    payload.push(b'\n');
+    if stream.set_read_timeout(Some(timeout)).is_err() || stream.write_all(&payload).is_err() {
+        return false;
+    }
+    let mut reply = [0; 2];
+    match stream.read_exact(&mut reply) {
+        Ok(()) => reply == *b"ok",
+        Err(e) => !matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset),
+    }
+}
 
 /// Ask a compatible running instance to restore its window.
 pub fn ask_other_to_show() -> bool {
@@ -293,6 +337,17 @@ fn wait_for_request(listener: &UnixListener, uid: u32, can_show: bool) -> bool {
                 let _ = stream.write_all(b"ok");
                 return false;
             }
+            if word[..] == *OPEN_PREFIX && can_show {
+                let mut line = String::new();
+                if BufReader::new(Read::take(&mut stream, (MAX_URI_LEN + 1) as u64)).read_line(&mut line).is_ok() {
+                    let uri = line.trim_end_matches(['\r', '\n']);
+                    if crate::ui::leaving::discord_uri_to_web(uri).is_some() {
+                        queue_open_uri(uri.to_owned());
+                        let _ = stream.write_all(b"ok");
+                        return false;
+                    }
+                }
+            }
         }
     }
 }
@@ -408,5 +463,22 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         let me = i32::try_from(std::process::id()).unwrap();
         assert!(!other_rustcords(uid).contains(&me));
+    }
+
+    #[test]
+    fn open_forwards_valid_discord_uris_only() {
+        let name = SocketAddr::from_abstract_name(format!("rustcord-open-{}", std::process::id())).unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let listener = take(&name, Duration::ZERO).unwrap();
+        let wait = Duration::from_secs(2);
+        assert!(!ask_to_open(&name, uid, "discord://evil.com/channels/@me", wait));
+        let server = std::thread::spawn(move || {
+            assert!(!wait_for_request(&listener, uid, true));
+        });
+        let uri = "discord://-/channels/1/2/3";
+        assert!(ask_to_open(&name, uid, uri, wait));
+        server.join().unwrap();
+        assert_eq!(take_open_uri().as_deref(), Some(uri));
     }
 }

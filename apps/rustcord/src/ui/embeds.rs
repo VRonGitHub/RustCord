@@ -405,10 +405,10 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
-            let url = match video.as_deref() {
+            let url = crate::net_images::with_gif_playback(|| match video.as_deref() {
                 Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
                 _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
-            };
+            });
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             let (rect, id) = (r.rect, r.id);

@@ -3,12 +3,14 @@
 
 mod always_trust;
 mod anonymise_file_names;
+pub mod chat_exporter;
 pub mod better_folders;
 pub mod better_gif_picker;
 mod better_nsfw_tag;
 mod clear_urls;
 mod compress_to_fit;
 pub mod fake_nitro;
+pub mod gif_cache;
 mod game_activity_toggle;
 mod member_count;
 mod message_logger;
@@ -18,6 +20,7 @@ mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
+pub mod pin_dms;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
@@ -38,6 +41,7 @@ pub mod voice_messages;
 
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
+pub use chat_exporter::ChatExporter;
 pub use better_folders::BetterFolders;
 pub use better_gif_picker::BetterGifPicker;
 pub use better_nsfw_tag::BetterNsfwTag;
@@ -45,6 +49,7 @@ pub use clear_urls::ClearUrls;
 pub use compress_to_fit::CompressToFit;
 pub use fake_nitro::FakeNitro;
 pub use game_activity_toggle::GameActivityToggle;
+pub use gif_cache::GifCache;
 pub use member_count::MemberCount;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
@@ -53,6 +58,7 @@ pub use no_blocked_messages::NoBlockedMessages;
 pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
 pub use open_in_app::OpenInApp;
+pub use pin_dms::PinDMs;
 pub use platform_indicators::PlatformIndicators;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
@@ -123,5 +129,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ServerListIndicators),
         Box::new(ShowTimeoutDuration),
         Box::new(VoiceChatDoubleClick),
+        Box::new(GifCache),
+        Box::new(ChatExporter),
+        Box::new(PinDMs),
     ]
 }

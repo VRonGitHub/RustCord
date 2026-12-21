@@ -78,6 +78,8 @@ pub enum ChannelAct {
     FavoritePlace(bool),
     /// In the Favorites server: Change Nickname.
     Nickname,
+    /// Rencord's ChatExporter: the export dialog.
+    ExportChat,
 }
 
 /// Set while the channel menu was opened from the header's title.
@@ -134,8 +136,12 @@ impl RustCord {
     fn channel_menu_rows(&self, ch: Id) -> Option<Vec<Row<ChannelAct>>> {
         let c = self.store.channels.get(&ch)?;
         let guild = c.guild_id?;
+        let export = (self.rencord.enabled(rencord::plugins::chat_exporter::ID).is_some() && super::chat_export::can_export(&self.store, c))
+            .then(|| item(None, "Export Chat", ChannelAct::ExportChat));
         if channel_kind::is_thread(c.kind) {
-            return Some(self.thread_menu_rows(c));
+            let mut rows = self.thread_menu_rows(c);
+            rows.extend(export);
+            return Some(rows);
         }
         if c.kind == channel_kind::GUILD_CATEGORY {
             return Some(self.category_menu_rows(c, guild));
@@ -212,10 +218,12 @@ impl RustCord {
             let mut nav = vec![item(None, "Go to Server", ChannelAct::GoToServer)];
             nav.extend(self.favorite_move_row(ch, ChannelAct::FavoriteMoveTo, ChannelAct::FavoritePlace));
             nav.push(item(None, "Change Nickname", ChannelAct::Nickname));
-            let link = vec![item(None, "Copy Link", ChannelAct::CopyLink)];
+            let mut link = vec![item(None, "Copy Link", ChannelAct::CopyLink)];
+            link.extend(export);
             return Some(join_groups([read, nav, link, voice_rows, notify, unfavorite, copy]));
         }
 
+        actions.extend(export);
         let move_to: Vec<Row<ChannelAct>> = self.move_to_row(c, guild).into_iter().collect();
 
         let mut admin = Vec::new();
@@ -408,6 +416,7 @@ impl RustCord {
         let category = kind == channel_kind::GUILD_CATEGORY;
         match act {
             ChannelAct::Thread(action) => self.thread_action(ch, action),
+            ChannelAct::ExportChat => self.open_export_dialog(ch),
             // A category: each of its channels and threads, one ack each like Discord.
             ChannelAct::MarkRead if category => {
                 for c in self.category_channels(ch) {

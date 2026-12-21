@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 /// What the sign-in entry passes with "Start RustCord minimized".
 pub const START_MINIMIZED: &str = "--start-minimized";
 
-/// Started by Windows at sign-in with "Start RustCord minimized" on.
+/// Started at sign-in with "Start RustCord minimized" on.
 pub fn started_minimized() -> bool {
-    cfg!(windows) && std::env::args_os().skip(1).any(|a| a == START_MINIMIZED)
+    cfg!(any(windows, target_os = "linux")) && std::env::args_os().skip(1).any(|a| a == START_MINIMIZED)
 }
 
 #[cfg(windows)]

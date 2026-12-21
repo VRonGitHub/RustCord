@@ -378,6 +378,9 @@ pub struct RustCord {
     pub friend_menu: Option<(Id, Pos2, u64, bool)>,
     /// Right-click menu of a DM in the list: (channel, where, frame it opened).
     pub dm_menu: Option<(Id, Pos2, u64)>,
+    /// Rencord's ChatExporter: its dialog, and the exports under way.
+    pub export_dialog: Option<crate::ui::chat_export::ExportDialog>,
+    pub exports: Vec<crate::ui::chat_export::ExportJob>,
     /// "Looking for accounts you've blocked or ignored?" still showing.
     pub blocked_notice: bool,
     pub expanded_folders: HashSet<u64>,
@@ -869,6 +872,7 @@ impl RustCord {
 
         let config_dir = crate::paths::config_dir();
         let rencord = Rencord::load(config_dir.as_ref().map(|d| d.join("rencord.json")));
+        crate::net_images::set_disk_policy(gif_cache_policy(&rencord), launch.session.as_ref().map(|(id, _)| *id));
         let frequent = crate::features::load_frequent(config_dir.as_deref());
         let blocked_notice = !config_dir.as_ref().is_some_and(|d| d.join("blocked-notice-dismissed").exists());
         let expanded_folders = crate::features::load_open_folders(config_dir.as_deref());
@@ -992,6 +996,8 @@ impl RustCord {
             friends_search: String::new(),
             friend_menu: None,
             dm_menu: None,
+            export_dialog: None,
+            exports: Vec::new(),
             blocked_notice,
             expanded_folders,
             folders_last_guild: None,
@@ -1303,6 +1309,7 @@ impl RustCord {
         // again, also when it's the same account logging in once more.
         self.registry_for = None;
         self.account = account;
+        crate::net_images::set_disk_policy(gif_cache_policy(&self.rencord), account);
         self.token = Some(token.clone());
         self.conn = ConnState::Connecting;
         self.login.notice = None;
@@ -1749,6 +1756,8 @@ impl RustCord {
         self.switcher = None;
         self.friend_menu = None;
         self.dm_menu = None;
+        self.export_dialog = None;
+        self.exports.clear();
         self.group_invite = None;
         self.group_leave = None;
         self.group_admin = None;
@@ -5569,6 +5578,19 @@ enum DevAction {
 
 static DEV_ACTION: std::sync::Mutex<Option<DevAction>> = std::sync::Mutex::new(None);
 
+/// What the GifCache plugin keeps on disk, from its switch and settings.
+fn gif_cache_policy(rencord: &Rencord) -> crate::net_images::DiskPolicy {
+    use rencord::plugins::gif_cache as gc;
+    let Some(entry) = rencord.enabled(gc::ID) else { return Default::default() };
+    let s = &entry.settings;
+    let mb = s.number(gc::MAX_SIZE_MB);
+    let mb = if (100.0..=20_000.0).contains(&mb) { mb } else { gc::DEFAULT_MAX_SIZE_MB };
+    crate::net_images::DiskPolicy {
+        gif_cache: Some(gif_cache::Policy { gifs: s.bool(gc::GIFS), images: s.bool(gc::IMAGES) }),
+        budget: (mb * 1024.0 * 1024.0) as u64,
+    }
+}
+
 fn dev_action(action: DevAction) {
     if let Ok(mut a) = DEV_ACTION.lock() {
         *a = Some(action);
@@ -5944,6 +5966,7 @@ impl eframe::App for RustCord {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
+        crate::net_images::set_disk_policy(gif_cache_policy(&self.rencord), self.account);
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -5971,10 +5994,19 @@ impl eframe::App for RustCord {
                     }
                 }
             }
+            if cfg!(not(windows)) && self.start_minimized {
+                ctx.request_repaint();
+            }
         } else if std::mem::take(&mut self.start_minimized) {
             let to_tray = self.tray_available();
-            crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
-            self.window_hidden = to_tray;
+            if cfg!(windows) {
+                crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
+                self.window_hidden = to_tray;
+            } else if to_tray {
+                self.hide_to_tray(ctx);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
             log::info!("window: started minimized, {}", if to_tray { "in the notification area" } else { "on the taskbar" });
         }
         // The provider player goes where the previous frame drew its box, now
@@ -5999,6 +6031,14 @@ impl eframe::App for RustCord {
             }
             if crate::linux::show_asked() {
                 self.show_window(ctx);
+            }
+            if self.screen == Screen::Main && self.store.me_id().is_some() {
+                if let Some(uri) = crate::linux::take_open_uri() {
+                    self.show_window(ctx);
+                    if let Some(web) = crate::ui::leaving::discord_uri_to_web(&uri) {
+                        self.open_in_app(&web, None);
+                    }
+                }
             }
         }
         self.tray_actions(ctx);

@@ -698,7 +698,7 @@ impl ImageLoader for Posters {
                 None => {}
             }
         }
-        match ctx.try_load_bytes(src)? {
+        match crate::net_images::with_gif_playback(|| ctx.try_load_bytes(src))? {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 if let Ok(mut c) = self.cache.lock() {
@@ -872,7 +872,7 @@ fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut V
     if scrolling && !crate::video::known(&key) {
         return None;
     }
-    let frame = playing(ui, &key);
+    let frame = crate::net_images::with_gif_playback(|| playing(ui, &key));
     played.push(key);
     frame
 }

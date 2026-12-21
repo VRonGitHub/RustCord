@@ -4750,8 +4750,11 @@ impl RustCord {
                 let referenced = m.referenced_message.as_deref().or_else(|| m.message_reference.as_ref().and_then(|x| x.message_id).and_then(|id| self.store.message(m.channel_id, id)));
                 match referenced {
                     Some(r) => {
-                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        paint_avatar(ui, rect, Some(r.author.avatar_or_default(32)), r.display_name());
+                        // (Left out when the theme or QuickCSS hides Discord's `replyAvatar`.)
+                        if !self.theme_report.as_ref().is_some_and(|tr| tr.hidden.contains(&"replyAvatar")) {
+                            let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_avatar(ui, rect, Some(r.author.avatar_or_default(32)), r.display_name());
+                        }
                         // "@name" only when the reply pinged its author, like Discord.
                         let pinged = m.mentions.iter().any(|u| u.id == r.author.id);
                         let rname = self.author_name(r);

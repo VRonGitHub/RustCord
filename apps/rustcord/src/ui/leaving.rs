@@ -110,6 +110,31 @@ pub fn in_app(url: &str) -> Option<InApp> {
     }
 }
 
+/// Convert a `discord://` deep link (`discord://-/channels/...`, `discord:///...`,
+/// `discord://channels/...`, `discord://discord.com/invite/...`) into the
+/// equivalent `https://discord.com/...` URL if [`in_app`] recognises it.
+pub fn discord_uri_to_web(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let u = url::Url::parse(raw).ok()?;
+    if u.scheme() != "discord" {
+        return None;
+    }
+    let path = match u.host_str().map(|h| h.to_ascii_lowercase()).as_deref() {
+        None | Some("-") | Some("discord.com") | Some("discordapp.com") => u.path().to_owned(),
+        Some(h @ ("channels" | "invite" | "users" | "events")) => format!("/{h}{}", u.path()),
+        _ => return None,
+    };
+    let mut web = format!("https://discord.com{path}");
+    if let Some(q) = u.query() {
+        web.push('?');
+        web.push_str(q);
+    }
+    in_app(&web).map(|_| web)
+}
+
 /// Where a Discord link clicked in a message waits for the end of the frame.
 const IN_APP: &str = "link_opened_in_app";
 
@@ -278,5 +303,17 @@ mod tests {
         assert_eq!(in_app("https://discord.gg/abc/def"), None);
         assert_eq!(in_app("https://discord.gg.evil.example/abc"), None);
         assert_eq!(in_app("ftp://discord.gg/abc"), None);
+    }
+
+    #[test]
+    fn discord_scheme_uris_convert_when_recognised() {
+        assert_eq!(discord_uri_to_web("discord://-/channels/@me").as_deref(), Some("https://discord.com/channels/@me"));
+        assert_eq!(discord_uri_to_web("discord:///channels/1/2/3").as_deref(), Some("https://discord.com/channels/1/2/3"));
+        assert_eq!(discord_uri_to_web("discord://channels/1/2").as_deref(), Some("https://discord.com/channels/1/2"));
+        assert_eq!(discord_uri_to_web("discord://-/invite/abc?event=9").as_deref(), Some("https://discord.com/invite/abc?event=9"));
+        assert_eq!(discord_uri_to_web("discord://discord.com/users/42").as_deref(), Some("https://discord.com/users/42"));
+        assert_eq!(discord_uri_to_web("discord://evil.com/channels/@me"), None);
+        assert_eq!(discord_uri_to_web("discord://-/channels/@me\nquit\n"), None);
+        assert_eq!(discord_uri_to_web("https://discord.com/channels/@me"), None);
     }
 }

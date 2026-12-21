@@ -30,6 +30,7 @@
             src = self;
 
             cargoLock.lockFile = ./Cargo.lock;
+            cargoLock.allowBuiltinFetchGit = true;
             cargoBuildFlags = [ "-p" "rustcord" ];
             doCheck = false;
 

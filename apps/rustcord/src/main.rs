@@ -134,12 +134,23 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
+    let open_uri = std::env::args().skip(1).find(|a| ui::leaving::discord_uri_to_web(a).is_some());
+    #[cfg(target_os = "linux")]
     if app::single_instance()
         && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
         && !autostart::started_minimized()
-        && linux::ask_other_to_show()
     {
-        return Ok(());
+        let handled = match open_uri.as_deref() {
+            Some(uri) => linux::ask_other_to_open(uri),
+            None => linux::ask_other_to_show(),
+        };
+        if handled {
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(uri) = open_uri {
+        linux::queue_open_uri(uri);
     }
     diagnostics::tune_allocator();
     diagnostics::init();
