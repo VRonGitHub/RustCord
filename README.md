@@ -659,7 +659,9 @@ QuickCSS, and lists the `.css` files in RustCord's themes folder (Open Themes Fo
 File…, or drop one onto the page), one switched on at a time. Rencord follows a theme's `@import`s
 (https only), resolves its CSS variables (ClearVision's and CSS's relative colours too) and maps
 its colours onto RustCord. A wallpaper the theme names (`--background-image`, https only) shows
-behind see-through panels, with a Transparency slider. The font a theme names (`font-family` on
+behind see-through panels, with a Transparency slider. A theme made for a see-through window
+(Discord Mica and others that clear the page's background) gets one with Windows 11's Mica behind
+its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names (`font-family` on
 `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's installed on the
 PC; layout rules don't carry over.
 

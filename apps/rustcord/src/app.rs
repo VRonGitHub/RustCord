@@ -729,10 +729,11 @@ pub struct RustCord {
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
     /// The see-through window last asked for (wanted, dark tint, stays
-    /// see-through unfocused), so the system is asked again only when one
-    /// of them changes.
-    backdrop_asked: Option<(bool, bool, bool)>,
-    /// The window is see-through now (macOS UI theme, where the system can).
+    /// see-through unfocused, material), so the system is asked again only
+    /// when one of them changes.
+    backdrop_asked: Option<(bool, bool, bool, crate::backdrop::Material)>,
+    /// The window is see-through now (the macOS UI theme, or a theme made
+    /// for a see-through window, where the system can).
     see_through: bool,
     /// The window has Windows' own title bar and frame (see window_frame.rs).
     pub native_frame: bool,
@@ -4891,6 +4892,10 @@ impl RustCord {
             // picture is here.)
             if let Some(under) = self.theme_extra.wallpaper_average.filter(|_| report.see_through) {
                 self.theme = self.theme.clone().with_theme_glass(&report.palette, under);
+            } else if report.clear_window && self.see_through {
+                // (Its panels over the window's backdrop, as over a wallpaper.)
+                let material = self.backdrop_asked.map_or(crate::backdrop::Material::Mica, |asked| asked.3);
+                self.theme = self.theme.clone().with_theme_glass(&report.palette, material.tint(!self.theme.light));
             }
             self.theme_report = Some(report);
         }
@@ -5142,21 +5147,26 @@ impl RustCord {
         }
     }
 
-    /// Makes the window see-through, or not, as the UI theme asks: right
-    /// away when it changes (no restart), again when the colours turn light
-    /// or dark (the backdrop's tint follows them) or it is asked to stay
-    /// see-through while another window is active.
+    /// Makes the window see-through, or not, as the UI theme or the theme
+    /// asks: right away when it changes (no restart), again when the colours
+    /// turn light or dark (the backdrop's tint follows them) or it is asked
+    /// to stay see-through while another window is active. The UI theme's is
+    /// Acrylic; a theme made for a see-through window gets Mica, as
+    /// Vesktop's and BetterDiscord's transparent windows are used with.
     fn sync_backdrop(&mut self, ctx: &egui::Context) {
         if self.hwnd == 0 {
             return;
         }
-        let asked = (self.prefs.ui_theme.see_through(), !self.theme.light, self.prefs.glass_unfocused);
+        let ui_theme = self.prefs.ui_theme.see_through();
+        let theme = self.theme_report.as_ref().is_some_and(|r| r.clear_window);
+        let material = if ui_theme { crate::backdrop::Material::Acrylic } else { crate::backdrop::Material::Mica };
+        let asked = (ui_theme || theme, !self.theme.light, ui_theme && self.prefs.glass_unfocused, material);
         if self.backdrop_asked != Some(asked) {
             self.backdrop_asked = Some(asked);
-            let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2);
+            let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2, asked.3);
             match (asked.0, on) {
                 (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
-                (true, true) => log::info!("see-through window: on (Windows Acrylic)"),
+                (true, true) => log::info!("see-through window: on (Windows {material:?})"),
                 (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
                 _ => {}
             }
@@ -5187,9 +5197,14 @@ impl RustCord {
         }
     }
 
+    /// The window is see-through now.
+    pub(crate) fn window_see_through(&self) -> bool {
+        self.see_through
+    }
+
     /// The UI theme asks for a see-through window this system can't make.
     pub(crate) fn see_through_unavailable(&self) -> bool {
-        matches!(self.backdrop_asked, Some((true, _, _))) && !self.see_through
+        matches!(self.backdrop_asked, Some((true, ..))) && !self.see_through
     }
 
     /// Switch between Discord's Dark / Ash / Onyx.

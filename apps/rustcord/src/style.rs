@@ -89,8 +89,16 @@ pub struct ToastColors {
     pub shadow: egui::epaint::Shadow,
 }
 
+/// `c` (straight alpha, as CSS writes it) laid over the solid `below`.
+fn laid_over(below: Color32, c: [u8; 4]) -> Color32 {
+    let a = c[3] as f32 / 255.0;
+    let mix = |b: u8, v: u8| (b as f32 * (1.0 - a) + v as f32 * a).round() as u8;
+    Color32::from_rgb(mix(below.r(), c[0]), mix(below.g(), c[1]), mix(below.b(), c[2]))
+}
+
 /// A see-through CSS theme's surfaces (straight alpha), as its rules paint
-/// them over its wallpaper: see `rencord::theme::Translation::see_through`.
+/// them over its wallpaper (`rencord::theme::Translation::see_through`) or
+/// over the see-through window (`clear_window`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThemeGlass {
     /// The server list and the title bar.
@@ -808,13 +816,14 @@ impl Theme {
     pub fn from_palette(base: &str, p: &Palette) -> Self {
         let mut t = Self::preset(base);
         let get = |slot: &str| p.get(slot).map(|[r, g, b, a]| rgba(r, g, b, a));
-        // Surfaces must be opaque: there's nothing behind the window to blend with.
-        let opaque = |slot: &str| p.get(slot).map(|[r, g, b, _]| Color32::from_rgb(r, g, b));
+        // Surfaces are solid: with nothing see-through behind the window (see
+        // `with_theme_glass`), a see-through one shows the base's own colour
+        // under it, as Discord shows its own under a theme that clears it.
         macro_rules! set {
-            (opaque: $($f:ident),*) => { $( if let Some(c) = opaque(stringify!($f)) { t.$f = c; } )* };
+            (solid: $($f:ident),*) => { $( if let Some(c) = p.get(stringify!($f)) { t.$f = laid_over(t.$f, c); } )* };
             ($($f:ident),*) => { $( if let Some(c) = get(stringify!($f)) { t.$f = c; } )* };
         }
-        set!(opaque: bg_primary, bg_secondary, bg_secondary_alt, bg_tertiary, bg_floating, input_bg);
+        set!(solid: bg_primary, bg_secondary, bg_secondary_alt, bg_tertiary, bg_floating, input_bg);
         set!(
             bg_hover, bg_selected, bg_message_hover, bg_mentioned, text_normal, text_muted,
             header_primary, header_secondary, interactive_normal, interactive_hover,
@@ -825,27 +834,30 @@ impl Theme {
     }
 
     /// A see-through CSS theme over its wallpaper, whose average colour is
-    /// `under`: the panels keep the theme's alpha (see [`ThemeGlass`]), and
+    /// `under` (or over the see-through window, `under` the backdrop's plain
+    /// colour): the panels keep the theme's alpha (see [`ThemeGlass`]), and
     /// the solid colours (menus, popouts, settings) become what each surface
     /// looks like over that average.
     pub fn with_theme_glass(mut self, p: &Palette, under: [u8; 3]) -> Self {
-        let slot = |s: &str| p.get(s).unwrap_or([0, 0, 0, 0]);
-        let panel = slot("bg_secondary_alt");
-        let g = ThemeGlass { frame: slot("bg_tertiary"), sidebar: slot("bg_secondary"), chat: slot("bg_primary"), panel, input: p.get("input_bg").unwrap_or(panel) };
-        let over = |below: Color32, c: [u8; 4]| {
-            let a = c[3] as f32 / 255.0;
-            let mix = |b: u8, v: u8| (b as f32 * (1.0 - a) + v as f32 * a).round() as u8;
-            Color32::from_rgb(mix(below.r(), c[0]), mix(below.g(), c[1]), mix(below.b(), c[2]))
+        // (A surface the theme leaves alone keeps the base's solid colour.)
+        let slot = |s: &str, own: Color32| p.get(s).unwrap_or(own.to_array());
+        let panel = slot("bg_secondary_alt", self.bg_secondary_alt);
+        let g = ThemeGlass {
+            frame: slot("bg_tertiary", self.bg_tertiary),
+            sidebar: slot("bg_secondary", self.bg_secondary),
+            chat: slot("bg_primary", self.bg_primary),
+            panel,
+            input: p.get("input_bg").unwrap_or(panel),
         };
         let picture = Color32::from_rgb(under[0], under[1], under[2]);
-        self.bg_tertiary = over(picture, g.frame);
-        self.bg_secondary = over(picture, g.sidebar);
-        self.bg_primary = over(picture, g.chat);
+        self.bg_tertiary = laid_over(picture, g.frame);
+        self.bg_secondary = laid_over(picture, g.sidebar);
+        self.bg_primary = laid_over(picture, g.chat);
         // (The user panel lies on the channel list, the message box on the chat.)
-        self.bg_secondary_alt = over(self.bg_secondary, g.panel);
-        self.input_bg = over(self.bg_primary, g.input);
+        self.bg_secondary_alt = laid_over(self.bg_secondary, g.panel);
+        self.input_bg = laid_over(self.bg_primary, g.input);
         if let Some(c) = p.get("bg_floating") {
-            self.bg_floating = over(self.bg_primary, c);
+            self.bg_floating = laid_over(self.bg_primary, c);
             self.surface_high = self.bg_floating;
         }
         self.theme_glass = Some(g);
@@ -2138,6 +2150,29 @@ mod tests {
         for a in [26, 40, 61, 255] {
             assert_eq!(t.accent_alpha(a), super::rgba(88, 101, 242, a));
         }
+    }
+
+    /// A see-through theme colour (Discord Mica's) keeps its alpha: solid,
+    /// it lies over the base's own colour, and over the see-through window
+    /// the panels keep it, a surface the theme leaves alone staying solid.
+    #[test]
+    fn see_through_theme_colours_keep_their_alpha() {
+        use super::{laid_over, Theme};
+        let mut p = rencord::theme::Palette::default();
+        p.0.insert("bg_tertiary", [255, 255, 255, 15]);
+        p.0.insert("bg_primary", [0, 0, 0, 0]);
+        p.0.insert("bg_floating", [30, 30, 30, 255]);
+        let dark = Theme::preset("dark");
+        let t = Theme::from_palette("dark", &p);
+        assert_eq!(t.bg_primary, dark.bg_primary, "a clear chat shows the base's");
+        assert_eq!(t.bg_tertiary, laid_over(dark.bg_tertiary, [255, 255, 255, 15]));
+        assert!(t.bg_tertiary.r() > dark.bg_tertiary.r() && t.bg_tertiary.r() < 60, "{:?}", t.bg_tertiary);
+        assert_eq!(t.bg_floating, super::rgb(0x1e1e1e));
+        let g = t.with_theme_glass(&p, [32, 32, 32]);
+        let glass = g.theme_glass.expect("glass");
+        assert_eq!((glass.frame, glass.chat), ([255, 255, 255, 15], [0, 0, 0, 0]));
+        assert_eq!(glass.sidebar, dark.bg_secondary.to_array(), "left alone, solid");
+        assert_eq!(g.bg_primary, super::rgb(0x202020));
     }
 
     /// A theme's own accent gets shades of itself: a red accent hovers a

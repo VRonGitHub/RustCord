@@ -1,6 +1,8 @@
-//! The macOS UI theme's see-through window: Windows 11's own Acrylic
-//! material (what is behind the window, blurred and tinted) under RustCord's
-//! translucent panels.
+//! The see-through window: one of Windows 11's own materials under
+//! RustCord's translucent panels. The macOS UI theme asks for Acrylic (what
+//! is behind the window, blurred and tinted), a theme made for a see-through
+//! window (Discord Mica, see `rencord::theme::Translation::clear_window`)
+//! for Mica (the desktop's wallpaper, blurred and tinted).
 //!
 //! RustCord's OpenGL picture always has an alpha channel, but Windows only
 //! uses it once blur-behind is switched on for the window (that is how
@@ -17,14 +19,34 @@
 //! Windows 10 and other systems have no such backdrop: `set` says so and the
 //! theme keeps its panels opaque there.
 
+/// What shows through the see-through window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Material {
+    Acrylic,
+    Mica,
+}
+
+impl Material {
+    /// About what it looks like where nothing colourful is behind it: Windows
+    /// 11's own fallback colours (a theme's solid colours are mixed over it).
+    pub fn tint(self, dark: bool) -> [u8; 3] {
+        match (self, dark) {
+            (Material::Mica, true) => [32, 32, 32],
+            (Material::Mica, false) => [243, 243, 243],
+            (Material::Acrylic, true) => [44, 44, 44],
+            (Material::Acrylic, false) => [249, 249, 249],
+        }
+    }
+}
+
 /// Turns the see-through window on or off. `dark` picks a dark or light
 /// tint, and `unfocused` keeps the window see-through while another window
-/// is active. Returns whether the window is now see-through.
+/// is active (Acrylic only). Returns whether the window is now see-through.
 #[cfg(windows)]
-pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
+pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Material) -> bool {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
     use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
@@ -38,7 +60,11 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
     unsafe {
         if on {
             // Windows 11 22H2 and later; earlier versions refuse the attribute.
-            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW) {
+            let backdrop = match material {
+                Material::Acrylic => DWMSBT_TRANSIENTWINDOW,
+                Material::Mica => DWMSBT_MAINWINDOW,
+            };
+            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) {
                 return false;
             }
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
@@ -53,13 +79,13 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
             let ok = DwmEnableBlurBehindWindow(hwnd, &behind) >= 0;
             DeleteObject(region);
             if !ok {
-                set(hwnd as isize, false, dark, false);
+                set(hwnd as isize, false, dark, false, material);
                 return false;
             }
             // Staying see-through: the accent's acrylic in place of the
             // system backdrop (one of them at a time). Where the accent
             // fails, the system backdrop stays.
-            if unfocused && accent(hwnd, Accent::Acrylic { dark }) {
+            if unfocused && material == Material::Acrylic && accent(hwnd, Accent::Acrylic { dark }) {
                 attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
             } else {
                 accent(hwnd, Accent::Off);
@@ -78,7 +104,7 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool) -> bool {
+pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool, _material: Material) -> bool {
     false
 }
 

@@ -3279,6 +3279,7 @@ impl RustCord {
             }
         }
         self.theme_wallpaper_settings(ui, t);
+        self.theme_window_settings(ui, t);
 
         divider(ui, t);
         subheading(ui, t, "QuickCSS");
@@ -3386,14 +3387,36 @@ impl RustCord {
         };
         note(ui, t, &status);
         if self.theme_extra.wallpaper_texture.is_some() {
-            let (moved, done) = super::voice_menu::slider_row(ui, t, egui::Id::new("theme_wallpaper_clear"), "Transparency", &mut self.prefs.glass_transparency, 100.0);
-            if moved {
-                self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
-            }
-            if done {
-                self.save_prefs();
-            }
+            self.glass_transparency_slider(ui, t, "theme_wallpaper_clear");
             note(ui, t, "How much of the wallpaper shows through RustCord's panels.");
+        }
+    }
+
+    /// Under a theme made for a see-through window (Discord Mica): whether
+    /// this system makes one, and how much shows through its panels.
+    fn theme_window_settings(&mut self, ui: &mut Ui, t: &Theme) {
+        if !self.theme_report.as_ref().is_some_and(|r| r.clear_window) {
+            return;
+        }
+        ui.add_space(16.0);
+        subheading(ui, t, "See-through window");
+        if !self.window_see_through() {
+            note(ui, t, "The see-through window needs Windows 11 22H2 or later, so here the panels stay opaque.");
+            return;
+        }
+        note(ui, t, "The theme is made for a see-through window, so what is behind RustCord shows through its panels.");
+        self.glass_transparency_slider(ui, t, "theme_window_clear");
+        note(ui, t, "How much of what is behind RustCord shows through its window.");
+    }
+
+    /// The see-through panels' Transparency (the macOS UI theme's setting too).
+    fn glass_transparency_slider(&mut self, ui: &mut Ui, t: &Theme, id: &str) {
+        let (moved, done) = super::voice_menu::slider_row(ui, t, egui::Id::new(id), "Transparency", &mut self.prefs.glass_transparency, 100.0);
+        if moved {
+            self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
+        }
+        if done {
+            self.save_prefs();
         }
     }
 }
