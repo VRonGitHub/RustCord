@@ -202,17 +202,18 @@ pub(super) fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> eg
 /// Modal chrome: dimmed app, centred card, title, close. Returns false on close
 /// (`click_off`: a click on the dimmed app closes it too; `esc_closes`: Escape closes it).
 #[allow(clippy::too_many_arguments)]
-fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, esc_closes: bool, body: impl FnOnce(&mut Ui)) -> bool {
+pub(super) fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, esc_closes: bool, body: impl FnOnce(&mut Ui)) -> bool {
     let mut open = !(esc_closes && !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)));
     let screen = ctx.screen_rect();
-    egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+    let dim_layer = egui::LayerId::new(Order::Foreground, egui::Id::new((id, "dim")));
+    egui::Area::new(dim_layer.id).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
         // (The dim itself: a click in a drop-down or date picker isn't one.)
         open &= !(click_off && r.clicked() && !ctx.memory(|m| m.any_popup_open()));
     });
     egui::Area::new(egui::Id::new(id)).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
-        ui.ctx().move_to_top(ui.layer_id());
+        ctx.set_sublayer(dim_layer, ui.layer_id());
         // Discord's modal card (2026-11-22): surface-high, 1 px border-normal
         // (rgba(143,143,152,.2)), 12 px corners.
         Frame::none()

@@ -1258,6 +1258,25 @@ pub(super) fn draw_menu<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, a
     draw_menu_at(ctx, t, id, at, rows, level, picked, rects, Order::Foreground);
 }
 
+/// The height of all rows inside a menu (excluding the frame's 18 px padding/border).
+fn menu_height<A>(rows: &[Row<A>]) -> f32 {
+    rows.iter()
+        .map(|r| match r {
+            Row::Sep => 17.0,
+            Row::Search { .. } => 40.0,
+            Row::Label(_) => super::dense(32.0),
+            Row::Command { .. } => super::dense(36.0),
+            Row::Item { glyph, sub, .. } => {
+                if sub.is_some() { 52.0 } else { super::dense(if glyph.is_some() { 36.0 } else { 34.0 }) }
+            }
+            Row::Check { .. } => super::dense(36.0),
+            Row::Radio { sub, .. } | Row::Sub { sub, .. } => {
+                if sub.is_some() { 52.0 } else { super::dense(36.0) }
+            }
+        })
+        .sum()
+}
+
 /// [`draw_menu`] on another layer (the media viewer's menu, over the viewer).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id, at: Pos2, rows: &[Row<A>], level: usize, picked: &mut Option<A>, rects: &mut Vec<Rect>, order: Order) {
@@ -1267,122 +1286,147 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     let width = menu_width(ctx, rows);
     // Like Discord's popouts, a menu stays 8 px inside the window.
     let bounds = ctx.screen_rect().shrink(8.0);
-    let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
+    let max_inner_h = (bounds.height() - 18.0).max(80.0);
+    let content_h = menu_height(rows);
+    let needs_scroll = content_h > max_inner_h;
+    let total_h = (content_h.min(max_inner_h) + 18.0).min(bounds.height());
+    let total_w = (width + 18.0).min(bounds.width());
+    // Pre-clamp before laying out so bottom-edge menus slide up instead of squishing into a short ScrollArea.
+    let pos = pos2(
+        at.x.min(bounds.right() - total_w).max(bounds.left()),
+        at.y.min(bounds.bottom() - total_h).max(bounds.top()),
+    );
+    let area = egui::Area::new(id).order(order).fixed_pos(pos).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
-            ui.set_width(width);
-            ui.set_max_width(width);
-            crate::ui::scroll::vertical()
-                .id_salt(id.with("scroll"))
-                .max_width(width)
-                .max_height((bounds.height() - 18.0).max(80.0))
-                .auto_shrink([true, true])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_min_width(width);
-                    for (i, row) in rows.iter().enumerate() {
-                        match row {
-                            Row::Sep => super::ctx_separator(ui, t),
-                            Row::Search { id, hint } => {
-                                // A 32 px box, 8 px padding, the magnifier at the end.
-                                // (The pass number is read outside `data`: the context is
-                                // locked in there.)
-                                let pass = ctx.cumulative_pass_nr();
-                                let mut q = menu_query(ctx, *id);
-                                let fresh = q.is_empty() && ctx.data(|d| d.get_temp::<(String, u64)>(*id)).is_none_or(|(_, seen)| seen + 2 < pass);
-                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                                let field = r.shrink2(vec2(4.0, 4.0));
-                                ui.painter().rect(field, 4.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
-                                super::paint_icon(ui.painter(), Rect::from_center_size(pos2(field.right() - 16.0, field.center().y), vec2(16.0, 16.0)), icon::SEARCH, t.interactive_normal);
-                                let edit_id = id.with("edit");
-                                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 8.0, field.top()), pos2(field.right() - 32.0, field.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                                let resp = child.add(
-                                    egui::TextEdit::singleline(&mut q)
-                                        .id(edit_id)
-                                        .frame(false)
-                                        .font(egui::FontId::proportional(14.0))
-                                        .text_color(t.text_normal)
-                                        .hint_text(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
-                                        .desired_width(f32::INFINITY),
-                                );
-                                // Typing goes into it as soon as the menu is up.
-                                if fresh {
-                                    resp.request_focus();
-                                }
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
-                                }
-                                ctx.data_mut(|d| d.insert_temp(*id, (q, pass)));
+            let mut draw_rows = |ui: &mut Ui| {
+                for (i, row) in rows.iter().enumerate() {
+                    match row {
+                        Row::Sep => super::ctx_separator(ui, t),
+                        Row::Search { id, hint } => {
+                            // A 32 px box, 8 px padding, the magnifier at the end.
+                            // (The pass number is read outside `data`: the context is
+                            // locked in there.)
+                            let pass = ctx.cumulative_pass_nr();
+                            let mut q = menu_query(ctx, *id);
+                            let fresh = q.is_empty() && ctx.data(|d| d.get_temp::<(String, u64)>(*id)).is_none_or(|(_, seen)| seen + 2 < pass);
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                            let field = r.shrink2(vec2(4.0, 4.0));
+                            ui.painter().rect(field, 4.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
+                            super::paint_icon(ui.painter(), Rect::from_center_size(pos2(field.right() - 16.0, field.center().y), vec2(16.0, 16.0)), icon::SEARCH, t.interactive_normal);
+                            let edit_id = id.with("edit");
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 8.0, field.top()), pos2(field.right() - 32.0, field.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                            let resp = child.add(
+                                egui::TextEdit::singleline(&mut q)
+                                    .id(edit_id)
+                                    .frame(false)
+                                    .font(egui::FontId::proportional(14.0))
+                                    .text_color(t.text_normal)
+                                    .hint_text(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
+                                    .desired_width(f32::INFINITY),
+                            );
+                            // Typing goes into it as soon as the menu is up.
+                            if fresh {
+                                resp.request_focus();
                             }
-                            Row::Command { image, label, act } => {
-                                let resp = command_row(ui, t, image.as_deref(), label);
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
-                                }
-                                if resp.clicked() {
-                                    *picked = Some(*act);
-                                }
+                            if resp.hovered() {
+                                hovered_row = Some(i);
                             }
-                            Row::Label(label) => {
-                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
-                                ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.text_muted);
+                            ctx.data_mut(|d| d.insert_temp(*id, (q, pass)));
+                        }
+                        Row::Command { image, label, act } => {
+                            let resp = command_row(ui, t, image.as_deref(), label);
+                            if resp.hovered() {
+                                hovered_row = Some(i);
                             }
-                            Row::Item { glyph, label, sub, act, danger, enabled } => {
-                                let resp = match sub {
-                                    Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
-                                    None => super::ctx_row(ui, t, *glyph, label, None, *danger, *enabled),
-                                };
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
-                                }
-                                if resp.clicked() {
-                                    *picked = Some(*act);
-                                }
+                            if resp.clicked() {
+                                *picked = Some(*act);
                             }
-                            Row::Check { glyph, label, on, act } => {
-                                let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
-                                paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
-                                }
-                                if resp.clicked() {
-                                    *picked = Some(*act);
-                                }
+                        }
+                        Row::Label(label) => {
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
+                            ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.text_muted);
+                        }
+                        Row::Item { glyph, label, sub, act, danger, enabled } => {
+                            let resp = match sub {
+                                Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
+                                None => super::ctx_row(ui, t, *glyph, label, None, *danger, *enabled),
+                            };
+                            if resp.hovered() {
+                                hovered_row = Some(i);
                             }
-                            Row::Radio { label, sub, on, act } => {
-                                let resp = match sub {
-                                    Some(s) => sub_row(ui, t, None, label, s, None, true),
-                                    None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
-                                };
-                                paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
-                                }
-                                if resp.clicked() {
-                                    *picked = Some(*act);
-                                }
+                            if resp.clicked() {
+                                *picked = Some(*act);
                             }
-                            Row::Sub { glyph, label, sub, .. } => {
-                                let active = path.get(level) == Some(&i);
-                                let bg_slot = active.then(|| ui.painter().add(egui::Shape::Noop));
-                                let resp = match sub {
-                                    Some(s) => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
-                                    None => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
-                                };
-                                if resp.hovered() {
-                                    hovered_row = Some(i);
+                        }
+                        Row::Check { glyph, label, on, act } => {
+                            let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
+                            paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
+                            if resp.hovered() {
+                                hovered_row = Some(i);
+                            }
+                            if resp.clicked() {
+                                *picked = Some(*act);
+                            }
+                        }
+                        Row::Radio { label, sub, on, act } => {
+                            let resp = match sub {
+                                Some(s) => sub_row(ui, t, None, label, s, None, true),
+                                None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
+                            };
+                            paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
+                            if resp.hovered() {
+                                hovered_row = Some(i);
+                            }
+                            if resp.clicked() {
+                                *picked = Some(*act);
+                            }
+                        }
+                        Row::Sub { glyph, label, sub, .. } => {
+                            let active = path.get(level) == Some(&i);
+                            let bg_slot = active.then(|| ui.painter().add(egui::Shape::Noop));
+                            let resp = match sub {
+                                Some(s) => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
+                                None => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
+                            };
+                            if resp.hovered() {
+                                hovered_row = Some(i);
+                            }
+                            if let Some(slot) = bg_slot {
+                                if !resp.hovered() {
+                                    ui.painter().set(slot, egui::Shape::rect_filled(resp.rect, 4.0, t.bg_hover.gamma_multiply(0.6)));
                                 }
-                                if let Some(slot) = bg_slot {
-                                    if !resp.hovered() {
-                                        ui.painter().set(slot, egui::Shape::rect_filled(resp.rect, 4.0, t.bg_hover.gamma_multiply(0.6)));
-                                    }
-                                    if ui.is_rect_visible(resp.rect) {
-                                        open_sub = Some((i, resp.rect));
-                                    }
+                                if ui.is_rect_visible(resp.rect) {
+                                    open_sub = Some((i, resp.rect));
                                 }
                             }
                         }
                     }
+                }
+            };
+            ui.set_width(width);
+            ui.set_max_width(width);
+            if needs_scroll {
+                let pass = ctx.cumulative_pass_nr();
+                let pass_key = id.with("scroll_pass");
+                let fresh = ctx.data(|d| d.get_temp::<u64>(pass_key)).is_none_or(|last| pass > last + 1);
+                let mut scroll = crate::ui::scroll::vertical()
+                    .id_salt(id.with("scroll"))
+                    .max_width(width)
+                    .max_height(max_inner_h)
+                    .auto_shrink([true, true]);
+                if fresh {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                scroll.show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_min_width(width);
+                    draw_rows(ui);
                 });
+                ctx.data_mut(|d| d.insert_temp(pass_key, pass));
+            } else {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                draw_rows(ui);
+            }
         });
     });
     rects.push(area.response.rect);
@@ -1550,7 +1594,7 @@ pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Opti
 }
 
 /// A label (and description) with a toggle on the right; true when flipped.
-fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> bool {
+pub(super) fn switch(ui: &mut Ui, t: &Theme, label: &str, desc: Option<&str>, on: bool) -> bool {
     let (label, desc) = (crate::i18n::tr(label), desc.map(crate::i18n::tr));
     let mut v = on;
     ui.horizontal(|ui| {
@@ -1694,5 +1738,29 @@ mod tests {
         });
         assert!(!rects.is_empty());
         assert!(rects[0].width() <= menu_width(&ctx, &rows) + 24.0, "menu width {} exceeded expected max", rects[0].width());
+    }
+
+    #[test]
+    fn menu_near_bottom_slides_up_instead_of_squishing() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let t = Theme::default();
+        let rows: Vec<Row<u8>> = (0..15)
+            .map(|i| Row::Item { glyph: None, label: format!("Option {i}"), sub: None, act: i, danger: false, enabled: true })
+            .collect();
+        let mut rects = Vec::new();
+        let mut picked = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            rects.clear();
+            draw_menu_at(ctx, &t, egui::Id::new("bottom_menu"), pos2(100.0, 750.0), &rows, 0, &mut picked, &mut rects, Order::Foreground);
+        });
+        assert!(!rects.is_empty());
+        assert!(rects[0].height() > 350.0, "menu height {} was squished near bottom", rects[0].height());
+        assert!(rects[0].bottom() <= 792.5, "menu bottom {} clipped past bounds", rects[0].bottom());
+        assert!(rects[0].top() >= 7.5, "menu top {} clipped past bounds", rects[0].top());
     }
 }

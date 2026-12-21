@@ -928,7 +928,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     let mut registry: Option<JoinHandle<()>> = None;
-    let mut export: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
@@ -2055,13 +2054,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::ExportChat(req) => {
-                // The previous account's canceled export may still be finishing a write.
-                if export.as_ref().is_some_and(|job| !job.is_finished()) {
-                    crate::ui::chat_export::finish(&req.state, Err("An export is already running.".into()), em.ctx());
-                    continue;
-                }
                 let (http, ctx) = (http.clone(), em.ctx().cloned());
-                export = Some(tokio::spawn(crate::ui::chat_export::run(http, *req, ctx)));
+                tokio::spawn(crate::ui::chat_export::run(http, *req, ctx));
             }
             Command::FetchMessages { channel, page } => {
                 let (http, em) = (http.clone(), em.clone());

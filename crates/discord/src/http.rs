@@ -1242,6 +1242,19 @@ impl Http {
         self.send_json_with_limits(Method::GET, &path, None, &[], Duration::ZERO).await
     }
 
+    /// A page of forum/media posts for a chat export, falling back on 400/404
+    /// for archived posts to `/threads/archived/public`.
+    pub async fn forum_threads_page(&self, channel: Id, archived: bool, offset: usize) -> Result<Value> {
+        let path = format!("/channels/{channel}/threads/search?archived={archived}&sort_by=last_message_time&sort_order=desc&limit=25&tag_setting=match_some&offset={offset}");
+        match self.send_json(Method::GET, &path, None, &[], Duration::ZERO).await {
+            Ok(v) => Ok(v),
+            Err(e) if archived && offset == 0 && e.downcast_ref::<ApiError>().is_some_and(|a| matches!(a.status, 400 | 404)) => {
+                self.send_json(Method::GET, &format!("/channels/{channel}/threads/archived/public?limit=50"), None, &[], Duration::ZERO).await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// A page of messages around `around` (the Inbox's unread previews, which
     /// Discord web loads around your last read message), paced like history.
     pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Value> {

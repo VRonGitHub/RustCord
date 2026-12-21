@@ -136,8 +136,12 @@ impl RustCord {
     fn channel_menu_rows(&self, ch: Id) -> Option<Vec<Row<ChannelAct>>> {
         let c = self.store.channels.get(&ch)?;
         let guild = c.guild_id?;
-        let export = (self.rencord.enabled(rencord::plugins::chat_exporter::ID).is_some() && super::chat_export::can_export(&self.store, c))
-            .then(|| item(None, "Export Chat", ChannelAct::ExportChat));
+        let export = (self.rencord.enabled(rencord::plugins::chat_exporter::ID).is_some()
+            && (super::chat_export::can_export(&self.store, c) || super::chat_export::can_export_forum(&self.store, c)))
+        .then(|| {
+            let label = if channel_kind::is_forum(c.kind) { "Export Forum" } else { "Export Chat" };
+            item(None, label, ChannelAct::ExportChat)
+        });
         if channel_kind::is_thread(c.kind) {
             let mut rows = self.thread_menu_rows(c);
             rows.extend(export);
