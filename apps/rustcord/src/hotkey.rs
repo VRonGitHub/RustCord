@@ -199,12 +199,15 @@ fn button_bit(vk: u32) -> u32 {
 }
 
 /// The mouse buttons of a shortcut, its key's and the ones held with it, as bits.
+/// (Recording and checking a toggle shortcut are Windows-only, like the overlay.)
+#[cfg(any(windows, test))]
 fn buttons((key, mods): (u32, u32)) -> u32 {
     button_bit(key) | mods & MOUSE_MODS
 }
 
 /// The mouse buttons down, as a shortcut with `keyboard` modifiers: the
 /// highest one is the key, the others modifiers.
+#[cfg(any(windows, test))]
 fn mouse_combo(down: impl Fn(u32) -> bool, keyboard: u32) -> Option<(u32, u32)> {
     MOUSE_BUTTONS.into_iter().filter(|vk| down(*vk)).fold(None, |combo, vk| Some((vk, combo.map_or(keyboard, |(key, mods)| mods | button_bit(key)))))
 }
@@ -213,6 +216,7 @@ fn mouse_combo(down: impl Fn(u32) -> bool, keyboard: u32) -> Option<(u32, u32)> 
 /// [`toggle_combo_pressed`]): the shortcut once it is complete. Mouse
 /// buttons are kept until they are all let go, so a second one can join the
 /// first; `best` holds the most of them pressed together so far.
+#[cfg(any(windows, test))]
 pub fn record_step(best: &mut Option<(u32, u32)>, now: Option<(u32, u32)>) -> Option<(u32, u32)> {
     match now {
         Some(c) if is_mouse_button(c.0) => {
@@ -239,6 +243,7 @@ pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
 /// same key with the same modifiers, or mouse buttons that are all part of
 /// the other's, either with the same Shift, Ctrl and Alt or with none (which
 /// counts with any held).
+#[cfg(any(windows, test))]
 pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
     let keyboard = |c: (u32, u32)| c.1 & !MOUSE_MODS;
     let fires = |x: (u32, u32), y: (u32, u32)| match buttons(x) {
@@ -521,6 +526,7 @@ mod tests {
         // Unchanged: keys, and one mouse button.
         assert!(combos_overlap((0x4d, 4), (0x4d, 4)) && !combos_overlap((0x4d, 4), (0x4d, 2)));
         assert!(combos_overlap((5, 0), (5, 2)) && !combos_overlap((5, 4), (5, 2)));
+        #[cfg(windows)]
         assert_eq!(crate::overlay::shortcut_keys(6, MOD_MOUSE4 | 2), ["CTRL", "MOUSE 4", "MOUSE 5"]);
     }
 }
