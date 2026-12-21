@@ -360,7 +360,7 @@ impl Processing {
 /// Energy in the strongest 2.5 ms, low-frequency fraction and pitch evidence.
 /// Average groups of twelve samples for a 4 kHz pitch search. Compare both
 /// halves' energy together so a dying resonance scores below a steady vowel.
-fn voice_features(frame: &Frame) -> (f32, f32, bool) {
+pub(crate) fn voice_features(frame: &Frame) -> (f32, f32, bool) {
     let mut signal = [0.0; 80];
     let mut energy = 0.0;
     let mut strongest = 0.0f32;
