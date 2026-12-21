@@ -21,13 +21,21 @@ build says so.
 
 - `/download/windows`, `/download/macos` and `/download/linux` redirect to that file of the
   newest full release; `?channel=beta` picks the newest beta instead (the newest release if
-  no beta is newer).
+  no beta is newer). `/download/windows-arm64` and `/download/linux-arm64` do the same for
+  the ARM64 files, which releases have from 0.4.53 Beta 1 on (the releases page for one
+  without them).
 - `/api/releases` returns both channels' tags and dates, and `/api/stars` the star count.
 
 They read GitHub's `releases.atom` feed and its API, and keep each answer for 5 minutes (in
 the isolate and in Cloudflare's edge cache). Without the feed, stable comes from where
 `releases/latest` redirects; with no answer at all, downloads go to the releases page. So a new release needs no redeploy:
 the build only bakes in the numbers a page shows before its script has fetched fresh ones.
+
+The home page's changelog shows the newest four releases (a beta drops out once its full
+release is out): a sentence from each one's notes and the headings of its lists of changes.
+The build reads them from the same feed and keeps them in `dist/build.json` for `--offline`.
+A release published after the build goes on top with a link to its notes, from
+`/api/releases`, until the next build adds the rest.
 
 The pages load nothing from other sites: the font (Inter, SIL Open Font License, see
 `static/fonts/OFL.txt`) and the screenshots (RustCord's demo mode) are served from here, and

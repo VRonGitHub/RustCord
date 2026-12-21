@@ -110,6 +110,7 @@
           <li class="reveal"><span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p></li>
           <li class="reveal"><span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p></li>
           <li class="reveal"><span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p></li>
+          <li class="reveal"><span class="index-n">06</span><h3>{{t:home.f6Title}}</h3><p>{{t:home.f6Text}}</p></li>
         </ol>
       </div>
     </section>
@@ -145,6 +146,19 @@
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="changelog-head">
+          <div>
+            <h2 class="reveal">{{t:home.changelogTitle}}</h2>
+            <p class="lede reveal">{{t:home.changelogLede}}</p>
+          </div>
+          <a class="text-link reveal" href="https://github.com/VRonGitHub/RustCord/releases">{{t:home.changelogAll}} <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+        </div>
+        {{raw:changelog}}
       </div>
     </section>
 

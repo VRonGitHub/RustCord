@@ -1,6 +1,7 @@
-// /download/windows, /download/linux and /download/macos send the visitor to that file
-// of the newest release on GitHub (?channel=beta: the newest beta, if there is a newer
-// one), or to the releases page if GitHub can't be reached.
+// /download/windows, /download/linux and /download/macos (and /download/windows-arm64 and
+// /download/linux-arm64) send the visitor to that file of the newest release on GitHub
+// (?channel=beta: the newest beta, if there is a newer one), or to the releases page if
+// GitHub can't be reached or the release has no such file.
 import { RELEASES_URL, assetUrl, releases } from "../../lib/github.js";
 
 export async function onRequestGet({ params, request }) {

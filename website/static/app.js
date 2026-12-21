@@ -19,6 +19,9 @@
     else if (/Linux|X11|CrOS|BSD/i.test(`${platform} ${ua}`)) os = "linux";
   }
   root.dataset.os = os;
+  // ARM64 PCs: Linux browsers say aarch64; Chromium on Windows says "arm" when asked
+  // (below, on the download page).
+  let arm = /aarch64|arm64/i.test(`${platform} ${ua}`);
 
   const OS_KEY = { windows: "labelWindows", macos: "labelMacos", linux: "labelLinux", other: "labelOther" };
   for (const button of document.querySelectorAll("[data-download]")) {
@@ -163,10 +166,11 @@
   // Other pages show the newest full release as it was at build time; when GitHub has a
   // newer one, its numbers replace them.
   const page = document.getElementById("dl");
-  if (!page && document.querySelector("[data-version], [data-tag], [data-file]")) {
+  if (!page && document.querySelector("[data-version], [data-tag], [data-file], [data-changelog]")) {
     fetch("/api/releases")
       .then((response) => (response.ok ? response.json() : null))
       .then((fresh) => {
+        if (fresh) addNewReleases(fresh);
         const release = fresh && fresh.stable;
         if (!release || !/^v\d+\.\d+\.\d+$/.test(release.tag) || !release.files) return;
         const tags = [...document.querySelectorAll("[data-tag]")];
@@ -182,6 +186,52 @@
         for (const element of document.querySelectorAll("[data-build-only]")) element.hidden = true;
       })
       .catch(() => {});
+  }
+
+  // ---------------------------------------------------------- changelog
+  // The home page's changelog is the releases feed at build time. A release published
+  // since then goes on top, with a link to its notes, until the next build has it whole.
+  function addNewReleases(fresh) {
+    const list = document.querySelector("[data-changelog]");
+    const template = document.getElementById("release-template");
+    if (!list || !template) return;
+    const limit = list.children.length;
+    const newest = list.firstElementChild ? list.firstElementChild.dataset.published : "";
+    const dates = new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+    const found = [fresh.stable, fresh.beta].filter(
+      (release, i, all) =>
+        release &&
+        /^v\d+\.\d+\.\d+(-beta\.\d+)?$/.test(release.tag) &&
+        typeof release.published === "string" &&
+        release.published > newest &&
+        !list.querySelector(`[data-release="${release.tag}"]`) &&
+        all.findIndex((other) => other && other.tag === release.tag) === i,
+    );
+    found.sort((a, b) => (a.published < b.published ? -1 : 1));
+    for (const release of found) {
+      const item = template.content.firstElementChild.cloneNode(true);
+      item.dataset.release = release.tag;
+      item.dataset.published = release.published;
+      const time = item.querySelector("time");
+      time.dateTime = release.published;
+      time.textContent = dates.format(new Date(release.published));
+      item.querySelector("code").textContent = release.tag;
+      item.querySelector(".release-title").textContent = release.version.replace(/-beta\.(\d+)$/, " Beta $1");
+      item.querySelector(".release-notes").href = `https://github.com/VRonGitHub/RustCord/releases/tag/${release.tag}`;
+      item.querySelector(release.prerelease ? ".tag-latest" : ".tag-beta").remove();
+      item.classList.add(release.prerelease ? "is-beta" : "is-latest");
+      if (!release.prerelease) {
+        // The new full release is the latest, and its notes cover its betas.
+        for (const old of list.querySelectorAll(".is-latest")) {
+          old.classList.remove("is-latest");
+          const tag = old.querySelector(".tag-latest");
+          if (tag) tag.remove();
+        }
+        for (const old of list.querySelectorAll(`[data-release^="${release.tag}-beta."]`)) old.remove();
+      }
+      list.prepend(item);
+    }
+    while (list.children.length > limit) list.lastElementChild.remove();
   }
 
   // ---------------------------------------------------------- download page
@@ -231,6 +281,19 @@
       card.href = typeof name === "string" && /^v[\d.]+(-beta\.\d+)?$/.test(known.tag)
         ? `https://github.com/VRonGitHub/RustCord/releases/download/${known.tag}/${name}`
         : `/download/${card.dataset.asset}${query}`;
+      // No card for a file the release doesn't have (ARM64 before 0.4.53 Beta 1).
+      if (known && known.files) card.hidden = typeof name !== "string";
+    }
+    // Where this release has no ARM64 file and the beta has one, a line points to it.
+    const has = (release, asset) => Boolean(release && release.files && typeof release.files[asset] === "string");
+    for (const note of page.querySelectorAll("[data-arm-note]")) {
+      note.hidden = !data || has(known, note.dataset.armNote) || !has(data.beta, note.dataset.armNote);
+    }
+    // The visitor's own file stands out: the ARM64 one on an ARM64 PC, if there is one.
+    for (const section of page.querySelectorAll(".dl-os")) {
+      const cards = [...section.querySelectorAll(".dl-card[data-asset]")].filter((card) => !card.hidden);
+      const pick = (arm && cards.find((card) => card.classList.contains("dl-card-arm"))) || cards.find((card) => !card.classList.contains("dl-card-arm"));
+      for (const card of cards) card.classList.toggle("is-pick", card === pick);
     }
     // The language menu keeps the channel.
     for (const other of document.querySelectorAll(".lang-menu a")) {
@@ -273,6 +336,26 @@
     });
   }
   show(readChannel());
+
+  // "in the beta": switch to it here rather than load the page again.
+  for (const link of page.querySelectorAll("[data-arm-note] a")) {
+    link.addEventListener("click", (event) => {
+      const beta = tabs.find((tab) => tab.dataset.channel === "beta");
+      if (!beta) return;
+      event.preventDefault();
+      beta.click();
+    });
+  }
+  if (!arm && os === "windows" && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    navigator.userAgentData
+      .getHighEntropyValues(["architecture"])
+      .then((values) => {
+        if (values.architecture !== "arm") return;
+        arm = true;
+        show(page.dataset.channel);
+      })
+      .catch(() => {});
+  }
 
   // The numbers in the page come from the build; ask for the newest ones.
   fetch("/api/releases")
