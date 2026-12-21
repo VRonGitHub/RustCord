@@ -28,8 +28,9 @@ build says so.
 
 They read GitHub's `releases.atom` feed and its API, and keep each answer for 5 minutes (in
 the isolate and in Cloudflare's edge cache). Without the feed, stable comes from where
-`releases/latest` redirects; with no answer at all, downloads go to the releases page. So a new release needs no redeploy:
-the build only bakes in the numbers a page shows before its script has fetched fresh ones.
+`releases/latest` redirects; with no answer at all, downloads go to the releases page. The build bakes in the numbers a page
+shows before its script has fetched fresh ones, and what it shows while the Functions are off,
+so each release redeploys the site (see Deploy).
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.
@@ -52,6 +53,13 @@ npx wrangler pages dev dist
 `node build.mjs --offline` reuses the release and star numbers from the last build.
 
 ## Deploy
+
+Every published release, full or beta, deploys the site from `main` by itself: the
+`Website` workflow (`.github/workflows/website.yml`) waits for the release in the feed,
+builds and deploys. That keeps the version numbers, downloads and changelog current even
+while the account's Functions are off (they stop for the day at Cloudflare's daily limit,
+and the pages then show what the build baked in). After a change to the site, run the
+workflow by hand, or deploy from here:
 
 ```sh
 cd website
