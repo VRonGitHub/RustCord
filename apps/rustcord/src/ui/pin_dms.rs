@@ -122,18 +122,22 @@ pub(super) fn pin_menu(pins: &Pins, channel: Id) -> Row<DmAction> {
 }
 
 /// Draw a category heading (Discord header spacing); click toggles collapse.
-pub(super) fn header(ui: &mut Ui, rect: Rect, label: &str, color: Color32, collapsed: bool) -> Response {
-    let resp = ui.interact(rect, ui.id().with(("pin_header", label)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+pub(super) fn header(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, label: &str, color: Color32, collapsed: bool) -> Response {
+    let resp = ui.interact(rect, ui.id().with(("pin_header", id_salt)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     super::a11y(&resp, egui::WidgetType::Button, label);
     let font = medium(14.0);
     let mut job = egui::text::LayoutJob::single_section(label.to_string(), egui::TextFormat { font_id: font, color, ..Default::default() });
-    job.wrap.max_width = (rect.width() - 76.0).max(0.0);
+    job.wrap.max_width = (rect.width() - 40.0).max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
     let galley = ui.fonts(|f| f.layout_job(job));
     let y = rect.center().y;
-    ui.painter().galley(pos2(rect.left() + 16.0, y - galley.size().y / 2.0), galley.clone(), color);
+    let p = ui.painter_at(rect);
+    p.galley(pos2(rect.left() + 16.0, y - galley.size().y / 2.0), galley.clone(), color);
     let chevron = if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
-    let x = (rect.left() + 16.0 + galley.size().x + 8.0).min(rect.right() - 40.0);
-    ui.painter().text(pos2(x, y), Align2::LEFT_CENTER, chevron, icon_font(12.0), color);
+    let x = (rect.left() + 16.0 + galley.size().x + 8.0).min(rect.right() - 16.0);
+    p.text(pos2(x, y), Align2::LEFT_CENTER, chevron, icon_font(12.0), color);
     resp
 }
 
@@ -190,7 +194,8 @@ impl RustCord {
                 ui.label(egui::RichText::new(crate::i18n::tr(title)).font(bold_font(22.0)).color(t.header_primary));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(20.0);
-                    close |= super::guild_pages::close_button(ui, &t, ui.cursor().min + vec2(14.0, 14.0), "pin_dms_category_close");
+                    let (cr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    close |= super::guild_pages::close_button(ui, &t, cr.center(), "pin_dms_category_close");
                 });
             });
             ui.add_space(18.0);
@@ -212,9 +217,12 @@ impl RustCord {
                     ui.horizontal(|ui| {
                         for &c in row {
                             let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            let r = r.on_hover_cursor(CursorIcon::PointingHand);
                             ui.painter().rect_filled(rect, 4.0, color(c));
                             if draft.color == c {
-                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0), Color32::WHITE);
+                                let luma = ((c >> 16) & 0xff) * 299 + ((c >> 8) & 0xff) * 587 + (c & 0xff) * 114;
+                                let check = if luma > 160_000 { Color32::BLACK } else { Color32::WHITE };
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0), check);
                             }
                             if r.clicked() {
                                 draft.color = c;
@@ -232,13 +240,13 @@ impl RustCord {
                     }
                 });
                 ui.add_space(24.0);
-                let bw = (W - 48.0) / 2.0;
                 let can = !draft.name.trim().is_empty();
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let bw = ((ui.available_width() - 8.0) / 2.0).max(0.0);
                     if Button::secondary(crate::i18n::tr("Cancel")).width(bw).show(ui, &t).clicked() {
                         close = true;
                     }
-                    ui.add_space(8.0);
                     confirm |= Button::primary(crate::i18n::tr(action)).enabled(can).width(bw).show(ui, &t).clicked();
                 });
                 ui.add_space(20.0);
@@ -325,14 +333,16 @@ impl RustCord {
         let Some(me) = self.store.me_id() else { return };
         let id = delete_tag(me);
         let Some(index) = ctx.data(|d| d.get_temp::<usize>(id)) else { return };
-        if self.dm_pins().is_none_or(|p| index >= p.categories.len()) {
+        let Some(cat_name) = self.dm_pins().and_then(|p| p.categories.get(index).map(|c| c.name.clone())) else {
             ctx.data_mut(|d| {
                 d.remove_temp::<usize>(id);
             });
             return;
-        }
+        };
         let t = self.theme.clone();
-        let answer = Alert::new("pin_dms_delete", crate::i18n::tr("Delete Category?"), Button::critical("Delete")).order(egui::Order::Tooltip).show(ctx, &t, |_| {});
+        let answer = Alert::new("pin_dms_delete", crate::i18n::tr("Delete Category?"), Button::critical("Delete")).order(egui::Order::Tooltip).show(ctx, &t, |ui| {
+            ui.label(egui::RichText::new(format!("Delete \"{cat_name}\"? Its DMs will return to Direct Messages.")).color(t.text_normal));
+        });
         if answer.confirm {
             if let Some(mut pins) = self.dm_pins() {
                 if index < pins.categories.len() {

@@ -69,9 +69,11 @@ impl RustCord {
         // The search box and filter, then the suggestions under the box.
         let entries = self.rencord.entries();
         let field = self.plugin_search.bar(ui, t, entries);
-        // An Escape the box left (it clears its text first) goes back to the
-        // front; an open plugin window takes its own.
-        let back_key = self.plugin_search.window.is_none() && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
+        // An Escape the box left clears an unfocused search first, then leaves
+        // an open category; an open plugin window takes its own.
+        if self.plugin_search.window.is_none() && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.plugin_search.step_back();
+        }
         let hits = self.plugin_search.results(entries);
         self.plugin_search.suggestions(ui, t, field, entries, &hits);
         let words = plugin_search::words(&self.plugin_search.query);
@@ -103,7 +105,7 @@ impl RustCord {
                     }
                 }
                 Some(section) => {
-                    if back_row(ui, t, section) || back_key {
+                    if back_row(ui, t, section) {
                         self.plugin_search.open = None;
                     }
                     match section {
@@ -312,23 +314,24 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
         let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.header_secondary, inner.width()), 1);
         p.galley(pos2(inner.left(), mid - 21.0 - g.size().y / 2.0), g, t.header_secondary);
     }
-    // The bottom line: tags, then who made it.
-    let mut x = inner.left();
-    if e.meta.vencord_equivalent.is_some() {
-        x = chip(ui, &p, x, mid, tr(" Vencord port ").trim(), t.accent, Color32::WHITE) + 6.0;
-    }
-    if with_category {
-        x = chip(ui, &p, x, mid, tr(about(Section::Category(e.meta.category)).0), overlay(0.12), t.header_secondary) + 6.0;
-    }
+    // The bottom line: tags, then who made it (clipped clear of the gear icon).
     let mut right = inner.right();
     if !e.settings.defs().is_empty() {
         p.text(pos2(right - 7.0, mid), Align2::CENTER_CENTER, icon::SETTINGS, icon_font(14.0), if hover > 0.5 { t.interactive_hover } else { t.interactive_normal });
         right -= 22.0;
     }
+    let bp = ui.painter_at(Rect::from_min_max(pos2(inner.left(), mid - 10.0), pos2(right, mid + 10.0)));
+    let mut x = inner.left();
+    if e.meta.vencord_equivalent.is_some() {
+        x = chip(ui, &bp, x, mid, tr(" Vencord port ").trim(), t.accent, Color32::WHITE) + 6.0;
+    }
+    if with_category && x < right - 16.0 {
+        x = chip(ui, &bp, x, mid, tr(about(Section::Category(e.meta.category)).0), overlay(0.12), t.header_secondary) + 6.0;
+    }
     let line = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
     if right - x > 30.0 {
         let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.text_muted, right - x), 1);
-        p.galley(pos2(x, mid - g.size().y / 2.0), g, t.text_muted);
+        bp.galley(pos2(x, mid - g.size().y / 2.0), g, t.text_muted);
     }
     (resp.clicked(), toggled)
 }

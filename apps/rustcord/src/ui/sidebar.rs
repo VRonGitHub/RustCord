@@ -233,7 +233,8 @@ fn rail_tip_rows(resp: Response, t: &Theme, text: &str, rows: &[TipRow], counts:
         let x = anchor.x.max(r.left() + 8.0).min(r.right() - 8.0);
         vec![pos2(x, r.top() - 5.0), pos2(x - 6.0, r.top() + 1.0), pos2(x + 6.0, r.top() + 1.0)]
     } else {
-        vec![pos2(r.left() - 5.0, r.center().y), pos2(r.left() + 1.0, r.center().y - 6.0), pos2(r.left() + 1.0, r.center().y + 6.0)]
+        let y = anchor.y.clamp(r.top() + 8.0, (r.bottom() - 8.0).max(r.top() + 8.0));
+        vec![pos2(r.left() - 5.0, y), pos2(r.left() + 1.0, y - 6.0), pos2(r.left() + 1.0, y + 6.0)]
     };
     painter.add(egui::Shape::convex_polygon(arrow, BG, Stroke::NONE));
     resp
@@ -1380,6 +1381,7 @@ impl RustCord {
             let guilds = self.store.guilds_to_read();
             self.mark_guilds_read(&guilds);
         }
+        super::dock::Dock::set_current(ui.ctx(), None);
     }
 
     /// Vencord's BetterFolders column: the servers of every open folder, in a
@@ -2362,7 +2364,9 @@ impl RustCord {
                         for k in -1..=1 {
                             ui.painter().circle_filled(pos2(c.x + k as f32 * 6.0, c.y), 2.2, t.interactive_normal);
                         }
-                        ui.interact(marks, egui::Id::new(("typing_dots", id.0)), Sense::hover()).on_hover_text(tip);
+                        if ui.rect_contains_pointer(marks) {
+                            out.resp.clone().on_hover_text(tip);
+                        }
                         ui.ctx().request_repaint_after(ends);
                     }
                     // Discord's status line under a voice channel: its status (which
@@ -2704,7 +2708,7 @@ impl RustCord {
                 DmRow::Category(i) => {
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                     let c = &mut pins.categories[i];
-                    let r = pin_dms::header(ui, rect, &c.name, pin_dms::color(c.color), c.collapsed);
+                    let r = pin_dms::header(ui, ("pin_cat", &c.id), rect, &c.name, pin_dms::color(c.color), c.collapsed);
                     if r.clicked() {
                         c.collapsed = !c.collapsed;
                         changed = true;
@@ -2719,7 +2723,7 @@ impl RustCord {
                     let title = crate::i18n::tr("Direct Messages");
                     if let Some(collapsed) = pins.dm_collapsed {
                         let r = hr.with_max_x(hr.right() - 40.0);
-                        if pin_dms::header(ui, r, title, t.channel_default, collapsed).clicked() {
+                        if pin_dms::header(ui, "pin_direct", r, title, t.channel_default, collapsed).clicked() {
                             self.toggle_dm_section(collapsed);
                         }
                     } else {
@@ -2757,9 +2761,10 @@ impl RustCord {
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             super::a11y(&resp, egui::WidgetType::Button, &name);
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
+            let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
             let bg = if selected {
                 t.bg_selected
-            } else if resp.hovered() {
+            } else if hovered {
                 t.bg_hover
             } else {
                 Color32::TRANSPARENT
@@ -2771,12 +2776,12 @@ impl RustCord {
             // Animated avatars and decorations play while the row is hovered.
             // A group: its picture, or Discord's default one (rows on screen only).
             let avatar = match recipient {
-                Some(u) => Some(super::avatar_uri(u, 64, resp.hovered())),
+                Some(u) => Some(super::avatar_uri(u, 64, hovered)),
                 None if is_group && ui.is_rect_visible(av) => Some(super::group_dm_icon(ui.ctx(), c, 64)),
                 None => None,
             };
             paint_avatar(ui, av, avatar, &name);
-            if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, resp.hovered())) {
+            if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, hovered)) {
                 egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
             }
             if let Some(u) = recipient {
@@ -2784,9 +2789,9 @@ impl RustCord {
             }
             // Discord: 16 px medium at 52 px (12 past the avatar), white when
             // hovered, selected or unread.
-            let dim = quiet && !selected && !resp.hovered();
+            let dim = quiet && !selected && !hovered;
             let unread = unread && !dim;
-            let fg = if selected || unread || resp.hovered() {
+            let fg = if selected || unread || hovered {
                 t.header_primary
             } else if dim {
                 t.interactive_muted
@@ -2799,7 +2804,7 @@ impl RustCord {
             let wave_w = if wave { 24.0 + 14.0 * 1.15 + 2.0 + ui.painter().layout_no_wrap(format!("  {}", crate::i18n::tr("Wave")), crate::style::medium(14.0), Color32::WHITE).size().x } else { 0.0 };
             let right_pad = if wave {
                 5.0 + wave_w + 4.0
-            } else if mentions > 0 || is_pinned || selected || resp.hovered() {
+            } else if mentions > 0 || is_pinned || selected || hovered {
                 30.0
             } else {
                 4.0
@@ -2818,6 +2823,17 @@ impl RustCord {
             };
             if let Some(u) = recipient {
                 let mut right_edge = name_rect.right();
+                // (Discord's DM rows carry no APP tag for bots; only Discord's own
+                // system account keeps its OFFICIAL tag.)
+                if u.system {
+                    if let Some(right) = super::paint_bot_badge(&painter, right_edge + 6.0, name_y, u, t) {
+                        right_edge = right;
+                    }
+                }
+                if let Some((tag, badge)) = &tag {
+                    let gap = if right_edge > name_rect.right() { 4.0 } else { 6.0 };
+                    right_edge += gap + super::paint_tag_chip(ui, &painter, right_edge + gap, name_y, tag, badge.as_deref(), t);
+                }
                 if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
                     if let Some(p) = self.store.presences.get(&u.id) {
                         let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
@@ -2826,13 +2842,13 @@ impl RustCord {
                         }
                     }
                 }
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
+                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, hovered, selected, Some(right_edge));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
-            let closable = mentions == 0 && (ui.rect_contains_pointer(rect) || selected);
+            let closable = mentions == 0 && (hovered || selected);
             if wave {
                 let b = Rect::from_min_size(pos2(inner.right() - 5.0 - wave_w, inner.center().y - 16.0), vec2(wave_w, 32.0));
                 let br = ui.interact(b, egui::Id::new(("dm_wave", id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2846,7 +2862,7 @@ impl RustCord {
                 let c = if x.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(close_slot.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(12.0), c);
                 let tip = if is_group { crate::i18n::tr("Leave Group") } else { crate::i18n::tr("Close DM") };
-                if x.on_hover_text(crate::i18n::tr(tip)).clicked() {
+                if x.on_hover_text(tip).clicked() {
                     if is_group {
                         leave_group = Some(id);
                     } else {
@@ -2856,15 +2872,6 @@ impl RustCord {
             } else if is_pinned && mentions == 0 {
                 let c = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(pos2(inner.right() - 16.0, inner.center().y), Align2::CENTER_CENTER, icon::PIN, icon_font(14.0), c);
-            }
-            let mut x = name_rect.right() + 6.0;
-            // (Discord's DM rows carry no APP tag for bots; only Discord's own
-            // system account keeps its OFFICIAL tag.)
-            if let Some(right) = recipient.filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
-                x = right + 4.0;
-            }
-            if let Some((tag, badge)) = &tag {
-                super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
             }
             if let Some(sub) = &sub {
                 sub.paint(ui, &painter, pos2(inner.left() + 52.0, inner.center().y + 9.0), t.text_muted);

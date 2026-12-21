@@ -123,7 +123,7 @@ pub fn discord_uri_to_web(raw: &str) -> Option<String> {
         return None;
     }
     let path = match u.host_str().map(|h| h.to_ascii_lowercase()).as_deref() {
-        None | Some("-") | Some("discord.com") | Some("discordapp.com") => u.path().to_owned(),
+        None | Some("-") | Some("discord.com") | Some("ptb.discord.com") | Some("canary.discord.com") | Some("discordapp.com") => u.path().to_owned(),
         Some(h @ ("channels" | "invite" | "users" | "events")) => format!("/{h}{}", u.path()),
         _ => return None,
     };
@@ -131,6 +131,10 @@ pub fn discord_uri_to_web(raw: &str) -> Option<String> {
     if let Some(q) = u.query() {
         web.push('?');
         web.push_str(q);
+    }
+    if let Some(f) = u.fragment() {
+        web.push('#');
+        web.push_str(f);
     }
     in_app(&web).map(|_| web)
 }
@@ -312,6 +316,8 @@ mod tests {
         assert_eq!(discord_uri_to_web("discord://channels/1/2").as_deref(), Some("https://discord.com/channels/1/2"));
         assert_eq!(discord_uri_to_web("discord://-/invite/abc?event=9").as_deref(), Some("https://discord.com/invite/abc?event=9"));
         assert_eq!(discord_uri_to_web("discord://discord.com/users/42").as_deref(), Some("https://discord.com/users/42"));
+        assert_eq!(discord_uri_to_web("discord://ptb.discord.com/channels/1/2#top").as_deref(), Some("https://discord.com/channels/1/2#top"));
+        assert_eq!(discord_uri_to_web("discord://canary.discord.com/users/42?tab=1#bio").as_deref(), Some("https://discord.com/users/42?tab=1#bio"));
         assert_eq!(discord_uri_to_web("discord://evil.com/channels/@me"), None);
         assert_eq!(discord_uri_to_web("discord://-/channels/@me\nquit\n"), None);
         assert_eq!(discord_uri_to_web("https://discord.com/channels/@me"), None);

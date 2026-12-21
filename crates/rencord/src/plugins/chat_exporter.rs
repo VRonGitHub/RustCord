@@ -3,7 +3,7 @@
 //! the work (`chat_export`, with the `chat_export` crate); this carries the
 //! switch and the dialog's defaults.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub const ID: &str = "ChatExporter";
 pub const FORMAT: &str = "format";
@@ -30,6 +30,7 @@ impl Plugin for ChatExporter {
             authors: &["Qssaf"],
             vencord_equivalent: Some("ChatExporter"),
             default_enabled: false,
+            category: Category::Chat,
         }
     }
 

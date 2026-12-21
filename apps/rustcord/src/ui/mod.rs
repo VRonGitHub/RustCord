@@ -550,7 +550,7 @@ impl RustCord {
         } else if let Some(th) = self.split_thread().filter(|_| !guild_page) {
             // "Open threads in split view": the thread beside its channel, as
             // in Discord: 450 px at least, leaving the channel 315.
-            let most = (ctx.screen_rect().width() - 315.0).max(450.0);
+            let most = (ctx.available_rect().width() - 315.0).max(450.0);
             // Its edge is dragged with a grip of RustCord's own, placed over
             // the channel (see `split_grip`); its last drag is read here so
             // that the panel follows the pointer in the same frame.
@@ -970,6 +970,50 @@ pub fn animating() -> bool {
     ANIMATE.load(std::sync::atomic::Ordering::Relaxed) && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Settings → Accessibility → "Automatically play GIFs when Discord is focused"
+/// (Discord's `gif_auto_play`, synced from `app.rs`).
+static GIF_AUTO_PLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_gif_auto_play(enabled: bool) {
+    GIF_AUTO_PLAY.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn gif_auto_play() -> bool {
+    GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn gif_plays(animating: bool, auto_play: bool, hovered: bool) -> bool {
+    animating && (auto_play || hovered)
+}
+
+/// Whether a chat / embed GIF should animate right now (respecting focus,
+/// reduced motion, `gif_auto_play`, and hover-to-play).
+pub fn gif_should_play(hovered: bool) -> bool {
+    gif_plays(animating(), gif_auto_play(), hovered)
+}
+
+/// Whether the GIF widget `id` was hovered on the previous frame.
+pub fn gif_was_hovered(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(id.with("gif_hover"))).unwrap_or(false)
+}
+
+/// Record whether the GIF widget `id` is hovered this frame so the next frame
+/// switches between still and animated immediately when `gif_auto_play` is off.
+pub fn note_gif_hover(ctx: &egui::Context, id: egui::Id, hovered: bool) {
+    let key = id.with("gif_hover");
+    let prev = ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+    if hovered != prev {
+        if hovered {
+            ctx.data_mut(|d| d.insert_temp(key, true));
+        } else {
+            ctx.data_mut(|d| d.remove::<bool>(key));
+        }
+        if !gif_auto_play() {
+            ctx.request_repaint();
+        }
+    }
+}
+
 /// Settings → Accessibility → Reduced motion: nothing animates.
 pub static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Settings → Process Viewer → High Performance Mode: extras that cost
@@ -1054,6 +1098,11 @@ pub fn chat_text() -> f32 {
 /// Anything that isn't a GIF comes back as it is. (A GIF's bare address
 /// shows its first frame too; nothing but the player plays GIFs.)
 pub fn anim(url: &str) -> String {
+    anim_if(url, true)
+}
+
+/// Like [`anim`], returning the still frame when `play` is false.
+pub fn anim_if(url: &str, play: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") {
         return url.to_string();
@@ -1074,7 +1123,7 @@ pub fn anim(url: &str) -> String {
         // (The same file the player fetches: one download for both.)
         format!("{base}#still")
     };
-    if !animating() {
+    if !play || !animating() {
         return still;
     }
     // Playing: through the shared animation player (bounded memory, one clock).
@@ -2843,7 +2892,8 @@ pub(crate) fn paint_platform_indicators(
         paint_platform_icon(painter, r, kind, col);
         cx += SIZE + GAP;
     }
-    if ui.rect_contains_pointer(strip) {
+    let hit = strip.intersect(painter.clip_rect());
+    if hit.is_positive() && ui.rect_contains_pointer(hit) {
         let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
         resp.clone().on_hover_text(tip);
     }
@@ -3471,5 +3521,40 @@ mod group_dm_icon_tests {
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), "bytes://group-dm-3.png", "an empty hash is no picture");
         group.icon = Some("abc".into());
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), format!("https://cdn.discordapp.com/channel-icons/{}/abc.png?size=64", 3u64 << 22));
+    }
+}
+
+#[cfg(test)]
+mod gif_auto_play_tests {
+    use super::{anim_if, gif_auto_play, gif_plays, gif_was_hovered, note_gif_hover, set_gif_auto_play};
+
+    #[test]
+    fn gif_playback_respects_autoplay_and_hover() {
+        assert!(gif_plays(true, true, false));
+        assert!(gif_plays(true, true, true));
+        assert!(!gif_plays(true, false, false));
+        assert!(gif_plays(true, false, true));
+        assert!(!gif_plays(false, true, true));
+        assert!(!gif_plays(false, false, true));
+
+        set_gif_auto_play(false);
+        assert!(!gif_auto_play());
+        set_gif_auto_play(true);
+        assert!(gif_auto_play());
+    }
+
+    #[test]
+    fn anim_if_returns_still_when_paused_and_tracks_hover() {
+        assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif#still");
+        assert_eq!(anim_if("https://cdn.discordapp.com/avatars/1/a_abc.gif?size=64", false), "https://cdn.discordapp.com/avatars/1/a_abc.png?size=64");
+        assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
+
+        let ctx = eframe::egui::Context::default();
+        let id = eframe::egui::Id::new("test_gif_hover");
+        assert!(!gif_was_hovered(&ctx, id));
+        note_gif_hover(&ctx, id, true);
+        assert!(gif_was_hovered(&ctx, id));
+        note_gif_hover(&ctx, id, false);
+        assert!(!gif_was_hovered(&ctx, id));
     }
 }

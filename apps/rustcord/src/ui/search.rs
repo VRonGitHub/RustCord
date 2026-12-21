@@ -605,59 +605,63 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(LIST_W - 18.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    let heading = |ui: &mut egui::Ui, title: &str| -> Rect {
-                        // 12 px semibold, 8 px in, 10 px above the rows.
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
-                        ui.painter().text(pos2(r.left() + 8.0, r.top() + 15.0), Align2::LEFT_CENTER, crate::i18n::tr(title), crate::style::bold_font(12.0), t.text_muted);
-                        ui.add_space(2.0);
-                        r
-                    };
-                    let history = rows.iter().take_while(|r| matches!(r, Row::History(_))).count();
-                    if history > 0 {
-                        // "History", with Discord's trash button to clear it.
-                        let r = heading(ui, "History");
-                        let bin = Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 15.0), vec2(20.0, 20.0));
-                        let b = ui.interact(bin, egui::Id::new("search_history_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
-                        super::paint_icon(ui.painter(), Rect::from_center_size(bin.center(), vec2(16.0, 16.0)), crate::style::icon::DELETE, c);
-                        clear_history = b.on_hover_text(crate::i18n::tr("Clear Search History")).clicked();
-                    }
-                    let mut filters_heading = false;
-                    for (i, row) in rows.iter().enumerate() {
-                        if matches!(row, Row::Filter { .. }) && !filters_heading {
-                            filters_heading = true;
-                            if i > 0 {
-                                ui.add_space(4.0);
+                    let max_h = (ctx.screen_rect().height() - bar.bottom() - 24.0).clamp(160.0, 520.0);
+                    crate::ui::scroll::vertical().id_salt("search_suggest_scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                        let heading = |ui: &mut egui::Ui, title: &str| -> Rect {
+                            // 12 px semibold, 8 px in, 10 px above the rows.
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
+                            ui.painter().text(pos2(r.left() + 8.0, r.top() + 15.0), Align2::LEFT_CENTER, crate::i18n::tr(title), crate::style::bold_font(12.0), t.text_muted);
+                            ui.add_space(2.0);
+                            r
+                        };
+                        let history = rows.iter().take_while(|r| matches!(r, Row::History(_))).count();
+                        if history > 0 {
+                            // "History", with Discord's trash button to clear it.
+                            let r = heading(ui, "History");
+                            let bin = Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 15.0), vec2(20.0, 20.0));
+                            let b = ui.interact(bin, egui::Id::new("search_history_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                            super::paint_icon(ui.painter(), Rect::from_center_size(bin.center(), vec2(16.0, 16.0)), crate::style::icon::DELETE, c);
+                            clear_history = b.on_hover_text(crate::i18n::tr("Clear Search History")).clicked();
+                        }
+                        let mut filters_heading = false;
+                        for (i, row) in rows.iter().enumerate() {
+                            if matches!(row, Row::Filter { .. }) && !filters_heading {
+                                filters_heading = true;
+                                if i > 0 {
+                                    ui.add_space(4.0);
+                                }
+                                heading(ui, "Filters");
                             }
-                            heading(ui, "Filters");
-                        }
-                        let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.hovered() {
-                            hovered = Some(i);
-                        }
-                        if resp.hovered() || highlight == Some(i) {
-                            ui.painter().rect_filled(r, 8.0, t.bg_hover);
-                        }
-                        // A past search: an × to take it out (Discord's
-                        // "Remove from Search History").
-                        let mut on_x = false;
-                        if let (Row::History(q), true) = (row, resp.hovered() || highlight == Some(i)) {
-                            let x = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
-                            let xr = ui.interact(x, egui::Id::new(("search_history_x", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            on_x = xr.hovered();
-                            let c = if on_x { t.interactive_hover } else { t.interactive_normal };
-                            super::paint_icon(ui.painter(), Rect::from_center_size(x.center(), vec2(16.0, 16.0)), crate::style::icon::CLOSE, c);
-                            if xr.on_hover_text(crate::i18n::tr("Remove from Search History")).clicked() {
-                                forget = Some(q.clone());
+                            let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let over = ui.rect_contains_pointer(r);
+                            if over {
+                                hovered = Some(i);
                             }
+                            if over || highlight == Some(i) {
+                                ui.painter().rect_filled(r, 8.0, t.bg_hover);
+                            }
+                            // A past search: an × to take it out (Discord's
+                            // "Remove from Search History").
+                            let mut on_x = false;
+                            if let (Row::History(q), true) = (row, over || highlight == Some(i)) {
+                                let x = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
+                                let xr = ui.interact(x, egui::Id::new(("search_history_x", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                on_x = xr.hovered();
+                                let c = if on_x { t.interactive_hover } else { t.interactive_normal };
+                                super::paint_icon(ui.painter(), Rect::from_center_size(x.center(), vec2(16.0, 16.0)), crate::style::icon::CLOSE, c);
+                                if xr.on_hover_text(crate::i18n::tr("Remove from Search History")).clicked() {
+                                    forget = Some(q.clone());
+                                }
+                            }
+                            if resp.clicked() && !on_x {
+                                clicked = Some(i);
+                            }
+                            paint_row(ui, &t, r, row);
                         }
-                        if resp.clicked() && !on_x {
-                            clicked = Some(i);
-                        }
-                        paint_row(ui, &t, r, row);
-                    }
+                    });
                 });
         });
         self.search_suggest.rect = Some(area.response.rect);
@@ -672,6 +676,7 @@ impl RustCord {
         let Some(row) = clicked.or(picked).and_then(|i| rows.get(i)) else { return };
         let (before, filter, _) = current(&text);
         let key = filter.map_or("", |f| f.key());
+        let run_history = matches!(row, Row::History(_));
         let new_text = match row {
             Row::Filter { filter: None, .. } => {
                 self.search_suggest.more = true;
@@ -689,12 +694,17 @@ impl RustCord {
         };
         self.search_suggest.highlight = None;
         self.search_input = new_text;
-        // Back to the box, typing at the end.
-        ctx.memory_mut(|m| m.request_focus(box_id));
-        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, box_id) {
-            let end = egui::text::CCursor::new(self.search_input.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-            state.store(ctx, box_id);
+        if run_history {
+            self.search_suggest.open = false;
+            ctx.memory_mut(|m| m.surrender_focus(box_id));
+        } else {
+            // Back to the box, typing at the end.
+            ctx.memory_mut(|m| m.request_focus(box_id));
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, box_id) {
+                let end = egui::text::CCursor::new(self.search_input.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ctx, box_id);
+            }
         }
     }
 }

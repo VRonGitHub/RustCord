@@ -1,6 +1,6 @@
 //! Local PinDMs categories. Native Discord pins live on the account independently.
 
-use crate::{Plugin, PluginMeta, PluginSettings, SettingDef, SettingValue};
+use crate::{Category as PluginCategory, Plugin, PluginMeta, PluginSettings, SettingDef, SettingValue};
 use discord::model::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,6 +21,7 @@ impl Plugin for PinDMs {
             authors: &["RustCord", "Vendicated", "Aria"],
             vencord_equivalent: Some(ID),
             default_enabled: false,
+            category: PluginCategory::FriendsAndProfiles,
         }
     }
 

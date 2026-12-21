@@ -365,10 +365,26 @@ impl RustCord {
                                         ui.painter().text(av.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), t.text_muted);
                                     }
                                 }
-                                let label_w = (rect.width() - 38.0 - 160.0).max(80.0);
-                                let galley = ui.painter().layout(label.clone(), FontId::proportional(15.0), t.header_primary, label_w);
-                                ui.painter().with_clip_rect(Rect::from_min_size(pos2(rect.left() + 38.0, rect.top()), vec2(label_w, rect.height()))).galley(pos2(rect.left() + 38.0, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
-                                ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, sub, FontId::proportional(12.0), t.text_muted);
+                                let sub_font = FontId::proportional(12.0);
+                                let max_sub_w = (rect.width() - 38.0 - 80.0 - 20.0).clamp(0.0, 150.0);
+                                let sub_text = super::elide_text_emoji(ui, sub, &sub_font, max_sub_w);
+                                let sub_galley = ui.painter().layout_no_wrap(sub_text.into_owned(), sub_font, t.text_muted);
+                                let sub_w = sub_galley.size().x.min(max_sub_w);
+                                let sub_rect = Rect::from_min_max(pos2(rect.right() - 10.0 - sub_w, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
+                                if sub_w > 0.0 {
+                                    ui.painter()
+                                        .with_clip_rect(sub_rect.intersect(ui.clip_rect()))
+                                        .galley(pos2(sub_rect.left(), rect.center().y - sub_galley.size().y / 2.0), sub_galley, t.text_muted);
+                                }
+                                let label_x = rect.left() + 38.0;
+                                let label_right = if sub_w > 0.0 { sub_rect.left() - 10.0 } else { rect.right() - 10.0 };
+                                let label_w = (label_right - label_x).max(0.0);
+                                let label_font = FontId::proportional(15.0);
+                                let label_text = super::elide_text_emoji(ui, label, &label_font, label_w);
+                                let galley = ui.painter().layout_no_wrap(label_text.into_owned(), label_font, t.header_primary);
+                                ui.painter()
+                                    .with_clip_rect(Rect::from_min_size(pos2(label_x, rect.top()), vec2(label_w, rect.height())).intersect(ui.clip_rect()))
+                                    .galley(pos2(label_x, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
                                 if resp.clicked() {
                                     chosen = Some(*to);
                                 }

@@ -33,10 +33,11 @@ impl Plugin for AnonymiseFileNames {
 
     fn before_send(&mut self, cx: &Cx, msg: &mut OutgoingMessage) -> bool {
         let method = cx.settings.text("method");
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         for (i, u) in msg.uploads.iter_mut().enumerate() {
             let stem = match method.as_str() {
                 "consistent" => Some(cx.settings.text("consistent")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "image".into()),
-                "timestamp" => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string(),
+                "timestamp" => now_ms.saturating_add(i as u128).to_string(),
                 _ => random_name(cx.settings.number("randomisedLength").clamp(1.0, 64.0) as usize, i as u64),
             };
             u.filename = renamed(&u.filename, &stem);
@@ -98,5 +99,15 @@ mod tests {
         assert_eq!(random[0].len(), 7 + ".jpeg".len());
         assert!(random[0].ends_with(".jpeg") && !random[0].contains("IMG"));
         assert!(send("timestamp", &["a.gif"])[0].trim_end_matches(".gif").parse::<u64>().is_ok());
+    }
+
+    #[test]
+    fn timestamp_mode_disambiguates_multiple_uploads() {
+        let out = send("timestamp", &["a.png", "b.png", "c.png"]);
+        let unique: std::collections::HashSet<&str> = out.iter().map(String::as_str).collect();
+        assert_eq!(unique.len(), 3, "uploads in the same millisecond must get distinct names: {out:?}");
+        let nums: Vec<u128> = out.iter().map(|n| n.trim_end_matches(".png").parse::<u128>().unwrap()).collect();
+        assert_eq!(nums[1], nums[0] + 1);
+        assert_eq!(nums[2], nums[0] + 2);
     }
 }

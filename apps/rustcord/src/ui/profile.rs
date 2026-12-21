@@ -173,15 +173,18 @@ fn fade_rrect(out: &mut Vec<egui::Shape>, rect: Rect, r: f32, fade: f32, top: Co
 /// the window's width at `alpha`, gone 280 px down. A 64 px copy stretched
 /// that far is as soft as Discord's 15 px blur, and costs nothing.
 fn paint_backdrop(ui: &Ui, rect: Rect, r: f32, banner: &str, alpha: f32) {
+    if !rect.is_positive() {
+        return;
+    }
     let small = banner.replace("size=600", "size=64").replace(".gif?", ".png?");
     let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(small).texture_options(super::SMOOTH).load_for_size(ui.ctx(), vec2(64.0, 64.0)) else { return };
     let (tw, th) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
-    let full_h = rect.width() * th / tw;
-    let depth = 280.0_f32.min(rect.height());
+    let full_h = (rect.width() * th / tw).max(1.0);
+    let depth = 280.0_f32.min(rect.height()).max(1.0);
     let shade = |y: f32| crate::style::rgba(255, 255, 255, (alpha * (1.0 - y / depth) * 255.0) as u8);
     let mut mesh = egui::Mesh::with_texture(texture.id);
     // A point `y` down from the top, as the picture covers it there.
-    let vertex = |x: f32, y: f32| egui::epaint::Vertex::new(pos2(x, rect.top() + y), pos2((x - rect.left()) / rect.width(), (y / full_h).min(1.0)), shade(y));
+    let vertex = |x: f32, y: f32| egui::epaint::Vertex::new(pos2(x, rect.top() + y), pos2((x - rect.left()) / rect.width().max(1.0), (y / full_h).min(1.0)), shade(y));
     // The band between the rounded corners, then the full width below them.
     for (x0, x1, y0, y1) in [(rect.left() + r, rect.right() - r, 0.0, r), (rect.left(), rect.right(), r, depth)] {
         let at = mesh.vertices.len() as u32;
@@ -1286,9 +1289,10 @@ impl RustCord {
             .unwrap_or(Color32::from_rgb(0x1e, 0x1f, 0x22));
         ui.painter().rect_filled(banner, top, banner_color);
         // (Not clickable: Discord's banners open nothing, on any card.)
+        let member_avatar = member.as_ref().and_then(|m| m.avatar.as_deref());
         let banner_url = match &edit {
             Some(e) => e.banner.map(str::to_string),
-            None => profile.and_then(|p| p.banner_url()),
+            None => exact.and_then(|p| p.banner_url_for(guild)).or_else(|| profile.and_then(|p| p.banner_url())),
         };
         if let Some(url) = &banner_url {
             super::paint_cover(ui, banner, &super::anim(url), top);
@@ -1296,7 +1300,7 @@ impl RustCord {
         // Rencord's ViewProfilePicture: the avatar and the banner at full size.
         if edit.is_none() && self.rencord.enabled(rencord::plugins::view_profile_picture::ID).is_some() {
             let banner_link = banner_url.map(|url| url.replace("size=600", "size=4096"));
-            for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.avatar_animated(4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
+            for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.guild_avatar_animated(guild, member_avatar, 4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
                 let Some(link) = link else { continue };
                 let rect = Rect::from_min_size(banner.min + vec2(offset, 8.0), vec2(32.0, 32.0));
                 if banner_button(ui, rect, egui::Id::new((hint, user.id.0, kind as u8)), Some(glyph), hint).clicked() {
@@ -1335,7 +1339,7 @@ impl RustCord {
         };
         let av = Rect::from_min_size(av_min, vec2(av_size, av_size));
         ui.painter().circle_filled(av.center(), av_size / 2.0 + 6.0, bg);
-        let picture = edit.as_ref().map_or_else(|| user.avatar_animated(160), |e| e.avatar.to_string());
+        let picture = edit.as_ref().map_or_else(|| user.guild_avatar_animated(guild, member_avatar, 160), |e| e.avatar.to_string());
         paint_avatar(ui, av, Some(super::anim(&picture)), user.display_name());
         // Like Discord: in a small card the avatar opens the full profile;
         // in the full profile it shows the picture.
@@ -1348,7 +1352,7 @@ impl RustCord {
             if expandable {
                 out.expand = true;
             } else {
-                let big = user.avatar_animated(1024);
+                let big = user.guild_avatar_animated(guild, member_avatar, 1024);
                 out.view = Some(crate::features::MediaView { image: big.clone(), video: None, link: big, size: Some((1024.0, 1024.0)), file: None });
             }
         }
@@ -2180,7 +2184,12 @@ impl RustCord {
             // Like Discord: a popout taller than the window (20 px to spare)
             // scrolls between its header and its message box.
             if kind == CardKind::Popout {
-                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
+                let footer = match (is_me, dm_draft.is_some()) {
+                    (true, true) => 16.0 + 32.0 + 16.0 + inset,
+                    (false, true) => 16.0 + 46.0 + 16.0 + inset,
+                    (_, false) => 12.0 + 16.0 + inset,
+                };
+                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - footer).max(0.0);
                 crate::ui::scroll::vertical().id_salt(("profile_popout_body", user.id.0)).max_height(room).auto_shrink([false, true]).show(ui, |ui| sections(ui));
             } else {
                 sections(ui);

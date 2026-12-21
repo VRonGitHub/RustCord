@@ -339,11 +339,23 @@ fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
     declarations_flagged(body).map(|(name, value, _)| (name, value))
 }
 
+/// Strip a trailing CSS `!important` flag (case-insensitive, allowing
+/// whitespace between `!` and `important`).
+fn strip_important(value: &str) -> (&str, bool) {
+    let v = value.trim();
+    if v.len() >= 9 && v.as_bytes()[v.len() - 9..].eq_ignore_ascii_case(b"important") {
+        if let Some(before) = v[..v.len() - 9].trim_end().strip_suffix('!') {
+            return (before.trim_end(), true);
+        }
+    }
+    (v, false)
+}
+
 /// [`declarations`], each with whether it is `!important`.
 fn declarations_flagged(body: &str) -> impl Iterator<Item = (&str, &str, bool)> {
     body.split(';').filter_map(|decl| decl.split_once(':')).map(|(name, value)| {
-        let value = value.trim();
-        (name.trim(), value.trim_end_matches("!important").trim(), value.ends_with("!important"))
+        let (value, important) = strip_important(value);
+        (name.trim(), value, important)
     })
 }
 
@@ -1232,5 +1244,13 @@ mod tests {
         // Names stay names: whitespace folded, the absurd dropped.
         assert_eq!(families(&format!("  Comic   Sans MS ,, {} ", "x".repeat(65))), list(&["Comic Sans MS"]));
         assert_eq!(families(&"a,".repeat(40)).len(), 16);
+    }
+
+    #[test]
+    fn important_flag_is_case_insensitive() {
+        let decls: Vec<_> = declarations_flagged("a: #112233 !IMPORTANT; b: #445566 !Important; c: #778899 ! important; d: important").collect();
+        assert_eq!(decls, vec![("a", "#112233", true), ("b", "#445566", true), ("c", "#778899", true), ("d", "important", false)]);
+        let t = translate(".sidebar_abc123 { background: #112233 !IMPORTANT; } .sidebar_abc123 { background: #445566; }");
+        assert_eq!(t.palette.get("bg_secondary"), Some([0x11, 0x22, 0x33, 255]));
     }
 }

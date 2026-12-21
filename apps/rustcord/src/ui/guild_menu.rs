@@ -849,13 +849,16 @@ impl RustCord {
                 });
                 if !overrides.is_empty() {
                     ui.add_space(10.0);
+                    let col0_w = (ui.available_width() - 270.0).max(120.0);
                     egui::Grid::new("gm_overrides").num_columns(6).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
                         for h in ["Channel or Category", "All", "Mentions", "Nothing", "Mute", ""] {
                             ui.label(bold(crate::i18n::tr(h)).size(12.0).color(t.text_muted));
                         }
                         ui.end_row();
                         for (id, label, lvl, ch_muted) in &overrides {
-                            ui.label(RichText::new(label).size(14.0).color(t.header_primary));
+                            ui.allocate_ui_with_layout(vec2(col0_w, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(label).size(14.0).color(t.header_primary)).truncate());
+                            });
                             for v in 0..3u8 {
                                 if radio_dot(ui, &t, *lvl == Some(v)) {
                                     channel_patch = Some((*id, json!({ "message_notifications": v })));
@@ -1140,9 +1143,14 @@ impl RustCord {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                     ui.painter().rect_filled(r, 8.0, if resp.hovered() { t.bg_hover } else { t.bg_secondary });
                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(18.0, 18.0)), icon::THREAD, t.interactive_normal);
-                    ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, name, crate::style::medium(15.0), t.header_primary);
                     let msgs = if *count == 1 { crate::i18n::tr("1 Message").to_string() } else { crate::i18n::trf("{count} Messages", &[("count", count)]) };
-                    ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, msgs, FontId::proportional(13.0), t.text_muted);
+                    let msgs_rect = ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, msgs, FontId::proportional(13.0), t.text_muted);
+                    let name_x = r.left() + 40.0;
+                    let max_x = (msgs_rect.left() - 12.0).max(name_x);
+                    let font = crate::style::medium(15.0);
+                    let name = super::elide_text_emoji(ui, name, &font, max_x - name_x);
+                    let clip = ui.painter().with_clip_rect(r.with_max_x(max_x).intersect(ui.clip_rect()));
+                    super::paint_text_emoji(ui, &clip, pos2(name_x, r.center().y), &name, font, t.header_primary);
                     if resp.secondary_clicked() {
                         self.open_channel_menu(*id, resp.interact_pointer_pos().unwrap_or(r.center()));
                         return;
@@ -1261,105 +1269,115 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     let bounds = ctx.screen_rect().shrink(8.0);
     let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(width);
-            for (i, row) in rows.iter().enumerate() {
-                match row {
-                    Row::Sep => super::ctx_separator(ui, t),
-                    Row::Search { id, hint } => {
-                        // A 32 px box, 8 px padding, the magnifier at the end.
-                        // (The pass number is read outside `data`: the context is
-                        // locked in there.)
-                        let pass = ctx.cumulative_pass_nr();
-                        let mut q = menu_query(ctx, *id);
-                        let fresh = q.is_empty() && ctx.data(|d| d.get_temp::<(String, u64)>(*id)).is_none_or(|(_, seen)| seen + 2 < pass);
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                        let field = r.shrink2(vec2(4.0, 4.0));
-                        ui.painter().rect(field, 4.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
-                        super::paint_icon(ui.painter(), Rect::from_center_size(pos2(field.right() - 16.0, field.center().y), vec2(16.0, 16.0)), icon::SEARCH, t.interactive_normal);
-                        let edit_id = id.with("edit");
-                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 8.0, field.top()), pos2(field.right() - 32.0, field.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-                        let resp = child.add(
-                            egui::TextEdit::singleline(&mut q)
-                                .id(edit_id)
-                                .frame(false)
-                                .font(egui::FontId::proportional(14.0))
-                                .text_color(t.text_normal)
-                                .hint_text(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
-                                .desired_width(f32::INFINITY),
-                        );
-                        // Typing goes into it as soon as the menu is up.
-                        if fresh {
-                            resp.request_focus();
+            crate::ui::scroll::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height((bounds.height() - 18.0).max(80.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_width(width);
+                    for (i, row) in rows.iter().enumerate() {
+                        match row {
+                            Row::Sep => super::ctx_separator(ui, t),
+                            Row::Search { id, hint } => {
+                                // A 32 px box, 8 px padding, the magnifier at the end.
+                                // (The pass number is read outside `data`: the context is
+                                // locked in there.)
+                                let pass = ctx.cumulative_pass_nr();
+                                let mut q = menu_query(ctx, *id);
+                                let fresh = q.is_empty() && ctx.data(|d| d.get_temp::<(String, u64)>(*id)).is_none_or(|(_, seen)| seen + 2 < pass);
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+                                let field = r.shrink2(vec2(4.0, 4.0));
+                                ui.painter().rect(field, 4.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
+                                super::paint_icon(ui.painter(), Rect::from_center_size(pos2(field.right() - 16.0, field.center().y), vec2(16.0, 16.0)), icon::SEARCH, t.interactive_normal);
+                                let edit_id = id.with("edit");
+                                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(field.left() + 8.0, field.top()), pos2(field.right() - 32.0, field.bottom()))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                                let resp = child.add(
+                                    egui::TextEdit::singleline(&mut q)
+                                        .id(edit_id)
+                                        .frame(false)
+                                        .font(egui::FontId::proportional(14.0))
+                                        .text_color(t.text_normal)
+                                        .hint_text(egui::RichText::new(crate::i18n::tr(hint)).color(t.text_muted))
+                                        .desired_width(f32::INFINITY),
+                                );
+                                // Typing goes into it as soon as the menu is up.
+                                if fresh {
+                                    resp.request_focus();
+                                }
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                ctx.data_mut(|d| d.insert_temp(*id, (q, pass)));
+                            }
+                            Row::Command { image, label, act } => {
+                                let resp = command_row(ui, t, image.as_deref(), label);
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                if resp.clicked() {
+                                    *picked = Some(*act);
+                                }
+                            }
+                            Row::Label(label) => {
+                                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
+                                ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.text_muted);
+                            }
+                            Row::Item { glyph, label, sub, act, danger, enabled } => {
+                                let resp = match sub {
+                                    Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
+                                    None => super::ctx_row(ui, t, *glyph, label, None, *danger, *enabled),
+                                };
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                if resp.clicked() {
+                                    *picked = Some(*act);
+                                }
+                            }
+                            Row::Check { glyph, label, on, act } => {
+                                let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
+                                paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                if resp.clicked() {
+                                    *picked = Some(*act);
+                                }
+                            }
+                            Row::Radio { label, sub, on, act } => {
+                                let resp = match sub {
+                                    Some(s) => sub_row(ui, t, None, label, s, None, true),
+                                    None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
+                                };
+                                paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                if resp.clicked() {
+                                    *picked = Some(*act);
+                                }
+                            }
+                            Row::Sub { glyph, label, sub, .. } => {
+                                let active = path.get(level) == Some(&i);
+                                let bg_slot = active.then(|| ui.painter().add(egui::Shape::Noop));
+                                let resp = match sub {
+                                    Some(s) => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
+                                    None => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
+                                };
+                                if resp.hovered() {
+                                    hovered_row = Some(i);
+                                }
+                                if let Some(slot) = bg_slot {
+                                    if !resp.hovered() {
+                                        ui.painter().set(slot, egui::Shape::rect_filled(resp.rect, 4.0, t.bg_hover.gamma_multiply(0.6)));
+                                    }
+                                    open_sub = Some((i, resp.rect));
+                                }
+                            }
                         }
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        ctx.data_mut(|d| d.insert_temp(*id, (q, pass)));
                     }
-                    Row::Command { image, label, act } => {
-                        let resp = command_row(ui, t, image.as_deref(), label);
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        if resp.clicked() {
-                            *picked = Some(*act);
-                        }
-                    }
-                    Row::Label(label) => {
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(32.0)), Sense::hover());
-                        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), t.text_muted);
-                    }
-                    Row::Item { glyph, label, sub, act, danger, enabled } => {
-                        let resp = match sub {
-                            Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
-                            None => super::ctx_row(ui, t, *glyph, label, None, *danger, *enabled),
-                        };
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        if resp.clicked() {
-                            *picked = Some(*act);
-                        }
-                    }
-                    Row::Check { glyph, label, on, act } => {
-                        let resp = super::ctx_row(ui, t, *glyph, label, Some(super::CTX_CONTROL), false, true);
-                        paint_check(ui, t, Rect::from_center_size(pos2(resp.rect.right() - 18.0, resp.rect.center().y), vec2(20.0, 20.0)), *on);
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        if resp.clicked() {
-                            *picked = Some(*act);
-                        }
-                    }
-                    Row::Radio { label, sub, on, act } => {
-                        let resp = match sub {
-                            Some(s) => sub_row(ui, t, None, label, s, None, true),
-                            None => super::ctx_row(ui, t, None, label, Some(super::CTX_CONTROL), false, true),
-                        };
-                        paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        if resp.clicked() {
-                            *picked = Some(*act);
-                        }
-                    }
-                    Row::Sub { glyph, label, sub, .. } => {
-                        let resp = match sub {
-                            Some(s) => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
-                            None => super::ctx_row(ui, t, *glyph, label, Some(icon::CHEVRON), false, true),
-                        };
-                        if resp.hovered() {
-                            hovered_row = Some(i);
-                        }
-                        if path.get(level) == Some(&i) {
-                            ui.painter().rect_filled(resp.rect, 4.0, t.bg_hover.gamma_multiply(0.6));
-                            open_sub = Some((i, resp.rect));
-                        }
-                    }
-                }
-            }
+                });
         });
     });
     rects.push(area.response.rect);
@@ -1495,7 +1513,7 @@ fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
 /// the dimmed app.
 pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     crate::style::backdrop(ctx, "guild_dialog_dim", Order::Foreground, 150);
-    let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
+    let mut close = !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape));
     let area = egui::Area::new(egui::Id::new("guild_dialog")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()
             .fill(t.surface_high)
@@ -1506,7 +1524,10 @@ pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Opti
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
-                ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
+                ui.vertical(|ui| {
+                    ui.set_width((width - 32.0).max(80.0));
+                    ui.add(egui::Label::new(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary)).wrap());
+                });
                 if let Some(s) = subtitle {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());

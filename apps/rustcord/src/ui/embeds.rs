@@ -405,11 +405,18 @@ impl RustCord {
             // to fetch and decode, for a picture the clip replaces a moment
             // later. It plays only if the clip can't.
             let video = e.video_url();
-            let url = crate::net_images::with_gif_playback(|| match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::animating()).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
-            });
+            let gif_id = ui.id().with(("gifv", m.id.0, idx));
+            let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+            let url = if play {
+                crate::net_images::with_gif_playback(|| match video.as_deref() {
+                    Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, true).unwrap_or_else(|| super::anim_if(&still, false)),
+                    _ => super::animated_or_still(ui, e.gif_url().as_deref(), &still, vec2(w, h)),
+                })
+            } else {
+                super::anim_if(&still, false)
+            };
             let r = ui.add(egui::Image::new(url).fit_to_exact_size(vec2(w, h)).rounding(8.0).sense(Sense::click()));
+            super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             let (rect, id) = (r.rect, r.id);
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -433,7 +440,10 @@ impl RustCord {
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
         let url = media_url(img);
         let shown = media_sized(ui, img, w, h);
-        let r = super::media_image(ui, super::anim(&shown), vec2(w, h), rounding, img.placeholder.as_deref());
+        let gif_id = ui.id().with(("embed_img", &img.url));
+        let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+        let r = super::media_image(ui, super::anim_if(&shown, play), vec2(w, h), rounding, img.placeholder.as_deref());
+        super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
         if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -792,113 +802,118 @@ impl RustCord {
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.
             .inner_margin(Margin { left: 16.0, right: 17.0, top: 3.0, bottom: 17.0 })
             .show(ui, |ui| {
-                ui.set_max_width(width - 33.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let inner_w = ui.available_width();
-                let actions = &mut local;
-                // Footer: icon, text • timestamp (12 px medium, wraps).
-                let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
-                let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
-                let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
-                if let Some(ts) = &e.timestamp {
-                    let when = footer_time(ts);
-                    footer_text = if footer_text.is_empty() { when.to_string() } else { format!("{footer_text} • {when}") };
-                }
-                let footer_font = crate::style::medium(12.0);
-                let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
-                // Like Discord's, the card is only as wide as what's in it:
-                // its widest line of text, its media, its footer.
-                let media_w = match parts.video.or(parts.image) {
-                    Some(_) if gallery => inner_w,
-                    Some(o) => {
-                        let (dw, dh) = dims(o, (400.0, 300.0));
-                        let w = fit(dw, dh, max_mw.min(inner_w), max_mh).0;
-                        if parts.video.is_some() { w.max(150.0) } else { w }
+                ui.push_id(idx, |ui| {
+                    ui.set_max_width(width - 33.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let inner_w = ui.available_width();
+                    let actions = &mut local;
+                    // Footer: icon, text • timestamp (12 px medium, wraps).
+                    let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
+                    let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
+                    let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
+                    if let Some(ts) = &e.timestamp {
+                        let when = footer_time(ts);
+                        footer_text = if footer_text.is_empty() { when.to_string() } else { format!("{footer_text} • {when}") };
                     }
-                    None => 0.0,
-                };
-                let thumb_w = if thumb.is_some() { 96.0 } else { 0.0 };
-                let floor = (media_w.max(footer_w.ceil()).min(inner_w) - thumb_w).max(0.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let col_w = (inner_w - thumb_w).max(120.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(col_w);
-                        ui.set_min_width(floor.min(col_w));
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        self.markup_wrapped.set(false);
-                        self.embed_text(ui, m, e, parts, col_w, actions);
-                        // Text that wrapped fills the whole width.
-                        if self.markup_wrapped.get() {
-                            ui.set_min_width(col_w);
+                    let footer_font = crate::style::medium(12.0);
+                    let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
+                    // Like Discord's, the card is only as wide as what's in it:
+                    // its widest line of text, its media, its footer.
+                    let media_w = match parts.video.or(parts.image) {
+                        Some(_) if gallery => inner_w,
+                        Some(o) => {
+                            let (dw, dh) = dims(o, (400.0, 300.0));
+                            let w = fit(dw, dh, max_mw.min(inner_w), max_mh).0;
+                            if parts.video.is_some() { w.max(150.0) } else { w }
+                        }
+                        None => 0.0,
+                    };
+                    let thumb_w = if thumb.is_some() { 96.0 } else { 0.0 };
+                    let floor = (media_w.max(footer_w.ceil()).min(inner_w) - thumb_w).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let col_w = (inner_w - thumb_w).max(120.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(col_w);
+                            ui.set_min_width(floor.min(col_w));
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            self.markup_wrapped.set(false);
+                            self.embed_text(ui, m, e, parts, col_w, actions);
+                            // Text that wrapped fills the whole width.
+                            if self.markup_wrapped.get() {
+                                ui.set_min_width(col_w);
+                            }
+                        });
+                        if let Some(th) = thumb {
+                            ui.add_space(16.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(8.0);
+                                let (dw, dh) = dims(th, (80.0, 80.0));
+                                let (w, h) = fit(dw, dh, 80.0, 80.0);
+                                if sens.hides() {
+                                    self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
+                                    return;
+                                }
+                                let url = media_url(th);
+                                let shown = media_sized(ui, th, w, h);
+                                let gif_id = ui.id().with(("embed_thumb", &th.url));
+                                let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+                                let r = super::media_image(ui, super::anim_if(&shown, play), vec2(w, h), 4.0, th.placeholder.as_deref());
+                                super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
+                                super::note_media(ui, &r, &url, &th.url);
+                                let rect = r.rect;
+                                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: th.url.clone(), size: Some((dw, dh)), file: None }));
+                                }
+                                self.sensitive_eye(ui, rect, &sens, actions);
+                            });
                         }
                     });
-                    if let Some(th) = thumb {
+
+                    if let Some(v) = parts.video {
                         ui.add_space(16.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(8.0);
-                            let (dw, dh) = dims(th, (80.0, 80.0));
-                            let (w, h) = fit(dw, dh, 80.0, 80.0);
-                            if sens.hides() {
-                                self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
-                                return;
+                        if sens.hides() {
+                            let (dw, dh) = dims(v, (1280.0, 720.0));
+                            let (w, h) = fit(dw, dh, max_mw.min(inner_w), max_mh);
+                            self.covered_box(ui, vec2(w.max(150.0).min(ui.available_width()), h.max(144.0)), 4.0, &sens, true, actions);
+                        } else {
+                            let r = ui.scope(|ui| self.embed_video(ui, m, idx, e, parts, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
+                            self.sensitive_eye(ui, r, &sens.on_video(true), actions);
+                        }
+                    } else if let Some(img) = parts.image {
+                        ui.add_space(16.0);
+                        if gallery {
+                            let (all, covers): (Vec<&EmbedMedia>, Vec<Cover>) = std::iter::once((img, sens)).chain(extras.iter().copied()).take(4).unzip();
+                            self.gallery(ui, &all, &covers, inner_w, max_mh, actions);
+                        } else if sens.hides() {
+                            let (dw, dh) = dims(img, (400.0, 300.0));
+                            let (w, h) = fit(dw, dh, max_mw.min(inner_w).min(ui.available_width()), max_mh);
+                            self.covered_box(ui, vec2(w, h), 4.0, &sens, true, actions);
+                        } else {
+                            let r = ui.scope(|ui| self.embed_image(ui, img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
+                            self.sensitive_eye(ui, r, &sens, actions);
+                        }
+                    }
+
+                    if !footer_text.is_empty() {
+                        ui.add_space(8.0);
+                        let (text, font) = (footer_text, footer_font);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(icon) = footer_icon {
+                                ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).rounding(10.0));
                             }
-                            let url = media_url(th);
-                            let shown = media_sized(ui, th, w, h);
-                            let r = super::media_image(ui, super::anim(&shown), vec2(w, h), 4.0, th.placeholder.as_deref());
-                            super::note_media(ui, &r, &url, &th.url);
-                            let rect = r.rect;
-                            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: th.url.clone(), size: Some((dw, dh)), file: None }));
+                            let text_w = super::text_emoji_width(ui, &text, &font);
+                            if text_w <= ui.available_width() {
+                                // (16 px lines; 20 next to the icon.)
+                                let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
+                                super::paint_text_emoji(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal);
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(text).font(font).line_height(Some(16.0)).color(t.text_normal)).wrap());
                             }
-                            self.sensitive_eye(ui, rect, &sens, actions);
                         });
                     }
                 });
-
-                if let Some(v) = parts.video {
-                    ui.add_space(16.0);
-                    if sens.hides() {
-                        let (dw, dh) = dims(v, (1280.0, 720.0));
-                        let (w, h) = fit(dw, dh, max_mw.min(inner_w), max_mh);
-                        self.covered_box(ui, vec2(w.max(150.0).min(ui.available_width()), h.max(144.0)), 4.0, &sens, true, actions);
-                    } else {
-                        let r = ui.scope(|ui| self.embed_video(ui, m, idx, e, parts, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
-                        self.sensitive_eye(ui, r, &sens.on_video(true), actions);
-                    }
-                } else if let Some(img) = parts.image {
-                    ui.add_space(16.0);
-                    if gallery {
-                        let (all, covers): (Vec<&EmbedMedia>, Vec<Cover>) = std::iter::once((img, sens)).chain(extras.iter().copied()).take(4).unzip();
-                        self.gallery(ui, &all, &covers, inner_w, max_mh, actions);
-                    } else if sens.hides() {
-                        let (dw, dh) = dims(img, (400.0, 300.0));
-                        let (w, h) = fit(dw, dh, max_mw.min(inner_w).min(ui.available_width()), max_mh);
-                        self.covered_box(ui, vec2(w, h), 4.0, &sens, true, actions);
-                    } else {
-                        let r = ui.scope(|ui| self.embed_image(ui, img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
-                        self.sensitive_eye(ui, r, &sens, actions);
-                    }
-                }
-
-                if !footer_text.is_empty() {
-                    ui.add_space(8.0);
-                    let (text, font) = (footer_text, footer_font);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(icon) = footer_icon {
-                            ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).rounding(10.0));
-                        }
-                        let text_w = super::text_emoji_width(ui, &text, &font);
-                        if text_w <= ui.available_width() {
-                            // (16 px lines; 20 next to the icon.)
-                            let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
-                            super::paint_text_emoji(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal);
-                        } else {
-                            ui.add(egui::Label::new(RichText::new(text).font(font).line_height(Some(16.0)).color(t.text_normal)).wrap());
-                        }
-                    });
-                }
             });
         let r = frame.response.rect;
         if hidden {
@@ -956,8 +971,9 @@ impl RustCord {
             ui.add_space(8.0);
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
             let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
-            let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let linked = a.url.is_some();
+            let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), if linked { Sense::click() } else { Sense::hover() });
+            let resp = if linked { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
             let mut x = row.left();
             if let Some(icon) = icon_url {
                 egui::Image::new(icon).rounding(12.0).paint_at(ui, Rect::from_min_size(row.min, vec2(24.0, 24.0)));
@@ -1102,10 +1118,12 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::anim(&shown), rounding);
-            let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
+            let id = ui.id().with(("gallery", i, &img.url));
+            let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), id));
+            super::paint_cover(ui, r, &super::anim_if(&shown, play), rounding);
+            let resp = ui.interact(r, id, Sense::click());
+            super::note_gif_hover(ui.ctx(), id, resp.hovered());
             super::note_media(ui, &resp, &url, &img.url);
-            let id = resp.id;
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: img.url.clone(), size: Some(dims(img, (400.0, 300.0))), file: None }));
             }
@@ -1232,7 +1250,10 @@ impl RustCord {
                         return;
                     }
                     let url = media.best_url();
-                    let r = ui.add(egui::Image::new(super::anim(&url)).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    let gif_id = ui.id().with(("comp_thumb", &media.url));
+                    let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+                    let r = ui.add(egui::Image::new(super::anim_if(&url, play)).fit_to_exact_size(vec2(85.0, 85.0)).rounding(8.0).sense(Sense::click()));
+                    super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
                     super::note_media(ui, &r, &url, &media.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1261,7 +1282,10 @@ impl RustCord {
                     }
                     let url = media_url(img);
                     let shown = media_sized(ui, img, iw, ih);
-                    let r = super::media_image(ui, super::anim(&shown), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    let gif_id = ui.id().with(("comp_media", &img.url));
+                    let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+                    let r = super::media_image(ui, super::anim_if(&shown, play), vec2(iw, ih), 8.0, img.placeholder.as_deref());
+                    super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -1276,13 +1300,22 @@ impl RustCord {
             }
             13 => {
                 if let Some(f) = &c.file {
-                    let name = f.url.rsplit('/').next().unwrap_or("file").to_string();
-                    Frame::none().fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
+                    let path = f.url.split(['?', '#']).next().unwrap_or(&f.url);
+                    let name = path.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("file");
+                    let card = Frame::none().fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(crate::style::icon::FILE).font(crate::style::icon_font(22.0)).color(t.interactive_normal));
-                            ui.label(RichText::new(name).size(15.0).color(t.text_link));
-                        });
+                            ui.add(egui::Label::new(RichText::new(name).size(15.0).color(t.text_link)).selectable(false).sense(Sense::hover()))
+                        })
+                        .inner
                     });
+                    let resp = ui.interact(card.response.rect, ui.id().with(("comp_file", m.id.0, &f.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().hline(card.inner.rect.x_range(), card.inner.rect.bottom() - 1.0, Stroke::new(1.0_f32, t.text_link));
+                    }
+                    if super::leaving::link_clicked(&resp, &f.url) {
+                        actions.push(UiAction::OpenUrl(f.url.clone()));
+                    }
                 }
             }
             // Separator: a gap, optionally with a line.

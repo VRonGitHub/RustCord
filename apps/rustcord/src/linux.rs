@@ -5,6 +5,7 @@
 //! RustCord runs as an X11 window (XWayland on a Wayland desktop), and GTK has
 //! to be started on the UI thread and given its events every frame.
 
+use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -158,17 +159,21 @@ const QUIT: &[u8] = b"quit\n";
 const SHOW: &[u8] = b"show\n";
 const OPEN_PREFIX: &[u8] = b"open ";
 const MAX_URI_LEN: usize = 2048;
+const MAX_PENDING_URIS: usize = 16;
 
-static PENDING_URI: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_URIS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 pub fn queue_open_uri(uri: String) {
-    if let Ok(mut pending) = PENDING_URI.lock() {
-        *pending = Some(uri);
+    if let Ok(mut pending) = PENDING_URIS.lock() {
+        if pending.len() >= MAX_PENDING_URIS {
+            pending.pop_front();
+        }
+        pending.push_back(uri);
     }
 }
 
 pub fn take_open_uri() -> Option<String> {
-    PENDING_URI.lock().ok()?.take()
+    PENDING_URIS.lock().ok()?.pop_front()
 }
 
 /// Ask a compatible running instance to show its window and open a `discord://` link.
@@ -180,7 +185,8 @@ pub fn ask_other_to_open(uri: &str) -> bool {
 }
 
 fn ask_to_open(name: &SocketAddr, uid: u32, uri: &str, timeout: Duration) -> bool {
-    if crate::ui::leaving::discord_uri_to_web(uri).is_none() {
+    let uri = uri.trim();
+    if uri.len() > MAX_URI_LEN || crate::ui::leaving::discord_uri_to_web(uri).is_none() {
         return false;
     }
     let Ok(mut stream) = UnixStream::connect_addr(name) else { return false };
@@ -340,8 +346,8 @@ fn wait_for_request(listener: &UnixListener, uid: u32, can_show: bool) -> bool {
             if word[..] == *OPEN_PREFIX && can_show {
                 let mut line = String::new();
                 if BufReader::new(Read::take(&mut stream, (MAX_URI_LEN + 1) as u64)).read_line(&mut line).is_ok() {
-                    let uri = line.trim_end_matches(['\r', '\n']);
-                    if crate::ui::leaving::discord_uri_to_web(uri).is_some() {
+                    let uri = line.trim();
+                    if uri.len() <= MAX_URI_LEN && crate::ui::leaving::discord_uri_to_web(uri).is_some() {
                         queue_open_uri(uri.to_owned());
                         let _ = stream.write_all(b"ok");
                         return false;
@@ -465,8 +471,12 @@ mod tests {
         assert!(!other_rustcords(uid).contains(&me));
     }
 
+    static URI_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn open_forwards_valid_discord_uris_only() {
+        let _guard = URI_TEST_LOCK.lock().unwrap();
+        while take_open_uri().is_some() {}
         let name = SocketAddr::from_abstract_name(format!("rustcord-open-{}", std::process::id())).unwrap();
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
@@ -480,5 +490,32 @@ mod tests {
         assert!(ask_to_open(&name, uid, uri, wait));
         server.join().unwrap();
         assert_eq!(take_open_uri().as_deref(), Some(uri));
+    }
+
+    #[test]
+    fn open_queues_multiple_uris_and_trims_whitespace() {
+        let _guard = URI_TEST_LOCK.lock().unwrap();
+        while take_open_uri().is_some() {}
+        let name = SocketAddr::from_abstract_name(format!("rustcord-open-multi-{}", std::process::id())).unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let listener = take(&name, Duration::ZERO).unwrap();
+        let wait = Duration::from_secs(2);
+        let server = std::thread::spawn(move || {
+            assert!(!wait_for_request(&listener, uid, true));
+            assert!(!wait_for_request(&listener, uid, true));
+        });
+        assert!(ask_to_open(&name, uid, "  discord://-/channels/1/2  ", wait));
+        assert!(ask_to_open(&name, uid, "discord://-/users/42", wait));
+        server.join().unwrap();
+        assert_eq!(take_open_uri().as_deref(), Some("discord://-/channels/1/2"));
+        assert_eq!(take_open_uri().as_deref(), Some("discord://-/users/42"));
+        assert_eq!(take_open_uri(), None);
+        // Queue caps at MAX_PENDING_URIS, dropping oldest.
+        for i in 0..=MAX_PENDING_URIS {
+            queue_open_uri(format!("discord://-/users/{i}"));
+        }
+        assert_eq!(take_open_uri().as_deref(), Some("discord://-/users/1"));
+        while take_open_uri().is_some() {}
     }
 }

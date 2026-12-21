@@ -200,9 +200,10 @@ pub(super) fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> eg
 }
 
 /// Modal chrome: dimmed app, centred card, title, close. Returns false on close
-/// (`click_off`: a click on the dimmed app closes it too).
-fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, body: impl FnOnce(&mut Ui)) -> bool {
-    let mut open = !ctx.input(|i| i.key_pressed(Key::Escape));
+/// (`click_off`: a click on the dimmed app closes it too; `esc_closes`: Escape closes it).
+#[allow(clippy::too_many_arguments)]
+fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, esc_closes: bool, body: impl FnOnce(&mut Ui)) -> bool {
+    let mut open = !(esc_closes && ctx.input(|i| i.key_pressed(Key::Escape)));
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -1125,7 +1126,7 @@ impl RustCord {
             SchedulePurpose::Reminder(_) => ("Set Custom Reminder", "Save"),
             SchedulePurpose::Reschedule(_) => ("Update Scheduled Message", "Update"),
         };
-        let open = modal(ctx, &t, "schedule_dialog", title, 420.0, true, |ui| {
+        let open = modal(ctx, &t, "schedule_dialog", title, 420.0, true, true, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let half = (ui.available_width() - 12.0) / 2.0;
@@ -1211,7 +1212,7 @@ impl RustCord {
             let t = &self.theme;
             let mut save = false;
             let mut cancel = false;
-            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, true, |ui| {
+            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, true, true, |ui| {
                 section_label(ui, t, "Filename");
                 let name = form_input(ui, t, &mut d.name, "", 256, egui::Id::new(("upload_name", &d.uri)));
                 ui.add_space(16.0);
@@ -1294,8 +1295,9 @@ impl RustCord {
         // Clicking off closes it only while nothing is written (and not while
         // its emoji picker, which sits outside the card, is open).
         let empty = d.question.is_empty() && d.answers.iter().all(|(a, e)| a.is_empty() && e.is_none());
-        let click_off = empty && !busy && self.emoji_picker.is_none();
-        let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, click_off, |ui| {
+        let esc_closes = !busy && self.emoji_picker.is_none();
+        let click_off = empty && esc_closes;
+        let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, click_off, esc_closes, |ui| {
             section_label(ui, &t, "Question");
             form_input(ui, &t, &mut d.question, "What question do you want to ask?", 300, egui::Id::new("poll_question"));
             ui.add_space(4.0);
@@ -1306,53 +1308,56 @@ impl RustCord {
             section_label(ui, &t, "Answers");
             let mut remove = None;
             let n = d.answers.len();
-            let full = ui.available_width() - 16.0;
-            for (i, (text, emoji)) in d.answers.iter_mut().enumerate() {
-                let row = Frame::none()
-                    .fill(t.input_bg)
-                    .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.border_subtle))
-                    .inner_margin(Margin::symmetric(8.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.set_width(full);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                            let eresp = eresp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            match emoji.as_ref() {
-                                Some(e) => egui::Image::new(emoji_image(e)).paint_at(ui, er.shrink(2.0)),
-                                None => {
-                                    let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
-                                    ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(17.0), c);
+            let max_answers_h = (ctx.screen_rect().height() - 420.0).clamp(110.0, 320.0);
+            crate::ui::scroll::vertical().id_salt("poll_answers_scroll").max_height(max_answers_h).auto_shrink([false, true]).show(ui, |ui| {
+                let full = (ui.available_width() - 16.0).max(100.0);
+                for (i, (text, emoji)) in d.answers.iter_mut().enumerate() {
+                    let row = Frame::none()
+                        .fill(t.input_bg)
+                        .rounding(8.0)
+                        .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                        .inner_margin(Margin::symmetric(8.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(full);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                                let eresp = eresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                match emoji.as_ref() {
+                                    Some(e) => egui::Image::new(emoji_image(e)).paint_at(ui, er.shrink(2.0)),
+                                    None => {
+                                        let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
+                                        ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(17.0), c);
+                                    }
                                 }
-                            }
-                            if eresp.on_hover_text(crate::i18n::tr("Add an emoji")).clicked() {
-                                pick_emoji = Some((i, er.right_bottom()));
-                            }
-                            ui.add(
-                                TextEdit::singleline(text)
-                                    .id(egui::Id::new(("poll_answer", i)))
-                                    .frame(false)
-                                    .desired_width(full - 24.0 - 24.0 - 16.0)
-                                    .hint_text(RichText::new(crate::i18n::tr("Type your answer")).color(t.text_muted))
-                                    .font(FontId::proportional(15.0))
-                                    .text_color(t.text_normal)
-                                    .char_limit(55),
-                            );
-                            let (tr, tresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                            let tresp = tresp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let c = if tresp.hovered() { t.danger } else { t.interactive_normal };
-                            ui.painter().text(tr.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(15.0), c);
-                            if tresp.on_hover_text(crate::i18n::tr("Remove answer")).clicked() {
-                                remove = Some(i);
-                            }
+                                if eresp.on_hover_text(crate::i18n::tr("Add an emoji")).clicked() {
+                                    pick_emoji = Some((i, er.right_bottom()));
+                                }
+                                ui.add(
+                                    TextEdit::singleline(text)
+                                        .id(egui::Id::new(("poll_answer", i)))
+                                        .frame(false)
+                                        .desired_width(full - 24.0 - 24.0 - 16.0)
+                                        .hint_text(RichText::new(crate::i18n::tr("Type your answer")).color(t.text_muted))
+                                        .font(FontId::proportional(15.0))
+                                        .text_color(t.text_normal)
+                                        .char_limit(55),
+                                );
+                                let (tr, tresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                                let tresp = tresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let c = if tresp.hovered() { t.danger } else { t.interactive_normal };
+                                ui.painter().text(tr.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(15.0), c);
+                                if tresp.on_hover_text(crate::i18n::tr("Remove answer")).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
                         });
-                    });
-                let _ = row;
-                if i + 1 < n {
-                    ui.add_space(8.0);
+                    let _ = row;
+                    if i + 1 < n {
+                        ui.add_space(8.0);
+                    }
                 }
-            }
+            });
             if let Some(i) = remove {
                 if d.answers.len() > 2 {
                     d.answers.remove(i);
@@ -1692,15 +1697,19 @@ impl RustCord {
                             .interactive(!busy)
                             .frame(false)
                             .desired_rows(1)
-                            .desired_width(ui.available_width() - 30.0)
+                            .desired_width(ui.available_width())
                             .hint_text(RichText::new(if busy { crate::i18n::tr("Creating thread…") } else { crate::i18n::tr("Enter a message to start the conversation!") }).color(t.text_muted))
                             .font(FontId::proportional(15.0))
                             .text_color(t.text_normal),
                     );
-                    if !busy && ui.memory(|m| m.focused().is_none()) {
+                    let focus_id = egui::Id::new("new_thread_open_pass");
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let key = (d.channel, d.from.as_ref().map(|(m, _)| *m));
+                    let just_opened = ui.ctx().data(|data| data.get_temp::<((Id, Option<Id>), u64)>(focus_id)).is_none_or(|(k, p)| k != key || pass > p + 1);
+                    if !busy && just_opened {
                         r.request_focus();
                     }
-                    ui.label(RichText::new(icon::EMOJI).font(icon_font(20.0)).color(t.interactive_normal));
+                    ui.ctx().data_mut(|data| data.insert_temp(focus_id, (key, pass)));
                 });
             });
             submit = enter && !busy && !d.message.trim().is_empty();
@@ -1771,7 +1780,7 @@ impl RustCord {
 
     pub(super) fn app_launcher_ui(&mut self, ctx: &egui::Context) {
         let Some((ch, composer)) = self.compose.composer_rect else { return };
-        if Some(ch) != self.current_channel || self.compose.command.is_some() {
+        if (Some(ch) != self.current_channel && Some(ch) != self.split_thread()) || self.compose.command.is_some() {
             self.compose.apps_listing = None;
             return;
         }

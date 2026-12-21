@@ -149,10 +149,6 @@ impl RustCord {
                             Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
                             None => painter.galley(name_pos, galley, color),
                         }
-                        if !dim {
-                            let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(av.right() + 12.0 + name_w));
-                            ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
-                        }
                         // After the name, as Discord orders them: the server tag,
                         // then the APP tag, the owner's crown and the boost gem.
                         let mut x = av.right() + 12.0 + name_w;
@@ -167,7 +163,8 @@ impl RustCord {
                             let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
                             painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
-                            if ui.rect_contains_pointer(crown) {
+                            let hit = crown.intersect(painter.clip_rect());
+                            if hit.is_positive() && ui.rect_contains_pointer(hit) {
                                 resp.clone().on_hover_text(label);
                             }
                             x = crown.right();
@@ -175,14 +172,22 @@ impl RustCord {
                         if let Some(since) = boosting_since {
                             let gem = Rect::from_min_size(pos2(x + 3.0, y - 6.0), vec2(14.0, 14.0));
                             painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), BOOST_PINK);
-                            if ui.rect_contains_pointer(gem) {
+                            let hit = gem.intersect(painter.clip_rect());
+                            if hit.is_positive() && ui.rect_contains_pointer(hit) {
                                 let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
                                 resp.clone().on_hover_text(crate::i18n::trf("Server boosting since {date}", &[("date", &date)]));
                             }
                             x = gem.right();
                         }
                         if let Some(color_by_status) = platform_cfg {
-                            super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            if w > 0.0 {
+                                x += 5.0 + w;
+                            }
+                        }
+                        if !dim {
+                            let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(x));
+                            ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
                         }
                         if let Some(sub) = &sub {
                             sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
@@ -444,7 +449,8 @@ impl RustCord {
         let in_dm = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_none());
         // (56: the header above the list.)
         let max_h = (ctx.screen_rect().height() * 0.8 - 56.0).max(120.0);
-        let mut close = !asking && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let menu_open = ctx.data(|d| d.get_temp::<(Message, egui::Pos2, u64)>(result_menu_id()).is_some());
+        let mut close = !asking && !menu_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut actions = Vec::new();
         let mut jump: Option<(Id, Id)> = None;
         let mut unpin: Option<Message> = None;
@@ -552,8 +558,10 @@ impl RustCord {
             self.ask_pin(m, false);
             return;
         }
-        // The click on the pin button that opened it is "elsewhere" too.
-        if !asking && area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > self.pins_opened + 1 {
+        // The click on the pin button that opened it is "elsewhere" too; so is
+        // clicking an item in a pin's right-click menu.
+        let menu_open = menu_open || ctx.data(|d| d.get_temp::<(Message, egui::Pos2, u64)>(result_menu_id()).is_some());
+        if !asking && !menu_open && area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > self.pins_opened + 1 {
             close = true;
         }
         if close && self.pins.as_ref().is_some_and(|p| p.0 == ch) {
@@ -1185,14 +1193,15 @@ impl RustCord {
         use super::guild_menu::{draw_menu, Row};
         let id = egui::Id::new("search_sort_menu");
         let now = ctx.cumulative_pass_nr();
-        let mut open: Option<(egui::Pos2, u64)> = ctx.data(|d| d.get_temp(id));
+        let mut open: Option<(Rect, u64)> = ctx.data(|d| d.get_temp(id));
         if let Some(r) = toggled {
-            open = if open.is_some() { None } else { Some((pos2(r.right(), r.bottom() + 8.0), now)) };
+            open = if open.is_some() { None } else { Some((r, now)) };
         }
-        let Some((corner, opened)) = open.filter(|_| shown) else {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
+        let Some((trigger, opened)) = open.filter(|_| shown) else {
+            ctx.data_mut(|d| d.remove::<(Rect, u64)>(id));
             return None;
         };
+        let corner = pos2(trigger.right(), trigger.bottom() + 8.0);
         let rows: Vec<Row<SearchSort>> = [(SearchSort::Newest, "Newest"), (SearchSort::Oldest, "Oldest"), (SearchSort::Relevant, "Most Relevant")]
             .into_iter()
             .map(|(s, label)| Row::Radio { label: crate::i18n::tr(label).into(), sub: None, on: s == now_sort, act: s })
@@ -1203,18 +1212,18 @@ impl RustCord {
         if let Some(r) = rects.first() {
             ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
         }
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !trigger.contains(p) && !rects.iter().any(|r: &Rect| r.contains(p))));
         if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
+            ctx.data_mut(|d| d.remove::<(Rect, u64)>(id));
         } else {
-            ctx.data_mut(|d| d.insert_temp(id, (corner, opened)));
+            ctx.data_mut(|d| d.insert_temp(id, (trigger, opened)));
         }
         picked.filter(|s| *s != now_sort)
     }
 }
 
-/// Where the DM search menu hangs (its top-right corner) and the pass it
-/// opened on, while open.
+/// Where the DM search menu hangs (its trigger button) and the pass it opened
+/// on, while open.
 fn dm_search_menu_id() -> egui::Id {
     egui::Id::new("dm_search_menu")
 }
@@ -1228,14 +1237,15 @@ impl RustCord {
         use super::guild_menu::{draw_menu, Row};
         let id = dm_search_menu_id();
         let now = ctx.cumulative_pass_nr();
-        let mut open: Option<(egui::Pos2, u64)> = ctx.data(|d| d.get_temp(id));
+        let mut open: Option<(Rect, u64)> = ctx.data(|d| d.get_temp(id));
         if let Some(r) = toggled {
-            open = if open.is_some() { None } else { Some((pos2(r.right(), r.bottom() + 8.0), now)) };
+            open = if open.is_some() { None } else { Some((r, now)) };
         }
-        let Some((corner, opened)) = open.filter(|_| shown) else {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
+        let Some((trigger, opened)) = open.filter(|_| shown) else {
+            ctx.data_mut(|d| d.remove::<(Rect, u64)>(id));
             return;
         };
+        let corner = pos2(trigger.right(), trigger.bottom() + 8.0);
         let all = self.account_proto.bool(&[6, 36]).unwrap_or(false);
         let rows = vec![
             Row::Label(crate::i18n::tr("By default…").into()),
@@ -1249,11 +1259,11 @@ impl RustCord {
         if let Some(r) = rects.first() {
             ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
         }
-        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !trigger.contains(p) && !rects.iter().any(|r: &Rect| r.contains(p))));
         if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            ctx.data_mut(|d| d.remove::<(egui::Pos2, u64)>(id));
+            ctx.data_mut(|d| d.remove::<(Rect, u64)>(id));
         } else {
-            ctx.data_mut(|d| d.insert_temp(id, (corner, opened)));
+            ctx.data_mut(|d| d.insert_temp(id, (trigger, opened)));
         }
         if let Some(on) = picked.filter(|on| *on != all) {
             self.set_proto(&[6, 36], discord::settings_proto::Leaf::BoolValue(on));

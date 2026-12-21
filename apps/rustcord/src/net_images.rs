@@ -38,7 +38,8 @@ fn is_emoji(uri: &str) -> bool {
 
 enum Entry {
     Pending(u64),
-    Ready(Arc<[u8]>, Option<String>, Instant),
+    /// Downloaded bytes, MIME type, last-used time, and whether persisted on disk.
+    Ready(Arc<[u8]>, Option<String>, Instant, bool),
     Failed(String, Instant),
 }
 
@@ -374,6 +375,14 @@ static TEXTURES: std::sync::OnceLock<Arc<LruTextures>> = std::sync::OnceLock::ne
 /// their own release (`video::release_idle`, 10 s without playing): one can
 /// be in use with no texture drawn (a profile effect between its layers).
 /// Returns the textures dropped.
+fn drop_cached_files(cache: &mut HashMap<String, Entry>, stretches: &[(Instant, Instant)], on_disk: bool) {
+    let within = |t: Instant| stretches.iter().any(|&(from, to)| t >= from && t <= to);
+    cache.retain(|url, e| {
+        !matches!(e, Entry::Ready(bytes, _, used, persisted)
+            if *persisted && within(*used) && on_disk && bytes.len() <= DISK_MAX_FILE && !is_emoji(url))
+    });
+}
+
 pub fn drop_used_between(ctx: &egui::Context, stretches: &[(Instant, Instant)]) -> usize {
     let within = |t: Instant| stretches.iter().any(|&(from, to)| t >= from && t <= to);
     if let Some(cache) = DECODED.get() {
@@ -382,13 +391,9 @@ pub fn drop_used_between(ctx: &egui::Context, stretches: &[(Instant, Instant)]) 
         }
     }
     if let Some(cache) = FILES.get() {
-        let state = DISK.snapshot();
         let on_disk = crate::paths::cache_dir().is_some();
         if let Ok(mut c) = cache.lock() {
-            c.retain(|url, e| {
-                !matches!(e, Entry::Ready(bytes, _, used)
-                    if within(*used) && on_disk && bytes.len() <= DISK_MAX_FILE && !is_emoji(url) && state.name(url, false).is_some())
-            });
+            drop_cached_files(&mut c, stretches, on_disk);
         }
     }
     let Some(textures) = TEXTURES.get() else { return 0 };
@@ -581,7 +586,7 @@ impl NetImages {
         }
         *last = Instant::now();
         cache.retain(|_, e| match e {
-            Entry::Ready(_, _, used) => used.elapsed() < BYTES_TTL,
+            Entry::Ready(_, _, used, _) => used.elapsed() < BYTES_TTL,
             _ => true,
         });
     }
@@ -841,7 +846,7 @@ pub fn fetch_uncached(url: &str, deadline: Instant, cancelled: &dyn Fn() -> bool
     }
     while let Some(files) = FILES.get() {
         let loading = match files.lock().ok()?.get(url) {
-            Some(Entry::Ready(bytes, _, _)) => return Some(bytes.clone()),
+            Some(Entry::Ready(bytes, _, _, _)) => return Some(bytes.clone()),
             Some(Entry::Pending(_)) => true,
             // (It failed a moment ago: not asked for again so soon.)
             Some(Entry::Failed(_, at)) if at.elapsed() < RETRY_AFTER => return None,
@@ -941,7 +946,7 @@ pub fn drop_stale_files() {
     let Some(cache) = FILES.get() else { return };
     if let Ok(mut c) = cache.lock() {
         c.retain(|_, e| match e {
-            Entry::Ready(_, _, used) => used.elapsed() < BYTES_TTL,
+            Entry::Ready(_, _, used, _) => used.elapsed() < BYTES_TTL,
             _ => true,
         });
     }
@@ -1082,7 +1087,7 @@ impl BytesLoader for NetImages {
         let mut cache = self.cache.lock().expect("image cache");
         self.sweep(&mut cache);
         match cache.get_mut(uri) {
-            Some(Entry::Ready(bytes, mime, used)) => {
+            Some(Entry::Ready(bytes, mime, used, _)) => {
                 *used = Instant::now();
                 return Ok(BytesPoll::Ready { size: None, bytes: Bytes::Shared(bytes.clone()), mime: mime.clone() });
             }
@@ -1118,7 +1123,7 @@ impl BytesLoader for NetImages {
                 if let Ok(Some(bytes)) = read {
                     if let Ok(mut c) = cache.lock() {
                         if wanted(&mut c) {
-                            c.insert(url, Entry::Ready(bytes, None, Instant::now()));
+                            c.insert(url, Entry::Ready(bytes, None, Instant::now(), true));
                         }
                     }
                     ctx.request_repaint();
@@ -1160,15 +1165,18 @@ impl BytesLoader for NetImages {
                     if bytes.len() >= 4 * 1024 * 1024 {
                         log::info!("images: a {:.1} MB file ({})", bytes.len() as f64 / 1048576.0, log_url(&url));
                     }
-                    if let Some((dir, name)) = file.filter(|_| bytes.len() <= DISK_MAX_FILE) {
+                    let persisted = if let Some((dir, name)) = file.filter(|_| bytes.len() <= DISK_MAX_FILE) {
                         let b = bytes.clone();
                         tokio::task::spawn_blocking(move || {
                             if let Err(e) = DISK.write(&dir, &name, generation, &b) {
                                 log::warn!("images: couldn't cache a file ({e})");
                             }
                         });
-                    }
-                    Entry::Ready(bytes, mime, Instant::now())
+                        true
+                    } else {
+                        false
+                    };
+                    Entry::Ready(bytes, mime, Instant::now(), persisted)
                 }
                 Err(Fetch::TooBig) => {
                     log::info!("images: over {} MB, not loaded ({})", MAX_DOWNLOAD / (1024 * 1024), log_url(&url));
@@ -1193,13 +1201,13 @@ impl BytesLoader for NetImages {
                 // never the one that just came. A file over three quarters of
                 // the budget (36-64 MB) used to drop itself here before its
                 // decoder could take it, and was downloaded again, endlessly.
-                let size = |e: &Entry| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 };
+                let size = |e: &Entry| if let Entry::Ready(b, _, _, _) = e { b.len() } else { 0 };
                 let mut total: usize = c.values().map(size).sum();
                 if total > BYTES_BUDGET {
                     let mut by_age: Vec<(Instant, String, usize)> = c
                         .iter()
                         .filter(|(k, _)| **k != url)
-                        .filter_map(|(k, e)| if let Entry::Ready(b, _, t) = e { Some((*t, k.clone(), b.len())) } else { None })
+                        .filter_map(|(k, e)| if let Entry::Ready(b, _, t, _) = e { Some((*t, k.clone(), b.len())) } else { None })
                         .collect();
                     by_age.sort_by_key(|(t, _, _)| *t);
                     for (_, k, n) in by_age {
@@ -1231,7 +1239,7 @@ impl BytesLoader for NetImages {
     fn byte_size(&self) -> usize {
         self.cache
             .lock()
-            .map(|c| c.values().map(|e| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 }).sum())
+            .map(|c| c.values().map(|e| if let Entry::Ready(b, _, _, _) = e { b.len() } else { 0 }).sum())
             .unwrap_or(0)
     }
 }
@@ -1328,6 +1336,34 @@ mod disk_tests {
         assert_eq!(bytes.len(), 65536);
         assert!(bytes.iter().all(|&b| b == bytes[0]));
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn drop_cached_files_evicts_persisted_gifv_only_when_on_disk() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(1);
+        let t2 = t0 + Duration::from_secs(2);
+        let emoji = "https://cdn.discordapp.com/emojis/1.webp?size=64";
+        let unpersisted = "https://cdn.discordapp.com/attachments/1/2/photo.png";
+        let later = "https://cdn.discordapp.com/avatars/1/a.png";
+        let make = || {
+            let mut m = HashMap::new();
+            m.insert(CLIP.to_string(), Entry::Ready(Arc::from(&b"clip"[..]), None, t0, true));
+            m.insert(unpersisted.to_string(), Entry::Ready(Arc::from(&b"pic"[..]), None, t0, false));
+            m.insert(emoji.to_string(), Entry::Ready(Arc::from(&b"em"[..]), None, t0, true));
+            m.insert(later.to_string(), Entry::Ready(Arc::from(&b"av"[..]), None, t2, true));
+            m
+        };
+        let mut cache = make();
+        drop_cached_files(&mut cache, &[(t0, t1)], false);
+        assert!(cache.contains_key(CLIP), "never evict without disk cache");
+
+        let mut cache = make();
+        drop_cached_files(&mut cache, &[(t0, t1)], true);
+        assert!(!cache.contains_key(CLIP), "persisted non-provider GIFV should be evicted from RAM");
+        assert!(cache.contains_key(unpersisted), "non-persisted attachment stays in RAM");
+        assert!(cache.contains_key(emoji), "emoji keeps long TTL");
+        assert!(cache.contains_key(later), "used outside stretch stays");
     }
 }
 

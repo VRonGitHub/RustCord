@@ -1740,9 +1740,22 @@ impl RustCord {
         self.emoji_popout = None;
         self.tag_picker = None;
         self.server_menu = None;
+        self.guild_menu = None;
+        self.channel_menu = None;
+        self.channel_list_menu = None;
         self.folder_menu = None;
+        self.guild_dialog = None;
         self.folder_dialog = None;
         self.server_dialog = None;
+        self.tag_adopt = None;
+        self.favorites_menu = None;
+        self.favorites_dialog = None;
+        self.topic_dialog = None;
+        self.saved_limit = None;
+        self.favorites_limit = None;
+        self.favorites_failed = false;
+        self.pending_favorite_dms.clear();
+        self.permission_sync = None;
         self.add_server = None;
         self.open_when_joined = None;
         self.discover = None;
@@ -1767,6 +1780,7 @@ impl RustCord {
         self.share_picker = None;
         self.channel_drag = None;
         self.member_drag = None;
+        self.rail_drag = None;
         self.new_since = None;
         self.pending_jump = None;
         self.pending_dm = None;
@@ -1779,6 +1793,16 @@ impl RustCord {
         self.embed_request = None;
         self.pending_place = None;
         self.quest_video = None;
+        self.ctx.data_mut(|d| {
+            d.remove_temp::<bool>(egui::Id::new("friends_clear_confirm"));
+            d.remove_temp::<(usize, egui::Pos2, u64)>(egui::Id::new("pin_category_menu_state"));
+            d.remove_temp::<(Message, egui::Pos2, u64)>(egui::Id::new("result_menu"));
+            d.remove::<(egui::Rect, u64)>(egui::Id::new("search_sort_menu"));
+            d.remove::<(egui::Rect, u64)>(egui::Id::new("dm_search_menu"));
+            for me in [self.account, d.get_temp::<Id>(egui::Id::new("pin_dms_me"))].into_iter().flatten() {
+                d.remove_temp::<usize>(egui::Id::new(("pin_dms_delete_cat", me.0)));
+            }
+        });
     }
 
     /// Drop everything fetched for the session (fetched again as needed).
@@ -6003,7 +6027,8 @@ impl eframe::App for RustCord {
                 crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
                 self.window_hidden = to_tray;
             } else if to_tray {
-                self.hide_to_tray(ctx);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.window_hidden = true;
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
@@ -6033,10 +6058,12 @@ impl eframe::App for RustCord {
                 self.show_window(ctx);
             }
             if self.screen == Screen::Main && self.store.me_id().is_some() {
-                if let Some(uri) = crate::linux::take_open_uri() {
+                while let Some(uri) = crate::linux::take_open_uri() {
                     self.show_window(ctx);
                     if let Some(web) = crate::ui::leaving::discord_uri_to_web(&uri) {
-                        self.open_in_app(&web, None);
+                        if !self.open_in_app(&web, None) {
+                            log::warn!("deep link: couldn't open {web} in app");
+                        }
                     }
                 }
             }
@@ -6089,6 +6116,7 @@ impl eframe::App for RustCord {
         static ALWAYS_ANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
         crate::ui::set_animating(always || ctx.input(|i| i.focused));
+        crate::ui::set_gif_auto_play(self.discord_setting("gif_auto_play", true));
         self.rgb_tick(ctx);
         // Your place goes to disk 2 s after it last changed (and on exit).
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {

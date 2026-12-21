@@ -872,20 +872,20 @@ fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
 /// What an image attachment shows at most `max_w` wide, and at what size:
 /// a right-sized copy from Discord's media proxy, a GIF's original file (so
 /// it plays), or the bytes of one being sent.
-fn attachment_picture(a: &Attachment, max_w: f32) -> (String, egui::Vec2) {
+fn attachment_picture(a: &Attachment, max_w: f32, play_gif: bool) -> (String, egui::Vec2) {
     let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
-    (picture_url(a, w, h), vec2(w, h))
+    (picture_url(a, w, h, play_gif), vec2(w, h))
 }
 
 /// An image attachment's address for drawing it at about `w` × `h`: a copy
-/// Discord's media proxy makes at that size; a GIF's original (so it
-/// plays); a file being sent, its own bytes.
-fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
+/// Discord's media proxy makes at that size; a GIF's original (playing when
+/// `play_gif`, else its still frame); a file being sent, its own bytes.
+fn picture_url(a: &Attachment, w: f32, h: f32, play_gif: bool) -> String {
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
     if base.starts_with("bytes://") {
         base.clone()
     } else if is_gif_attachment(a) {
-        super::anim(&a.url)
+        super::anim_if(&a.url, play_gif)
     } else {
         let sep = if base.contains('?') { '&' } else { '?' };
         format!("{base}{sep}width={}&height={}", w as u32, h as u32)
@@ -896,14 +896,14 @@ fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
 fn attachment_view(a: &Attachment) -> crate::features::MediaView {
     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
-    let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
+    let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh, false) };
     // The strip's thumbnail: a still the size of its 40 px cell.
     let (tw, th) = cover(natural.0, natural.1, vec2(40.0, 40.0));
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
     let thumb = if is_gif_attachment(a) && !base.starts_with("bytes://") {
         format!("{base}{}width={}&height={}", if base.contains('?') { '&' } else { '?' }, tw as u32, th as u32)
     } else {
-        picture_url(a, tw, th)
+        picture_url(a, tw, th, false)
     };
     let file = crate::features::MediaFile { id: a.id, name: a.filename.clone(), bytes: a.size, alt: a.description.clone().filter(|d| !d.is_empty()), thumb };
     crate::features::MediaView { image, video: None, link: a.url.clone(), size: Some(natural), file: Some(file) }
@@ -938,12 +938,13 @@ fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i
         std::collections::HashMap::new()
     };
     for a in m.attachments.iter().filter(|a| a.is_image() && !is_gif_attachment(a) && !a.filename.starts_with("SPOILER_") && crate::sensitive::attachment(a, mask, valid) == crate::sensitive::Scan::Clear) {
+        let play_gif = super::gif_should_play(false);
         let url = match cells.get(&a.id) {
             Some((cell, (w, h))) => {
                 let (cw, ch) = cover(*w, *h, cell.size());
-                picture_url(a, cw, ch)
+                picture_url(a, cw, ch, play_gif)
             }
-            None => attachment_picture(a, max_w).0,
+            None => attachment_picture(a, max_w, play_gif).0,
         };
         if url.starts_with("https://") {
             let _ = ctx.try_load_image(&url, egui::load::SizeHint::default());
@@ -4124,8 +4125,13 @@ impl RustCord {
             self.audio_card(ui, a, actions);
         } else if a.is_image() {
             let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-            let (url, size) = attachment_picture(a, max_w);
+            let gif_id = ui.id().with(("att_gif", a.id));
+            let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
+            let (url, size) = attachment_picture(a, max_w, play);
             let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
+            if is_gif_attachment(a) {
+                super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
+            }
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
             if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -4207,7 +4213,8 @@ impl RustCord {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-                super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
+                let play = super::gif_should_play(resp.hovered());
+                super::paint_cover(ui, rect, &picture_url(a, cw, ch, play), rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
@@ -5292,7 +5299,8 @@ impl RustCord {
                 });
             } else if !m.content.is_empty() && (fake.as_ref().is_some_and(|f| f.text.is_some()) || !link_only_media(m)) {
                 // "(edited)" goes at the end of the text, when it ends in a line of text.
-                self.edited_suffix.set(m.edited_timestamp.is_some());
+                let was_edited = m.edited_timestamp.is_some() || !m.meta.edit_history.is_empty();
+                self.edited_suffix.set(was_edited);
                 let fake_text = fake.as_mut().and_then(|f| f.text.take());
                 match translation {
                     // The Translate plugin's translation, in the text's place.
@@ -5302,7 +5310,7 @@ impl RustCord {
                         self.render_markdown(ui, m, &m.content, color, forced, actions);
                     }
                 }
-                edited_shown = m.edited_timestamp.is_some() && !self.edited_suffix.take();
+                edited_shown = was_edited && !self.edited_suffix.take();
             }
             if let Some((state, below)) = translation {
                 self.translation_ui(ui, m, state, below, actions);
@@ -5973,12 +5981,15 @@ impl RustCord {
 
     /// Discord's "(edited)" mark; with MessageLogger's earlier versions on hover.
     fn edited_label(&self, ui: &mut Ui, m: &Message) {
-        let r = ui.label(RichText::new("(edited)").size(10.5).color(self.theme.text_muted));
+        let r = ui.label(RichText::new(crate::i18n::tr("(edited)")).size(10.5).color(self.theme.text_muted));
         if !m.meta.edits_inline && !m.meta.edit_history.is_empty() {
             r.on_hover_ui(|ui| {
                 ui.label(RichText::new(crate::i18n::tr("Previous versions (MessageLogger)")).strong());
                 for past in &m.meta.edit_history {
-                    ui.label(&past.content);
+                    if let Some(ts) = past.timestamp.as_deref() {
+                        ui.label(RichText::new(&*format_timestamp(ts)).size(11.0).color(self.theme.text_muted));
+                    }
+                    ui.label(self.plain_mentions(m, &past.content));
                 }
             });
         }
@@ -6465,10 +6476,11 @@ impl RustCord {
         // the gradient with its 50 % black overlay (like the user panel).
         let themed = t.layered();
         let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let stacked = replying || commanding || ui.cursor().top() > stack_top;
         let resp = Frame::none()
             .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .rounding(if replying || commanding { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
+            .rounding(if stacked { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
             .inner_margin(Margin { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 })
             .show(ui, |ui| {
                 // Pending uploads tray.
@@ -6946,7 +6958,12 @@ impl RustCord {
             || self.compose.new_thread.is_some()
             || self.thread_dialog_open()
             || self.compose.too_long.is_some()
-            || super::translate_send::modal_open(ui.ctx());
+            || super::translate_send::modal_open(ui.ctx())
+            || self.export_dialog.is_some()
+            || self.viewer.is_some()
+            || self.reactions_dialog.is_some()
+            || self.message_confirm.is_some()
+            || self.compose.command.is_some();
         if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() && self.msg_focus.msg.is_none() {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -6958,10 +6975,11 @@ impl RustCord {
         let band_bottom = stack_top.min(composer_frame.top());
         let band = Rect::from_min_max(pos2(composer_frame.left(), band_bottom - 24.0), pos2(composer_frame.right(), band_bottom));
         let right = self.slowmode_timer(ui, ch, band);
-        self.character_counter(ui, ch, band, right);
+        let typing_right = self.character_counter(ui, ch, band, right);
         let names = self.store.typing_names(ch);
         if !names.is_empty() {
-            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("typing", ch.0)))).with_clip_rect(band);
+            let clip = band.with_max_x((typing_right - 8.0).max(band.left()));
+            let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("typing", ch.0)))).with_clip_rect(clip);
             // The dots bounce only while the window animates (focused, and
             // without Reduced Motion): in the background they stand still and
             // the window stays idle.
@@ -7098,11 +7116,12 @@ impl RustCord {
     }
 
     /// Rencord's CharacterCounter: the message's length and Discord's limit,
-    /// ending at `right` on the typing line. Nothing for an empty box.
-    fn character_counter(&self, ui: &Ui, ch: Id, band: Rect, right: f32) {
+    /// ending at `right` on the typing line. Returns its left edge (or `right`
+    /// when hidden).
+    fn character_counter(&self, ui: &Ui, ch: Id, band: Rect, right: f32) -> f32 {
         use rencord::plugins::vencord_ui::{fill, Fill, CHARACTER_COUNTER_ID};
-        let Some(plugin) = self.rencord.enabled(CHARACTER_COUNTER_ID) else { return };
-        let Some(text) = self.drafts.get(&ch).map(|d| d.trim()).filter(|d| !d.is_empty()) else { return };
+        let Some(plugin) = self.rencord.enabled(CHARACTER_COUNTER_ID) else { return right };
+        let Some(text) = self.drafts.get(&ch).map(|d| d.trim()).filter(|d| !d.is_empty()) else { return right };
         let (len, limit) = message_length(text, self.store.me.as_ref().and_then(|u| u.premium_type));
         let t = &self.theme;
         let color = match fill(len, limit) {
@@ -7113,7 +7132,7 @@ impl RustCord {
             Fill::Full => t.danger,
         };
         let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new(("character_counter", ch.0)))).with_clip_rect(band);
-        p.text(pos2(right, band.center().y), Align2::RIGHT_CENTER, format!("{len}/{limit}"), crate::style::medium(12.0), color);
+        p.text(pos2(right, band.center().y), Align2::RIGHT_CENTER, format!("{len}/{limit}"), crate::style::medium(12.0), color).left()
     }
 
     // ---- context menu -------------------------------------------------------

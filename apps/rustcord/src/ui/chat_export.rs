@@ -47,6 +47,7 @@ pub(super) fn can_export(store: &crate::store::Store, c: &Channel) -> bool {
 pub struct ExportDialog {
     channel: Id,
     name: String,
+    is_dm: bool,
     format: Format,
     after: String,
     before: String,
@@ -67,9 +68,14 @@ pub struct JobState {
 
 pub struct ExportJob {
     name: String,
+    is_dm: bool,
     path: PathBuf,
     state: Arc<Mutex<JobState>>,
     cancel: CancellationToken,
+}
+
+fn channel_label(name: &str, is_dm: bool) -> String {
+    if is_dm { name.to_owned() } else { format!("#{name}") }
 }
 
 impl Drop for ExportJob {
@@ -164,9 +170,11 @@ impl RustCord {
         }
         let Some(entry) = self.rencord.enabled(plugin::ID) else { return };
         let s = &entry.settings;
+        let is_dm = self.store.channels.get(&channel).is_some_and(|c| c.guild_id.is_none());
         self.export_dialog = Some(ExportDialog {
             channel,
             name: self.store.channel_name(channel),
+            is_dm,
             format: format_of(&s.text(plugin::FORMAT)),
             after: String::new(),
             before: String::new(),
@@ -187,33 +195,37 @@ impl RustCord {
     fn export_dialog_ui(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.export_dialog.as_mut() else { return };
         let t = self.theme.clone();
-        let title = format!("Export #{}", dialog.name);
+        let title = format!("Export {}", channel_label(&dialog.name, dialog.is_dm));
         let answer = Alert::new("chat_export", &title, Button::primary("Export")).show(ctx, &t, |ui| {
             let label = |text: &str| RichText::new(text).color(t.header_secondary);
+            let mut edited = false;
             egui::Grid::new("chat_export_grid").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {
                 ui.label(label("Format"));
                 egui::ComboBox::from_id_salt("chat_export_format").selected_text(dialog.format.label()).show_ui(ui, |ui| {
                     for f in Format::ALL {
-                        ui.selectable_value(&mut dialog.format, f, f.label());
+                        edited |= ui.selectable_value(&mut dialog.format, f, f.label()).changed();
                     }
                 });
                 ui.end_row();
                 ui.label(label("From"));
-                ui.add(egui::TextEdit::singleline(&mut dialog.after).hint_text("2026-12-01 (optional)"));
+                edited |= ui.add(egui::TextEdit::singleline(&mut dialog.after).hint_text("2026-12-01 (optional)")).changed();
                 ui.end_row();
                 ui.label(label("Until"));
-                ui.add(egui::TextEdit::singleline(&mut dialog.before).hint_text("2026-12-20 18:30 (optional)"));
+                edited |= ui.add(egui::TextEdit::singleline(&mut dialog.before).hint_text("2026-12-20 18:30 (optional)")).changed();
                 ui.end_row();
                 ui.label(label("Limit"));
-                ui.add(egui::TextEdit::singleline(&mut dialog.limit).hint_text("All messages"));
+                edited |= ui.add(egui::TextEdit::singleline(&mut dialog.limit).hint_text("All messages")).changed();
                 ui.end_row();
             });
             ui.add_space(6.0);
             if !dialog.limit.trim().is_empty() {
-                ui.checkbox(&mut dialog.newest_first, format!("Take the newest messages (up to {MAX_NEWEST})"));
+                edited |= ui.checkbox(&mut dialog.newest_first, format!("Take the newest messages (up to {MAX_NEWEST})")).changed();
             }
-            ui.checkbox(&mut dialog.include_bots, "Include bot messages");
-            ui.checkbox(&mut dialog.hyper, "Hyper-Speed");
+            edited |= ui.checkbox(&mut dialog.include_bots, "Include bot messages").changed();
+            edited |= ui.checkbox(&mut dialog.hyper, "Hyper-Speed").changed();
+            if edited {
+                dialog.error = None;
+            }
             if dialog.hyper {
                 ui.label(RichText::new("Up to 12 requests at once. Paging history this fast is what Discord's anti-spam looks for, so it can flag the account.").small().color(t.header_secondary));
             }
@@ -230,20 +242,24 @@ impl RustCord {
             return;
         }
         let opts = match dialog.options() {
-            Ok(o) => o,
+            Ok(o) => {
+                dialog.error = None;
+                o
+            }
             Err(e) => {
                 dialog.error = Some(e);
                 return;
             }
         };
-        let (channel, name) = (dialog.channel, dialog.name.clone());
-        self.export_dialog = None;
+        let (channel, name, is_dm) = (dialog.channel, dialog.name.clone(), dialog.is_dm);
         if !self.store.channels.get(&channel).is_some_and(|c| can_export(&self.store, c)) {
+            self.export_dialog = None;
             self.toast_failure("This channel's history isn't available.");
             return;
         }
         let suggested = format!("{}.{}", file_stem(&name), opts.format.extension());
         let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Export Chat")).set_file_name(suggested).save_file() else { return };
+        self.export_dialog = None;
         let state = Arc::new(Mutex::new(JobState::default()));
         let cancel = CancellationToken::new();
         let command = crate::backend::Command::ExportChat(Box::new(ExportRequest {
@@ -257,7 +273,7 @@ impl RustCord {
             self.toast_failure("Couldn't start the export: the network thread has stopped.");
             return;
         }
-        self.exports.push(ExportJob { name, path, state, cancel });
+        self.exports.push(ExportJob { name, is_dm, path, state, cancel });
     }
 
     /// One progress card at the bottom right; a toast when it ends.
@@ -269,21 +285,25 @@ impl RustCord {
         };
         if let Some(result) = done {
             let job = self.exports.remove(0);
+            let label = channel_label(&job.name, job.is_dm);
             match result {
-                Ok(Some(n)) => self.toast_success(format!("Exported {n} messages from #{} to {}", job.name, job.path.display())),
-                Ok(None) => self.toast_message(format!("Export of #{} canceled", job.name)),
-                Err(e) => self.toast_failure(format!("Export of #{} failed: {e}", job.name)),
+                Ok(Some(n)) => self.toast_success(format!("Exported {n} messages from {label} to {}", job.path.display())),
+                Ok(None) => self.toast_message(format!("Export of {label} canceled")),
+                Err(e) => self.toast_failure(format!("Export of {label} failed: {e}")),
             }
             return;
         }
         let t = self.theme.clone();
+        let label = channel_label(&job.name, job.is_dm);
+        let frac = if p.fraction.is_finite() { (p.fraction as f32).clamp(0.0, 1.0) } else { 0.0 };
         egui::Area::new(egui::Id::new("chat_export_jobs")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -16.0]).order(egui::Order::Foreground).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(t.bg_floating).show(ui, |ui| {
                 ui.set_width(300.0);
-                ui.label(RichText::new(format!("Exporting #{}", job.name)).strong().color(t.header_primary));
+                ui.label(RichText::new(format!("Exporting {label}")).strong().color(t.header_primary));
                 ui.label(RichText::new(format!("{} messages · {:.0}/s · {} requests", p.messages, p.msg_per_sec, p.requests)).color(t.header_secondary));
-                ui.add(egui::ProgressBar::new(p.fraction as f32).show_percentage());
-                if ui.button("Cancel").clicked() {
+                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                let canceling = job.cancel.is_cancelled();
+                if Button::secondary(if canceling { "Canceling…" } else { "Cancel" }).size(super::button::Size::Sm).enabled(!canceling).show(ui, &t).clicked() {
                     job.cancel.cancel();
                 }
             });
@@ -400,7 +420,7 @@ mod tests {
         assert!(parse_when("yesterday").is_err());
         assert!(parse_when("2014-12-01").is_err());
         assert!(parse_when("2155-01-01").is_err());
-        let mut d = ExportDialog { channel: Id(1), name: "x".into(), format: Format::Json, after: "2026-12-02".into(), before: "2026-12-01".into(), limit: String::new(), newest_first: true, include_bots: true, hyper: false, error: None };
+        let mut d = ExportDialog { channel: Id(1), name: "x".into(), is_dm: false, format: Format::Json, after: "2026-12-02".into(), before: "2026-12-01".into(), limit: String::new(), newest_first: true, include_bots: true, hyper: false, error: None };
         assert!(d.options().is_err());
         d.before = "2026-12-03".into();
         d.limit = "1,000".into();
@@ -435,7 +455,7 @@ mod tests {
         assert!(commit(staged(b""), &path, 1, &cancel).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"previous");
 
-        let job = ExportJob { name: "chat".into(), path: path.clone(), state: Default::default(), cancel: cancel.clone() };
+        let job = ExportJob { name: "chat".into(), is_dm: false, path: path.clone(), state: Default::default(), cancel: cancel.clone() };
         let out = staged(b"partial");
         drop(job);
         assert!(matches!(commit(out, &path, 1, &cancel), Err(chat_export::ExportError::Canceled)));

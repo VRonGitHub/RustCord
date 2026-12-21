@@ -138,9 +138,9 @@ impl Scheduled {
 /// A menu open over the Inbox.
 #[derive(Clone, Copy, Debug)]
 enum InboxMenu {
-    Filter(Pos2),
+    Filter(Rect),
     /// A reminder's edit / snooze menu (or a bookmark's "Remind Me").
-    Remind { channel: Id, message: Id, at: Pos2 },
+    Remind { channel: Id, message: Id, trigger: Rect },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -780,7 +780,7 @@ impl RustCord {
                         Tab::Mentions => {
                             let (r, rect) = button(ui, Some(GLYPH_FILTER), "Filter");
                             if r.clicked() {
-                                todo.push(Do::Menu(InboxMenu::Filter(rect.left_bottom() + vec2(0.0, 4.0))));
+                                todo.push(Do::Menu(InboxMenu::Filter(rect)));
                             }
                         }
                         _ => {}
@@ -906,7 +906,12 @@ impl RustCord {
                     let now = ctx.cumulative_pass_nr();
                     ctx.data_mut(|d| d.remove::<Vec<usize>>(sub_path_id()));
                     if let Some(ib) = self.inbox.as_mut() {
-                        ib.menu = Some(m);
+                        let same = match (ib.menu, m) {
+                            (Some(InboxMenu::Filter(_)), InboxMenu::Filter(_)) => true,
+                            (Some(InboxMenu::Remind { channel: c1, message: m1, .. }), InboxMenu::Remind { channel: c2, message: m2, .. }) => c1 == c2 && m1 == m2,
+                            _ => false,
+                        };
+                        ib.menu = if same { None } else { Some(m) };
                         ib.menu_opened = now;
                     }
                 }
@@ -969,8 +974,13 @@ impl RustCord {
         let opened = ib.menu_opened;
         let mut rects = Vec::new();
         let mut done = false;
+        let trigger = match menu {
+            InboxMenu::Filter(r) => r,
+            InboxMenu::Remind { trigger, .. } => trigger,
+        };
+        let at = trigger.left_bottom() + vec2(0.0, 4.0);
         match menu {
-            InboxMenu::Filter(at) => {
+            InboxMenu::Filter(_) => {
                 let f = MENTION_FILTER.load(Ordering::Relaxed);
                 let mut rows = vec![
                     Row::Check { glyph: None, label: crate::i18n::tr("Include @everyone mentions").into(), on: f & 1 != 0, act: MentionPick::Everyone },
@@ -996,7 +1006,7 @@ impl RustCord {
                     self.fetch_mentions(None);
                 }
             }
-            InboxMenu::Remind { channel, message, at } => {
+            InboxMenu::Remind { channel, message, .. } => {
                 let reminder = self.saved.reminder(channel, message).cloned();
                 let now = Local::now();
                 let overdue = reminder.as_ref().and_then(|r| r.due_at).is_some_and(|d| d <= Utc::now());
@@ -1026,7 +1036,7 @@ impl RustCord {
                 }
             }
         }
-        let outside = ctx.cumulative_pass_nr() > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r| r.contains(p))));
+        let outside = ctx.cumulative_pass_nr() > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !trigger.contains(p) && !rects.iter().any(|r| r.contains(p))));
         if done || outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
             if let Some(ib) = self.inbox.as_mut() {
                 ib.menu = None;
@@ -1070,7 +1080,7 @@ impl RustCord {
     /// "Server › Category", the mention count, and `buttons` (glyph,
     /// tooltip) on the right. Returns (header clicked, button clicked).
     #[allow(clippy::too_many_arguments)]
-    fn inbox_card_header(&self, ui: &mut Ui, t: &Theme, ch: Id, guild_hint: Option<Id>, mentions: u32, buttons: &[(&str, &str)], status: Option<(String, bool)>) -> (bool, Option<(usize, Rect)>) {
+    fn inbox_card_header(&self, ui: &mut Ui, t: &Theme, key: u64, ch: Id, guild_hint: Option<Id>, mentions: u32, buttons: &[(&str, &str)], status: Option<(String, bool)>) -> (bool, Option<(usize, Rect)>) {
         let c = self.store.channels.get(&ch);
         let guild = c.and_then(|c| c.guild_id).or(guild_hint).and_then(|g| self.store.guilds.get(&g));
         let parent = c.and_then(|c| c.parent_id).and_then(|p| self.store.channels.get(&p));
@@ -1097,7 +1107,7 @@ impl RustCord {
             ui.painter().text(pos2(r.left() + 36.0, r.center().y + 2.0), Align2::LEFT_CENTER, text, crate::style::medium(12.0), color);
         }
         let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-        let hit = ui.interact(Rect::from_min_max(h.min, pos2(h.right() - 12.0 - buttons.len() as f32 * 40.0, h.bottom())), ui.id().with(("inbox_head", ch.0)), Sense::click());
+        let hit = ui.interact(Rect::from_min_max(h.min, pos2(h.right() - 12.0 - buttons.len() as f32 * 40.0, h.bottom())), ui.id().with(("inbox_head", ch.0, key)), Sense::click());
         let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
         let icon = Rect::from_min_size(pos2(h.left() + 12.0, h.top() + 14.0), vec2(32.0, 32.0));
         match &icon_url {
@@ -1110,22 +1120,31 @@ impl RustCord {
         }
         let x = h.left() + 56.0;
         let right = h.right() - 12.0 - buttons.len() as f32 * 40.0;
-        let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, h.top()), pos2(right, h.bottom())));
-        let name_y = if sub.is_some() { h.top() + 22.0 } else { h.center().y };
-        let mut end = if in_guild {
-            let glyph = c.map_or(icon::HASH, |c| super::channel_icon(c.kind));
-            clip.text(pos2(x + 8.0, name_y), Align2::CENTER_CENTER, glyph, icon_font(16.0), t.channel_default);
-            clip.text(pos2(x + 18.0, name_y), Align2::LEFT_CENTER, &title, bold_font(16.0), t.header_primary).right()
+        let badge_w = if mentions > 0 {
+            let text = if mentions > 99 { "99+".to_string() } else { mentions.to_string() };
+            (ui.painter().layout_no_wrap(text, bold_font(12.0), Color32::WHITE).size().x + 8.0).max(16.0)
         } else {
-            clip.text(pos2(x, name_y), Align2::LEFT_CENTER, &title, bold_font(16.0), t.header_primary).right()
+            0.0
         };
+        let title_right = if badge_w > 0.0 { (right - badge_w - 6.0).max(x) } else { right };
+        let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, h.top()), pos2(right, h.bottom())));
+        let title_clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(x, h.top()), pos2(title_right, h.bottom())));
+        let name_y = if sub.is_some() { h.top() + 22.0 } else { h.center().y };
+        let end = if in_guild {
+            let glyph = c.map_or(icon::HASH, |c| super::channel_icon(c.kind));
+            title_clip.text(pos2(x + 8.0, name_y), Align2::CENTER_CENTER, glyph, icon_font(16.0), t.channel_default);
+            title_clip.text(pos2(x + 18.0, name_y), Align2::LEFT_CENTER, &title, bold_font(16.0), t.header_primary).right()
+        } else {
+            title_clip.text(pos2(x, name_y), Align2::LEFT_CENTER, &title, bold_font(16.0), t.header_primary).right()
+        }
+        .min(title_right);
         if mentions > 0 {
-            end += 6.0;
-            super::sidebar::mention_badge(ui, pos2(end + 8.0, name_y), mentions);
+            let badge_x = (end + 6.0 + badge_w / 2.0).min(right - badge_w / 2.0);
+            super::sidebar::mention_badge(ui, pos2(badge_x, name_y), mentions);
         }
         if hit.hovered() {
             let under = pos2(x + if in_guild { 18.0 } else { 0.0 }, name_y + 9.0);
-            clip.hline(under.x..=(end.min(right)), under.y, Stroke::new(1.0_f32, t.header_primary));
+            title_clip.hline(under.x..=end, under.y, Stroke::new(1.0_f32, t.header_primary));
         }
         if let Some(g) = &sub {
             clip.text(pos2(x, h.top() + 40.0), Align2::LEFT_CENTER, g, crate::style::medium(12.0), t.text_muted);
@@ -1198,7 +1217,7 @@ impl RustCord {
             }
             buttons.push((if card.collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN }, if card.collapsed { "Expand" } else { "Collapse" }));
             Self::inbox_card_frame(ui, t, |ui| {
-                let (head, button) = self.inbox_card_header(ui, t, card.channel, card.guild, card.mentions, &buttons, None);
+                let (head, button) = self.inbox_card_header(ui, t, i as u64, card.channel, card.guild, card.mentions, &buttons, None);
                 if head {
                     todo.push(Do::OpenChannel(card.channel));
                 }
@@ -1298,7 +1317,7 @@ impl RustCord {
             Some(Ok(list)) => {
                 for m in list {
                     Self::inbox_card_frame(ui, t, |ui| {
-                        let (head, button) = self.inbox_card_header(ui, t, m.channel_id, m.guild_id, 0, &[(GLYPH_JUMP, "Jump to Message"), (icon::CHECK, "Mark As Read")], None);
+                        let (head, button) = self.inbox_card_header(ui, t, m.id.0, m.channel_id, m.guild_id, 0, &[(GLYPH_JUMP, "Jump to Message"), (icon::CHECK, "Mark As Read")], None);
                         match button {
                             Some((1, _)) => todo.push(Do::MentionRead(m.id)),
                             Some(_) => todo.push(Do::Jump(m.channel_id, m.id)),
@@ -1352,10 +1371,10 @@ impl RustCord {
                     buttons.push((GLYPH_JUMP, "Jump to Message"));
                     buttons.push((icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" }));
                     let status = s.due_at.map(|d| due_text(d, now, false));
-                    let (head, button) = self.inbox_card_header(ui, t, s.channel_id, s.guild_id, 0, &buttons, status);
+                    let (head, button) = self.inbox_card_header(ui, t, s.message_id.0, s.channel_id, s.guild_id, 0, &buttons, status);
                     let offset = usize::from(reminder);
                     match button {
-                        Some((0, r)) if reminder => todo.push(Do::Menu(InboxMenu::Remind { channel: s.channel_id, message: s.message_id, at: r.left_bottom() + vec2(0.0, 4.0) })),
+                        Some((0, r)) if reminder => todo.push(Do::Menu(InboxMenu::Remind { channel: s.channel_id, message: s.message_id, trigger: r })),
                         Some((i, _)) if i == offset => todo.push(Do::Jump(s.channel_id, s.message_id)),
                         Some(_) => todo.push(Do::Unsave(s.channel_id, s.message_id)),
                         None if head => todo.push(Do::Jump(s.channel_id, s.message_id)),
@@ -1425,7 +1444,7 @@ impl RustCord {
                             ui.label(RichText::new(crate::i18n::tr("Scheduled message's channel not found.")).size(14.0).color(t.danger));
                         }
                         let buttons: [(&str, &str); 4] = [(GLYPH_SEND, "Send now"), (icon::EDIT, "Edit message"), (GLYPH_CLOCK, "Edit schedule time"), (icon::CLOSE, "Cancel scheduled message")];
-                        let (head, button) = self.inbox_card_header(ui, t, s.channel, None, 0, &buttons, Some(status));
+                        let (head, button) = self.inbox_card_header(ui, t, s.id.0, s.channel, None, 0, &buttons, Some(status));
                         if head && in_channel {
                             todo.push(Do::OpenChannel(s.channel));
                         }
@@ -1442,14 +1461,15 @@ impl RustCord {
                             Some(id) => {
                                 let mut text: String = ui.ctx().data(|d| d.get_temp(edit_text_id(id))).unwrap_or_default();
                                 Frame::none().inner_margin(Margin { left: 72.0, right: 16.0, top: 4.0, bottom: 0.0 }).show(ui, |ui| {
+                                    // Consume plain Enter before multiline TextEdit so pressing Enter mid-text submits without inserting '\n'.
+                                    let (enter, esc) = ui.input_mut(|i| (!i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter), i.consume_key(egui::Modifiers::NONE, Key::Escape)));
                                     let edit = ui.add(TextEdit::multiline(&mut text).id(egui::Id::new(("sched_edit", s.id.0))).desired_rows(1).desired_width(f32::INFINITY).font(egui::FontId::proportional(16.0)));
                                     edit.request_focus();
-                                    let (enter, esc) = ui.input(|i| (i.key_pressed(Key::Enter) && !i.modifiers.shift, i.key_pressed(Key::Escape)));
                                     ui.label(RichText::new(crate::i18n::tr("escape to cancel • enter to save")).size(12.0).color(t.text_muted));
                                     if esc {
                                         todo.push(Do::CancelEdit);
                                     } else if enter {
-                                        todo.push(Do::SaveScheduled(s.id, text.trim_end_matches('\n').to_string()));
+                                        todo.push(Do::SaveScheduled(s.id, text.clone()));
                                     }
                                 });
                                 // (Kept as typed until saved or cancelled.)

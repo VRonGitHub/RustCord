@@ -74,7 +74,8 @@ fn value_text(v: &SettingValue) -> String {
 pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: SettingValue, words: &[String]) -> Option<SettingValue> {
     let mut out = None;
     let body = egui::TextStyle::Body.resolve(ui.style());
-    let label = |color: Color32| plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body.clone(), color, f32::INFINITY);
+    let avail = ui.available_width();
+    let label = |color: Color32, max_w: f32| plugin_search::marked(t, crate::i18n::tr(def.label), words, false, body.clone(), color, max_w);
     match &def.kind {
         SettingKind::Bool { .. } => {
             let mut on = matches!(current, SettingValue::Bool(true));
@@ -83,11 +84,11 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                     out = Some(SettingValue::Bool(on));
                 }
                 ui.add_space(6.0);
-                ui.label(label(t.header_primary));
+                ui.label(label(t.header_primary, (avail - 52.0).max(120.0)));
             });
         }
         SettingKind::Text { multiline, placeholder, .. } => {
-            ui.label(label(t.header_primary));
+            ui.label(label(t.header_primary, avail.max(120.0)));
             let mut s = value_text(&current);
             let r = if *multiline {
                 ui.add(TextEdit::multiline(&mut s).hint_text(*placeholder).desired_rows(3).desired_width(f32::INFINITY).code_editor())
@@ -103,7 +104,7 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                 SettingValue::Number(n) => n,
                 _ => *min,
             };
-            if ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color()))).changed() {
+            if ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color(), (avail - 180.0).max(120.0)))).changed() {
                 out = Some(SettingValue::Number(n));
             }
         }
@@ -111,7 +112,7 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
             let cur = value_text(&current);
             let cur_label = options.iter().find(|(v, _)| *v == cur).map(|(_, l)| *l).unwrap_or(cur.as_str());
             ui.horizontal(|ui| {
-                ui.label(label(t.header_primary));
+                ui.label(label(t.header_primary, (avail - 228.0).max(120.0)));
                 crate::ui::select::Select::from_id_salt(("setting", salt, def.key)).width(220.0).selected_text(cur_label).show_ui(ui, |ui| {
                     for (value, label) in options.iter() {
                         if crate::ui::select::option(ui, cur == *value, *label).clicked() {
@@ -123,7 +124,7 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
         }
     }
     if !def.description.is_empty() {
-        ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
+        ui.label(plugin_search::marked(t, crate::i18n::tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, avail.max(120.0)));
     }
     ui.add_space(8.0);
     out
@@ -869,9 +870,15 @@ impl RustCord {
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
-        // (Escape on Rencord Plugins shuts the search's suggestions, clears it
-        // or leaves a category first.)
-        let mut close = !dialog && !popup && !(plugins && self.plugin_search.takes_escape(ctx)) && ctx.input(|i| i.key_pressed(Key::Escape));
+        // (Escape while recording a keybind cancels recording instead of
+        // closing Settings; on Rencord Plugins it clears search or leaves a
+        // category first.)
+        let recording = ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::new("settings_ptt_recording")).unwrap_or(false)
+                || d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some()
+                || d.get_temp::<bool>(egui::Id::new("settings_overlay_lock_recording")).unwrap_or(false)
+        });
+        let mut close = !dialog && !popup && !recording && !(plugins && self.plugin_search.takes_escape(ctx)) && ctx.input(|i| i.key_pressed(Key::Escape));
         // Dimmed app behind.
         crate::style::backdrop(ctx, "settings_bg", Order::Foreground, 170);
         // Discord: the window sits 40 px inside the app's, 1220 px wide at most
@@ -1143,6 +1150,8 @@ impl RustCord {
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
             d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
+            d.remove::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING));
+            d.remove::<bool>(egui::Id::new("settings_overlay_lock_recording"));
         });
         // (Anything typed for an account change is forgotten.)
         self.account_edit = Default::default();

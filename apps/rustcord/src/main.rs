@@ -138,7 +138,7 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     if app::single_instance()
         && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
-        && !autostart::started_minimized()
+        && (open_uri.is_some() || !autostart::started_minimized())
     {
         let handled = match open_uri.as_deref() {
             Some(uri) => linux::ask_other_to_open(uri),

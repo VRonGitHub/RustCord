@@ -791,14 +791,28 @@ impl UserProfile {
         let hash = self
             .user_profile
             .as_ref()
-            .and_then(|p| p.banner.clone())
-            .or_else(|| self.user.banner.clone())?;
+            .and_then(|p| p.banner.as_deref())
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.user.banner.as_deref().filter(|s| !s.is_empty()))?;
         let ext = if hash.starts_with("a_") { "gif" } else { "png" };
         Some(format!("https://cdn.discordapp.com/banners/{}/{}.{ext}?size=600", self.user.id, hash))
     }
 
+    /// Banner for `guild` (the per-server banner if set, else the account's).
+    pub fn banner_url_for(&self, guild: Option<Id>) -> Option<String> {
+        if let (Some(g), Some(hash)) = (guild, self.guild_member_profile.as_ref().and_then(|p| p.banner.as_deref()).filter(|s| !s.is_empty())) {
+            let ext = if hash.starts_with("a_") { "gif" } else { "png" };
+            return Some(format!("https://cdn.discordapp.com/guilds/{g}/users/{}/banners/{hash}.{ext}?size=600", self.user.id));
+        }
+        self.banner_url()
+    }
+
     pub fn accent_color(&self) -> Option<u32> {
-        self.user_profile.as_ref().and_then(|p| p.accent_color).or(self.user.accent_color)
+        self.guild_member_profile
+            .as_ref()
+            .and_then(|p| p.accent_color)
+            .or_else(|| self.user_profile.as_ref().and_then(|p| p.accent_color))
+            .or(self.user.accent_color)
     }
 
     /// Nitro profile theme (primary, accent).
@@ -1036,6 +1050,15 @@ impl User {
             Some(h) if h.starts_with("a_") => format!("https://cdn.discordapp.com/avatars/{}/{h}.gif?size={size}", self.id),
             _ => self.avatar_or_default(size),
         }
+    }
+
+    /// Per-server avatar when `guild` and `member_avatar` are present, else [`Self::avatar_animated`].
+    pub fn guild_avatar_animated(&self, guild: Option<Id>, member_avatar: Option<&str>, size: u32) -> String {
+        if let (Some(g), Some(h)) = (guild, member_avatar.filter(|s| !s.is_empty())) {
+            let ext = if h.starts_with("a_") { "gif" } else { "png" };
+            return format!("https://cdn.discordapp.com/guilds/{g}/users/{}/avatars/{h}.{ext}?size={size}", self.id);
+        }
+        self.avatar_animated(size)
     }
 }
 
@@ -2199,5 +2222,30 @@ mod activity_tests {
         assert_eq!(a.asset_url("123").as_deref(), Some("https://cdn.discordapp.com/app-assets/7/123.png?size=160"));
         assert_eq!(a.asset_url("https://ip-logger.example/pixel.png"), None);
         assert_eq!(a.asset_url("http://ip-logger.example/pixel.png"), None);
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn guild_profile_overrides_banner_accent_and_avatar() {
+        let user = User { id: Id(42), avatar: Some("glob".into()), banner: Some("ub".into()), accent_color: Some(0x111111), ..Default::default() };
+        let profile = UserProfile {
+            user: user.clone(),
+            user_profile: Some(ProfileMeta { banner: Some("a_up".into()), accent_color: Some(0x222222), ..Default::default() }),
+            guild_member_profile: Some(ProfileMeta { banner: Some("a_gp".into()), accent_color: Some(0x333333), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(profile.banner_url().as_deref(), Some("https://cdn.discordapp.com/banners/42/a_up.gif?size=600"));
+        assert_eq!(profile.banner_url_for(None).as_deref(), Some("https://cdn.discordapp.com/banners/42/a_up.gif?size=600"));
+        assert_eq!(profile.banner_url_for(Some(Id(9))).as_deref(), Some("https://cdn.discordapp.com/guilds/9/users/42/banners/a_gp.gif?size=600"));
+        assert_eq!(profile.accent_color(), Some(0x333333));
+
+        assert_eq!(user.guild_avatar_animated(Some(Id(9)), Some("a_mem"), 160), "https://cdn.discordapp.com/guilds/9/users/42/avatars/a_mem.gif?size=160");
+        assert_eq!(user.guild_avatar_animated(Some(Id(9)), Some("mem"), 4096), "https://cdn.discordapp.com/guilds/9/users/42/avatars/mem.png?size=4096");
+        assert_eq!(user.guild_avatar_animated(Some(Id(9)), None, 160), user.avatar_animated(160));
+        assert_eq!(user.guild_avatar_animated(None, Some("mem"), 160), user.avatar_animated(160));
     }
 }

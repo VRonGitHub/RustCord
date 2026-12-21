@@ -3,7 +3,7 @@
 //! client does the work (`net_images`, with the rules in the `gif_cache`
 //! crate); this carries the switch and the settings.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub const ID: &str = "GifCache";
 pub const GIFS: &str = "gifs";
@@ -23,6 +23,7 @@ impl Plugin for GifCache {
             authors: &["Qssaf"],
             vencord_equivalent: Some("GifCache"),
             default_enabled: false,
+            category: Category::Media,
         }
     }
 

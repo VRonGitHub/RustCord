@@ -507,8 +507,9 @@ fn skin_tone_selector(ui: &mut Ui, t: &Theme, button: Rect, salt: &str) {
             close = true;
         }
     }
-    // A click anywhere else closes it without choosing.
-    if close || ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !column.contains(p))) || ui.input(|i| i.key_pressed(Key::Escape)) {
+    // A click anywhere else (or Escape) closes only the skin-tone selector.
+    let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if close || ui.input(|i| i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !column.contains(p))) || esc {
         ui.ctx().data_mut(|d| d.insert_temp(id, false));
         ui.ctx().request_repaint();
     }
@@ -966,7 +967,11 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
         let th = 110.0;
         let origin = ui.cursor().min;
         let count = 2 + cats.len();
+        let rest_id = ui.id().with("gif_home_rest");
+        let now = ui.input(|i| i.time);
         let scrolling = ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.raw_scroll_delta != egui::Vec2::ZERO);
+        let mut rest: (usize, f64) = ui.data(|d| d.get_temp(rest_id)).unwrap_or((usize::MAX, now));
+        let mut any_hot = false;
         for i in 0..count {
             let rect = Rect::from_min_size(origin + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (th + gap)), vec2(w, th));
             if !ui.is_rect_visible(rect) {
@@ -985,9 +990,21 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
                 if still.ends_with(POSTER) {
                     played.push(still.clone());
                 }
+                let mut play = autoplay;
+                if hot {
+                    any_hot = true;
+                    if rest.0 != i || scrolling {
+                        rest = (i, now);
+                    }
+                    if now - rest.1 >= HOVER_SETTLE {
+                        play = true;
+                    } else if !autoplay {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_SETTLE));
+                    }
+                }
                 // (Cropped to fill the tile: decoded as wide as the tile, at least.)
                 let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width().max(rect.height())));
-                let frame = if autoplay { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
+                let frame = if play { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
                 paint_cover(ui, rect, frame.as_deref().unwrap_or(&still), rounding);
             }
             let shade = if i == 0 {
@@ -1015,6 +1032,10 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
                 });
             }
         }
+        if !any_hot {
+            rest.0 = usize::MAX;
+        }
+        ui.data_mut(|d| d.insert_temp(rest_id, rest));
         ui.allocate_space(vec2(ui.available_width(), count.div_ceil(2) as f32 * (th + gap)));
     });
 }
@@ -1232,7 +1253,7 @@ impl RustCord {
         self.gif_search_tick();
         let Some(p) = self.compose.expression.as_ref() else { return };
         // Gone with its channel, or a reaction picker took over.
-        if self.current_channel != Some(p.channel) || self.emoji_picker.is_some() {
+        if (self.current_channel != Some(p.channel) && self.split_thread() != Some(p.channel)) || self.emoji_picker.is_some() {
             self.close_expression();
             return;
         }
@@ -1494,7 +1515,7 @@ impl RustCord {
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         // Discord's getStickerSendability: this server's; another's with
         // Nitro where Use External Stickers allows it (always in DMs).
-        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2);
+        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
         let external = nitro && self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_STICKERS != 0);
         let mut hits: Vec<(u32, StickerHit)> = Vec::new();
         let mut seen = HashSet::new();
@@ -1544,10 +1565,10 @@ impl RustCord {
         let recent: &[Id] = self.compose.recent_stickers.as_deref().unwrap_or(&[]);
         let packs = self.sticker_packs();
         // Discord's: an empty server you manage the stickers of says it's
-        // waiting for some; without Use External Emojis in the channel only
+        // waiting for some; without Use External Stickers in the channel only
         // this server's are listed.
         let manage = here.is_some_and(|g| self.store.guild_perms(g) & discord::model::permissions::MANAGE_GUILD_EXPRESSIONS != 0);
-        let external = all || self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_EMOJIS != 0);
+        let external = all || self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_STICKERS != 0);
         let sig = signature((&q, here, self.store.guilds.len(), self.store.guild_order.len(), total, frecency, recent, all, packs.len(), manage, external));
         cached(&self.ctx, "stickers", sig, || {
             let mut order: Vec<Id> = Vec::with_capacity(self.store.guilds.len());

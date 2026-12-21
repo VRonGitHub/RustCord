@@ -312,10 +312,25 @@ pub struct PluginSearch {
 
 impl PluginSearch {
     /// Whether the page takes this frame's Escape rather than the settings
-    /// window: the box (to shut the suggestions or clear the text), a plugin's
-    /// window, or an open category (to go back).
-    pub fn takes_escape(&self, ctx: &egui::Context) -> bool {
-        (!self.query.is_empty() && ctx.memory(|m| m.has_focus(edit_id()))) || self.window.is_some() || self.open.is_some()
+    /// window: an active search query, a plugin's window, or an open category.
+    pub fn takes_escape(&self, _ctx: &egui::Context) -> bool {
+        !self.query.is_empty() || self.window.is_some() || self.open.is_some()
+    }
+
+    /// Handle an Escape left over after the search box: clear an active query
+    /// first, otherwise leave an open category.
+    pub fn step_back(&mut self) -> bool {
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.shut = false;
+            self.highlight = None;
+            true
+        } else if self.open.is_some() {
+            self.open = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// The plugins to list, in order: alphabetical, or best match first while
@@ -643,5 +658,26 @@ mod tests {
         let s = snippet(text, &words("stickers"));
         assert!(s.starts_with('…') && s.ends_with("including stickers"), "{s}");
         assert_eq!(snippet("Short text", &words("text")), "Short text");
+    }
+
+    #[test]
+    fn escape_unfocused_clears_query_before_closing_category() {
+        let ctx = egui::Context::default();
+        let mut s = PluginSearch {
+            query: "gif".into(),
+            open: Some(Section::Category(rencord::Category::Media)),
+            shut: true,
+            highlight: Some(0),
+            ..Default::default()
+        };
+        assert!(s.takes_escape(&ctx));
+        assert!(s.step_back());
+        assert!(s.query.is_empty());
+        assert!(s.open.is_some());
+        assert!(s.takes_escape(&ctx));
+        assert!(s.step_back());
+        assert!(s.open.is_none());
+        assert!(!s.takes_escape(&ctx));
+        assert!(!s.step_back());
     }
 }
