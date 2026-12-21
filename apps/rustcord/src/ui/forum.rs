@@ -544,6 +544,15 @@ fn grid_columns(w: f32) -> (usize, f32) {
     (n, (w - GRID_GAP * (n - 1) as f32) / n as f32)
 }
 
+/// Discord's "Older Posts" row above the closed posts (closed by hand or
+/// for inactivity): 14 px muted text, 16 px above it and 8 below.
+fn older_posts_divider(ui: &mut Ui, t: &Theme) {
+    ui.add_space(16.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, crate::i18n::tr("Older Posts"), medium(14.0), t.text_muted);
+    ui.add_space(8.0);
+}
+
 /// One step of the "Get Started" checklist.
 struct Step {
     name: &'static str,
@@ -1307,13 +1316,21 @@ impl RustCord {
                     if searching {
                         posts = found.into_iter().flatten().filter_map(|id| self.store.channels.get(id)).collect();
                     }
-                    // Pinned posts lead, as in Discord.
-                    posts.sort_by_key(|p| p.flags & Channel::FLAG_PINNED == 0);
+                    // Pinned posts lead, as in Discord; outside a search the
+                    // closed ones follow under "Older Posts".
+                    posts.sort_by_key(|p| (!searching && p.archived(), p.flags & Channel::FLAG_PINNED == 0));
+                    let older = if searching { posts.len() } else { posts.iter().position(|p| p.archived()).unwrap_or(posts.len()) };
                     let shown = posts.len();
                     let thumb_px = if gallery { 600 } else { 144 };
                     if gallery {
                         let (cols, w) = grid_columns(ui.available_width());
-                        for row in posts.chunks(cols) {
+                        let (open_posts, closed_posts) = posts.split_at(older);
+                        let rows = open_posts.chunks(cols).map(|row| (row, false));
+                        let rows = rows.chain(closed_posts.chunks(cols).enumerate().map(|(i, row)| (row, i == 0)));
+                        for (row, first_closed) in rows {
+                            if first_closed {
+                                older_posts_divider(ui, &t);
+                            }
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(GRID_GAP, 0.0);
                                 for post in row {
@@ -1333,7 +1350,10 @@ impl RustCord {
                             ui.add_space(GRID_GAP);
                         }
                     } else {
-                        for post in posts {
+                        for (i, post) in posts.into_iter().enumerate() {
+                            if i == older {
+                                older_posts_divider(ui, &t);
+                            }
                             let title = Store::channel_label(post);
                             let resp = post_card(ui, &t, &self.forum_card(channel, post, &title, by_creation, thumb_px));
                             if ui.is_rect_visible(resp.rect) {
