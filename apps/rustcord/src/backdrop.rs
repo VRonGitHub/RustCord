@@ -1,8 +1,10 @@
 //! The see-through window: one of Windows 11's own materials under
 //! RustCord's translucent panels. The macOS UI theme asks for Acrylic (what
-//! is behind the window, blurred and tinted), a theme made for a see-through
-//! window (Discord Mica, see `rencord::theme::Translation::clear_window`)
-//! for Mica (the desktop's wallpaper, blurred and tinted).
+//! is behind the window, other windows included, blurred and tinted); a
+//! theme made for a see-through window (Discord Mica, see
+//! `rencord::theme::Translation::clear_window`) for the material picked in
+//! Settings → Themes, Mica (the desktop's wallpaper, blurred and tinted:
+//! never the windows behind) unless another is picked, as in Vesktop.
 //!
 //! RustCord's OpenGL picture always has an alpha channel, but Windows only
 //! uses it once blur-behind is switched on for the window (that is how
@@ -20,22 +22,63 @@
 //! theme keeps its panels opaque there.
 
 /// What shows through the see-through window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Material {
     Acrylic,
+    #[default]
     Mica,
+    /// Mica with more of the wallpaper's colour, as Windows' tabbed windows
+    /// have it.
+    MicaAlt,
 }
 
 impl Material {
+    /// The materials a theme's see-through window offers, in Settings' order.
+    pub const CHOICES: [Material; 3] = [Material::Mica, Material::MicaAlt, Material::Acrylic];
+
+    /// Windows' name for it, which stays as it is in every language.
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Acrylic => "Acrylic",
+            Material::Mica => "Mica",
+            Material::MicaAlt => "Mica Alt",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Material::Acrylic => "acrylic",
+            Material::Mica => "mica",
+            Material::MicaAlt => "mica-alt",
+        }
+    }
+
     /// About what it looks like where nothing colourful is behind it: Windows
     /// 11's own fallback colours (a theme's solid colours are mixed over it).
     pub fn tint(self, dark: bool) -> [u8; 3] {
         match (self, dark) {
             (Material::Mica, true) => [32, 32, 32],
             (Material::Mica, false) => [243, 243, 243],
+            (Material::MicaAlt, true) => [10, 10, 10],
+            (Material::MicaAlt, false) => [218, 218, 218],
             (Material::Acrylic, true) => [44, 44, 44],
             (Material::Acrylic, false) => [249, 249, 249],
         }
+    }
+}
+
+impl serde::Serialize for Material {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.key())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Material {
+    /// One this version doesn't know (saved by a newer RustCord) reads as
+    /// Mica instead of making the whole prefs file unreadable.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        Ok(v.as_str().and_then(|k| Material::CHOICES.into_iter().find(|m| m.key() == k)).unwrap_or_default())
     }
 }
 
@@ -46,7 +89,7 @@ impl Material {
 pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Material) -> bool {
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::{
-        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW,
+        DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_AUTO, DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW,
         DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND,
     };
     use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
@@ -63,6 +106,7 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Materia
             let backdrop = match material {
                 Material::Acrylic => DWMSBT_TRANSIENTWINDOW,
                 Material::Mica => DWMSBT_MAINWINDOW,
+                Material::MicaAlt => DWMSBT_TABBEDWINDOW,
             };
             if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) {
                 return false;

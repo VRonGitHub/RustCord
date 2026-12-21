@@ -5151,18 +5151,20 @@ impl RustCord {
     /// asks: right away when it changes (no restart), again when the colours
     /// turn light or dark (the backdrop's tint follows them) or it is asked
     /// to stay see-through while another window is active. The UI theme's is
-    /// Acrylic; a theme made for a see-through window gets Mica, as
-    /// Vesktop's and BetterDiscord's transparent windows are used with.
+    /// Acrylic; a theme made for a see-through window gets the material
+    /// picked in Settings → Themes (Mica unless another is picked), as in
+    /// Vesktop.
     fn sync_backdrop(&mut self, ctx: &egui::Context) {
+        use crate::backdrop::Material;
         if self.hwnd == 0 {
             return;
         }
         let ui_theme = self.prefs.ui_theme.see_through();
         let theme = self.theme_report.as_ref().is_some_and(|r| r.clear_window);
-        let material = if ui_theme { crate::backdrop::Material::Acrylic } else { crate::backdrop::Material::Mica };
-        let asked = (ui_theme || theme, !self.theme.light, ui_theme && self.prefs.glass_unfocused, material);
+        let material = if ui_theme { Material::Acrylic } else { self.prefs.see_through_material };
+        let asked = (ui_theme || theme, !self.theme.light, material == Material::Acrylic && self.prefs.glass_unfocused, material);
         if self.backdrop_asked != Some(asked) {
-            self.backdrop_asked = Some(asked);
+            let before = self.backdrop_asked.replace(asked);
             let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2, asked.3);
             match (asked.0, on) {
                 (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
@@ -5177,6 +5179,9 @@ impl RustCord {
                 }
                 self.see_through = on;
                 crate::style::set_see_through_text(on);
+                self.apply_theme();
+            } else if on && before.is_some_and(|b| b.3 != material) {
+                // (Another material: the theme's solid colours lie over its plain colour.)
                 self.apply_theme();
             }
         }

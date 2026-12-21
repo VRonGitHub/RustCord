@@ -771,11 +771,14 @@ pub struct LocalPrefs {
     /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
     /// Discord's own look.
     pub ui_theme: crate::ui::ui_theme::UiTheme,
-    /// How see-through the macOS UI theme's window is, 0 (solid) to 100 %.
+    /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
-    /// The macOS UI theme's window stays see-through while another window
+    /// An Acrylic see-through window stays see-through while another window
     /// is active (Windows turns its own see-through windows solid then).
     pub glass_unfocused: bool,
+    /// What shows through the window under a theme made for a see-through
+    /// window (Settings → Themes); the macOS UI theme's is always Acrylic.
+    pub see_through_material: crate::backdrop::Material,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -961,6 +964,7 @@ impl Default for LocalPrefs {
             ui_theme: Default::default(),
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
+            see_through_material: Default::default(),
             sync_theme: true,
             send_button: false,
             streamer_mode: false,
