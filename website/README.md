@@ -46,9 +46,13 @@ there are no analytics or cookies.
 
 ```sh
 cd website
+npm ci --ignore-scripts
 node build.mjs
 npx wrangler pages dev dist
 ```
+
+`package.json` is only there for wrangler: `package-lock.json` locks it and every package it
+needs to exact versions and checksums, and their install scripts don't run.
 
 `node build.mjs --offline` reuses the release and star numbers from the last build.
 
@@ -63,9 +67,13 @@ workflow by hand, or deploy from here:
 
 ```sh
 cd website
+npm ci --ignore-scripts
 node build.mjs
 npx wrangler pages deploy --branch main
 ```
+
+The workflow's Cloudflare token (secret `CLOUDFLARE_API_TOKEN`) has one permission,
+Cloudflare Pages: Edit, and only its deploy step gets it. Its actions are pinned to commits.
 
 Every static file a page links (`/styles.css?v=…`, `/img/…?v=…`) carries a hash of its
 content, so browsers can keep them for a year and still get each new version.
