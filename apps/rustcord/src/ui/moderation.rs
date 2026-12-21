@@ -1064,6 +1064,7 @@ impl RustCord {
         let in_my_call = their_voice.is_some() && their_voice == my_call;
         let flags = their_voice.map(|ch| self.store.voice_flags_in(ch, uid)).unwrap_or_default();
         let volume = self.voice_ui.user_volume(uid);
+        let volume_max = self.volume_booster_max();
         let stream_volume = self.watched_stream_volume(uid);
         let local_mute = self.voice_ui.locally_muted(uid);
         let soundboard_mute = self.voice_ui.soundboard_muted(uid);
@@ -1114,7 +1115,7 @@ impl RustCord {
                         rows.begin(ui);
                         let top = ui.cursor().top();
                         let mut v = volume;
-                        let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, 200.0);
+                        let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, volume_max);
                         let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
                         rows.other_hovered |= ui.rect_contains_pointer(slider);
                         if changed || done {
@@ -1122,7 +1123,7 @@ impl RustCord {
                         }
                         if let Some(mut v) = stream_volume {
                             let top = ui.cursor().top();
-                            let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, 200.0);
+                            let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, volume_max);
                             let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
                             rows.other_hovered |= ui.rect_contains_pointer(slider);
                             if changed || done {

@@ -1269,13 +1269,16 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     let bounds = ctx.screen_rect().shrink(8.0);
     let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
         super::ctx_menu_frame(t).show(ui, |ui| {
+            ui.set_width(width);
+            ui.set_max_width(width);
             crate::ui::scroll::vertical()
                 .id_salt(id.with("scroll"))
+                .max_width(width)
                 .max_height((bounds.height() - 18.0).max(80.0))
-                .auto_shrink([false, true])
+                .auto_shrink([true, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_width(width);
+                    ui.set_min_width(width);
                     for (i, row) in rows.iter().enumerate() {
                         match row {
                             Row::Sep => super::ctx_separator(ui, t),
@@ -1372,7 +1375,9 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                                     if !resp.hovered() {
                                         ui.painter().set(slot, egui::Shape::rect_filled(resp.rect, 4.0, t.bg_hover.gamma_multiply(0.6)));
                                     }
-                                    open_sub = Some((i, resp.rect));
+                                    if ui.is_rect_visible(resp.rect) {
+                                        open_sub = Some((i, resp.rect));
+                                    }
                                 }
                             }
                         }
@@ -1402,7 +1407,8 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
             let screen = ctx.screen_rect();
             let w = menu_width(ctx, sub) + 16.0;
             let x = if row_rect.right() + 12.0 + w < screen.right() { row_rect.right() + 12.0 } else { row_rect.left() - 12.0 - w };
-            draw_menu_at(ctx, t, id.with(("sub", level, i)), pos2(x, row_rect.top() - 8.0), sub, level + 1, picked, rects, order);
+            let y = (row_rect.top() - 8.0).clamp(area.response.rect.top(), (area.response.rect.bottom() - 32.0).max(area.response.rect.top()));
+            draw_menu_at(ctx, t, id.with(("sub", level, i)), pos2(x, y), sub, level + 1, picked, rects, order);
         }
     }
 }
@@ -1666,5 +1672,27 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS_PAGES.len());
+    }
+
+    #[test]
+    fn menu_does_not_expand_to_screen_width() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let t = Theme::default();
+        let rows: Vec<Row<u8>> = (0..40)
+            .map(|i| Row::Item { glyph: None, label: format!("Item {i}"), sub: None, act: i, danger: false, enabled: true })
+            .collect();
+        let mut rects = Vec::new();
+        let mut picked = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            rects.clear();
+            draw_menu_at(ctx, &t, egui::Id::new("test_menu"), pos2(100.0, 100.0), &rows, 0, &mut picked, &mut rects, Order::Foreground);
+        });
+        assert!(!rects.is_empty());
+        assert!(rects[0].width() <= menu_width(&ctx, &rows) + 24.0, "menu width {} exceeded expected max", rects[0].width());
     }
 }

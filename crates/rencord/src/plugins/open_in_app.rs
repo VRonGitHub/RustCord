@@ -1,5 +1,6 @@
-//! Port of Vencord's OpenInApp: Spotify, Steam and TIDAL links open in their
-//! apps instead of the browser. Only validated page identifiers reach custom schemes.
+//! Port of Vencord's OpenInApp: Spotify, Steam, TIDAL, Epic Games and Apple
+//! Music / iTunes links open in their apps instead of the browser. Only
+//! validated page identifiers reach custom schemes.
 
 use crate::{Category, Plugin, PluginMeta, PluginSettings, SettingDef};
 use url::Url;
@@ -26,6 +27,8 @@ impl Plugin for OpenInApp {
             SettingDef::bool("spotify", "Spotify", "", true),
             SettingDef::bool("steam", "Steam", "", true),
             SettingDef::bool("tidal", "TIDAL", "", true),
+            SettingDef::bool("epic", "Epic Games", "Open store.epicgames.com links in the Epic Games Launcher.", true),
+            SettingDef::bool("itunes", "Apple Music / iTunes", "Open music.apple.com / itunes.apple.com links in the desktop app.", true),
         ]
     }
 }
@@ -101,6 +104,42 @@ pub fn app_uri(link: &str, settings: &PluginSettings) -> Option<String> {
             )?;
             Some(format!("tidal://{kind}/{id}"))
         }
+        "store.epicgames.com" if settings.bool("epic") => {
+            let mut parts: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+            if parts.first().is_some_and(|p| valid_locale(p)) {
+                parts.remove(0);
+            }
+            match parts.as_slice() {
+                ["free-games"] => Some("com.epicgames.launcher://store/free-games".into()),
+                [kind @ ("p" | "bundles" | "product" | "addons"), slug] if valid_id(slug) => {
+                    Some(format!("com.epicgames.launcher://store/{kind}/{slug}"))
+                }
+                [kind @ ("p" | "bundles" | "product" | "addons"), slug, sub]
+                    if valid_id(slug) && valid_id(sub) =>
+                {
+                    Some(format!("com.epicgames.launcher://store/{kind}/{slug}/{sub}"))
+                }
+                _ => None,
+            }
+        }
+        host @ ("music.apple.com" | "itunes.apple.com") if settings.bool("itunes") => {
+            let mut parts: Vec<&str> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
+            let store = if parts.first().is_some_and(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_lowercase())) {
+                Some(parts.remove(0))
+            } else {
+                None
+            };
+            let kinds = ["album", "artist", "playlist", "song", "music-video", "station", "podcast", "audiobook"];
+            let (kind, slug, id) = match parts.as_slice() {
+                [k, id] if kinds.contains(k) && valid_apple_id(id) => (*k, None, *id),
+                [k, slug, id] if kinds.contains(k) && valid_id(slug) && valid_apple_id(id) => (*k, Some(*slug), *id),
+                _ => return None,
+            };
+            let scheme = if host == "music.apple.com" { "music" } else { "itmss" };
+            let prefix = store.map_or_else(String::new, |s| format!("{s}/"));
+            let mid = slug.map_or_else(String::new, |s| format!("{s}/"));
+            Some(format!("{scheme}://{host}/{prefix}{kind}/{mid}{id}"))
+        }
         _ => None,
     }
 }
@@ -114,6 +153,28 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn valid_locale(s: &str) -> bool {
+    match s.split_once('-') {
+        Some((lang, region)) => {
+            lang.len() == 2
+                && lang.bytes().all(|b| b.is_ascii_lowercase())
+                && region.len() == 2
+                && region.bytes().all(|b| b.is_ascii_alphabetic())
+        }
+        None => s.len() == 2 && s.bytes().all(|b| b.is_ascii_lowercase()),
+    }
+}
+
+fn valid_apple_id(id: &str) -> bool {
+    if let Some(rest) = id.strip_prefix("id") {
+        decimal(rest)
+    } else if let Some(rest) = id.strip_prefix("pl.") {
+        valid_id(rest)
+    } else {
+        decimal(id)
+    }
 }
 
 /// The kind and id in a `/track/123` path, also behind a language
@@ -162,6 +223,30 @@ mod tests {
                 "https://store.steampowered.com/app/123/Name/?redirect=evil#foo",
                 "steam://openurl/https://store.steampowered.com/app/123",
             ),
+            (
+                "https://store.epicgames.com/en-US/p/fortnite?lang=en-US",
+                "com.epicgames.launcher://store/p/fortnite",
+            ),
+            (
+                "https://store.epicgames.com/p/alan-wake-2/deluxe",
+                "com.epicgames.launcher://store/p/alan-wake-2/deluxe",
+            ),
+            (
+                "https://store.epicgames.com/free-games",
+                "com.epicgames.launcher://store/free-games",
+            ),
+            (
+                "https://music.apple.com/us/album/example-album/123456789?i=1",
+                "music://music.apple.com/us/album/example-album/123456789",
+            ),
+            (
+                "https://music.apple.com/playlist/my-list/pl.u-12345",
+                "music://music.apple.com/playlist/my-list/pl.u-12345",
+            ),
+            (
+                "https://itunes.apple.com/gb/podcast/show/id987654",
+                "itmss://itunes.apple.com/gb/podcast/show/id987654",
+            ),
         ] {
             assert_eq!(app_uri(link, &settings()).as_deref(), Some(uri));
         }
@@ -190,6 +275,12 @@ mod tests {
             "https://steamcommunity.com/profiles/name",
             "https://store.steampowered.com/app/abc",
             "https://store.steampowered.com/login",
+            "https://store.epicgames.com/account",
+            "https://store.epicgames.com/en-US/p/game/a/b",
+            "https://store.epicgames.com.evil.com/p/game",
+            "https://music.apple.com/us/login/123",
+            "https://music.apple.com/us/album/bad/notanid",
+            "https://itunes.apple.com/us/album/name/123/extra",
             "steam://run/1",
             "file:///track/1",
         ] {
@@ -207,5 +298,13 @@ mod tests {
         );
         assert_eq!(app_uri("https://open.spotify.com/track/1", &off), None);
         assert!(app_uri("https://tidal.com/track/1", &off).is_some());
+        let epic_off = PluginSettings::new(
+            OpenInApp.settings(),
+            [("epic".to_string(), crate::SettingValue::Bool(false)), ("itunes".to_string(), crate::SettingValue::Bool(false))]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(app_uri("https://store.epicgames.com/p/fortnite", &epic_off), None);
+        assert_eq!(app_uri("https://music.apple.com/us/album/a/123", &epic_off), None);
     }
 }

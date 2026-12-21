@@ -34,13 +34,22 @@ impl Plugin for ShowMeYourName {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef::select(
-            "mode",
-            "Show",
-            "Which names a message's author shows.",
-            "user-nick",
-            &[("user-nick", "Username (Nickname)"), ("nick-user", "Nickname (Username)"), ("user", "Username only")],
-        )]
+        vec![
+            SettingDef::select(
+                "mode",
+                "Show",
+                "Which names a message's author shows.",
+                "user-nick",
+                &[("user-nick", "Username (Nickname)"), ("nick-user", "Nickname (Username)"), ("user", "Username only")],
+            ),
+            SettingDef::select(
+                "friendNicknames",
+                "Friend nicknames",
+                "Where to show friend nicknames.",
+                "dms",
+                &[("off", "Off"), ("dms", "DMs only"), ("always", "Everywhere")],
+            ),
+        ]
     }
 }
 

@@ -1280,8 +1280,9 @@ impl RustCord {
     /// `streamer`'s stream volume (0–2), applied at once; remembered for that
     /// streamer and saved when `save` (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
+        let max_vol = self.volume_booster_max() / 100.0;
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, max_vol);
         if let Some(h) = &w.handle {
             h.set_volume(w.playback_volume());
         }

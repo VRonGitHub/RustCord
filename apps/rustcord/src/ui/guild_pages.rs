@@ -1344,7 +1344,7 @@ pub(super) fn modal_frame_on(ctx: &egui::Context, t: &Theme, id: &str, order: Or
     let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(order).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
-        r.clicked()
+        r.clicked() && !ctx.memory(|m| m.any_popup_open())
     });
     let area = egui::Area::new(egui::Id::new(id)).order(order).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()

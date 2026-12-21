@@ -241,6 +241,8 @@ pub struct SearchSuggest {
     pub open: bool,
     /// The row chosen with the arrow keys.
     highlight: Option<usize>,
+    /// Keyboard navigation changed `highlight` this frame; scroll it into view.
+    scroll_to_highlight: bool,
     /// "More filters" was clicked.
     more: bool,
     /// Rows shown last frame (for the arrow keys).
@@ -530,9 +532,11 @@ impl RustCord {
         });
         if down {
             s.highlight = Some(s.highlight.map_or(0, |h| (h + 1) % s.len));
+            s.scroll_to_highlight = true;
         }
         if up {
             s.highlight = Some(s.highlight.map_or(s.len - 1, |h| (h + s.len - 1) % s.len));
+            s.scroll_to_highlight = true;
         }
         if enter {
             return s.highlight;
@@ -591,6 +595,7 @@ impl RustCord {
         }
         let t = self.theme.clone();
         let highlight = self.search_suggest.highlight;
+        let scroll_to = std::mem::take(&mut self.search_suggest.scroll_to_highlight);
         let mut clicked = None;
         let mut hovered = None;
         let (mut clear_history, mut forget) = (false, None);
@@ -604,9 +609,11 @@ impl RustCord {
                 .inner_margin(egui::Margin::symmetric(8.0, 12.0))
                 .show(ui, |ui| {
                     ui.set_width(LIST_W - 18.0);
+                    ui.set_max_width(LIST_W - 18.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let max_h = (ctx.screen_rect().height() - bar.bottom() - 24.0).clamp(160.0, 520.0);
-                    crate::ui::scroll::vertical().id_salt("search_suggest_scroll").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    crate::ui::scroll::vertical().id_salt("search_suggest_scroll").max_width(LIST_W - 18.0).max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
+                        ui.set_min_width(LIST_W - 18.0);
                         let heading = |ui: &mut egui::Ui, title: &str| -> Rect {
                             // 12 px semibold, 8 px in, 10 px above the rows.
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
@@ -642,6 +649,9 @@ impl RustCord {
                             }
                             if over || highlight == Some(i) {
                                 ui.painter().rect_filled(r, 8.0, t.bg_hover);
+                            }
+                            if scroll_to && highlight == Some(i) {
+                                ui.scroll_to_rect(r, None);
                             }
                             // A past search: an × to take it out (Discord's
                             // "Remove from Search History").

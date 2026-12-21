@@ -856,6 +856,16 @@ impl RustCord {
         self.store.channels.values().filter(|c| c.is_message_request && !c.is_spam).count() as u32
     }
 
+    /// Nitro/Shop/Quests offer badge counts: none while Rencord's
+    /// NoPendingCount hides premium offers.
+    pub(super) fn premium_offer_badge(&self, count: u32) -> u32 {
+        use rencord::plugins::no_pending_count::{HIDE_PREMIUM_OFFERS, ID};
+        if self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(HIDE_PREMIUM_OFFERS)) {
+            return 0;
+        }
+        count
+    }
+
     /// Rencord's ServerListIndicators: the lines under Home.
     fn server_list_indicators(&self) -> Vec<String> {
         use rencord::plugins::vencord_ui::{indicators, SERVER_LIST_INDICATORS_ID};
@@ -2654,9 +2664,9 @@ impl RustCord {
         let mut open: Option<Option<StorePage>> = None;
         for (glyph, label, page, badge) in [
             (icon::MAIL, crate::i18n::tr("Message Requests"), None, requests),
-            (icon::NITRO, crate::i18n::tr(nitro), Some(StorePage::Nitro), 0),
-            (icon::SHOP, crate::i18n::tr("Shop"), Some(StorePage::Shop), 0),
-            (icon::QUESTS, crate::i18n::tr("Quests"), Some(StorePage::Quests), 0),
+            (icon::NITRO, crate::i18n::tr(nitro), Some(StorePage::Nitro), self.premium_offer_badge(0)),
+            (icon::SHOP, crate::i18n::tr("Shop"), Some(StorePage::Shop), self.premium_offer_badge(0)),
+            (icon::QUESTS, crate::i18n::tr("Quests"), Some(StorePage::Quests), self.premium_offer_badge(0)),
         ] {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(40.0)), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

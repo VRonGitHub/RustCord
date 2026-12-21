@@ -180,7 +180,7 @@ impl RustCord {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("pin_dms_me"), me));
         let Some(mut draft) = draft(ctx).filter(|_| self.dm_pins().is_some()) else { return };
         let t = self.theme.clone();
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut close = !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut confirm = false;
         const W: f32 = 440.0;
         let edit = draft.category.is_some();

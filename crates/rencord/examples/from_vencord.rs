@@ -113,6 +113,9 @@ fn main() -> ExitCode {
                 None => {}
             }
         }
+        if meta.id == "Translate" && !settings.contains_key("below") {
+            settings.insert("below".to_string(), Value::Bool(true));
+        }
         let note = if vname != meta.id { format!(" (Vencord's {vname})") } else { String::new() };
         eprintln!("{} {}{note}: {} setting(s)", if enabled { "on " } else { "off" }, meta.id, settings.len());
         out.insert(meta.id.to_string(), json!({ "enabled": enabled, "settings": settings }));

@@ -1275,13 +1275,14 @@ impl RustCord {
     }
 
     pub fn open_emoji_picker(&mut self, target: PickerTarget, pos: Pos2) {
+        let burst = matches!(target, PickerTarget::React { .. }) && self.has_nitro() && self.super_react_by_default();
         self.emoji_picker = Some(EmojiPicker {
             target,
             pos,
             search: String::new(),
             opened_frame: self.frame(),
             hovered: None,
-            burst: false,
+            burst,
         });
     }
 

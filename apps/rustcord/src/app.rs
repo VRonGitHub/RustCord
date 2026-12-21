@@ -275,6 +275,9 @@ pub struct RustCord {
     /// Servers' notification settings before changes still on their way,
     /// and how many are on their way.
     pub(crate) notify_undo: HashMap<Id, (crate::store::NotifySnapshot, u32)>,
+    /// Rencord's OnePingPerDM: DM channels that already played a message sound
+    /// since you last opened or replied to them.
+    pub one_ping_notified: HashSet<Id>,
     /// Put a chat back where you were: (channel, message, px, older pages
     /// loaded looking for it).
     pub scroll_restore: std::cell::Cell<Option<(Id, Id, f32, u8)>>,
@@ -942,6 +945,7 @@ impl RustCord {
             status_undo: None,
             poll_undo: Vec::new(),
             notify_undo: HashMap::new(),
+            one_ping_notified: HashSet::new(),
             scroll_restore: Default::default(),
             restore_nav: nav.as_ref().map(|n| (n.guild, n.channel)),
             nav_dirty: Default::default(),
@@ -1733,6 +1737,7 @@ impl RustCord {
         // (The last account's messages.)
         self.golive_ui.message_previews = Default::default();
         self.reactions_dialog = None;
+        self.one_ping_notified.clear();
         self.message_confirm = None;
         self.viewer = None;
         self.tag_popout = None;
@@ -3190,6 +3195,7 @@ impl RustCord {
             if changed {
                 self.ask_loaded_scans(c);
             }
+            self.one_ping_notified.remove(&c);
             self.guide_activity(c, false);
             // Remembered as this server's (or Home's / Favourites') last channel
             // only if it's one of its own.
@@ -4521,6 +4527,7 @@ impl RustCord {
             ..Default::default()
         };
         self.store.insert_message(local);
+        self.one_ping_notified.remove(&channel);
         self.typing_signal.message_sent(channel);
         // (Counts towards Frequently Used, as Discord counts emoji you send.)
         self.track_emoji(used.unwrap_or_else(|| crate::ui::emoji_frecency::keys_in_text(&out.content)), false);
@@ -5032,7 +5039,17 @@ impl RustCord {
         }
         let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
-        if sound && self.prefs.sounds_allowed() {
+        let suppress_repeat_dm = if guild.is_none() && self.rencord.enabled(rencord::plugins::one_ping_per_dm::ID).is_some() {
+            if reading {
+                self.one_ping_notified.remove(&channel);
+                false
+            } else {
+                !self.one_ping_notified.insert(channel)
+            }
+        } else {
+            false
+        };
+        if sound && self.prefs.sounds_allowed() && !suppress_repeat_dm {
             self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
         }
         if reading || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {

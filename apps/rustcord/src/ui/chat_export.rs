@@ -278,21 +278,26 @@ impl RustCord {
 
     /// One progress card at the bottom right; a toast when it ends.
     fn export_jobs_ui(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.exports.first() else { return };
-        let (done, p) = {
-            let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
-            (state.done.take(), state.progress.clone())
-        };
-        if let Some(result) = done {
-            let job = self.exports.remove(0);
-            let label = channel_label(&job.name, job.is_dm);
+        let mut finished = Vec::new();
+        self.exports.retain(|job| {
+            let done = job.state.lock().unwrap_or_else(|e| e.into_inner()).done.take();
+            if let Some(result) = done {
+                finished.push((job.name.clone(), job.is_dm, job.path.clone(), result));
+                false
+            } else {
+                true
+            }
+        });
+        for (name, is_dm, path, result) in finished {
+            let label = channel_label(&name, is_dm);
             match result {
-                Ok(Some(n)) => self.toast_success(format!("Exported {n} messages from {label} to {}", job.path.display())),
+                Ok(Some(n)) => self.toast_success(format!("Exported {n} messages from {label} to {}", path.display())),
                 Ok(None) => self.toast_message(format!("Export of {label} canceled")),
                 Err(e) => self.toast_failure(format!("Export of {label} failed: {e}")),
             }
-            return;
         }
+        let Some(job) = self.exports.first() else { return };
+        let p = job.state.lock().unwrap_or_else(|e| e.into_inner()).progress.clone();
         let t = self.theme.clone();
         let label = channel_label(&job.name, job.is_dm);
         let frac = if p.fraction.is_finite() { (p.fraction as f32).clamp(0.0, 1.0) } else { 0.0 };

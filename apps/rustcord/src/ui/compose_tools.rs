@@ -203,7 +203,7 @@ pub(super) fn checkbox(ui: &mut Ui, t: &Theme, on: &mut bool, label: &str) -> eg
 /// (`click_off`: a click on the dimmed app closes it too; `esc_closes`: Escape closes it).
 #[allow(clippy::too_many_arguments)]
 fn modal(ctx: &egui::Context, t: &Theme, id: &str, title: &str, width: f32, click_off: bool, esc_closes: bool, body: impl FnOnce(&mut Ui)) -> bool {
-    let mut open = !(esc_closes && ctx.input(|i| i.key_pressed(Key::Escape)));
+    let mut open = !(esc_closes && !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)));
     let screen = ctx.screen_rect();
     egui::Area::new(egui::Id::new((id, "dim"))).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -1309,7 +1309,9 @@ impl RustCord {
             let mut remove = None;
             let n = d.answers.len();
             let max_answers_h = (ctx.screen_rect().height() - 420.0).clamp(110.0, 320.0);
-            crate::ui::scroll::vertical().id_salt("poll_answers_scroll").max_height(max_answers_h).auto_shrink([false, true]).show(ui, |ui| {
+            ui.scope(|ui| {
+                ui.style_mut().spacing.scroll.floating = false;
+                crate::ui::scroll::vertical().id_salt("poll_answers_scroll").max_height(max_answers_h).auto_shrink([false, true]).show(ui, |ui| {
                 let full = (ui.available_width() - 16.0).max(100.0);
                 for (i, (text, emoji)) in d.answers.iter_mut().enumerate() {
                     let row = Frame::none()
@@ -1357,6 +1359,7 @@ impl RustCord {
                         ui.add_space(8.0);
                     }
                 }
+                });
             });
             if let Some(i) = remove {
                 if d.answers.len() > 2 {

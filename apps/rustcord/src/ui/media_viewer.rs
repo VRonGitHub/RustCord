@@ -154,7 +154,7 @@ impl RustCord {
             .video
             .as_deref()
             .and_then(|clip| crate::video::current_frame(ctx, clip, play_gif))
-            .unwrap_or_else(|| super::anim_if(&v.image, play_gif));
+            .unwrap_or_else(|| super::anim_if(&v.image, play_gif && v.video.as_deref().is_none_or(crate::video::failed)));
         let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
             _ => v.size.map(|(w, h)| vec2(w, h)),

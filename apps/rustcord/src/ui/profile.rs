@@ -1779,6 +1779,11 @@ impl RustCord {
                             });
                         });
                     }
+                    if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("badges")) {
+                        if let Some(p) = self.store.presences.get(&user.id) {
+                            super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
+                        }
+                    }
                 });
             }
 
@@ -2189,7 +2194,7 @@ impl RustCord {
                     (false, true) => 16.0 + 46.0 + 16.0 + inset,
                     (_, false) => 12.0 + 16.0 + inset,
                 };
-                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - footer).max(0.0);
+                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - footer).max(60.0);
                 crate::ui::scroll::vertical().id_salt(("profile_popout_body", user.id.0)).max_height(room).auto_shrink([false, true]).show(ui, |ui| sections(ui));
             } else {
                 sections(ui);

@@ -7,6 +7,7 @@ use crate::{Category, Plugin, PluginMeta, SettingDef};
 pub const ID: &str = "NoPendingCount";
 pub const HIDE_FRIEND_REQUESTS: &str = "hideFriendRequestsCount";
 pub const HIDE_MESSAGE_REQUESTS: &str = "hideMessageRequestsCount";
+pub const HIDE_PREMIUM_OFFERS: &str = "hidePremiumOffersCount";
 
 pub struct NoPendingCount;
 
@@ -27,6 +28,12 @@ impl Plugin for NoPendingCount {
         vec![
             SettingDef::bool(HIDE_FRIEND_REQUESTS, "Hide incoming friend requests count", "", true),
             SettingDef::bool(HIDE_MESSAGE_REQUESTS, "Hide message requests count", "", true),
+            SettingDef::bool(
+                HIDE_PREMIUM_OFFERS,
+                "Hide Nitro/offer badges",
+                "Hide Nitro trial and shop/quest offer counters in the DM sidebar.",
+                true,
+            ),
         ]
     }
 }
@@ -44,5 +51,6 @@ mod tests {
         let settings = PluginSettings::new(NoPendingCount.settings(), Default::default());
         assert!(settings.bool(HIDE_FRIEND_REQUESTS));
         assert!(settings.bool(HIDE_MESSAGE_REQUESTS));
+        assert!(settings.bool(HIDE_PREMIUM_OFFERS));
     }
 }

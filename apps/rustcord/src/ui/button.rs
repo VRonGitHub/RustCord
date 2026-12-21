@@ -514,7 +514,7 @@ impl<'a> Alert<'a> {
     /// none).
     pub fn show(self, ctx: &egui::Context, t: &Theme, body: impl FnOnce(&mut Ui)) -> Answer {
         let ok_id = Id::new((self.id, "ok"));
-        let mut answer = Answer { cancel: ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
+        let mut answer = Answer { cancel: !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
         let inner = ALERT_W - 2.0 * ALERT_PAD;
         answer.cancel |= super::guild_pages::modal_frame_on(ctx, t, self.id, self.order, ALERT_W, |ui| {
             // The title keeps clear of the close button.

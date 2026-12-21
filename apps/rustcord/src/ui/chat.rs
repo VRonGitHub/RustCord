@@ -872,20 +872,23 @@ fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
 /// What an image attachment shows at most `max_w` wide, and at what size:
 /// a right-sized copy from Discord's media proxy, a GIF's original file (so
 /// it plays), or the bytes of one being sent.
-fn attachment_picture(a: &Attachment, max_w: f32, play_gif: bool) -> (String, egui::Vec2) {
+fn attachment_picture(a: &Attachment, max_w: f32, play_gif: bool, original: bool) -> (String, egui::Vec2) {
     let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
-    (picture_url(a, w, h, play_gif), vec2(w, h))
+    (picture_url(a, w, h, play_gif, original), vec2(w, h))
 }
 
 /// An image attachment's address for drawing it at about `w` × `h`: a copy
 /// Discord's media proxy makes at that size; a GIF's original (playing when
-/// `play_gif`, else its still frame); a file being sent, its own bytes.
-fn picture_url(a: &Attachment, w: f32, h: f32, play_gif: bool) -> String {
+/// `play_gif`, else its still frame); a file being sent, its own bytes; or
+/// the original URL when `original` (FixImagesQuality).
+fn picture_url(a: &Attachment, w: f32, h: f32, play_gif: bool, original: bool) -> String {
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
     if base.starts_with("bytes://") {
         base.clone()
     } else if is_gif_attachment(a) {
         super::anim_if(&a.url, play_gif)
+    } else if original && !a.url.starts_with("bytes://") && !a.url.is_empty() {
+        a.url.clone()
     } else {
         let sep = if base.contains('?') { '&' } else { '?' };
         format!("{base}{sep}width={}&height={}", w as u32, h as u32)
@@ -893,17 +896,21 @@ fn picture_url(a: &Attachment, w: f32, h: f32, play_gif: bool) -> String {
 }
 
 /// The viewer for an image attachment, at a size that fits a big window.
-fn attachment_view(a: &Attachment) -> crate::features::MediaView {
+fn attachment_view(a: &Attachment, fix_quality: bool) -> crate::features::MediaView {
     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
-    let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh, false) };
+    let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
+    let image = if is_gif_attachment(a) || (fix_quality && !a.url.starts_with("bytes://") && !base.starts_with("bytes://") && !a.url.is_empty()) {
+        a.url.clone()
+    } else {
+        picture_url(a, vw, vh, false, false)
+    };
     // The strip's thumbnail: a still the size of its 40 px cell.
     let (tw, th) = cover(natural.0, natural.1, vec2(40.0, 40.0));
-    let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
     let thumb = if is_gif_attachment(a) && !base.starts_with("bytes://") {
         format!("{base}{}width={}&height={}", if base.contains('?') { '&' } else { '?' }, tw as u32, th as u32)
     } else {
-        picture_url(a, tw, th, false)
+        picture_url(a, tw, th, false, false)
     };
     let file = crate::features::MediaFile { id: a.id, name: a.filename.clone(), bytes: a.size, alt: a.description.clone().filter(|d| !d.is_empty()), thumb };
     crate::features::MediaView { image, video: None, link: a.url.clone(), size: Some(natural), file: Some(file) }
@@ -928,7 +935,7 @@ fn is_gif_attachment(a: &Attachment) -> bool {
 /// the background; the row draws them once there). Not GIFs, which play
 /// from their own file, nor spoilers, nor what the content filters cover
 /// (`mask`, `valid`: see `crate::sensitive`).
-fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64) {
+fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64, original: bool) {
     // In a mosaic, each picture at the size that covers its cell.
     let visual: Vec<&Attachment> = m.attachments.iter().filter(|a| is_visual(a)).collect();
     let cells = if visual.len() >= 2 {
@@ -942,9 +949,9 @@ fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i
         let url = match cells.get(&a.id) {
             Some((cell, (w, h))) => {
                 let (cw, ch) = cover(*w, *h, cell.size());
-                picture_url(a, cw, ch, play_gif)
+                picture_url(a, cw, ch, play_gif, original)
             }
-            None => attachment_picture(a, max_w, play_gif).0,
+            None => attachment_picture(a, max_w, play_gif, original).0,
         };
         if url.starts_with("https://") {
             let _ = ctx.try_load_image(&url, egui::load::SizeHint::default());
@@ -3140,7 +3147,8 @@ impl RustCord {
                         if y + h < near.top() || y > near.bottom() {
                             if let (Some(band), Some(w)) = (&ahead, picture_w) {
                                 if y + h > band.start && y < band.end {
-                                    decode_ahead(ui.ctx(), m, w, self.sensitive_mask(m), self.store.age.scan_version);
+                                    let orig_in_chat = self.rencord.enabled("FixImagesQuality").is_some_and(|e| e.settings.bool("originalImagesInChat"));
+                                    decode_ahead(ui.ctx(), m, w, self.sensitive_mask(m), self.store.age.scan_version, orig_in_chat);
                                 }
                             }
                             if gone_look.is_some() {
@@ -4054,13 +4062,14 @@ impl RustCord {
         let t = &self.theme;
         // A click opens the viewer with every picture of the message, as
         // Discord's does (those still under a spoiler or a cover stay out).
+        let fix_img = self.rencord.enabled("FixImagesQuality").is_some();
         let open = |a: &Attachment| {
             let shown: Vec<&Attachment> = attachments
                 .iter()
                 .filter(|x| x.is_image() && !(x.filename.starts_with("SPOILER_") && !self.spoiler_shown((x.id, 0))) && !self.attachment_cover(x, mask).hides())
                 .collect();
             let index = shown.iter().position(|x| x.id == a.id).unwrap_or(0);
-            let items = if shown.is_empty() { vec![attachment_view(a)] } else { shown.into_iter().map(attachment_view).collect() };
+            let items = if shown.is_empty() { vec![attachment_view(a, fix_img)] } else { shown.into_iter().map(|x| attachment_view(x, fix_img)).collect() };
             UiAction::ViewMany(crate::features::Viewer { items, index, from: Some(from) })
         };
         // Narrower than Discord's 550 px where the column is (a pin's card).
@@ -4127,7 +4136,8 @@ impl RustCord {
             let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
             let gif_id = ui.id().with(("att_gif", a.id));
             let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
-            let (url, size) = attachment_picture(a, max_w, play);
+            let orig_in_chat = self.rencord.enabled("FixImagesQuality").is_some_and(|e| e.settings.bool("originalImagesInChat"));
+            let (url, size) = attachment_picture(a, max_w, play, orig_in_chat);
             let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
             if is_gif_attachment(a) {
                 super::note_gif_hover(ui.ctx(), gif_id, r.hovered());
@@ -4214,7 +4224,8 @@ impl RustCord {
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
                 let play = super::gif_should_play(resp.hovered());
-                super::paint_cover(ui, rect, &picture_url(a, cw, ch, play), rounding);
+                let orig_in_chat = self.rencord.enabled("FixImagesQuality").is_some_and(|e| e.settings.bool("originalImagesInChat"));
+                super::paint_cover(ui, rect, &picture_url(a, cw, ch, play, orig_in_chat), rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
@@ -4240,8 +4251,9 @@ impl RustCord {
         let font = bold_font(14.0);
         let (count, me) = if burst { (r.count_details.burst, r.me_burst) } else { (r.normal_count(), r.me) };
         let galley = ui.painter().layout_no_wrap(count.to_string(), font, Color32::PLACEHOLDER);
-        let p = pop.unwrap_or(super::message_motion::Pop::SHOWN);
-        if pop.is_some() {
+        let allow_burst = !burst || self.burst_animations_allowed(0);
+        let p = pop.filter(|_| allow_burst).unwrap_or(super::message_motion::Pop::SHOWN);
+        if pop.is_some() && allow_burst {
             ui.ctx().request_repaint();
         }
         let size = vec2(1.0 + 6.0 + 20.0 + 6.0 + ((galley.size().x + 6.0) * p.count).round() + 1.0, 30.0);
@@ -4261,9 +4273,11 @@ impl RustCord {
             fill = look.background.gamma_multiply(look.opacity);
             border = if me { look.background } else { border };
             text_color = look.accent;
-            // Discord's glow: a 16 px blur of the accent behind the emoji.
-            let glow = egui::epaint::Shadow { offset: vec2(0.0, 0.0), blur: 16.0, spread: 0.0, color: look.accent.gamma_multiply(p.pill) };
-            ui.painter().add(glow.as_shape(Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(16.0, 16.0)), 8.0));
+            if allow_burst {
+                // Discord's glow: a 16 px blur of the accent behind the emoji.
+                let glow = egui::epaint::Shadow { offset: vec2(0.0, 0.0), blur: 16.0, spread: 0.0, color: look.accent.gamma_multiply(p.pill) };
+                ui.painter().add(glow.as_shape(Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(16.0, 16.0)), 8.0));
+            }
         }
         ui.painter().rect(rect, 8.0, fill.gamma_multiply(p.pill), Stroke::new(1.0_f32, border.gamma_multiply(p.pill)));
         let icon = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(20.0, 20.0));
@@ -4446,10 +4460,30 @@ impl RustCord {
     /// The message header's name, and with Rencord's ShowMeYourName
     /// (Vencord's) the other name in brackets after it.
     fn header_names(&self, m: &Message) -> (String, Option<String>) {
-        let name = self.author_name(m);
         match self.rencord.enabled(rencord::plugins::ui_plugins::SHOW_ME_YOUR_NAME_ID) {
-            Some(p) => rencord::plugins::ui_plugins::shown_names(&p.settings.text("mode"), &name, &crate::streamer::username(&m.author)),
-            None => (name, None),
+            Some(p) => {
+                let fn_setting = p.settings.text("friendNicknames");
+                let friend_mode = if fn_setting.is_empty() { "dms" } else { fn_setting.as_str() };
+                let friend_nick = self.store.relationships.get(&m.author.id).and_then(|r| r.nickname.as_deref()).filter(|n| !n.is_empty());
+                let name = if self.guild_of(m).is_none() {
+                    if friend_mode == "off" {
+                        crate::streamer::name(&m.author).into_owned()
+                    } else {
+                        friend_nick.map(str::to_owned).unwrap_or_else(|| crate::streamer::name(&m.author).into_owned())
+                    }
+                } else if friend_mode == "always" {
+                    let server_nick = match self.live_member(m) {
+                        Some(info) => info.nick.clone(),
+                        None => m.member.as_ref().and_then(|mem| mem.nick.clone()).or_else(|| self.store.nick_in(self.guild_of(m), Some(m.channel_id), m.author.id)),
+                    }
+                    .filter(|n| !n.is_empty());
+                    server_nick.or_else(|| friend_nick.map(str::to_owned)).unwrap_or_else(|| crate::streamer::name(&m.author).into_owned())
+                } else {
+                    self.author_name(m)
+                };
+                rencord::plugins::ui_plugins::shown_names(&p.settings.text("mode"), &name, &crate::streamer::username(&m.author))
+            }
+            None => (self.author_name(m), None),
         }
     }
 
@@ -6462,7 +6496,7 @@ impl RustCord {
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
         let mic = self.voice_message_button_shown(ch, channel, has_uploads);
         let translate = self.translate_button_shown();
-        let (mut plus, mut emoji_at, mut upload_action, mut gif_at) = (None, None, None, None);
+        let (mut plus, mut upload_direct, mut emoji_at, mut upload_action, mut gif_at) = (None, false, None, None, None);
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
@@ -6472,11 +6506,47 @@ impl RustCord {
         let mut clicked_word: Option<std::ops::Range<usize>> = None;
         let mut apps = false;
         let mut command_send = false;
+        // PreviewMessage: show a rounded rendered preview above the composer.
+        let preview_enabled = self.rencord.enabled("PreviewMessage").is_some();
+        let preview_key = egui::Id::new(("preview_msg_open", ch.0));
+        let show_preview_btn = preview_enabled && !draft.trim().is_empty();
+        let preview_open = show_preview_btn && ui.ctx().data(|d| d.get_temp::<bool>(preview_key).unwrap_or(false));
+        if !show_preview_btn {
+            ui.ctx().data_mut(|d| d.remove::<bool>(preview_key));
+        }
+        let bar_above = ui.cursor().top() > stack_top;
+        let mut preview_actions = Vec::new();
+        if preview_open {
+            let fake = Message {
+                guild_id: channel.guild_id,
+                channel_id: ch,
+                author: self.store.me.clone().unwrap_or_default(),
+                ..Default::default()
+            };
+            Frame::none()
+                .fill(if t.layered() { t.bg_hover } else { t.bg_secondary })
+                .stroke(Stroke::new(1.0_f32, t.border_subtle))
+                .rounding(8.0)
+                .inner_margin(Margin::symmetric(12.0, 8.0))
+                .show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 2.0).max(60.0));
+                    ui.label(RichText::new(crate::i18n::tr("Message Preview")).font(bold_font(12.0)).color(t.text_muted));
+                    ui.add_space(4.0);
+                    crate::ui::scroll::vertical()
+                        .id_salt(("preview_msg_scroll", ch.0))
+                        .max_height(180.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            self.render_markdown(ui, &fake, &draft, t.text_normal, false, &mut preview_actions);
+                        });
+                });
+            ui.add_space(6.0);
+        }
         // Discord: 56 px inside a 1 px border, 8 px corners; over a client theme
         // the gradient with its 50 % black overlay (like the user panel).
         let themed = t.layered();
         let bg_slot = ui.painter().add(egui::Shape::Noop);
-        let stacked = replying || commanding || ui.cursor().top() > stack_top;
+        let stacked = replying || commanding || bar_above;
         let resp = Frame::none()
             .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
@@ -6527,14 +6597,25 @@ impl RustCord {
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(16.0), c);
-                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if self.rencord.enabled("BetterUploadButton").is_some() && self.may_attach(ch) {
+                        let b = b.on_hover_text(crate::i18n::tr("Upload a File (Right-click for more)"));
+                        if b.clicked() {
+                            upload_direct = true;
+                        } else if b.secondary_clicked() {
+                            plus = Some(r);
+                        }
+                    } else if b.clicked() {
                         plus = Some(r);
                     }
                     ui.add_space(16.0);
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
-                    let buttons = if condensed { 3.0 } else { 5.0 } + if self.prefs.send_button { 1.0 } else { 0.0 } + if translate { 1.0 } else { 0.0 };
+                    let buttons = if condensed { 3.0 } else { 5.0 }
+                        + if self.prefs.send_button { 1.0 } else { 0.0 }
+                        + if translate { 1.0 } else { 0.0 }
+                        + if show_preview_btn { 1.0 } else { 0.0 };
                     let mic_room = if mic { super::voice_message::ROOM } else { 0.0 };
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0) - mic_room).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
@@ -6692,8 +6773,19 @@ impl RustCord {
                         self.translate_button(ui, ch);
                     }
 
+                    // PreviewMessage toggle button (shown while the draft is non-empty).
+                    if show_preview_btn {
+                        let (r, b) = button(ui, true);
+                        let c = if b.hovered() || preview_open { t.interactive_hover } else { t.interactive_normal };
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EYE, icon_font(18.0), c);
+                        let tip = if preview_open { crate::i18n::tr("Hide Message Preview") } else { crate::i18n::tr("Preview Message") };
+                        if b.on_hover_text(tip).clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(preview_key, !preview_open));
+                        }
+                    }
+
                     // Gift button: a gift box (opens Nitro gifting).
-                    let (r, b) = button(ui, true);
+                    let (r, b) = button(ui, !show_preview_btn);
                     let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                     super::compose_tools::paint_gift(ui.painter(), r.center(), c);
                     gift = b.on_hover_text(crate::i18n::tr("Send a gift")).clicked();
@@ -6868,6 +6960,14 @@ impl RustCord {
         if self.draft_seen.0 == ch && self.draft_seen.1 != hash {
             self.nav_dirty.set(Some(std::time::Instant::now()));
         }
+        if draft.trim().is_empty() {
+            ui.ctx().data_mut(|d| d.remove::<bool>(preview_key));
+        }
+        for a in preview_actions {
+            if let UiAction::Reveal(id, k) = a {
+                self.reveal(id, k);
+            }
+        }
         self.draft_seen = (ch, hash);
         self.drafts.insert(ch, draft);
         if let Some((i, action)) = upload_action {
@@ -6886,6 +6986,9 @@ impl RustCord {
                     }
                 }
             }
+        }
+        if upload_direct {
+            self.pick_files(ch);
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);

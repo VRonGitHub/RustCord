@@ -53,7 +53,32 @@ pub fn icon() -> egui::ImageSource<'static> {
     egui::ImageSource::Bytes { uri: "bytes://super-reaction.svg".into(), bytes: egui::load::Bytes::Static(ICON_SVG.as_bytes()) }
 }
 
+/// Returns whether another burst reaction animation may play given `limit`
+/// (`None` = unlimited, `Some(0)` = disabled).
+pub fn burst_animations_allowed_for(limit: Option<usize>, active: usize) -> bool {
+    limit.is_none_or(|cap| active < cap)
+}
+
 impl RustCord {
+    /// Rencord's SuperReactionTweaks: whether opening the reaction picker
+    /// defaults to super reaction mode.
+    pub fn super_react_by_default(&self) -> bool {
+        use rencord::plugins::super_reaction_tweaks::{ID, SUPER_REACT_BY_DEFAULT};
+        self.has_nitro() && self.rencord.enabled(ID).is_some_and(|e| e.settings.bool(SUPER_REACT_BY_DEFAULT))
+    }
+
+    /// Rencord's SuperReactionTweaks: max burst animations playing at once
+    /// (`None` when unlimited or plugin off, `Some(0)` when disabled).
+    pub fn burst_animation_limit(&self) -> Option<usize> {
+        use rencord::plugins::super_reaction_tweaks::{playing_limit, ID};
+        self.rencord.enabled(ID).and_then(|e| playing_limit(&e.settings))
+    }
+
+    /// Whether a burst reaction animation may start when `active` are playing.
+    pub fn burst_animations_allowed(&self, active: usize) -> bool {
+        burst_animations_allowed_for(self.burst_animation_limit(), active)
+    }
+
     /// Super Reactions' dialogs, while open: Discord's upsell ("Get Nitro"
     /// shows Nitro's page; RustCord buys nothing itself) and its "Oops!".
     pub fn super_reaction_dialogs_ui(&mut self, ctx: &egui::Context) {
@@ -236,5 +261,13 @@ mod tests {
     fn the_icon_parses() {
         let img = egui_extras::image::load_svg_bytes_with_size(ICON_SVG.as_bytes(), Some(egui::SizeHint::Size(24, 24))).unwrap();
         assert_eq!(img.size, [24, 24]);
+    }
+
+    #[test]
+    fn burst_animation_limit_gates_playback() {
+        assert!(burst_animations_allowed_for(None, 999));
+        assert!(!burst_animations_allowed_for(Some(0), 0));
+        assert!(burst_animations_allowed_for(Some(2), 1));
+        assert!(!burst_animations_allowed_for(Some(2), 2));
     }
 }

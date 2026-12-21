@@ -345,7 +345,9 @@ impl RustCord {
             }
             if parts.inline(e) {
                 gap(ui);
-                self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
+                ui.push_id((m.id.0, idx), |ui| {
+                    self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
+                });
                 continue;
             }
             let empty = e.title.is_none() && e.description.is_none() && e.fields.is_empty() && e.author.is_none() && e.footer.is_none() && e.provider.is_none() && parts.image.is_none() && parts.thumbnail.is_none() && parts.video.is_none();
@@ -434,12 +436,20 @@ impl RustCord {
         }
     }
 
+    /// Viewer and inline URLs for an embed picture, respecting FixImagesQuality.
+    fn embed_media_urls(&self, ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> (String, String) {
+        let fix_img = self.rencord.enabled("FixImagesQuality");
+        let orig_in_chat = fix_img.is_some_and(|e| e.settings.bool("originalImagesInChat"));
+        let url = if fix_img.is_some() && !m.url.is_empty() { m.url.clone() } else { media_url(m) };
+        let shown = if orig_in_chat && !m.url.is_empty() { m.url.clone() } else { media_sized(ui, m, w, h) };
+        (url, shown)
+    }
+
     /// One picture, fitted; a click opens the viewer.
     fn embed_image(&self, ui: &mut Ui, img: &EmbedMedia, max_w: f32, max_h: f32, rounding: f32, actions: &mut Vec<UiAction>) {
         let (dw, dh) = dims(img, (400.0, 300.0));
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
-        let url = media_url(img);
-        let shown = media_sized(ui, img, w, h);
+        let (url, shown) = self.embed_media_urls(ui, img, w, h);
         let gif_id = ui.id().with(("embed_img", &img.url));
         let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
         let r = super::media_image(ui, super::anim_if(&shown, play), vec2(w, h), rounding, img.placeholder.as_deref());
@@ -854,8 +864,7 @@ impl RustCord {
                                     self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
                                     return;
                                 }
-                                let url = media_url(th);
-                                let shown = media_sized(ui, th, w, h);
+                                let (url, shown) = self.embed_media_urls(ui, th, w, h);
                                 let gif_id = ui.id().with(("embed_thumb", &th.url));
                                 let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
                                 let r = super::media_image(ui, super::anim_if(&shown, play), vec2(w, h), 4.0, th.placeholder.as_deref());
@@ -1114,10 +1123,9 @@ impl RustCord {
                 self.paint_sensitive(ui, r, rounding, &sens, false, actions);
                 continue;
             }
-            let url = media_url(img);
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
-            let shown = media_sized(ui, img, nw * cover, nh * cover);
+            let (url, shown) = self.embed_media_urls(ui, img, nw * cover, nh * cover);
             let id = ui.id().with(("gallery", i, &img.url));
             let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), id));
             super::paint_cover(ui, r, &super::anim_if(&shown, play), rounding);
@@ -1139,12 +1147,14 @@ impl RustCord {
             // Discord: 4 px under the embeds, 6 px between rows (the column
             // adds its own 3 px to each).
             ui.add_space(1.0);
-            for (i, c) in comps.iter().enumerate() {
-                if i > 0 && matches!(c.kind, 1 | 3 | 5 | 6 | 7 | 8) {
-                    ui.add_space(3.0);
+            ui.push_id(m.id.0, |ui| {
+                for (i, c) in comps.iter().enumerate() {
+                    if i > 0 && matches!(c.kind, 1 | 3 | 5 | 6 | 7 | 8) {
+                        ui.add_space(3.0);
+                    }
+                    ui.push_id(i, |ui| self.component_ui(ui, m, c, actions));
                 }
-                self.component_ui(ui, m, c, actions);
-            }
+            });
         }
         self.message_notes(ui, m, actions);
     }
@@ -1204,8 +1214,8 @@ impl RustCord {
             1 => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    for child in &c.components {
-                        self.component_ui(ui, m, child, actions);
+                    for (i, child) in c.components.iter().enumerate() {
+                        ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                     }
                 });
             }
@@ -1227,13 +1237,13 @@ impl RustCord {
                     };
                     ui.vertical(|ui| {
                         ui.set_width((w - side).max(120.0));
-                        for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                        for (i, child) in c.components.iter().enumerate() {
+                            ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                         }
                     });
                     if let Some(acc) = c.accessory.as_deref() {
                         ui.add_space(16.0);
-                        ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
+                        ui.push_id("acc", |ui| ui.vertical(|ui| self.component_ui(ui, m, acc, actions)));
                     }
                 });
             }
@@ -1280,8 +1290,7 @@ impl RustCord {
                         self.covered_box(ui, vec2(iw, ih), 8.0, &covers[0], true, actions);
                         return;
                     }
-                    let url = media_url(img);
-                    let shown = media_sized(ui, img, iw, ih);
+                    let (url, shown) = self.embed_media_urls(ui, img, iw, ih);
                     let gif_id = ui.id().with(("comp_media", &img.url));
                     let play = super::gif_should_play(super::gif_was_hovered(ui.ctx(), gif_id));
                     let r = super::media_image(ui, super::anim_if(&shown, play), vec2(iw, ih), 8.0, img.placeholder.as_deref());
@@ -1342,8 +1351,8 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(w - 36.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                        for (i, child) in c.components.iter().enumerate() {
+                            ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                         }
                     });
                 if let Some(col) = c.accent_color {

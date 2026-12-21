@@ -894,7 +894,8 @@ impl VoiceUi {
         self.prefs.disabled_videos.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
+    /// What the call plays them at (0.0–2.0, or up to 10.0 with VolumeBooster):
+    /// their volume, or 0 while muted for you.
     pub fn playback_gain(&self, user: Id) -> f32 {
         if self.locally_muted(user) {
             0.0
@@ -1223,9 +1224,18 @@ impl RustCord {
         }
     }
 
+    /// Per-user and stream volume slider ceiling in percent (200% default, up to
+    /// 1000% with Rencord's VolumeBooster).
+    pub fn volume_booster_max(&self) -> f32 {
+        use rencord::plugins::volume_booster::{max_percent, ID, MULTIPLIER};
+        self.rencord
+            .enabled(ID)
+            .map_or(200.0, |e| max_percent(e.settings.number(MULTIPLIER)))
+    }
+
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
-        let percent = percent.clamp(0.0, 200.0);
+        let percent = percent.clamp(0.0, self.volume_booster_max());
         if (percent - 100.0).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
@@ -2284,5 +2294,17 @@ mod tests {
         let mut p = p;
         p.set_input_sensitivity(voice::SPEAKING_THRESHOLD_DB);
         assert!(!p.auto_sensitivity() && p.automatic_sensitivity == Some(false));
+    }
+
+    #[test]
+    fn volume_booster_gain_is_not_capped_at_200_percent() {
+        let mut prefs = VoicePrefs::default();
+        prefs.user_volumes.insert(42, 500.0);
+        prefs.user_volumes.insert(7, 1000.0);
+        let ui = VoiceUi { prefs, devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
+        assert_eq!(ui.playback_gain(Id(42)), 5.0);
+        assert_eq!(ui.playback_gain(Id(7)), 10.0);
+        assert_eq!(rencord::plugins::volume_booster::max_percent(2.5), 500.0);
+        assert_eq!(rencord::plugins::volume_booster::max_percent(5.0), 1000.0);
     }
 }
