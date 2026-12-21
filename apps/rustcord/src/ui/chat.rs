@@ -6143,11 +6143,11 @@ impl RustCord {
                         }
                     },
                     Inline::Channel(id) => {
-                        // Discord: the channel's icon (# or a speaker) and its
-                        // name; one you can't see is "# unknown" and inert.
+                        // Discord: the channel's icon (#, a speaker, a forum's,
+                        // a thread's, ...) and its name; one you can't see is
+                        // "# unknown" and inert.
                         let known = self.store.channels.get(id);
-                        let voice = known.is_some_and(|c| matches!(c.kind, 2 | 13));
-                        let glyph = if voice { icon::VOICE } else { icon::HASH };
+                        let glyph = known.map_or(icon::HASH, |c| super::channel_icon(c.kind));
                         let chip = mention_chip_with(ui, t, Some(glyph), self.store.channel_name(*id), size, None, known.is_some());
                         if chip.clicked() {
                             actions.push(UiAction::SelectChannel(*id));
