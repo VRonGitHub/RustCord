@@ -891,9 +891,12 @@ impl State {
 
         #[cfg(feature = "accesskit")]
         if let Some(accesskit) = self.accesskit.as_mut() {
-            if let Some(update) = accesskit_update {
+            if let Some(mut update) = accesskit_update {
                 crate::profile_scope!("accesskit");
-                accesskit.update_if_active(|| update);
+                accesskit.update_if_active(|| {
+                    focus_a_node_in_the_tree(&mut update);
+                    update
+                });
             }
         }
     }
@@ -1940,6 +1943,69 @@ fn linux_ime_event(events: &mut Vec<egui::Event>, active: &mut bool, ime: &winit
     events.push(Event::Ime(event));
     if !*active {
         events.push(Event::Ime(ImeEvent::Disabled));
+    }
+}
+
+/// Keep an update's focus on a node the update has. egui names whatever has
+/// keyboard focus, node or not: a widget `request_focus` was called for in a
+/// pass that doesn't draw it (egui keeps that focus for a pass), or an id
+/// that is in use but isn't a focusable widget. AccessKit panics on a focus
+/// that isn't in its tree ("Focused id is not in the node list"), so with a
+/// screen reader or any other accessibility client attached, RustCord
+/// closed. Until the focus has a node it is the window, as it is when nothing
+/// has it.
+#[cfg(feature = "accesskit")]
+fn focus_a_node_in_the_tree(update: &mut accesskit::TreeUpdate) {
+    let Some(tree) = &update.tree else { return };
+    if !update.nodes.iter().any(|(id, _)| *id == update.focus) {
+        update.focus = tree.root;
+    }
+}
+
+#[cfg(all(test, feature = "accesskit"))]
+mod accesskit_focus_tests {
+    use super::focus_a_node_in_the_tree;
+
+    /// One frame of an egui app that asks for focus on `focused` and draws
+    /// the widgets `draw` does: the tree update egui makes of it.
+    fn frame(focused: egui::Id, mut draw: impl FnMut(&mut egui::Ui)) -> egui::accesskit::TreeUpdate {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.memory_mut(|m| m.request_focus(focused));
+            egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+        });
+        output.platform_output.accesskit_update.expect("accesskit is on")
+    }
+
+    /// Focus asked for a widget that isn't drawn this frame (a channel's
+    /// message box, while the channel is still opening): the update must not
+    /// name it, or AccessKit panics. The window has the focus meanwhile.
+    #[test]
+    fn focus_on_a_widget_not_drawn_yet_falls_back_to_the_window() {
+        let mut update = frame(egui::Id::new("not drawn yet"), |ui| {
+            ui.label("a channel");
+        });
+        // What AccessKit panics on: egui's update names a focus it has no node for.
+        assert!(!update.nodes.iter().any(|(id, _)| *id == update.focus));
+        focus_a_node_in_the_tree(&mut update);
+        let root = update.tree.as_ref().expect("egui sends the tree every frame").root;
+        assert_eq!(update.focus, root);
+        assert!(update.nodes.iter().any(|(id, _)| *id == update.focus));
+    }
+
+    /// A focused widget that is drawn keeps the focus.
+    #[test]
+    fn focus_on_a_drawn_widget_stays() {
+        let id = egui::Id::new("message box");
+        let mut text = String::new();
+        let mut update = frame(id, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(id));
+        });
+        let before = update.focus;
+        focus_a_node_in_the_tree(&mut update);
+        assert_eq!(update.focus, before);
+        assert_ne!(update.focus, update.tree.as_ref().expect("egui sends the tree every frame").root);
     }
 }
 
