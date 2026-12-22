@@ -213,6 +213,7 @@ fn is_modifier_key(vk: u32) -> bool {
 
 /// The one left or right Shift, Ctrl or Alt down right now (for recording it
 /// as a shortcut on its own): `Some(0)` while more than one is.
+#[cfg(windows)]
 pub fn modifier_key_down() -> Option<u32> {
     // AltGr is Right Alt with a Left Ctrl that Windows adds.
     let right_alt = pressed(0xa5);
@@ -255,6 +256,7 @@ pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
 /// Whether a press of one toggle shortcut would also set off the other: the
 /// same key with the same modifiers, or the same mouse button when either is
 /// set on its own (which counts with any modifiers held).
+#[cfg(windows)]
 pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
     a.0 == b.0 && (a.1 == b.1 || (is_mouse_button(a.0) && (a.1 == 0 || b.1 == 0)))
 }
