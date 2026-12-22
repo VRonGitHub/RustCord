@@ -4,7 +4,7 @@
 //! appended as a ZIP archive, which the setup program unpacks (see
 //! rustcord_setup::archive). They are stored, not compressed: see archive.rs.
 //! With them goes RustCord's font for the installer's window, when the
-//! checkout has it (apps\rustcord\fonts\rrsans, from the repository root,
+//! checkout has it (apps\rustcord\fonts\hanken-grotesk, from the repository root,
 //! where build-installer.cmd runs this), and the windows' words in Discord's
 //! languages (apps\setup\i18n): in the installer's archive, and in one of
 //! their own appended to the uninstaller it carries.
@@ -50,7 +50,7 @@ fn main() {
         (name, bytes)
     });
     let mut files: Vec<(String, Vec<u8>)> = programs.iter().map(|(name, bytes)| (name.to_string(), bytes.clone())).collect();
-    let fonts_dir = Path::new("apps/rustcord/fonts/rrsans");
+    let fonts_dir = Path::new("apps/rustcord/fonts/hanken-grotesk");
     if FONT_FILES.iter().all(|f| fonts_dir.join(f).is_file()) {
         files.extend(FONT_FILES.iter().map(|f| (format!("fonts/{f}"), read(&fonts_dir.join(f)))));
     } else {

@@ -32,6 +32,7 @@ mod dates;
 mod decompress;
 mod demo;
 mod diagnostics;
+mod discord_fonts;
 mod emoji;
 mod emoji_data;
 mod features;
