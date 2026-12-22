@@ -162,7 +162,7 @@ pub struct AudioPlayer {
     output: Option<MixerDeviceSink>,
     /// Sounds started and left to play out (cues, the soundboard): kept to
     /// know when the output falls quiet.
-    effects: Vec<Sink>,
+    effects: Vec<(Option<u64>, Sink)>,
     /// Since when nothing has played (see [`OUTPUT_IDLE`]).
     quiet_since: Option<Instant>,
     /// A track that sat paused when the speakers were closed: (url, where it
@@ -577,6 +577,11 @@ impl AudioPlayer {
 
     /// Play a soundboard sound (fire and forget; several may overlap).
     pub fn play_effect(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        self.play_user_effect(bytes, volume, None);
+    }
+
+    /// Keep a soundboard sound's sender so muting them stops it immediately.
+    pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) {
         if self.output.is_none() {
             match DeviceSinkBuilder::open_default_sink() {
                 Ok(mut out) => {
@@ -595,13 +600,25 @@ impl AudioPlayer {
                 let sink = Sink::connect_new(output.mixer());
                 sink.set_volume(volume.clamp(0.0, 2.0));
                 sink.append(source);
-                self.effects.push(sink);
+                self.effects.push((user, sink));
             }
             Err(e) => {
                 let magic: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
                 log::warn!("soundboard: can't decode the sound ({} bytes, starts {magic:?}): {e}", bytes.len());
             }
         }
+    }
+
+    /// Stop only this person's soundboard effects, preserving cues and other users.
+    pub fn stop_user_effects(&mut self, user: u64) {
+        self.effects.retain(|(sender, sink)| {
+            if *sender == Some(user) {
+                sink.stop();
+                false
+            } else {
+                true
+            }
+        });
     }
 
     /// Load Discord's cached sounds; returns the URLs of those still to download.
@@ -667,7 +684,7 @@ impl AudioPlayer {
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(cue.gain(volume));
         sink.append(decoder);
-        self.effects.push(sink);
+        self.effects.push((None, sink));
     }
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call
@@ -700,7 +717,7 @@ impl AudioPlayer {
     /// and plays on from there. Returns how long until it should be looked
     /// at again.
     pub fn release_idle_output(&mut self, others: bool) -> Option<Duration> {
-        self.effects.retain(|s| !s.empty());
+        self.effects.retain(|(_, s)| !s.empty());
         let playing = self.current.as_ref().is_some_and(|p| !p.sink.empty() && !p.sink.is_paused());
         let busy = others || playing || self.ring.is_some() || !self.effects.is_empty() || self.waiting_for.is_some();
         if self.output.is_none() || busy {
@@ -784,6 +801,18 @@ pub fn fmt_time(d: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soundboard_mute_stops_only_the_selected_users_effects() {
+        let (mixer, _source) = rodio::mixer::mixer(ChannelCount::new(2).unwrap(), SampleRate::new(48_000).unwrap());
+        let mut audio = AudioPlayer::default();
+        for user in [Some(7), Some(8), None, Some(7)] {
+            audio.effects.push((user, Sink::connect_new(&mixer)));
+        }
+        audio.stop_user_effects(7);
+        assert_eq!(audio.effects.iter().map(|(user, _)| *user).collect::<Vec<_>>(), [Some(8), None]);
+    }
+
 
     #[test]
     fn a_waveform_is_drawn_with_as_many_bars_as_fit() {
