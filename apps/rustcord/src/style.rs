@@ -1510,8 +1510,10 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
         ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
         ("apple-sd-gothic-neo", "/System/Library/Fonts/AppleSDGothicNeo.ttc", false),
-        // Thai.
-        ("thonburi", "/System/Library/Fonts/Thonburi.ttc", false),
+        // Thai: among the supplemental fonts on current macOS (#566), next to
+        // the others on some older ones.
+        ("thonburi", "/System/Library/Fonts/Supplemental/Thonburi.ttc", false),
+        ("thonburi-older", "/System/Library/Fonts/Thonburi.ttc", false),
     ]
 } else {
     &[]
@@ -2157,6 +2159,18 @@ mod tests {
             chars.push_str("𐙚᭡ꪆᰔᯓ");
         }
         let missing: String = chars.chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
+        assert!(missing.is_empty(), "no font for {missing}");
+    }
+
+    /// Thai letters, vowels, tone marks and digits have a font on a Mac,
+    /// where Thonburi isn't in the same folder on every version (#566).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn thai_has_a_font() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&Default::default(), None));
+        let _ = ctx.run(Default::default(), |_| {});
+        let missing: String = "สวัสดีครับน้ำที่๑๒๓".chars().filter(|c| !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
         assert!(missing.is_empty(), "no font for {missing}");
     }
 
