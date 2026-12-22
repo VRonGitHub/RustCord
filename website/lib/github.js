@@ -36,16 +36,25 @@ function isNewer(a, b) {
   return false;
 }
 
-/** File names of a version's downloads, by system. */
+// The first release with ARM64 downloads for Windows and Linux: 0.4.53 Beta 1.
+const ARM64_SINCE = { order: [0, 4, 53, 1] };
+
+/** File names of a version's downloads, by system (the ARM64 ones only from 0.4.53 Beta 1). */
 export function files(version) {
-  return {
+  const names = {
     windows: `RustCordSetup-${version}.exe`,
     linux: `RustCord-${version}-linux-x86_64.tar.gz`,
     macos: `RustCord-${version}-macos-universal.dmg`,
   };
+  const release = parseTag(`v${version}`);
+  if (release && !isNewer(ARM64_SINCE, release)) {
+    names["windows-arm64"] = `RustCordSetup-${version}-arm64.exe`;
+    names["linux-arm64"] = `RustCord-${version}-linux-aarch64.tar.gz`;
+  }
+  return names;
 }
 
-/** The download URL of a release's file for `os`, or null for an unknown system. */
+/** The download URL of a release's file for `os`, or null when the release has no such file. */
 export function assetUrl(os, release) {
   const names = files(release.version);
   if (!Object.hasOwn(names, os)) return null;
@@ -112,6 +121,81 @@ export const releases = memo(async (fetchImpl) => {
     return channels([{ ...release, published: null }]);
   }
 });
+
+// ---------------------------------------------------------------- changelog
+
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'" };
+const unescapeXml = (text) =>
+  text.replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (match, name) => {
+    if (name[0] === "#") return String.fromCodePoint(name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : Number(name.slice(1)));
+    return ENTITIES[name] ?? match;
+  });
+const text = (html) => unescapeXml(html.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+
+// Headings every release has that say nothing about what changed.
+const BOILERPLATE = /^(same as before|check your download)$/i;
+
+/**
+ * What the home page's changelog shows of one release's notes: a sentence on what it
+ * brings and the headings of its sections ("💪 ARM64", "🪟 Pop Out a call").
+ */
+function noteHighlights(html) {
+  // The notes open with GitHub alerts (the beta warning, the donation tip): not about the release.
+  const body = html.replace(/<div class="markdown-alert[\s\S]*?<\/div>/g, "");
+  const intro = /^\s*<p>([\s\S]*?)<\/p>/.exec(body.replace(/^[\s\S]*?(?=<p>|<h2>)/, ""));
+  let summary = null;
+  // Only an opening paragraph about RustCord is a summary ("RustCord 0.4.52 brings …"),
+  // not a thank-you line or the start of a list.
+  if (intro && /^RustCord\b/.test(text(intro[1]))) {
+    const first = text(intro[1]).split(/(?<=[.!?])\s+(?=[A-Z])/)[0];
+    const brings = /^RustCord \d+\.\d+\.\d+(?: Beta \d+)? brings (.+)$/.exec(first);
+    summary = brings ? brings[1][0].toUpperCase() + brings[1].slice(1) : first;
+  }
+  // A section of changes has a list; the download and donation sections at the end of
+  // full releases are paragraphs only.
+  const parts = body.split(/<h2>((?:(?!<\/h2>)[\s\S])*)<\/h2>/);
+  const headings = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const heading = text(parts[i]).replace(/\s*\(New\)$/, "");
+    if (heading && parts[i + 1].includes("<li>") && !BOILERPLATE.test(heading.replace(/^\P{L}+/u, ""))) headings.push(heading);
+  }
+  return { summary, headings };
+}
+
+/**
+ * The newest releases for the changelog, newest first. A beta is left out once its full
+ * release is out: the full release's notes cover it.
+ */
+export function parseChangelog(xml, limit = 4) {
+  const entries = [];
+  for (const entry of xml.split("<entry>").slice(1)) {
+    const link = /href="https:\/\/github\.com\/VRonGitHub\/RustCord\/releases\/tag\/([^"]+)"/.exec(entry);
+    const release = link && parseTag(decodeURIComponent(link[1]));
+    if (!release) continue;
+    const updated = /<updated>([^<]+)<\/updated>/.exec(entry);
+    const title = /<title>([\s\S]*?)<\/title>/.exec(entry);
+    const content = /<content type="html">([\s\S]*?)<\/content>/.exec(entry);
+    entries.push({
+      ...release,
+      published: updated ? updated[1] : null,
+      title: title ? unescapeXml(title[1]).replace(/^RustCord\s+/, "") : release.version,
+      ...noteHighlights(content ? unescapeXml(content[1]) : ""),
+    });
+  }
+  const full = new Set(entries.filter((e) => !e.prerelease).map((e) => e.order.slice(0, 3).join(".")));
+  return entries
+    .filter((e) => !e.prerelease || !full.has(e.order.slice(0, 3).join(".")))
+    .sort((a, b) => (isNewer(a, b) ? -1 : isNewer(b, a) ? 1 : 0))
+    .slice(0, limit)
+    .map(({ order, ...rest }) => rest);
+}
+
+/** The changelog from the releases feed, for the build. */
+export async function changelog(fetchImpl = fetch) {
+  const response = await fetchImpl(FEED_URL, { headers: HEADERS });
+  if (!response.ok) throw new Error(`releases feed answered ${response.status}`);
+  return parseChangelog(await response.text());
+}
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
 

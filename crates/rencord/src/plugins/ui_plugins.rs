@@ -2,7 +2,7 @@
 //! the client does the work (it looks each up by its `*_ID`); the plugin
 //! carries the switch, the settings and the small rules below.
 
-use crate::{Plugin, PluginMeta, SettingDef};
+use crate::{Category, Plugin, PluginMeta, SettingDef};
 
 pub const READ_ALL_ID: &str = "ReadAllNotificationsButton";
 pub const SHOW_ME_YOUR_NAME_ID: &str = "ShowMeYourName";
@@ -11,8 +11,8 @@ pub const TYPING_TWEAKS_ID: &str = "TypingTweaks";
 pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const DOCK_ID: &str = "Dock";
 
-fn meta(id: &'static str, description: &'static str) -> PluginMeta {
-    PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false }
+fn meta(id: &'static str, category: Category, description: &'static str) -> PluginMeta {
+    PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false, category }
 }
 
 /// Vencord's ReadAllNotificationsButton: "Read All" under Home in the server
@@ -21,7 +21,7 @@ pub struct ReadAllNotificationsButton;
 
 impl Plugin for ReadAllNotificationsButton {
     fn meta(&self) -> PluginMeta {
-        meta(READ_ALL_ID, "Adds a \"Read All\" button under Home in the server list: it marks every server as read at once.")
+        meta(READ_ALL_ID, Category::ServersAndChannels, "Adds a \"Read All\" button under Home in the server list: it marks every server as read at once.")
     }
 }
 
@@ -30,7 +30,7 @@ pub struct ShowMeYourName;
 
 impl Plugin for ShowMeYourName {
     fn meta(&self) -> PluginMeta {
-        meta(SHOW_ME_YOUR_NAME_ID, "Shows people's usernames in chat beside (or instead of) their nicknames.")
+        meta(SHOW_ME_YOUR_NAME_ID, Category::Appearance, "Shows people's usernames in chat beside (or instead of) their nicknames.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -63,7 +63,7 @@ pub struct TypingIndicator;
 
 impl Plugin for TypingIndicator {
     fn meta(&self) -> PluginMeta {
-        meta(TYPING_INDICATOR_ID, "Shows typing dots beside a channel in the channel list while someone is typing in it.")
+        meta(TYPING_INDICATOR_ID, Category::Appearance, "Shows typing dots beside a channel in the channel list while someone is typing in it.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -80,7 +80,7 @@ pub struct TypingTweaks;
 
 impl Plugin for TypingTweaks {
     fn meta(&self) -> PluginMeta {
-        meta(TYPING_TWEAKS_ID, "Show avatars and role colours in the typing indicator.")
+        meta(TYPING_TWEAKS_ID, Category::Appearance, "Show avatars and role colours in the typing indicator.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -98,7 +98,7 @@ pub struct CallTimer;
 
 impl Plugin for CallTimer {
     fn meta(&self) -> PluginMeta {
-        meta(CALL_TIMER_ID, "Shows how long you've been in the call, under the channel in the Voice Connected panel.")
+        meta(CALL_TIMER_ID, Category::VoiceAndVideo, "Shows how long you've been in the call, under the channel in the Voice Connected panel.")
     }
 
     fn settings(&self) -> Vec<SettingDef> {
@@ -119,6 +119,7 @@ impl Plugin for Dock {
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,
+            category: Category::Appearance,
         }
     }
 }

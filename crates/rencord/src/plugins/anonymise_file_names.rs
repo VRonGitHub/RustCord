@@ -3,7 +3,7 @@
 //! extension and Discord's "SPOILER_" mark. Each attachment has a button
 //! to rename it or keep its name, against the default.
 
-use crate::{Cx, Plugin, PluginMeta, SettingDef};
+use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
 use discord::model::OutgoingMessage;
 use std::hash::{BuildHasher, Hasher};
 
@@ -20,6 +20,7 @@ impl Plugin for AnonymiseFileNames {
             authors: &["RustCord", "MidnightKingg"],
             vencord_equivalent: Some("AnonymiseFileNames"),
             default_enabled: false,
+            category: Category::PrivacyAndSafety,
         }
     }
 

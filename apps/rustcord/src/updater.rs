@@ -24,7 +24,7 @@
 //! off): on Windows the registry value `HKCU\Software\RustCord\AutoUpdate`
 //! (0 = off), also set on the installer's last page; elsewhere the file
 //! `auto-update` in the config folder ("0" = off). "Check for Updates" works
-//! either way.
+//! either way, and asks before it downloads what it found.
 //!
 //! Betas (GitHub pre-releases, such as 0.4.50-beta.1) aren't GitHub's latest
 //! release, so nobody gets one unless "Get beta updates" is switched on in
@@ -88,6 +88,8 @@ pub enum Status {
     Ready(String),
     /// Out, for a copy that doesn't update itself: it's on the release page.
     Available(String),
+    /// Out, found by "Check for Updates": downloaded once you say so.
+    Found(String),
     Failed(String),
 }
 
@@ -98,17 +100,27 @@ impl Status {
     }
 }
 
+/// What the checking thread is asked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    /// Is there a newer version? (An installed copy then asks you, see
+    /// [`Status::Found`].)
+    Look,
+    /// Install it if there is.
+    Install,
+}
+
 pub struct Updater {
     status: Arc<Mutex<Status>>,
     enabled: bool,
     /// "Get beta updates".
     beta: bool,
-    check_now: Sender<()>,
+    check_now: Sender<Ask>,
     /// None for a copy that wasn't installed: it only says when a new
     /// version is out.
     install: Option<Install>,
     /// What the checking thread starts with, until it runs (see `spawn`).
-    unstarted: Option<(Receiver<()>, eframe::egui::Context, String, Duration)>,
+    unstarted: Option<(Receiver<Ask>, eframe::egui::Context, String, Duration)>,
 }
 
 impl Updater {
@@ -174,7 +186,7 @@ impl Updater {
         if on {
             self.spawn();
             if !self.status().busy() {
-                let _ = self.check_now.send(());
+                let _ = self.check_now.send(Ask::Install);
             }
         }
     }
@@ -191,15 +203,33 @@ impl Updater {
         write_switch(beta_file(), on);
         log::info!("updater: beta updates turned {}", if on { "on" } else { "off" });
         if on {
-            self.check_now();
+            self.ask(if self.enabled { Ask::Install } else { Ask::Look });
         }
     }
 
-    /// "Check for Updates": also installs what it finds, when updates are
-    /// off. A copy that only looks doesn't, while that's switched off.
+    /// "Check for Updates": what it finds is installed once you say so
+    /// ([`Self::found`]). A copy that only looks doesn't, while that's
+    /// switched off.
     pub fn check_now(&self) {
+        self.ask(Ask::Look);
+    }
+
+    /// Download and install the version "Check for Updates" found.
+    pub fn install_found(&self) {
+        self.ask(Ask::Install);
+    }
+
+    fn ask(&self, what: Ask) {
         if (self.install.is_some() || self.enabled) && !self.status().busy() {
-            let _ = self.check_now.send(());
+            let _ = self.check_now.send(what);
+        }
+    }
+
+    /// The version "Check for Updates" found, waiting for your answer.
+    pub fn found(&self) -> Option<String> {
+        match &*self.status.lock().ok()? {
+            Status::Found(version) => Some(version.clone()),
+            _ => None,
         }
     }
 
@@ -247,6 +277,9 @@ impl Install {
     /// This copy's install; None for a copy that doesn't update itself.
     #[cfg(windows)]
     fn find(pretend: bool) -> Option<Self> {
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
+            return None;
+        }
         let dir = if pretend {
             PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("RustCord")
         } else {
@@ -260,10 +293,9 @@ impl Install {
     }
 
     /// The program `install.sh` recorded, when it is the one running.
-    /// (Releases are built for x86-64 only.)
     #[cfg(target_os = "linux")]
     fn find(_pretend: bool) -> Option<Self> {
-        if !cfg!(target_arch = "x86_64") {
+        if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
             return None;
         }
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
@@ -385,7 +417,7 @@ fn install_tarball(file: &Path, exe: &Path, version: &str) -> Result<(), String>
         if !tar.success() {
             return Err(unpack_failed(&tar));
         }
-        let program = unpack.join(format!("RustCord-{version}-linux-x86_64")).join("rustcord");
+        let program = unpack.join(linux_folder(version)).join("rustcord");
         replace_program(&program, exe).map_err(|e| crate::i18n::trf("Couldn't put RustCord {version} in place ({e})", &[("version", &version), ("e", &e)]))
     })();
     let _ = std::fs::remove_dir_all(&unpack);
@@ -492,7 +524,7 @@ fn run_installer(file: &Path, dir: &Path, version: &str) -> Result<(), String> {
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context, install: Option<&Install>, mut installed: String, first: Duration) {
+fn run(status: &Mutex<Status>, wake: &Receiver<Ask>, ctx: &eframe::egui::Context, install: Option<&Install>, mut installed: String, first: Duration) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -507,11 +539,11 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     let mut next = Instant::now() + first;
     loop {
         let asked = match wake.recv_timeout(next.saturating_duration_since(Instant::now())) {
-            Ok(()) => true,
-            Err(RecvTimeoutError::Timeout) => false,
+            Ok(what) => Some(what),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        if !asked {
+        if asked.is_none() {
             next = Instant::now() + EVERY;
             if !switched_on(install.is_some()) {
                 continue;
@@ -537,6 +569,20 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
         };
         let ready = status.lock().ok().and_then(|s| if let Status::Ready(v) = &*s { Some(v.clone()) } else { None });
         set(Status::Checking);
+        if asked == Some(Ask::Look) {
+            match runtime.block_on(latest(&client, betas_on())) {
+                Ok((version, _)) if newer(&version, &installed) => {
+                    log::info!("updater: RustCord {version} is out");
+                    set(Status::Found(version));
+                }
+                Ok(_) => set(ready.map_or_else(|| Status::UpToDate(chrono::Local::now()), Status::Ready)),
+                Err(e) => {
+                    log::warn!("updater: {e}");
+                    set(ready.map_or(Status::Failed(e), Status::Ready));
+                }
+            }
+            continue;
+        }
         match runtime.block_on(update(&client, install, &installed, betas_on(), &set)) {
             Ok(Some(version)) => {
                 log::info!("updater: RustCord {version} is installed and starts next time");
@@ -553,10 +599,15 @@ fn run(status: &Mutex<Status>, wake: &Receiver<()>, ctx: &eframe::egui::Context,
     }
 }
 
+fn linux_folder(version: &str) -> String {
+    format!("RustCord-{version}-linux-{}", std::env::consts::ARCH)
+}
+
 /// The files a release updates each system from: the Windows installer,
 /// the Linux archive and the macOS disk image.
 fn release_files(version: &str) -> [String; 3] {
-    [format!("RustCordSetup-{version}.exe"), format!("RustCord-{version}-linux-x86_64.tar.gz"), format!("RustCord-{version}-macos-universal.dmg")]
+    let suffix = if cfg!(target_arch = "aarch64") { "-arm64" } else { "" };
+    [format!("RustCordSetup-{version}{suffix}.exe"), format!("{}.tar.gz", linux_folder(version)), format!("RustCord-{version}-macos-universal.dmg")]
 }
 
 /// The release a `/releases/tag/<tag>` page is for, with every system's
@@ -879,10 +930,17 @@ mod tests {
         let r = release_at("https://github.com/VRonGitHub/RustCord/releases/tag/v0.4.48").unwrap();
         assert_eq!(r["tag_name"], "v0.4.48");
         let urls: Vec<&str> = r["assets"].as_array().unwrap().iter().filter_map(|a| a["browser_download_url"].as_str()).collect();
-        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe"));
-        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCordSetup-0.4.48.exe.sha256"));
-        // Linux and macOS update from the same page.
-        assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCord-0.4.48-linux-x86_64.tar.gz.sig"));
+        let (setup, archive) = if cfg!(target_arch = "aarch64") {
+            ("RustCordSetup-0.4.48-arm64.exe", "RustCord-0.4.48-linux-aarch64.tar.gz")
+        } else {
+            ("RustCordSetup-0.4.48.exe", "RustCord-0.4.48-linux-x86_64.tar.gz")
+        };
+        for file in [setup, archive] {
+            for suffix in ["", ".sha256", ".sig"] {
+                let url = format!("https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/{file}{suffix}");
+                assert!(urls.contains(&url.as_str()));
+            }
+        }
         assert!(urls.contains(&"https://github.com/VRonGitHub/RustCord/releases/download/v0.4.48/RustCord-0.4.48-macos-universal.dmg"));
         // (Not redirected: no tag, no release.)
         assert!(release_at("https://github.com/VRonGitHub/RustCord/releases/latest").is_none());
@@ -953,7 +1011,8 @@ mod tests {
     #[test]
     fn linux_update_replaces_the_program() {
         let dir = scratch("linux");
-        sh("mkdir -p pack/RustCord-9.9.9-linux-x86_64 bin && printf 'new' > pack/RustCord-9.9.9-linux-x86_64/rustcord && tar -C pack -czf release.tar.gz RustCord-9.9.9-linux-x86_64 && printf 'old' > bin/rustcord", &dir);
+        let folder = super::linux_folder("9.9.9");
+        sh(&format!("mkdir -p pack/{folder} bin && printf 'new' > pack/{folder}/rustcord && tar -C pack -czf release.tar.gz {folder} && printf 'old' > bin/rustcord"), &dir);
         let exe = dir.join("bin").join("rustcord");
         super::install_tarball(&dir.join("release.tar.gz"), &exe, "9.9.9").unwrap();
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");

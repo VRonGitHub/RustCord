@@ -563,7 +563,7 @@ impl RustCord {
 
     /// Discord's video player box: poster and a round play button, then the
     /// playing picture with its controls (shown while hovered or paused).
-    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
+    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) -> Rect {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
@@ -591,6 +591,7 @@ impl RustCord {
             }
         }
         self.video_overlay(ui, rect, &resp, url, rounding, bare, actions);
+        rect
     }
 
     /// The player's buttons over `rect` (shared by the chat and full screen),

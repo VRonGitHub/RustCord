@@ -24,6 +24,8 @@ const TILE_GAP: f32 = 8.0;
 const TILE_RADIUS: f32 = 8.0;
 /// How long the pointer can rest over a call before its controls fade out.
 const CONTROLS_IDLE_SECS: f64 = 3.0;
+/// The text chat beside a call is at least this wide.
+const CHAT_MIN_W: f32 = 300.0;
 /// The control bar's button sections: opaque, with Discord's faint border.
 const SECTION_BG: Color32 = Color32::from_rgb(10, 10, 12);
 const SECTION_BORDER: Color32 = Color32::from_rgba_premultiplied(24, 24, 25, 41);
@@ -262,14 +264,17 @@ impl RustCord {
     }
 
     /// The main area for a voice channel (see the module docs).
-    pub fn call_view_ui(&mut self, ui: &mut Ui) {
+    pub fn call_view_ui(&mut self, ui: &mut Ui, channel: Id) {
         let t = self.theme.clone();
-        let Some(channel) = self.current_channel else { return };
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, Color32::BLACK);
         let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let name = self.store.channels.get(&channel).and_then(|c| c.name.clone()).unwrap_or_default();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
+        if in_call && self.call_popout.is_some() && ui.ctx().viewport_id() == egui::ViewportId::ROOT {
+            self.call_placeholder(ui, full);
+            return;
+        }
         let can_invite = gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
         let stage = self.is_stage(channel);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
@@ -279,7 +284,9 @@ impl RustCord {
         // Discord's bar: 50 px tall, 16 px off the bottom.
         let bar_h: f32 = if in_call { 82.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
-        let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
+        // (As wide as it was last dragged, but never more than half the call.)
+        let chat_max = (full.width() / 2.0).max(CHAT_MIN_W);
+        let chat_w = if self.golive_ui.chat_open { self.prefs.call_chat_width.clamp(CHAT_MIN_W, chat_max).round() } else { 0.0 };
         let main_right = full.right() - chat_w;
         let bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom()));
         let shown = if in_call { self.call_controls_shown(ui, full.with_max_x(main_right), header, bar) } else { 1.0 };
@@ -348,6 +355,9 @@ impl RustCord {
         if header_button(ui, "call_header_chat", crate::style::icon::MESSAGE, chat_on, if chat_on { "Hide Chat" } else { "Show Chat" }) {
             self.golive_ui.chat_open = !chat_on;
         }
+        if in_call && ui.ctx().viewport_id() == egui::ViewportId::ROOT && header_button(ui, "call_header_popout", icon::WINDOW_LAUNCH, false, "Pop Out") {
+            self.open_call_popout(channel);
+        }
         if can_invite && !in_call {
             invite |= header_button(ui, "call_header_invite", ADD_PERSON, false, "Invite to Voice");
         }
@@ -385,6 +395,16 @@ impl RustCord {
             if self.voice_chat_panel(&mut child, channel) {
                 self.golive_ui.chat_open = false;
             }
+            // Its left edge is dragged for more or less room, as in Discord.
+            let grab = base.style().interaction.resize_grab_radius_side;
+            let edge = Rect::from_x_y_ranges(panel.left() - grab..=panel.left() + grab, panel.y_range());
+            let grip = base.interact(edge, egui::Id::new("call_chat_grip"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                self.prefs.call_chat_width = (full.right() - at.x).clamp(CHAT_MIN_W, chat_max).round();
+            }
+            if grip.drag_stopped() {
+                self.save_prefs();
+            }
         }
         if invite {
             self.open_invite(channel);
@@ -396,7 +416,7 @@ impl RustCord {
     /// moment and come back when it moves; over them, or with a menu of theirs
     /// open, they stay.
     fn call_controls_shown(&self, ui: &Ui, area: Rect, header: Rect, bar: Rect) -> f32 {
-        let id = egui::Id::new("call_controls_active");
+        let id = egui::Id::new(("call_controls_active", ui.ctx().viewport_id()));
         let (now, pos, moved) = ui.input(|i| (i.time, i.pointer.hover_pos(), i.pointer.delta() != Vec2::ZERO || i.pointer.any_down() || i.raw_scroll_delta != Vec2::ZERO));
         let mut last = ui.data(|d| d.get_temp::<f64>(id));
         if last.is_none() || (moved && pos.is_some_and(|p| area.contains(p))) {
@@ -404,9 +424,10 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(id, now));
         }
         let rest = now - last.unwrap_or(now);
+        let volume_id = egui::Id::new(("call_stream_volume_open", ui.ctx().viewport_id()));
         let held = self.voice_ui.menu.is_some()
             || self.soundboard_open()
-            || ui.data(|d| d.get_temp::<bool>(egui::Id::new("call_stream_volume_open"))).unwrap_or(false)
+            || ui.data(|d| d.get_temp::<bool>(volume_id)).unwrap_or(false)
             || pos.is_some_and(|p| header.contains(p) || bar.contains(p));
         let on = held || rest < CONTROLS_IDLE_SECS;
         if !held && on {
@@ -1060,7 +1081,7 @@ impl RustCord {
             }
             let glyph = if muted || volume <= 0.001 { SPEAKER_OFF } else { crate::style::icon::SPEAK };
             let vr = round_button(ui, vol, egui::Id::new("call_stream_volume"), Color32::TRANSPARENT, overlay(0.16), glyph, 17.0, t.header_primary, "Stream Volume");
-            let open_id = egui::Id::new("call_stream_volume_open");
+            let open_id = egui::Id::new(("call_stream_volume_open", ui.ctx().viewport_id()));
             let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
             if vr.clicked() {
                 open = !open;
@@ -1093,7 +1114,7 @@ impl RustCord {
                     self.set_watch_volume(streamer, v, done);
                 }
                 let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !resp.response.rect.contains(p) && !vol.contains(p)));
-                if outside {
+                if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     open = false;
                 }
             }
