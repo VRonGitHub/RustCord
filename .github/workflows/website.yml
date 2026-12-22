@@ -1,0 +1,74 @@
+# Deploys rustcord.app (website/) whenever a release is published, full or beta,
+# so the site's version numbers, download links and changelog follow each release
+# without a hand-made deploy. The pages also ask /api/releases for newer numbers,
+# but that is a Pages Function, and the Cloudflare account's Functions stop for
+# the rest of the day once its daily limit is used up. Visitors then see the
+# numbers baked in at build time, so the build has to follow the releases.
+#
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (a Cloudflare API token
+# with Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
+# Run it by hand (Actions > Website > Run workflow) after a change to website/.
+name: Website
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The site's newest source rather than the tag's, so a release never rolls
+      # back changes made to the site after it was cut. The actions are pinned to
+      # commits, since a tag can be moved; no GitHub token is left in .git/config.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      # Wrangler 4 needs Node 22.19 or newer.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      # The build reads releases.atom, which can trail a release by a few minutes.
+      - name: Wait for the release in GitHub's feed
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          FEED: https://github.com/${{ github.repository }}/releases.atom
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl -fsS "$FEED" | grep -qF "/releases/tag/$TAG\""; then exit 0; fi
+            sleep 20
+          done
+          echo "::error::$TAG wasn't in $FEED after 10 minutes"
+          exit 1
+
+      - name: Build
+        working-directory: website
+        run: node build.mjs
+
+      # Wrangler and every package it needs, at the versions and checksums in
+      # package-lock.json, without running their install scripts.
+      - name: Install wrangler
+        working-directory: website
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # Only this step sees the Cloudflare token.
+      - name: Deploy
+        working-directory: website
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        run: npx --no-install wrangler pages deploy --branch main

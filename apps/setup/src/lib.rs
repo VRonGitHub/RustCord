@@ -39,10 +39,10 @@ pub const UNINSTALLER: &str = "rustcord-uninstall.exe";
 /// and uninstaller tools show next to RustCord.
 pub const WEBSITE: &str = "https://github.com/VRonGitHub/RustCord";
 pub const DESCRIPTION: &str = "Lightweight native Discord client for Windows, Linux and macOS, written in Rust. No Electron, no browser engine.";
-/// RustCord's font for the installer's window (gg sans, the files the app
-/// builds in from apps/rustcord/fonts/rrsans), packed next to the programs
-/// when the building checkout has it: `fonts/<file>` in the archive.
-pub const FONT_FILES: [&str; 4] = ["rrsans.ttf", "rrsansmedium.ttf", "rrsanssemibold.ttf", "rrsansbold.ttf"];
+/// RustCord's font for the installer's window (Hanken Grotesk, the files the
+/// app builds in from apps/rustcord/fonts/hanken-grotesk), packed next to the
+/// programs: `fonts/<file>` in the archive.
+pub const FONT_FILES: [&str; 4] = ["HankenGrotesk-Regular.ttf", "HankenGrotesk-Medium.ttf", "HankenGrotesk-SemiBold.ttf", "HankenGrotesk-Bold.ttf"];
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustCord";
 /// What the installer and RustCord both read: `AutoUpdate` (a DWORD, 0 = off;
 /// missing = on).
