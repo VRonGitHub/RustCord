@@ -5977,6 +5977,12 @@ impl RustCord {
     }
 }
 
+/// Whether this is a frame's first pass. egui may lay a frame out twice before
+/// it is on screen (`request_discard`), running `update` each time.
+fn first_pass(ctx: &egui::Context) -> bool {
+    ctx.output(|o| o.num_completed_passes) == 0
+}
+
 impl eframe::App for RustCord {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Minimized or in the tray, the window is a 160 x 28 sliver: lay out
@@ -6055,7 +6061,11 @@ impl eframe::App for RustCord {
                     }
                 }
             }
-        } else if std::mem::take(&mut self.start_minimized) {
+        } else if self.start_minimized && first_pass(ctx) {
+            // (Not in the first frame's second pass: eframe would show the
+            // window again after it, maximized and with RustCord still laid
+            // out for the size it had in the tray.)
+            self.start_minimized = false;
             let to_tray = self.tray_available();
             crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
             self.window_hidden = to_tray;
@@ -6370,6 +6380,29 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+#[cfg(test)]
+mod first_pass_tests {
+    use super::first_pass;
+    use eframe::egui;
+
+    /// "Start RustCord minimized" waits for the frame after the first, as eframe
+    /// shows the window in between: the first frame's second pass isn't it.
+    #[test]
+    fn a_frame_laid_out_twice_is_still_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut passes = Vec::new();
+        for _frame in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                if passes.is_empty() {
+                    ctx.request_discard("the chat's height changed");
+                }
+                passes.push(first_pass(ctx));
+            });
+        }
+        assert_eq!(passes, [true, false, true]);
+    }
 }
 
 #[cfg(test)]
