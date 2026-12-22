@@ -883,7 +883,8 @@ cargo test --workspace
 cargo clippy --workspace
 ```
 
-By contributing you agree that your contribution is released under the project's licence.
+By contributing you agree that your contribution is released under the project's licence, and that it
+may move to GPL-3.0 with RustCord (see [CONTRIBUTING.md](CONTRIBUTING.md#licence)).
 
 Found a security problem? Please [report it privately](https://github.com/VRonGitHub/RustCord/security/advisories/new)
 instead of opening an issue (see [SECURITY.md](SECURITY.md)).
