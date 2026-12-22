@@ -25,6 +25,18 @@ rem registry-url.local (a file that stays on this PC). Neither: no registry.
 if not defined RUSTCORD_REGISTRY_URL if exist registry-url.local set /p RUSTCORD_REGISTRY_URL=<registry-url.local
 if defined RUSTCORD_REGISTRY_URL (echo Registry: built in) else (echo Registry: none)
 
+rem Native ARM64 builds use clang for BoringSSL's assembly. OpenH264
+rem builds without NASM there. Ninja lets CMake use clang for .S files.
+set "SUFFIX="
+for /f "tokens=2" %%h in ('rustc -vV ^| findstr /b "host:"') do if "%%h"=="aarch64-pc-windows-msvc" (
+    set "SUFFIX=-arm64"
+    rem Some ARM64 dependencies invoke clang directly. Only cl understands /d1trimfile.
+    set "CL=%CL% %CFLAGS%"
+    set "CFLAGS="
+    call packaging\windows-arm64.cmd || exit /b 1
+    goto llvm
+)
+
 rem NASM builds BoringSSL's assembly (the TLS library of RustCord's connection
 rem to Discord, crates\discord) and gives OpenH264 (the video codec for Go Live
 rem and cameras) its fast one. Its installer doesn't add it to PATH: take it
@@ -37,6 +49,7 @@ if not defined NASM (echo NASM is missing: install it, see the README's Quick St
 if not defined ASM_NASM set "ASM_NASM=%NASM%"
 echo NASM: found
 
+:llvm
 rem LLVM's libclang makes BoringSSL's Rust bindings.
 if not defined LIBCLANG_PATH if exist "%ProgramFiles%\LLVM\bin\libclang.dll" set "LIBCLANG_PATH=%ProgramFiles%\LLVM\bin"
 if not defined LIBCLANG_PATH (echo LLVM is missing: install it, see the README's Quick Start. & exit /b 1)
@@ -51,18 +64,18 @@ for /f "tokens=2 delims== " %%v in ('findstr /b /c:"version = " Cargo.toml') do 
 if not defined VER (echo Couldn't read the version from Cargo.toml & exit /b 1)
 
 if not exist dist mkdir dist
-target\release\rustcord-pack.exe target\release\rustcord-setup.exe "dist\RustCordSetup-%VER%.exe" || exit /b 1
-powershell -NoProfile -Command "$h = (Get-FileHash -Algorithm SHA256 'dist\RustCordSetup-%VER%.exe').Hash.ToLower(); Set-Content -Encoding ascii 'dist\RustCordSetup-%VER%.exe.sha256' ($h + '  RustCordSetup-%VER%.exe')" || exit /b 1
+target\release\rustcord-pack.exe target\release\rustcord-setup.exe "dist\RustCordSetup-%VER%%SUFFIX%.exe" || exit /b 1
+powershell -NoProfile -Command "$h = (Get-FileHash -Algorithm SHA256 'dist\RustCordSetup-%VER%%SUFFIX%.exe').Hash.ToLower(); Set-Content -Encoding ascii 'dist\RustCordSetup-%VER%%SUFFIX%.exe.sha256' ($h + '  RustCordSetup-%VER%%SUFFIX%.exe')" || exit /b 1
 
 rem The update key's signature, made where the key is (only the maintainer's PC).
-if exist "dist\RustCordSetup-%VER%.exe.sig" del "dist\RustCordSetup-%VER%.exe.sig"
+if exist "dist\RustCordSetup-%VER%%SUFFIX%.exe.sig" del "dist\RustCordSetup-%VER%%SUFFIX%.exe.sig"
 set "KEY=%RUSTCORD_UPDATE_KEY%"
 if not defined KEY set "KEY=%USERPROFILE%\.rustcord-release\update-key"
 if exist "%KEY%" (
-    target\release\rustcord-sign.exe sign "dist\RustCordSetup-%VER%.exe" %VER% || exit /b 1
+    target\release\rustcord-sign.exe sign "dist\RustCordSetup-%VER%%SUFFIX%.exe" %VER% || exit /b 1
 ) else (
     echo No update key on this PC: not signed. Installed copies only update to signed installers.
 )
 echo.
-echo Built dist\RustCordSetup-%VER%.exe
-type "dist\RustCordSetup-%VER%.exe.sha256"
+echo Built dist\RustCordSetup-%VER%%SUFFIX%.exe
+type "dist\RustCordSetup-%VER%%SUFFIX%.exe.sha256"

@@ -34,7 +34,8 @@ pub const MAX_WATCHING: usize = 4;
 /// chooses the window, so the window shows screens and that picker only.
 const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
 /// The stream's sound can be limited to chosen applications (Linux, where it is captured one
-/// application at a time); elsewhere it is every application's but RustCord's.
+/// application at a time); elsewhere it is the shared window's own, or with a screen every
+/// application's but RustCord's.
 const PICKS_APPS: bool = cfg!(target_os = "linux");
 
 /// Stream generations (events of a stopped stream are ignored).
@@ -785,7 +786,7 @@ impl RustCord {
             h.stop();
         }
         if w.fullscreen {
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.set_call_fullscreen(false);
         }
         if self.golive_ui.focused == Some(w.streamer) {
             self.golive_ui.focused = None;
@@ -1274,7 +1275,7 @@ impl RustCord {
         if on {
             self.golive_ui.focused = Some(streamer);
         }
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.set_call_fullscreen(on);
     }
 
     /// `streamer`'s stream volume (0–2), applied at once; remembered for that
@@ -1541,6 +1542,9 @@ impl RustCord {
     }
 
     fn open_call_view_for(&mut self, channel: Id) {
+        if self.call_popout.is_some() && self.voice.as_ref().is_some_and(|v| v.channel == channel) {
+            return;
+        }
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         self.current_guild = guild;
         self.select_channel(Some(channel));
@@ -1886,13 +1890,19 @@ impl RustCord {
         // Rate open beside it on hover, as in Discord.
         if let Some((opened, mut sub)) = pk.options {
             let needs = |height: u32, fps: u32| (!stream_quality_allowed(premium, tier, height, fps)).then(|| stream_quality_needs(height));
+            // The menu and its submenu stay directly above the window. The window
+            // asks for the top every frame, and layers that all ask keep their old
+            // order among themselves (egui), so a menu that asked for the top too
+            // opened behind the window from its second time on, out of sight and
+            // out of reach (and a submenu from its second hover).
+            let window = egui::LayerId::new(Order::Foreground, egui::Id::new("share_picker"));
             let menu = egui::Area::new(egui::Id::new("share_options_menu"))
                 .order(Order::Foreground)
                 .pivot(Align2::RIGHT_BOTTOM)
                 .fixed_pos(pos2(gear.right(), gear.top() - 8.0))
                 .constrain(true)
                 .show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    ui.ctx().set_sublayer(window, ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         let modes = [PRESET_GAMING, PRESET_SCREENSHARE, PRESET_CUSTOM].map(|value| {
                             let q = preset_quality(value, premium, tier, custom);
@@ -1974,7 +1984,7 @@ impl RustCord {
                     (Align2::RIGHT_TOP, menu.left() - 4.0)
                 };
                 let shown = egui::Area::new(egui::Id::new("share_options_sub")).order(Order::Foreground).pivot(pivot).fixed_pos(pos2(x, top - 8.0)).constrain(true).show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    ui.ctx().set_sublayer(window, ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         ui.set_width(sub_width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;

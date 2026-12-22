@@ -110,6 +110,7 @@
           <li class="reveal"><span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p></li>
           <li class="reveal"><span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p></li>
           <li class="reveal"><span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p></li>
+          <li class="reveal"><span class="index-n">06</span><h3>{{t:home.f6Title}}</h3><p>{{t:home.f6Text}}</p></li>
         </ol>
       </div>
     </section>
@@ -120,15 +121,12 @@
         <div class="privacy">
           <div class="term reveal" role="img" aria-label="{{a:home.termLabel}}">
             <div class="term-bar"><i></i><i></i><i></i><span>~/Downloads</span></div>
-            <pre><code><span class="p">$</span> gh release verify-asset v0.4.51 \
-    RustCordSetup-0.4.51.exe -R VRonGitHub/RustCord
-<span class="d">Calculated digest for RustCordSetup-0.4.51.exe:
-  sha256:9cc055c17e807366a67e12f0db1d8acc23…
-Resolved tag v0.4.51 to sha1:53bab1d4b399…
-Loaded attestation from GitHub API</span>
+            <pre><code><span class="p">$</span> gh release verify-asset <span data-tag>{{v:tag}}</span> \
+    <span data-file="windows">{{v:fileWindows}}</span> -R VRonGitHub/RustCord
+<span class="d">{{raw:verifyDetails}}Loaded attestation from GitHub API</span>
 
-<span class="ok">✓ Verification succeeded!</span> RustCordSetup-0.4.51.exe
-  is present in release v0.4.51
+<span class="ok">✓ Verification succeeded!</span> <span data-file="windows">{{v:fileWindows}}</span>
+  is present in release <span data-tag>{{v:tag}}</span>
 <span class="p">$</span> <span class="cursor"></span></code></pre>
           </div>
           <div class="privacy-card reveal">
@@ -148,6 +146,19 @@ Loaded attestation from GitHub API</span>
             </div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="changelog-head">
+          <div>
+            <h2 class="reveal">{{t:home.changelogTitle}}</h2>
+            <p class="lede reveal">{{t:home.changelogLede}}</p>
+          </div>
+          <a class="text-link reveal" href="https://github.com/VRonGitHub/RustCord/releases">{{t:home.changelogAll}} <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+        </div>
+        {{raw:changelog}}
       </div>
     </section>
 

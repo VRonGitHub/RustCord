@@ -590,6 +590,7 @@ impl Capture {
             pointer: None,
             freshness: Some(freshness.clone()),
         };
+        let mut app = None;
         let (started, target) = match settings.source {
             SourceId::Display(id) => {
                 let monitor = find_monitor(id)?;
@@ -599,6 +600,7 @@ impl Capture {
             SourceId::Window(id) => {
                 let window = find_window(id)?;
                 let target = window.pointer_target();
+                app = audio::app_of(HWND(window.as_raw_hwnd()));
                 let started = start_item(window, settings.cursor, flags, &cancel)?;
                 (Started::Graphics(started), target)
             }
@@ -610,7 +612,7 @@ impl Capture {
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
-            audio::Audio::start(send, ready, audio_epoch)
+            audio::Audio::start(send, ready, audio_epoch, app)
                 .inspect_err(|error| log::warn!("Go Live: sharing without system audio ({error})"))
                 .ok()
         });

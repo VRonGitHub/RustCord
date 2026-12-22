@@ -25,11 +25,14 @@
 
         <h2>Check that a download is genuine</h2>
         <p>Download RustCord only from <a href="/download">rustcord.app/download</a> or its <a href="https://github.com/VRonGitHub/RustCord/releases">GitHub releases</a>. From 0.4.48 on, a published release can't be changed, and every file carries GitHub's attestation of the build that made it. With the <a href="https://cli.github.com">GitHub CLI</a>:</p>
-        <pre class="legal-code"><code>gh release verify-asset v0.4.51 RustCordSetup-0.4.51.exe -R VRonGitHub/RustCord</code></pre>
+        <pre class="legal-code"><code>gh release verify-asset <span data-tag>{{v:tag}}</span> <span data-file="windows">{{v:fileWindows}}</span> -R VRonGitHub/RustCord</code></pre>
         <p>Each file also has a <code>.sha256</code> checksum beside it:</p>
-        <pre class="legal-code"><code>sha256sum -c RustCord-0.4.51-linux-x86_64.tar.gz.sha256        # Linux
-shasum -a 256 -c RustCord-0.4.51-macos-universal.dmg.sha256    # macOS
-Get-FileHash RustCordSetup-0.4.51.exe                          # Windows (PowerShell)</code></pre>
+        <pre class="legal-code"><code><span class="c"># Linux</span>
+sha256sum -c <span data-file="linux">{{v:fileLinux}}</span>.sha256
+<span class="c"># macOS</span>
+shasum -a 256 -c <span data-file="macos">{{v:fileMacos}}</span>.sha256
+<span class="c"># Windows (PowerShell)</span>
+Get-FileHash <span data-file="windows">{{v:fileWindows}}</span></code></pre>
         <p>RustCord's automatic updates check every download against its checksum and its Ed25519 signature (the <code>.sig</code> file beside it) with a key built into RustCord, and install nothing that doesn't match.</p>
 
         <h2>Fake download sites</h2>
