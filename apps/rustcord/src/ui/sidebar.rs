@@ -2569,7 +2569,7 @@ impl RustCord {
                                 let mark = Rect::from_center_size(pos2(right - 8.0, r.center().y), vec2(16.0, 16.0));
                                 let p = ui.painter();
                                 p.text(mark.center(), Align2::CENTER_CENTER, super::soundboard::SOUNDBOARD, icon_font(14.0), t.interactive_normal);
-                                p.line_segment([mark.left_bottom() + vec2(1.0, -1.0), mark.right_top() + vec2(-1.0, 1.0)], Stroke::new(1.5, t.interactive_normal));
+                                p.line_segment([mark.left_bottom() + vec2(1.0, -1.0), mark.right_top() + vec2(-1.0, 1.0)], Stroke::new(1.5_f32, t.interactive_normal));
                                 ui.interact(mark, egui::Id::new(("soundboard_muted", id.0, uid.0)), Sense::hover()).on_hover_text(crate::i18n::tr("Soundboard Muted"));
                                 right -= 20.0;
                             }
