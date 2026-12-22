@@ -490,6 +490,9 @@ fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_e
     }
 }
 
+/// The message box gives up buttons before its text gets narrower than this.
+const COMPOSER_TEXT_MIN: f32 = 120.0;
+
 /// A mention pill's padding left and right of its name (Discord's `0 2px`).
 const PILL_PAD: f32 = 2.0;
 
@@ -1633,7 +1636,7 @@ impl RustCord {
                             let (r, _) = ui.allocate_exact_size(vec2(21.0, 24.0), Sense::hover());
                             let r = Rect::from_min_size(pos2(r.left(), r.top()), vec2(20.0, 24.0));
                             let g = super::channel_icon(channel.kind);
-                            let g = if self.store.is_private(&channel) { super::locked_icon(g) } else { g };
+                            let g = if self.store.draws_lock(&channel) { super::locked_icon(g) } else { g };
                             super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), g, t.channel_default);
                         } else {
                             // Discord: a 20 px avatar 16 px in, its status dot cut into
@@ -1968,34 +1971,13 @@ impl RustCord {
             if chat_blocker(ui, &t, "blocked_notice", None, title, None, crate::i18n::tr("Unblock")) {
                 self.set_blocked(other, false);
             }
-        } else if !self.store.can_send(&channel) && self.followable(&channel) {
+        } else if !self.store.can_send(&channel) && self.followable(&channel) && channel.guild_id.is_none_or(|g| self.held_by_timeout(g).is_none()) {
             // A server's announcement channel you can't post in: Discord's Follow.
             let title = crate::i18n::tr("Follow to get this channel's updates in your own server.");
             if chat_blocker(ui, &t, "follow_notice", None, title, None, crate::i18n::tr("Follow")) {
                 self.open_follow(ch);
             }
-        } else if let Some((g, gate)) = channel.guild_id.filter(|g| !self.store.lurking.contains(g)).and_then(|g| Some((g, self.store.send_gate(g, crate::app::now_ms() as i64)?))) {
-            // Rules screening, an application, or the server's verification
-            // level: Discord's notice instead of the box.
-            self.gate_notice(ui, &t, g, gate);
-        } else if !self.store.can_send(&channel) {
-            // Discord's locked box instead of the composer.
-            TopBottomPanel::bottom("no_permission")
-                .show_separator_line(false)
-                .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 2.0, bottom: 24.0 }))
-                .show_inside(ui, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-                    ui.painter().rect(rect, 8.0, t.input_bg, Stroke::new(1.0_f32, t.border_subtle));
-                    let lurking = channel.guild_id.is_some_and(|g| self.store.lurking.contains(&g));
-                    ui.painter().text(
-                        pos2(rect.left() + 16.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        crate::i18n::tr(if lurking { "You are in preview mode. Join this server to talk." } else { "You do not have permission to send messages in this channel." }),
-                        egui::FontId::proportional(15.0),
-                        t.text_muted,
-                    );
-                });
-        } else {
+        } else if !self.send_blocker(ui, &t, &channel, "chat") {
             TopBottomPanel::bottom("composer")
                 .show_separator_line(false)
                 // Discord: the box 8 px from the sides and the bottom.
@@ -2107,7 +2089,7 @@ impl RustCord {
             }
         }
         self.ensure_loaded(ch);
-        if self.store.can_send(&channel) {
+        if !self.send_blocker(ui, &t, &channel, "side") {
             TopBottomPanel::bottom("vc_chat_composer")
                 .show_separator_line(false)
                 .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 10.0, right: 10.0, top: 2.0, bottom: 8.0 }))
@@ -2890,6 +2872,7 @@ impl RustCord {
         ui.horizontal(|ui| {
             ui.add_space(16.0);
             ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width() - 16.0);
                 ui.spacing_mut().item_spacing.y = 6.0;
                 let (title, subtitle) = match channel.kind {
                     channel_kind::DM => {
@@ -4775,6 +4758,7 @@ impl RustCord {
                     paint_avatar(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Some(m.author.avatar_or_default(32)), m.display_name());
                     open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
                 }
+                self.timed_out_icon(ui, m);
                 let name_font = self.author_font(m, crate::style::medium(text_px()));
                 let (shown, also) = self.header_names(m);
                 let name = self
@@ -4800,6 +4784,27 @@ impl RustCord {
                 self.message_body(ui, m, color, forced, editing, actions);
             });
         });
+    }
+
+    /// Whether a message shows that its author is timed out: only to those who
+    /// could have done it, as in Discord.
+    fn shows_timed_out(&self, m: &Message) -> bool {
+        let Some(g) = self.guild_of(m) else { return false };
+        // (In this order: hardly anyone is timed out, and this runs for every
+        // message drawn.)
+        self.store.timeout_left(Some(g), m.author.id, chrono::Utc::now().timestamp()).is_some()
+            && self.store.guild_perms(g) & super::guild_pages::MODERATE_MEMBERS != 0
+            && self.mod_outranks(g, m.author.id)
+    }
+
+    /// Discord's red clock before the name of someone timed out. (Not beside
+    /// the ShowTimeoutDuration plugin's own.)
+    fn timed_out_icon(&self, ui: &mut Ui, m: &Message) {
+        if !self.shows_timed_out(m) || self.rencord.enabled(rencord::plugins::vencord_ui::SHOW_TIMEOUT_DURATION_ID).is_some() {
+            return;
+        }
+        ui.add(egui::Image::new(super::gate::clock_warning(&self.theme)).fit_to_exact_size(vec2(12.0, 12.0)))
+            .on_hover_text(crate::i18n::tr("This is only visible to moderators and indicates this user is timed out."));
     }
 
     /// Rencord's ShowTimeoutDuration: a clock beside the name of someone in a
@@ -5091,9 +5096,13 @@ impl RustCord {
                 // known until it's laid out).
                 let frame = ui.ctx().cumulative_pass_nr();
                 let playing = ui.data(|d| d.get_temp::<(Id, u64)>(egui::Id::new("chat_hover_msg"))).is_some_and(|(id, f)| id == m.id && f + 2 >= frame);
-                paint_avatar(ui, rect, Some(super::avatar_uri(&m.author, 80, playing)), m.display_name());
+                let mut dimmed = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                if self.shows_timed_out(m) {
+                    dimmed.multiply_opacity(0.5);
+                }
+                paint_avatar(&dimmed, rect, Some(super::avatar_uri(&m.author, 80, playing)), m.display_name());
                 if let Some(deco) = super::decoration_uri(&m.author, playing) {
-                    egui::Image::new(deco).paint_at(ui, rect.expand(rect.width() * 0.1));
+                    egui::Image::new(deco).paint_at(&dimmed, rect.expand(rect.width() * 0.1));
                 }
                 open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
             }
@@ -5107,6 +5116,7 @@ impl RustCord {
                     let time = RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted);
                     let time_below = super::within_width(ui, |ui| ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
+                        self.timed_out_icon(ui, m);
                         // Their Nitro display-name font (Discord's chat shows the font
                         // with the role colour; the effects are for profiles).
                         let name_font = self.author_font(m, crate::style::medium(text_px()));
@@ -6696,8 +6706,17 @@ impl RustCord {
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
-                    let buttons = if condensed { 3.0 } else { 5.0 } + if self.prefs.send_button { 1.0 } else { 0.0 } + if translate { 1.0 } else { 0.0 };
+                    // (In the narrowest panels Translate and then Gift go too:
+                    // the text needs their room.)
                     let mic_room = if mic { super::voice_message::ROOM } else { 0.0 };
+                    let mut buttons = if condensed { 2.0 } else { 4.0 } + if self.prefs.send_button { 1.0 } else { 0.0 };
+                    let mut fits = |wanted: bool| {
+                        let fits = wanted && ui.available_width() - ((buttons + 1.0) * 40.0 + 12.0) - mic_room >= COMPOSER_TEXT_MIN;
+                        buttons += if fits { 1.0 } else { 0.0 };
+                        fits
+                    };
+                    let gifts = fits(true);
+                    let translate = fits(translate);
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0) - mic_room).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
                     // layouter leaves a gap for each and the images go on top.
@@ -6871,14 +6890,16 @@ impl RustCord {
                     }
 
                     // Gift button: a gift box (opens Nitro gifting).
-                    let (r, b) = button(ui, true);
-                    let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
-                    super::compose_tools::paint_gift(ui.painter(), r.center(), c);
-                    gift = b.on_hover_text(crate::i18n::tr("Send a gift")).clicked();
+                    if gifts {
+                        let (r, b) = button(ui, true);
+                        let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        super::compose_tools::paint_gift(ui.painter(), r.center(), c);
+                        gift = b.on_hover_text(crate::i18n::tr("Send a gift")).clicked();
+                    }
 
                     if !condensed {
                         // GIF button: Discord's outlined "GIF" glyph.
-                        let (r, b) = button(ui, false);
+                        let (r, b) = button(ui, !gifts);
                         expr_buttons = expr_buttons.union(r);
                         let open = self.expression_open(ch, crate::features::ExpressionTab::Gifs);
                         let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -6909,7 +6930,7 @@ impl RustCord {
                     }
 
                     // Emoji button.
-                    let (r, b) = button(ui, false);
+                    let (r, b) = button(ui, condensed && !gifts);
                     expr_buttons = expr_buttons.union(r);
                     let open = self.expression_open(ch, crate::features::ExpressionTab::Emoji);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };

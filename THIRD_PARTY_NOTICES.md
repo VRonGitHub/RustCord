@@ -288,6 +288,12 @@ each folder), changed so text looks as it does in Chrome and so the window costs
   unicode-bidi dependencies for this. rustybuzz (a Rust port of HarfBuzz) and unicode-bidi are
   MIT licensed (unicode-bidi: MIT OR Apache-2.0) and come from crates.io.
 
+## cpal
+
+`crates/vendor/cpal` is [cpal](https://github.com/RustAudio/cpal) 0.18.2 (Apache-2.0, its licence
+text is in the folder), changed so that microphone sound Windows flags as silent is silence
+(`src/host/wasapi/stream.rs`), without its examples.
+
 ## Discord's artwork and fonts
 
 RustCord reproduces Discord's interface, and these files are Discord's (or its licensors')
