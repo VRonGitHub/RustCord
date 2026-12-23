@@ -3017,6 +3017,23 @@ pub(crate) fn paint_platform_indicators(
     total_w
 }
 
+/// SpotifyEnhance's activity indicator: a green Spotify icon beside the
+/// name of a message's author while they are listening to Spotify, with
+/// what that is as its tooltip. Inline, for `ui.horizontal` message headers.
+pub(crate) fn spotify_indicator_ui(ui: &mut Ui, presences: &std::collections::HashMap<discord::model::Id, discord::model::Presence>, user: discord::model::Id) {
+    let Some(presence) = presences.get(&user) else { return };
+    let Some(a) = presence.activities.iter().find(|a| a.name.to_lowercase() == "spotify" || a.party.as_ref().and_then(|p| p.id.as_deref()).is_some_and(|p| p.starts_with("spotify:"))) else { return };
+    let (strip, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+    egui::Image::new(add_server::tinted_svg("spotify-enhance-mark", spotify_player::SPOTIFY, Color32::from_rgb(0x1e, 0xd7, 0x60)))
+        .fit_to_exact_size(vec2(16.0, 16.0))
+        .paint_at(ui, strip);
+    let tip = match (&a.details, &a.state) {
+        (Some(d), Some(s)) => format!("{d} - {s}"),
+        _ => "Listening to Spotify".to_string(),
+    };
+    resp.on_hover_text(tip);
+}
+
 /// Inline platform icons for `ui.horizontal` message headers.
 pub(crate) fn platform_indicators_ui(
     ui: &mut Ui,

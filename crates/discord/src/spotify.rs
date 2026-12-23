@@ -38,6 +38,10 @@ pub enum Command {
     Volume(u8),
     /// Play a playlist (or album) by its `spotify:` URI.
     PlayContext(String),
+    /// Play one thing by its `spotify:` URI (a track, an episode…).
+    PlayUri(String),
+    /// Add one thing by its `spotify:` URI to the queue.
+    QueueUri(String),
     /// Move playback to this device (and keep it paused).
     Transfer(String),
 }
@@ -122,6 +126,9 @@ impl Command {
             }
             Command::Volume(v) => (Method::PUT, format!("/volume?volume_percent={}", v.min(&100)), None),
             Command::PlayContext(uri) => (Method::PUT, "/play".into(), Some(json!({ "context_uri": uri }))),
+            Command::PlayUri(uri) => (Method::PUT, "/play".into(), Some(json!({ "uris": [uri] }))),
+            // Spotify's docs show the URI query-encoded (`spotify%3Atrack%3A…`).
+            Command::QueueUri(uri) => (Method::POST, format!("/queue?uri={}", uri.replace(':', "%3A")), None),
             Command::Transfer(id) => (Method::PUT, String::new(), Some(json!({ "device_ids": [id], "play": false }))),
         }
     }
@@ -357,5 +364,10 @@ mod tests {
         assert_eq!(Command::Repeat("nonsense".into()).request().1, "/repeat?state=off");
         assert_eq!(Command::Volume(250).request().1, "/volume?volume_percent=100");
         assert_eq!(Command::Transfer("d".into()).request().1, "");
+        assert_eq!(Command::PlayUri("spotify:track:abc".into()).request().1, "/play");
+        assert_eq!(
+            Command::QueueUri("spotify:track:abc".into()).request().1,
+            "/queue?uri=spotify%3Atrack%3Aabc"
+        );
     }
 }

@@ -4721,6 +4721,25 @@ impl RustCord {
         match outcome {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
+            // SpotifyEnhance's menu entries: play/queue on your own Spotify
+            // (through the player panel's connection) or copy the clean link.
+            rencord::ActionOutcome::CopyText(text) => {
+                self.ctx.copy_text(text);
+                self.toast(crate::i18n::tr("Spotify link copied."), false);
+            }
+            rencord::ActionOutcome::SpotifyPlay { kind, id } => {
+                let uri = format!("spotify:{kind}:{id}");
+                let cmd = match kind.as_str() {
+                    "track" | "episode" => discord::spotify::Command::PlayUri(uri),
+                    _ => discord::spotify::Command::PlayContext(uri),
+                };
+                self.backend.send(Command::Spotify(crate::backend::SpotifyRequest::Do(cmd)));
+                self.toast(crate::i18n::tr("Playing on Spotify…"), false);
+            }
+            rencord::ActionOutcome::SpotifyQueue { kind, id } => {
+                self.backend.send(Command::Spotify(crate::backend::SpotifyRequest::Do(discord::spotify::Command::QueueUri(format!("spotify:{kind}:{id}")))));
+                self.toast(crate::i18n::tr("Added to your Spotify queue."), false);
+            }
             rencord::ActionOutcome::Translate { from, to, below } => {
                 if let Some(m) = self.store.message(channel, msg) {
                     let text = m.content.clone();

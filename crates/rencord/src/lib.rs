@@ -106,6 +106,13 @@ pub enum ActionOutcome {
     /// or the one it's in (`None`), into one or RustCord's language
     /// (`None`). It takes the text's place, or with `below` shows under it.
     Translate { from: Option<String>, to: Option<String>, below: bool },
+    /// Copy this text to the clipboard (SpotifyEnhance's "Copy clean link").
+    CopyText(String),
+    /// Play this Spotify media (`kind`/`id`, e.g. a track) on the user's own
+    /// Spotify. The client sends it through Discord's Spotify connection.
+    SpotifyPlay { kind: String, id: String },
+    /// Add this Spotify media to the user's Spotify queue.
+    SpotifyQueue { kind: String, id: String },
 }
 
 /// A Rencord plugin. Every hook has a no-op default, so a plugin only

@@ -1631,7 +1631,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     SpotifyRequest::Do(cmd) => match cmd {
                         Sp::Play => player.playing = true,
                         Sp::Pause => player.playing = false,
-                        Sp::Next | Sp::Previous | Sp::PlayContext(_) => player.progress_ms = 0,
+                        Sp::Next | Sp::Previous | Sp::PlayContext(_) | Sp::PlayUri(_) => player.progress_ms = 0,
+                        Sp::QueueUri(_) => {}
                         Sp::Seek(ms) => player.progress_ms = ms,
                         Sp::Shuffle(on) => player.shuffle = on,
                         Sp::Repeat(m) => player.repeat = m,

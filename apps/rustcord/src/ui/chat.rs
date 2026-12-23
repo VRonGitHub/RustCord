@@ -4776,6 +4776,9 @@ impl RustCord {
                         super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
                     }
                 }
+                if self.rencord.enabled(rencord::plugins::spotify_enhance::ID).is_some_and(|e| e.settings.bool("activityIndicator")) {
+                    super::spotify_indicator_ui(ui, &self.store.presences, m.author.id);
+                }
                 self.timeout_mark(ui, m);
             }
             ui.vertical(|ui| {
@@ -5143,6 +5146,9 @@ impl RustCord {
                             if let Some(p) = self.store.presences.get(&m.author.id) {
                                 super::platform_indicators_ui(ui, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted);
                             }
+                        }
+                        if self.rencord.enabled(rencord::plugins::spotify_enhance::ID).is_some_and(|e| e.settings.bool("activityIndicator")) {
+                            super::spotify_indicator_ui(ui, &self.store.presences, m.author.id);
                         }
                         self.timeout_mark(ui, m);
                         ui.add_space(2.0);

@@ -26,6 +26,7 @@ mod show_hidden_channels;
 mod silent_message_toggle;
 mod silent_typing;
 pub mod spotify_controls;
+pub mod spotify_enhance;
 pub mod staff_tag;
 mod text_replace;
 pub mod translate;
@@ -61,6 +62,7 @@ pub use show_hidden_channels::ShowHiddenChannels;
 pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use spotify_controls::SpotifyControls;
+pub use spotify_enhance::SpotifyEnhance;
 pub use staff_tag::StaffTag;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
@@ -107,6 +109,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),
         Box::new(SpotifyControls),
+        Box::new(SpotifyEnhance),
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(VoiceMessages),
