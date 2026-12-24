@@ -73,6 +73,7 @@ const SURFACES: &[(&str, &[&[Class]], bool)] = &[
     ("bg_message", MESSAGE, false),
     ("bg_message_hover", MESSAGE, true),
     ("bg_card", &[&[class("embedFull")]], false),
+    ("surface_high", &[&[Class { base: "user-profile-popout", companions: &[], preferred: false, hashed: false }]], false),
 ];
 
 /// The surfaces that lie on the page itself in RustCord, so over a theme's

@@ -30,6 +30,10 @@ pub enum Material {
     /// Mica with more of the wallpaper's colour, as Windows' tabbed windows
     /// have it.
     MicaAlt,
+    /// Settings → Appearance → Window Transparency: what is behind the
+    /// window, blurred or as it is. Not among a theme's choices.
+    Blurred,
+    Clear,
 }
 
 impl Material {
@@ -42,6 +46,8 @@ impl Material {
             Material::Acrylic => "Acrylic",
             Material::Mica => "Mica",
             Material::MicaAlt => "Mica Alt",
+            Material::Blurred => "Blurred",
+            Material::Clear => "Clear",
         }
     }
 
@@ -50,6 +56,8 @@ impl Material {
             Material::Acrylic => "acrylic",
             Material::Mica => "mica",
             Material::MicaAlt => "mica-alt",
+            Material::Blurred => "blurred",
+            Material::Clear => "clear",
         }
     }
 
@@ -61,8 +69,8 @@ impl Material {
             (Material::Mica, false) => [243, 243, 243],
             (Material::MicaAlt, true) => [10, 10, 10],
             (Material::MicaAlt, false) => [218, 218, 218],
-            (Material::Acrylic, true) => [44, 44, 44],
-            (Material::Acrylic, false) => [249, 249, 249],
+            (Material::Acrylic | Material::Blurred | Material::Clear, true) => [44, 44, 44],
+            (Material::Acrylic | Material::Blurred | Material::Clear, false) => [249, 249, 249],
         }
     }
 }
@@ -84,7 +92,8 @@ impl<'de> serde::Deserialize<'de> for Material {
 
 /// Turns the see-through window on or off. `dark` picks a dark or light
 /// tint, and `unfocused` keeps the window see-through while another window
-/// is active (Acrylic only). Returns whether the window is now see-through.
+/// is active (Acrylic only; Blurred and Clear always do, and work before
+/// Windows 11 22H2 too). Returns whether the window is now see-through.
 #[cfg(windows)]
 pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Material) -> bool {
     use windows_sys::Win32::Foundation::HWND;
@@ -107,8 +116,9 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Materia
                 Material::Acrylic => DWMSBT_TRANSIENTWINDOW,
                 Material::Mica => DWMSBT_MAINWINDOW,
                 Material::MicaAlt => DWMSBT_TABBEDWINDOW,
+                Material::Blurred | Material::Clear => DWMSBT_NONE,
             };
-            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) {
+            if !attribute(DWMWA_SYSTEMBACKDROP_TYPE, backdrop) && backdrop != DWMSBT_NONE {
                 return false;
             }
             attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
@@ -129,7 +139,9 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Materia
             // Staying see-through: the accent's acrylic in place of the
             // system backdrop (one of them at a time). Where the accent
             // fails, the system backdrop stays.
-            if unfocused && material == Material::Acrylic && accent(hwnd, Accent::Acrylic { dark }) {
+            if material == Material::Blurred {
+                accent(hwnd, Accent::Blur { dark });
+            } else if unfocused && material == Material::Acrylic && accent(hwnd, Accent::Acrylic { dark }) {
                 attribute(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
             } else {
                 accent(hwnd, Accent::Off);
@@ -147,9 +159,14 @@ pub fn set(hwnd: isize, on: bool, dark: bool, unfocused: bool, material: Materia
     }
 }
 
+/// Off Windows a window is see-through only if it was made so when RustCord
+/// started (see `main`), and nothing here blurs what is behind it.
 #[cfg(not(windows))]
-pub fn set(_hwnd: isize, _on: bool, _dark: bool, _unfocused: bool, _material: Material) -> bool {
-    false
+pub static MADE_TRANSPARENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(windows))]
+pub fn set(_hwnd: isize, on: bool, _dark: bool, _unfocused: bool, material: Material) -> bool {
+    on && matches!(material, Material::Blurred | Material::Clear) && MADE_TRANSPARENT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Gives the window its system menu back, or takes it away.
@@ -235,6 +252,8 @@ enum Accent {
     Off,
     /// Blurred, with RustCord's tint over it.
     Acrylic { dark: bool },
+    /// Blurred, hardly tinted: the theme's own colours lie over it.
+    Blur { dark: bool },
 }
 
 /// Sets the window accent through `SetWindowCompositionAttribute`: user32
@@ -272,6 +291,8 @@ fn accent(hwnd: windows_sys::Win32::Foundation::HWND, effect: Accent) -> bool {
     let (state, tint) = match effect {
         Accent::Off => (DISABLED, 0),
         Accent::Acrylic { dark } => (ACRYLIC, if dark { DARK_TINT } else { LIGHT_TINT }),
+        // (A tint of nothing at all would switch the blur off.)
+        Accent::Blur { dark } => (ACRYLIC, 0x2600_0000 | (if dark { DARK_TINT } else { LIGHT_TINT }) & 0x00FF_FFFF),
     };
     let user32: Vec<u16> = "user32.dll\0".encode_utf16().collect();
     // SAFETY: user32 is loaded in every process with a window, and the

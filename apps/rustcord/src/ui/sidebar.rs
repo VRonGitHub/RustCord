@@ -590,6 +590,9 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
 struct RowExtras {
     /// Hidden from @everyone: a lock on the #.
     private: bool,
+    /// A voice channel you can see but not join: Discord's padlock in place
+    /// of the speaker, and a "not allowed" pointer.
+    no_entry: bool,
     can_invite: bool,
     can_edit: bool,
     /// A voice channel with a user limit: (people in it, the limit).
@@ -630,10 +633,19 @@ struct RowOut {
 
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
-    let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
+    let icon_text = if ex.no_entry {
+        icon::LOCK
+    } else if ex.private {
+        super::locked_icon(icon_text)
+    } else {
+        icon_text
+    };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8;
     let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live };
-    let (resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
+    let (mut resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
+    if ex.no_entry {
+        resp = resp.on_hover_cursor(egui::CursorIcon::NotAllowed);
+    }
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit) = (false, false);
@@ -2209,7 +2221,6 @@ impl RustCord {
         let mut voice_profile: Option<(discord::model::User, egui::Pos2)> = None;
         let mut voice_menu: Option<(Id, Id, egui::Pos2)> = None;
         let mut stream_hover: Option<(Id, Id, egui::Pos2, Rect)> = None;
-        let mut watch_stream: Option<(Id, Id)> = None;
         let mut join_voice: Option<Id> = None;
         let mut channel_menu: Option<(Id, egui::Pos2)> = None;
         // A voice channel's status editor to open, and whether a voice channel
@@ -2343,20 +2354,25 @@ impl RustCord {
                     let ch = self.store.channels.get(id);
                     // Discord's user-limit pill: voice channels with a limit
                     // (10000 means none) that you may join.
-                    const CONNECT: u64 = 1 << 20;
                     let users = ch
                         .filter(|c| channel_kind::is_voice(c.kind) && (1..10_000).contains(&c.user_limit))
-                        .filter(|c| self.store.channel_perms(c).is_none_or(|p| p & CONNECT != 0))
+                        .filter(|c| self.store.can_connect(c))
                         .map(|c| (self.store.voice.get(id).map_or(0, Vec::len), c.user_limit));
                     let typing = if channel_kind::is_voice(*kind) { None } else { self.typing_indicator(*id, selected, muted) };
                     // Rencord's BetterNsfwTag: a badge after an age-restricted channel's name.
                     let nsfw_tag = ch.is_some_and(|c| c.nsfw) && self.rencord.enabled("BetterNsfwTag").is_some();
+                    // (Where you already are, you may stay: a moderator can
+                    // move you into a channel you couldn't join.)
+                    let no_entry = channel_kind::is_voice(*kind)
+                        && self.voice.as_ref().is_none_or(|v| v.channel != *id)
+                        && ch.is_some_and(|c| !self.store.can_connect(c) && !self.store.is_hidden(c));
                     let ex = RowExtras {
                         // Lock icon on anything hidden, not only what a
                         // @everyone deny overwrite locks (ShowHiddenChannels).
-                        private: ch.is_some_and(|c| self.store.is_private(c) || self.store.is_hidden(c)),
-                        can_invite,
-                        can_edit: can_manage,
+                        private: ch.is_some_and(|c| self.store.draws_lock(c) || self.store.is_hidden(c)),
+                        no_entry,
+                        can_invite: can_invite && !no_entry,
+                        can_edit: can_manage && !no_entry,
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
@@ -2384,6 +2400,8 @@ impl RustCord {
                         // A hidden voice channel (ShowHiddenChannels port):
                         // selecting it shows the lock screen; never connect.
                         select = Some(*id);
+                    } else if no_entry {
+                        // (Discord does nothing on a click here.)
                     } else if out.resp.clicked() && channel_kind::is_voice(*kind) {
                         if self.voice_click_joins(&out.resp, *id) {
                             join_voice = Some(*id);
@@ -2570,16 +2588,15 @@ impl RustCord {
                             } else {
                                 super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
                             }
-                            if flags.streaming && vresp.hovered() && self.member_drag.is_none() {
+                            if flags.streaming && vresp.hovered() && self.member_drag.is_none() && self.profile.is_none() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
                             }
                             if vresp.secondary_clicked() {
                                 voice_menu = Some((uid, *id, vresp.interact_pointer_pos().unwrap_or(row.center())));
                             }
                             if vresp.clicked() {
-                                if flags.streaming && Some(uid) != self.store.me_id() {
-                                    watch_stream = Some((uid, *id));
-                                } else if let Some(u) = user {
+                                // (A streamer too: Watch Stream is on their card.)
+                                if let Some(u) = user {
                                     voice_profile = Some((u, vresp.interact_pointer_pos().unwrap_or(row.center())));
                                 }
                             }
@@ -2592,6 +2609,8 @@ impl RustCord {
             self.set_category_collapsed(id, !self.collapsed.contains(&id));
         }
         if let Some((u, at)) = voice_profile {
+            // (Their profile opens where a streamer's card is.)
+            self.golive_ui.card = None;
             self.open_profile(u, Some(gid), at + vec2(16.0, -40.0));
         }
         if let Some((uid, channel, at)) = voice_menu {
@@ -2607,9 +2626,6 @@ impl RustCord {
                 }
                 _ => self.golive_ui.card = Some(crate::golive::StreamCard { streamer: uid, channel, at, row, seen, shown: None }),
             }
-        }
-        if let Some((uid, ch)) = watch_stream {
-            self.watch_from_list(uid, ch);
         }
         if let Some(id) = drag_start.filter(|_| self.channel_drag.is_none()) {
             self.channel_drag = Some(id);
@@ -2840,19 +2856,6 @@ impl RustCord {
                 Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, name_font, u, fg),
                 None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
             };
-            if let Some(u) = recipient {
-                let mut right_edge = name_rect.right();
-                if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
-                    if let Some(p) = self.store.presences.get(&u.id) {
-                        let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
-                        if w > 0.0 {
-                            right_edge += 5.0 + w;
-                        }
-                    }
-                }
-                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
-                ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
-            }
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
             let close_slot = Rect::from_center_size(pos2(inner.right() - 16.0, inner.center().y), vec2(24.0, 24.0));
@@ -2881,14 +2884,27 @@ impl RustCord {
                 let c = if resp.hovered() { t.header_primary } else { t.interactive_normal };
                 ui.painter().text(pos2(inner.right() - 16.0, inner.center().y), Align2::CENTER_CENTER, icon::PIN, icon_font(14.0), c);
             }
-            let mut x = name_rect.right() + 6.0;
+            let (mut x, mut right_edge) = (name_rect.right() + 6.0, name_rect.right());
             // (Discord's DM rows carry no APP tag for bots; only Discord's own
             // system account keeps its OFFICIAL tag.)
             if let Some(right) = recipient.filter(|u| u.system).and_then(|u| super::paint_bot_badge(&painter, x, name_y, u, t)) {
-                x = right + 4.0;
+                (x, right_edge) = (right + 4.0, right);
             }
             if let Some((tag, badge)) = &tag {
-                super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
+                right_edge = x + super::paint_tag_chip(ui, &painter, x, name_y, tag, badge.as_deref(), t);
+            }
+            // Rencord's PlatformIndicators after the name and its tag.
+            if let Some(u) = recipient {
+                if let Some(e) = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")) {
+                    if let Some(p) = self.store.presences.get(&u.id) {
+                        let w = super::paint_platform_indicators(ui, &painter, right_edge + 5.0, name_y, &p.client_status, e.settings.bool("colorMobileIndicator"), t.text_muted, &resp);
+                        if w > 0.0 {
+                            right_edge += 5.0 + w;
+                        }
+                    }
+                }
+                let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
+                ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             if let Some(sub) = &sub {
                 sub.paint(ui, &painter, pos2(inner.left() + 52.0, inner.center().y + 9.0), t.text_muted);

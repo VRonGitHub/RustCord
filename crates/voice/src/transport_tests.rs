@@ -1157,3 +1157,21 @@ async fn a_resumed_call_whose_audio_path_died_ends_so_it_can_rejoin() {
 async fn a_resumed_call_whose_audio_path_still_answers_goes_on() {
     assert_eq!(call_after_resume(AfterResume::Same).await, None);
 }
+
+#[test]
+fn ping_is_the_round_trip_of_a_udp_keepalive() {
+    let reply = |sequence: u8| [0x13, 0x37, 0xf0, 0x0d, sequence, 0, 0, 0];
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let mut ping = UdpPing::default();
+    assert_eq!(ping.arrived(at(0), &reply(1)), None, "nothing was sent");
+    ping.sent(at(0), 1);
+    ping.sent(at(5_000), 2);
+    assert_eq!(ping.arrived(at(5_010), &reply(1)), None, "a late answer to an earlier keepalive");
+    assert_eq!(ping.arrived(at(5_012), &[0x80; 60]), None, "media");
+    assert!(!ping.fresh(at(5_012)));
+    assert_eq!(ping.arrived(at(5_021), &reply(2)), Some(21));
+    assert_eq!(ping.arrived(at(5_022), &reply(2)), None, "a duplicate answer");
+    assert!(ping.fresh(at(20_000)));
+    assert!(!ping.fresh(at(20_021)), "unanswered keepalives fall back to the heartbeat");
+}
