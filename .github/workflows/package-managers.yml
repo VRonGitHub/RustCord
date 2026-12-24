@@ -234,4 +234,9 @@ jobs:
           $listed = $LASTEXITCODE -eq 0
           $title = if ($listed) { "New version: RustCord.RustCord version $env:VERSION" } else { "New package: RustCord.RustCord version $env:VERSION" }
           ./wingetcreate.exe submit --no-open --prtitle $title manifests
-          if ($LASTEXITCODE) { throw "wingetcreate submit failed" }
+          # Not an error: the release and the Scoop bucket are fine without it, and until
+          # Microsoft's contributor agreement is signed (#486) no version gets in.
+          if ($LASTEXITCODE) {
+            "::warning::winget didn't take RustCord $env:VERSION (see the log above). Its manifests are under this run's Artifacts."
+            exit 0
+          }
