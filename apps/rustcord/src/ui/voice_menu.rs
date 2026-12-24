@@ -39,6 +39,8 @@ pub enum VoiceMenuKind {
     User(Id, Id),
     /// Right-click on the stream you're watching (its streamer).
     Stream(Id),
+    /// Right-click on your own stream, in its tile or on the stage.
+    OwnStream,
     /// The channel header's bell: mute the channel, its notification level.
     Notify(Id),
     /// The user panel's Share Your Screen while you watch streams: Discord's
@@ -62,6 +64,8 @@ pub enum Sub {
     MuteFor,
     /// "Move To" voice channels.
     MoveTo,
+    /// Your stream's frame rate and resolution.
+    StreamQuality,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -98,6 +102,8 @@ enum Act {
     AttenuationStrength(f32, bool),
     ShareScreen,
     StopStreaming,
+    StreamQuality(voice::StreamQuality),
+    StreamAudio,
     StreamFullscreen(Id),
     /// Stream Zoom and Fit stream to container: (streamer, zoom, cover).
     StreamView(Id, f32, bool),
@@ -390,6 +396,7 @@ impl RustCord {
         let frame = ctx.cumulative_pass_nr();
         // A stream's menu goes with the stream.
         if matches!(menu.kind, VoiceMenuKind::Stream(streamer) if self.watched_stream_volume(streamer).is_none())
+            || (menu.kind == VoiceMenuKind::OwnStream && self.go_live.is_none())
             || (menu.kind == VoiceMenuKind::ManageStreams && !self.offers_stop_watching())
         {
             self.voice_ui.menu = None;
@@ -485,12 +492,13 @@ impl RustCord {
             _ => Vec::new(),
         };
         let live = self.go_live.is_some();
+        let own_stream = self.own_stream().filter(|_| kind == VoiceMenuKind::OwnStream);
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
             VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
-            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) => (Align2::LEFT_TOP, menu.anchor.min),
+            VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) | VoiceMenuKind::OwnStream => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
             VoiceMenuKind::ManageStreams => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
         };
@@ -685,6 +693,33 @@ impl RustCord {
                                 }
                             }
                         }
+                        VoiceMenuKind::OwnStream => {
+                            // Discord's order. Its Pop Out Stream, More Options and View
+                            // Stream Preview have nothing to open here.
+                            let Some(own) = &own_stream else { return };
+                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
+                                acts.push(Act::StopStreaming);
+                            }
+                            // (Nothing to change until it has started.)
+                            let mut on_quality = false;
+                            ui.add_enabled_ui(own.up, |ui| {
+                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Change Stream", false).clicked() {
+                                    acts.push(Act::StreamSettings);
+                                }
+                                let r = item_row(ui, &t, None, "Stream Quality", false);
+                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                on_quality = r.hovered() || r.clicked();
+                                if on_quality {
+                                    new_sub = Some((Sub::StreamQuality, r.rect.top()));
+                                }
+                                if check_row(ui, &t, "Share Stream Audio", own.audio).clicked() {
+                                    acts.push(Act::StreamAudio);
+                                }
+                            });
+                            if !on_quality && ui.rect_contains_pointer(ui.min_rect()) {
+                                clear_sub = true;
+                            }
+                        }
                         VoiceMenuKind::ManageStreams => {
                             for (streamer, name) in &manage_rows {
                                 let label = crate::i18n::trf("Stop Watching — {username}", &[("username", name)]);
@@ -834,7 +869,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo | Sub::StreamQuality => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // The default device's row as Discord's: "Windows Default" over the device's name.
@@ -881,6 +916,25 @@ impl RustCord {
                                         acts.push(Act::MoveTo(uid, *id));
                                     }
                                 }
+                            }
+                        }
+                        None if which == Sub::StreamQuality => {
+                            use crate::golive::{menu_heading, menu_radio, resolution_label};
+                            let Some(own) = &own_stream else { return };
+                            let mut row = |ui: &mut Ui, label: &str, on: bool, nitro: bool, quality: voice::StreamQuality| {
+                                let needs = own.needs(quality);
+                                if menu_radio(ui, &t, label, None, on, nitro, needs).clicked() && needs.is_none() && !on {
+                                    acts.push(Act::StreamQuality(quality));
+                                }
+                            };
+                            menu_heading(ui, &t, crate::i18n::tr("Frame Rate"));
+                            for fps in [15u32, 30, 60] {
+                                row(ui, &format!("{fps} FPS"), own.quality.fps == fps, fps == 60, voice::StreamQuality { fps, ..own.base });
+                            }
+                            separator(ui, &t);
+                            menu_heading(ui, &t, crate::i18n::tr("Screen Resolution"));
+                            for max_height in [720u32, 1080, 1440, 0] {
+                                row(ui, &resolution_label(max_height), own.quality.max_height == max_height, max_height != 720, voice::StreamQuality { max_height, ..own.base });
                             }
                         }
                         None => {
@@ -1019,6 +1073,8 @@ impl RustCord {
                     self.stop_go_live();
                     close = true;
                 }
+                Act::StreamQuality(quality) => self.set_own_stream_quality(quality),
+                Act::StreamAudio => self.toggle_own_stream_audio(),
                 Act::UserVolume(uid, v, done) => self.set_user_volume(uid, v, done),
                 Act::StreamVolume(uid, v, done) => self.set_watch_volume(uid, v / 100.0, done),
                 Act::StreamView(uid, zoom, cover) => self.set_watch_view(uid, zoom, cover),

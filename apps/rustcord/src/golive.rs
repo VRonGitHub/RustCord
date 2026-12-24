@@ -94,6 +94,25 @@ pub struct GoLive {
     preview_seq: u64,
 }
 
+/// What your own stream's right-click menu shows (see [`RustCord::own_stream`]).
+pub(crate) struct OwnStream {
+    pub quality: voice::StreamQuality,
+    pub audio: bool,
+    /// It has started: there is something to change.
+    pub up: bool,
+    /// The quality a new resolution or frame rate is picked into.
+    pub base: voice::StreamQuality,
+    premium: u8,
+    tier: Option<u8>,
+}
+
+impl OwnStream {
+    /// What unlocks `quality` here, when you can't stream at it.
+    pub fn needs(&self, quality: voice::StreamQuality) -> Option<&'static str> {
+        (!stream_quality_allowed(self.premium, self.tier, quality.max_height, quality.fps)).then(|| stream_quality_needs(quality.max_height))
+    }
+}
+
 /// Someone's stream you're watching.
 pub struct Watching {
     pub key: String,
@@ -675,6 +694,45 @@ impl RustCord {
         log::info!("go live: changing {}", g.key);
         h.change(source.clone(), quality, audio);
         g.changing = Some((source, quality, audio));
+    }
+
+    /// Your stream's quality and audio for its right-click menu, while you're live.
+    pub(crate) fn own_stream(&self) -> Option<OwnStream> {
+        let g = self.go_live.as_ref()?;
+        // (What it is changing to, so the menu shows a click at once.)
+        let (quality, audio) = g.changing.as_ref().map_or((g.quality, g.audio), |(_, quality, audio)| (*quality, *audio));
+        Some(OwnStream {
+            quality,
+            audio,
+            up: g.connected && g.handle.is_some(),
+            base: adjustable_quality(self.voice_ui.prefs.stream_preset, quality),
+            premium: self.stream_premium(),
+            tier: self.voice_guild_tier(),
+        })
+    }
+
+    /// A resolution or frame rate from that menu: the stream carries on with it, and it is
+    /// the Custom quality from now on, as in Discord.
+    pub(crate) fn set_own_stream_quality(&mut self, quality: voice::StreamQuality) {
+        if !self.can_change_stream() {
+            return;
+        }
+        let Some((source, audio)) = self.go_live.as_ref().map(|g| (g.source.clone(), g.audio)) else { return };
+        let prefs = &mut self.voice_ui.prefs;
+        (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps) = (PRESET_CUSTOM, quality.max_height, quality.fps);
+        self.voice_ui.changed();
+        self.change_go_live(source, quality, audio);
+    }
+
+    /// "Share Stream Audio" in that menu, for this stream and the next ones.
+    pub(crate) fn toggle_own_stream_audio(&mut self) {
+        if !self.can_change_stream() {
+            return;
+        }
+        let Some((source, quality, audio)) = self.go_live.as_ref().map(|g| (g.source.clone(), g.quality, !g.audio)) else { return };
+        self.voice_ui.prefs.mute_stream_audio = !audio;
+        self.voice_ui.changed();
+        self.change_go_live(source, quality, audio);
     }
 
     pub fn stop_go_live(&mut self) {
@@ -2151,7 +2209,7 @@ const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 const NITRO_PURPLE: Color32 = Color32::from_rgb(133, 71, 198);
 
 /// A menu group's name ("Stream Mode").
-fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
+pub(crate) fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let font = bold_font(12.0);
     ui.painter().text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, text, font, t.text_muted);
@@ -2160,7 +2218,7 @@ fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
 /// A menu row with Discord's radio on the right: a second line under the
 /// label when `detail` is given, the Nitro wheel after the label when `nitro`,
 /// and greyed out with the reason on hover when `needs` says what unlocks it.
-fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool, needs: Option<&str>) -> egui::Response {
+pub(crate) fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool, needs: Option<&str>) -> egui::Response {
     let sense = if needs.is_some() { Sense::hover() } else { Sense::click() };
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if detail.is_some() { 52.0 } else { 36.0 }), sense);
     let p = ui.painter();
@@ -2297,7 +2355,7 @@ fn preset_name(preset: u8) -> &'static str {
 }
 
 /// "720p", or "Source" for 0.
-fn resolution_label(height: u32) -> String {
+pub(crate) fn resolution_label(height: u32) -> String {
     if height == 0 {
         crate::i18n::tr("Source").to_owned()
     } else {
@@ -2319,6 +2377,13 @@ pub(crate) fn preset_quality(preset: u8, premium_type: u8, guild_tier: Option<u8
         PRESET_SCREENSHARE => first(&[(0, 15), (0, 5)]),
         _ => custom,
     }
+}
+
+/// The quality that a resolution or frame rate picked while live goes into: the stream's own.
+/// Screenshare's low frame rate isn't kept: Discord counts it as 30 FPS.
+fn adjustable_quality(preset: u8, quality: voice::StreamQuality) -> voice::StreamQuality {
+    let keep = preset != PRESET_SCREENSHARE && matches!(quality.fps, 15 | 30 | 60);
+    voice::StreamQuality { fps: if keep { quality.fps } else { 30 }, ..quality }
 }
 
 /// Whether Discord lets you stream at `height` (0 = Source) and `fps` in a call,
@@ -2411,6 +2476,28 @@ mod tests {
         assert_eq!(preset_quality(PRESET_SCREENSHARE, 1, None, custom), q(0, 5));
         assert_eq!(preset_quality(PRESET_SCREENSHARE, 2, None, custom), q(0, 15));
         assert_eq!(preset_quality(PRESET_CUSTOM, 0, None, custom), custom);
+    }
+
+    #[test]
+    fn a_quality_picked_while_live_keeps_the_other_half() {
+        let q = |max_height, fps| voice::StreamQuality { max_height, fps };
+        assert_eq!(adjustable_quality(PRESET_GAMING, q(1440, 60)), q(1440, 60));
+        assert_eq!(adjustable_quality(PRESET_CUSTOM, q(720, 15)), q(720, 15));
+        // From Screenshare (5 FPS, or 15 with Nitro) a resolution comes at 30 FPS.
+        assert_eq!(adjustable_quality(PRESET_SCREENSHARE, q(0, 5)), q(0, 30));
+        assert_eq!(adjustable_quality(PRESET_SCREENSHARE, q(0, 15)), q(0, 30));
+        // The settings changed since it went live: still a rate you can pick.
+        assert_eq!(adjustable_quality(PRESET_GAMING, q(0, 5)), q(0, 30));
+    }
+
+    #[test]
+    fn the_stream_menu_locks_what_you_cant_stream_at() {
+        let q = |max_height, fps| voice::StreamQuality { max_height, fps };
+        let stream = |premium, tier| OwnStream { quality: q(720, 30), audio: true, up: true, base: q(720, 30), premium, tier };
+        assert_eq!(stream(0, None).needs(q(720, 30)), None);
+        assert_eq!(stream(0, None).needs(q(720, 60)), Some(stream_quality_needs(720)));
+        assert_eq!(stream(0, Some(1)).needs(q(1080, 30)), Some(stream_quality_needs(1080)));
+        assert_eq!(stream(2, None).needs(q(0, 60)), None);
     }
 
     #[test]

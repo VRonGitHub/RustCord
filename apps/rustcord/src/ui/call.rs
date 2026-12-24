@@ -123,6 +123,17 @@ fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick
     }
 }
 
+/// The menu a right-click on a tile opens: your own stream has one of its own,
+/// everyone else's tiles (and yours without the stream) their person's.
+fn tile_menu(own_stream: bool, user: Id, channel: Id) -> super::voice_menu::VoiceMenuKind {
+    use super::voice_menu::VoiceMenuKind;
+    if own_stream {
+        VoiceMenuKind::OwnStream
+    } else {
+        VoiceMenuKind::User(user, channel)
+    }
+}
+
 /// "12:34" or "1:02:03".
 fn elapsed(d: std::time::Duration) -> String {
     let s = d.as_secs();
@@ -652,7 +663,7 @@ impl RustCord {
         let n = tiles.len().max(1);
         let (cols, size) = tile_grid(n, grid.size(), TILE_GAP);
         let mut clicked: Option<(usize, egui::Pos2)> = None;
-        let mut menu: Option<(Id, egui::Pos2)> = None;
+        let mut menu: Option<(super::voice_menu::VoiceMenuKind, egui::Pos2)> = None;
         let mut tile_act: Option<(Id, TileAct)> = None;
         let mut grid_bottom = area.bottom() - below;
         if size.x >= MIN_TILE_W {
@@ -674,7 +685,7 @@ impl RustCord {
                     clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                 }
                 if resp.secondary_clicked() {
-                    menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
+                    menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
                 }
             }
         } else {
@@ -698,13 +709,13 @@ impl RustCord {
                         clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                     }
                     if resp.secondary_clicked() {
-                        menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
+                        menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
                     }
                 }
             });
         }
-        if let Some((uid, at)) = menu {
-            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        if let Some((kind, at)) = menu {
+            self.toggle_voice_menu(kind, Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         match tile_act {
             Some((uid, TileAct::Beside)) => self.watch_stream_beside(uid),
@@ -1408,6 +1419,13 @@ mod tests {
         assert_eq!(tile_click(true, true, false, true), Stage);
         assert_eq!(tile_click(true, false, false, false), Watch);
         assert_eq!(tile_click(true, false, true, true), OwnStream, "your own stream goes onto the stage");
+    }
+
+    #[test]
+    fn your_own_stream_has_its_own_menu() {
+        use crate::ui::voice_menu::VoiceMenuKind;
+        assert_eq!(tile_menu(true, Id(1), Id(2)), VoiceMenuKind::OwnStream);
+        assert_eq!(tile_menu(false, Id(1), Id(2)), VoiceMenuKind::User(Id(1), Id(2)));
     }
 
     #[test]
