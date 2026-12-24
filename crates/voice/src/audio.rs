@@ -1865,6 +1865,25 @@ mod tests {
 mod cushion_tests {
     use super::*;
 
+    /// A call's worker on this PC's speakers, silent and with its microphone muted.
+    #[test]
+    #[ignore = "opens the real speakers (silent)"]
+    fn a_call_starts_the_real_speakers() {
+        let (capture, _captured) = mpsc::sync_channel(QUEUE);
+        let (playback, receive) = mpsc::sync_channel(QUEUE);
+        let (failed, failure) = mpsc::channel();
+        let audio = Audio::start(capture, receive, move |why| _ = failed.send(why)).unwrap();
+        audio.set_controls(true, false);
+        audio.set_ready(true);
+        for _ in 0..100 {
+            let _ = playback.try_send(both(&[0.0; 960]));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(failure.try_recv().ok(), None);
+        assert!(audio.gate.is_ready());
+        assert_eq!(audio.gate.played_revision.load(Ordering::Acquire), audio.gate.revision.load(Ordering::Acquire));
+    }
+
     #[test]
     fn speech_waits_for_a_cushion_and_a_long_queue_is_trimmed_in_pauses() {
         let (mut send, receive) = rtrb::RingBuffer::new(QUEUE);
