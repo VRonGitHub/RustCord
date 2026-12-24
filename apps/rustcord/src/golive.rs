@@ -34,7 +34,8 @@ pub const MAX_WATCHING: usize = 4;
 /// chooses the window, so the window shows screens and that picker only.
 const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
 /// The stream's sound can be limited to chosen applications (Linux, where it is captured one
-/// application at a time); elsewhere it is every application's but RustCord's.
+/// application at a time); elsewhere it is the shared window's own, or with a screen every
+/// application's but RustCord's.
 const PICKS_APPS: bool = cfg!(target_os = "linux");
 
 /// Stream generations (events of a stopped stream are ignored).

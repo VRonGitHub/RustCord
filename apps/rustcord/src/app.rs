@@ -726,6 +726,8 @@ pub struct RustCord {
     pub updater: Option<crate::updater::Updater>,
     /// Discord's "Briefly leave voice?" before restarting into an update.
     pub update_confirm: bool,
+    /// The version "Check for Updates" found that you said no to.
+    pub update_declined: Option<String>,
     /// Windows 11 corner rounding asked for (once the window exists).
     corners_rounded: bool,
     /// The see-through window last asked for (wanted, dark tint, stays
@@ -866,6 +868,7 @@ impl RustCord {
         crate::hotkey::install(&cc.egui_ctx);
         crate::emoji::install_text_emoji(&cc.egui_ctx);
         style::install_fonts(&cc.egui_ctx);
+        crate::discord_fonts::fetch_missing(&cc.egui_ctx);
         style::use_system_scroll_speed(&cc.egui_ctx);
         crate::spellcheck::install(&cc.egui_ctx);
 
@@ -1189,6 +1192,7 @@ impl RustCord {
             server_settings_shown: false,
             updater: crate::updater::Updater::start(&cc.egui_ctx),
             update_confirm: false,
+            update_declined: None,
             corners_rounded: false,
             backdrop_asked: None,
             see_through: false,
@@ -1773,6 +1777,15 @@ impl RustCord {
         self.embed_request = None;
         self.pending_place = None;
         self.quest_video = None;
+    }
+
+    /// Drop the fetched command lists whose tag matches (see `index_tags`).
+    fn forget_commands(&mut self, stale: impl Fn(&str) -> bool) {
+        let before = self.api_results.len();
+        self.api_results.retain(|tag, _| !stale(tag));
+        if self.api_results.len() != before {
+            self.compose.command_picker = None;
+        }
     }
 
     /// Drop everything fetched for the session (fetched again as needed).
@@ -2502,6 +2515,8 @@ impl RustCord {
                 self.social_loading();
                 self.gateway_session = d["session_id"].as_str().map(String::from);
                 self.auth_session = d["auth_session_id_hash"].as_str().map(String::from);
+                // What changed while disconnected was never heard of.
+                self.forget_commands(|tag| tag.starts_with("apps:"));
                 // A preview ends with the session that started it.
                 self.discovery.session_ended();
                 // Discord's sounds: from the cache, or fetched from Discord now.
@@ -2700,11 +2715,25 @@ impl RustCord {
                     self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: None });
                 }
             }
+            // A server's bots or their commands changed (a bot was removed,
+            // say), or your own apps did: their list is fetched again when it's
+            // next needed.
+            "GUILD_APPLICATION_COMMAND_INDEX_UPDATE" => {
+                if let Some(g) = Id::from_value(&d["guild_id"]) {
+                    self.forget_commands(|tag| tag == format!("apps:g:{g}"));
+                }
+            }
+            "USER_APPLICATION_UPDATE" | "USER_APPLICATION_REMOVE" => self.forget_commands(|tag| tag == "apps:me"),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.store.upsert_role(&d),
             "GUILD_ROLE_DELETE" => self.store.remove_role(&d),
             "GUILD_MEMBER_UPDATE" => {
                 if let Some(g) = Id::from_value(&d["guild_id"]) {
+                    let held = self.held_by_timeout(g).is_some();
                     self.store.remember_member(g, &d);
+                    if !held && self.held_by_timeout(g).is_some() {
+                        let name = self.store.guilds.get(&g).map_or_else(String::new, |gs| gs.guild.name.clone());
+                        self.toast(crate::i18n::trf("You received a timeout in {guildName}.", &[("guildName", &name)]), true);
+                    }
                     // A profile fetched before keeps the member as it was then:
                     // roles given or taken since (by a bot, another moderator,
                     // Server Settings) showed only after a role change from
@@ -4908,7 +4937,10 @@ impl RustCord {
         // (Over a theme's wallpaper the panels are see-through, as over the
         // see-through window's backdrop.)
         self.theme.glass = self.see_through || self.theme_extra.wallpaper_texture.is_some();
-        self.theme.glass_clear = (self.prefs.glass_transparency / 100.0).clamp(0.0, 1.0);
+        self.sync_glass();
+        if self.see_through && self.own_transparency() {
+            self.theme = self.theme.clone().over_anything();
+        }
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
         }
@@ -5156,20 +5188,28 @@ impl RustCord {
     /// Vesktop.
     fn sync_backdrop(&mut self, ctx: &egui::Context) {
         use crate::backdrop::Material;
-        if self.hwnd == 0 {
+        if cfg!(windows) && self.hwnd == 0 {
             return;
         }
         let ui_theme = self.prefs.ui_theme.see_through();
         let theme = self.theme_report.as_ref().is_some_and(|r| r.clear_window);
-        let material = if ui_theme { Material::Acrylic } else { self.prefs.see_through_material };
-        let asked = (ui_theme || theme, !self.theme.light, material == Material::Acrylic && self.prefs.glass_unfocused, material);
+        let own = self.own_transparency();
+        let material = match () {
+            _ if ui_theme => Material::Acrylic,
+            _ if own && self.prefs.window_blur => Material::Blurred,
+            _ if own => Material::Clear,
+            _ => self.prefs.see_through_material,
+        };
+        let asked = (ui_theme || theme || own, !self.theme.light, material == Material::Acrylic && self.prefs.glass_unfocused, material);
         if self.backdrop_asked != Some(asked) {
             let before = self.backdrop_asked.replace(asked);
             let on = crate::backdrop::set(self.hwnd, asked.0, asked.1, asked.2, asked.3);
             match (asked.0, on) {
+                (true, true) if own => log::info!("see-through window: on ({material:?}, Window Transparency)"),
                 (true, true) if asked.2 => log::info!("see-through window: on, asked to stay see-through while unfocused"),
                 (true, true) => log::info!("see-through window: on (Windows {material:?})"),
                 (true, false) => log::info!("see-through window: not available on this system, panels stay opaque"),
+                (false, _) if before.is_some_and(|b| b.0) => log::info!("see-through window: off"),
                 _ => {}
             }
             if on != self.see_through {
@@ -5200,6 +5240,27 @@ impl RustCord {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+    }
+
+    /// The window is see-through because of Appearance → Window
+    /// Transparency: for any theme that doesn't bring its own.
+    pub(crate) fn own_transparency(&self) -> bool {
+        self.prefs.window_transparency > 0.0 && !self.theme_brings_transparency()
+    }
+
+    /// The UI theme or the colour theme decides what shows through the
+    /// window (a CSS theme's wallpaper included).
+    pub(crate) fn theme_brings_transparency(&self) -> bool {
+        self.prefs.ui_theme.see_through() || self.theme_extra.wallpaper_texture.is_some() || self.theme_report.as_ref().is_some_and(|r| r.clear_window)
+    }
+
+    /// How see-through the panels are (when they are), 0 to 1, with text
+    /// outlined to match.
+    pub(crate) fn sync_glass(&mut self) {
+        let own = self.own_transparency() && self.see_through;
+        let percent = if own { self.prefs.window_transparency } else { self.prefs.glass_transparency };
+        self.theme.glass_clear = (percent / 100.0).clamp(0.0, 1.0);
+        crate::style::outline_text(if own { self.theme.glass_clear } else { 0.0 }, self.theme.light);
     }
 
     /// The window is see-through now.
@@ -5916,6 +5977,12 @@ impl RustCord {
     }
 }
 
+/// Whether this is a frame's first pass. egui may lay a frame out twice before
+/// it is on screen (`request_discard`), running `update` each time.
+fn first_pass(ctx: &egui::Context) -> bool {
+    ctx.output(|o| o.num_completed_passes) == 0
+}
+
 impl eframe::App for RustCord {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Minimized or in the tray, the window is a 160 x 28 sliver: lay out
@@ -5994,7 +6061,11 @@ impl eframe::App for RustCord {
                     }
                 }
             }
-        } else if std::mem::take(&mut self.start_minimized) {
+        } else if self.start_minimized && first_pass(ctx) {
+            // (Not in the first frame's second pass: eframe would show the
+            // window again after it, maximized and with RustCord still laid
+            // out for the size it had in the tray.)
+            self.start_minimized = false;
             let to_tray = self.tray_available();
             crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
             self.window_hidden = to_tray;
@@ -6309,6 +6380,29 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+#[cfg(test)]
+mod first_pass_tests {
+    use super::first_pass;
+    use eframe::egui;
+
+    /// "Start RustCord minimized" waits for the frame after the first, as eframe
+    /// shows the window in between: the first frame's second pass isn't it.
+    #[test]
+    fn a_frame_laid_out_twice_is_still_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut passes = Vec::new();
+        for _frame in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                if passes.is_empty() {
+                    ctx.request_discard("the chat's height changed");
+                }
+                passes.push(first_pass(ctx));
+            });
+        }
+        assert_eq!(passes, [true, false, true]);
+    }
 }
 
 #[cfg(test)]

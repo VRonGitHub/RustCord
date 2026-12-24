@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Only for the Website workflow: wrangler, locked with every dependency in package-lock.json.",
+  "devDependencies": {
+    "wrangler": "4.176.2"
+  }
+}

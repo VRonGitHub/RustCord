@@ -1004,7 +1004,7 @@ impl RustCord {
 
     /// Whether the role hierarchy lets you act on `user`: not yourself, never
     /// the owner, and their highest role below yours unless you own the server.
-    fn mod_outranks(&self, guild: Id, user: Id) -> bool {
+    pub(super) fn mod_outranks(&self, guild: Id, user: Id) -> bool {
         let (Some(gs), Some(me)) = (self.store.guilds.get(&guild), self.store.me_id()) else { return false };
         if user == me || gs.guild.owner_id == Some(user) {
             return false;

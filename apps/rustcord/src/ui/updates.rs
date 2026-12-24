@@ -13,6 +13,8 @@ pub const GREEN: Color32 = Color32::from_rgb(0x3d, 0x9e, 0x60);
 /// for Discord.
 pub const READY: &str = "Update Ready!";
 pub const DOWNLOADING: &str = "Downloading Update";
+const FOUND_TITLE: &str = "Update to RustCord {version}?";
+pub const FOUND_BODY: &str = "It\u{2019}s downloaded in the background and starts the next time RustCord does.";
 const LEAVE_TITLE: &str = "Briefly leave voice?";
 const LEAVE_BODY: &str = "Updating RustCord while in a voice channel will cause you to leave briefly. You\u{2019}re probably going to update anyway but, you know, just warning you.";
 const LEAVE_CONFIRM: &str = "Update anyway!";
@@ -33,6 +35,7 @@ impl RustCord {
     /// (see `stranger_confirm_ui`), with its red confirm button. Enter
     /// updates; Esc, ✕ or a click on the dimmed window cancels.
     pub fn update_confirm_ui(&mut self, ctx: &egui::Context) {
+        self.update_found_ui(ctx);
         if !self.update_confirm {
             return;
         }
@@ -48,6 +51,22 @@ impl RustCord {
             log::info!("updater: leaving the call to restart into the new version");
             self.leave_voice();
             self.restart(ctx);
+        }
+    }
+
+    /// "Check for Updates" found a new version: whether to download it, asked
+    /// once (after a "Cancel", the button in Settings still installs it).
+    fn update_found_ui(&mut self, ctx: &egui::Context) {
+        let Some(version) = self.updater.as_ref().and_then(|u| u.found()).filter(|v| self.update_declined.as_ref() != Some(v)) else { return };
+        let t = self.theme.clone();
+        let title = crate::i18n::trf(FOUND_TITLE, &[("version", &version)]);
+        let answer = Alert::new("update_found", &title, Button::primary("Update")).subtitle(crate::i18n::tr(FOUND_BODY)).enter_confirms().show(ctx, &t, |_| {});
+        if answer.confirm {
+            if let Some(u) = &self.updater {
+                u.install_found();
+            }
+        } else if answer.cancel {
+            self.update_declined = Some(version);
         }
     }
 }

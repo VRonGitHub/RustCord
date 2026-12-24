@@ -1386,7 +1386,7 @@ impl RustCord {
     /// The file option a file dropped on the window goes to (see
     /// [`file_target`]), while a command is filled in where you are.
     pub(crate) fn command_file_target(&self) -> Option<usize> {
-        let d = self.compose.command.as_ref().filter(|d| Some(d.channel) == self.current_channel)?;
+        let d = self.compose.command.as_ref().filter(|d| Some(d.channel) == self.current_channel || Some(d.channel) == self.split_thread())?;
         file_target(d, &Self::command_defs(d))
     }
 

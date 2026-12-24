@@ -24,6 +24,8 @@ const TILE_GAP: f32 = 8.0;
 const TILE_RADIUS: f32 = 8.0;
 /// How long the pointer can rest over a call before its controls fade out.
 const CONTROLS_IDLE_SECS: f64 = 3.0;
+/// The text chat beside a call is at least this wide.
+const CHAT_MIN_W: f32 = 300.0;
 /// The control bar's button sections: opaque, with Discord's faint border.
 const SECTION_BG: Color32 = Color32::from_rgb(10, 10, 12);
 const SECTION_BORDER: Color32 = Color32::from_rgba_premultiplied(24, 24, 25, 41);
@@ -282,7 +284,9 @@ impl RustCord {
         // Discord's bar: 50 px tall, 16 px off the bottom.
         let bar_h: f32 = if in_call { 82.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
-        let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
+        // (As wide as it was last dragged, but never more than half the call.)
+        let chat_max = (full.width() / 2.0).max(CHAT_MIN_W);
+        let chat_w = if self.golive_ui.chat_open { self.prefs.call_chat_width.clamp(CHAT_MIN_W, chat_max).round() } else { 0.0 };
         let main_right = full.right() - chat_w;
         let bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom()));
         let shown = if in_call { self.call_controls_shown(ui, full.with_max_x(main_right), header, bar) } else { 1.0 };
@@ -390,6 +394,16 @@ impl RustCord {
             let mut child = base.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
             if self.voice_chat_panel(&mut child, channel) {
                 self.golive_ui.chat_open = false;
+            }
+            // Its left edge is dragged for more or less room, as in Discord.
+            let grab = base.style().interaction.resize_grab_radius_side;
+            let edge = Rect::from_x_y_ranges(panel.left() - grab..=panel.left() + grab, panel.y_range());
+            let grip = base.interact(edge, egui::Id::new("call_chat_grip"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                self.prefs.call_chat_width = (full.right() - at.x).clamp(CHAT_MIN_W, chat_max).round();
+            }
+            if grip.drag_stopped() {
+                self.save_prefs();
             }
         }
         if invite {
