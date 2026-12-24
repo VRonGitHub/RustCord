@@ -143,9 +143,13 @@ impl Overlay {
 pub fn combo_pressed() -> Option<(u32, u32)> {
     use crate::hotkey::pressed;
     let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
-    // Keyboard keys only (no mouse buttons), the modifiers and Windows keys aside.
-    let key = (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| pressed(*vk))?;
-    combo(key, mods)
+    combo(key_down(pressed)?, mods)
+}
+
+/// A keyboard key that is `down` (no mouse button), the modifiers and
+/// Windows keys aside.
+pub fn key_down(down: impl Fn(u32) -> bool) -> Option<u32> {
+    (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| down(*vk))
 }
 
 /// The same from the keys RustCord's window was given (Linux and macOS,
@@ -162,7 +166,7 @@ pub fn combo_typed(input: &egui::InputState) -> Option<(u32, u32)> {
 }
 
 /// An egui key as Windows' virtual key (as shortcuts are saved).
-fn virtual_key(key: egui::Key) -> Option<u32> {
+pub(crate) fn virtual_key(key: egui::Key) -> Option<u32> {
     use egui::Key as K;
     let name = key.name();
     // A to Z and 0 to 9: their own character.
@@ -371,6 +375,21 @@ impl RustCord {
             rules.games.push(p.exe.clone());
         }
         rules
+    }
+
+    /// Whether a Go Live source (`voice::ScreenSource::id`) is a game's window:
+    /// the share then goes on in the window the game replaces it with.
+    pub(crate) fn shares_game(&self, source: &str) -> bool {
+        #[cfg(windows)]
+        {
+            let window = source.strip_prefix("window:").and_then(|id| id.parse::<u64>().ok());
+            window.is_some_and(|w| sys::is_game_window(w as isize, &self.overlay_rules().games))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = source;
+            false
+        }
     }
 
     fn overlay_rules_hash(&self) -> u64 {

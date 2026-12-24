@@ -4,7 +4,7 @@
 //! to rename it or keep its name, against the default.
 
 use crate::{Category, Cx, Plugin, PluginMeta, SettingDef};
-use discord::model::OutgoingMessage;
+use discord::model::{OutgoingMessage, Upload};
 use std::hash::{BuildHasher, Hasher};
 
 pub struct AnonymiseFileNames;
@@ -34,10 +34,15 @@ impl Plugin for AnonymiseFileNames {
     }
 
     fn before_send(&mut self, cx: &Cx, msg: &mut OutgoingMessage) -> bool {
+        self.name_uploads(cx, &mut msg.uploads);
+        true
+    }
+
+    fn name_uploads(&mut self, cx: &Cx, uploads: &mut [Upload]) {
         let method = cx.settings.text("method");
         let by_default = cx.settings.bool("anonymiseByDefault");
         // (Each attachment's own button can say otherwise.)
-        for (i, u) in msg.uploads.iter_mut().enumerate().filter(|(_, u)| u.anonymise.unwrap_or(by_default)) {
+        for (i, u) in uploads.iter_mut().enumerate().filter(|(_, u)| u.anonymise.unwrap_or(by_default)) {
             let stem = match method.as_str() {
                 "consistent" => Some(cx.settings.text("consistent")).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "image".into()),
                 "timestamp" => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string(),
@@ -45,7 +50,6 @@ impl Plugin for AnonymiseFileNames {
             };
             u.filename = renamed(&u.filename, &stem);
         }
-        true
     }
 }
 

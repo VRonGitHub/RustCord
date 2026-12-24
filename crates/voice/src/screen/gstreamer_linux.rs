@@ -710,6 +710,7 @@ mod tests {
             fps: 30,
             cursor: true,
             audio: false,
+            follow: false,
         }
     }
 

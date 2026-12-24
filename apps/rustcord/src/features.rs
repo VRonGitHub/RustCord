@@ -31,6 +31,9 @@ pub enum PickerTarget {
     Settings { channel: Id, slot: EmojiSlot },
     /// Into the bio on Settings → Profiles, at the caret.
     ProfileBio,
+    /// Into the name in the Create Channel dialog, at the caret (Unicode
+    /// emoji only: a channel's name takes no others).
+    NewChannelName,
 }
 
 /// Where a Channel Settings pick goes.
@@ -47,6 +50,15 @@ pub enum EmojiSlot {
     Trait(usize),
     /// Server Settings: the icon of the role being edited.
     RoleIcon,
+    /// Into the channel's name, at the caret. Unicode emoji only.
+    ChannelName,
+}
+
+impl EmojiSlot {
+    /// Whether only Unicode emoji go there.
+    pub fn unicode_only(self) -> bool {
+        matches!(self, Self::Trait(_) | Self::ChannelName)
+    }
 }
 
 impl EmojiSlot {
@@ -62,7 +74,7 @@ impl PickerTarget {
         match self {
             Self::React { channel, .. } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
-            Self::StatusReact { .. } | Self::ProfileBio => None,
+            Self::StatusReact { .. } | Self::ProfileBio | Self::NewChannelName => None,
         }
     }
 }
@@ -239,6 +251,8 @@ pub struct ComposeTools {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MentionQuery {
     pub channel: Id,
+    /// The message whose edit box it's typed in, else the message box.
+    pub edit: Option<Id>,
     /// '@' (members and roles), '#' (channels), ':' (emoji), or 'T' / 'G'
     /// for the words after "@time " / "@game " (`start` is that "@").
     pub sigil: char,
@@ -1367,7 +1381,7 @@ impl RustCord {
             (PickerTarget::Settings { channel, slot }, _) => {
                 // Discord offers a server's own emoji here, and Unicode ones
                 // (an own one that stopped being available isn't one).
-                if matches!(slot, EmojiSlot::Trait(_)) && matches!(picked, PickedEmoji::Custom { .. }) {
+                if slot.unicode_only() && matches!(picked, PickedEmoji::Custom { .. }) {
                     return;
                 }
                 if let PickedEmoji::Custom { id, .. } = &picked {
@@ -1410,6 +1424,14 @@ impl RustCord {
                     st.store(&ctx, id);
                 }
             }
+            (PickerTarget::NewChannelName, PickedEmoji::Unicode(e)) => {
+                let ctx = self.ctx.clone();
+                if let Some(ServerDialog::CreateChannel { name, .. }) = self.server_dialog.as_mut() {
+                    crate::ui::insert_at_caret(&ctx, crate::ui::new_channel_name_id(), name, e, 100);
+                    ctx.memory_mut(|m| m.request_focus(crate::ui::new_channel_name_id()));
+                }
+            }
+            (PickerTarget::NewChannelName, PickedEmoji::Custom { .. }) => return,
             (PickerTarget::Insert { channel }, _) => {
                 // The composer draws <:name:id> tokens as the emoji image, like Discord.
                 let text = match &picked {

@@ -1357,7 +1357,7 @@ impl RustCord {
         } else if choices.is_none() {
             let mut x = rect.left() + 12.0;
             if let Some(url) = current.and_then(|o| o.emoji.as_ref()).and_then(emoji_url) {
-                egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)));
+                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                 x += 30.0;
             }
             let fg = if current.is_some() { t.text_normal } else { t.text_muted };
@@ -1404,7 +1404,7 @@ impl RustCord {
                             }
                             let mut x = r.left() + 8.0;
                             if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
-                                egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)));
+                                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
                                 x += 30.0;
                             }
                             let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if o.default { 36.0 } else { 8.0 }, r.bottom())));

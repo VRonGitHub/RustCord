@@ -86,6 +86,10 @@ pub struct EditState {
     pub channel: Id,
     pub msg: Id,
     pub text: String,
+    /// `text` as the box opened with it: saving that changes nothing.
+    pub before: String,
+    /// Where the edit box is this frame (the "@" list goes beside it).
+    pub rect: Option<egui::Rect>,
     /// Focus the edit box on the next frame it's drawn.
     pub focus: bool,
 }
@@ -734,6 +738,8 @@ pub struct RustCord {
     /// see-through unfocused, material), so the system is asked again only
     /// when one of them changes.
     backdrop_asked: Option<(bool, bool, bool, crate::backdrop::Material)>,
+    /// When its tint was last checked (`backdrop::keep_tint`).
+    backdrop_checked: Option<Instant>,
     /// The window is see-through now (the macOS UI theme, or a theme made
     /// for a see-through window, where the system can).
     see_through: bool,
@@ -1195,6 +1201,7 @@ impl RustCord {
             update_declined: None,
             corners_rounded: false,
             backdrop_asked: None,
+            backdrop_checked: None,
             see_through: false,
             native_frame,
             frame_check,
@@ -4646,11 +4653,19 @@ impl RustCord {
         if m.meta.failed || m.meta.pending || m.meta.deleted || Some(m.author.id) != self.store.me_id() {
             return;
         }
-        self.editing = Some(EditState { channel, msg, text: m.content.clone(), focus: true });
+        let content = m.content.clone();
+        let text = self.mentions_by_name(&content, channel);
+        self.editing = Some(EditState { channel, msg, before: text.clone(), text, rect: None, focus: true });
     }
 
     pub fn save_edit(&mut self) {
         let Some(mut e) = self.editing.take() else { return };
+        if e.text == e.before {
+            return;
+        }
+        let typed = e.text.clone();
+        // Emoji and mentions typed by name, as when sending.
+        e.text = self.resolve_mentions(&self.expand_shortcodes(&typed, e.channel), e.channel);
         let unchanged = self.store.message(e.channel, e.msg).is_some_and(|m| m.content == e.text);
         if unchanged {
             return;
@@ -4663,7 +4678,7 @@ impl RustCord {
             return;
         }
         if let Some(faked) = self.fake_nitro_emojis(&e.text, e.channel) {
-            let typed = std::mem::replace(&mut e.text, faked);
+            e.text = faked;
             if self.fake_nitro_asks(e.channel) {
                 self.fake_nitro_ask = Some(crate::ui::fake_nitro::Ask::Edit { edit: e, typed });
                 return;
@@ -5238,6 +5253,11 @@ impl RustCord {
             } else if on && before.is_some_and(|b| b.3 != material) {
                 // (Another material: the theme's solid colours lie over its plain colour.)
                 self.apply_theme();
+            }
+        } else if self.see_through && self.backdrop_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
+            self.backdrop_checked = Some(Instant::now());
+            if crate::backdrop::keep_tint(self.hwnd, asked.1) {
+                log::info!("see-through window: its {} tint was switched off by something else, set again", if asked.1 { "dark" } else { "light" });
             }
         }
         // Windows' own window buttons would show through RustCord's title
@@ -6115,6 +6135,10 @@ impl eframe::App for RustCord {
         let pressed = crate::hotkey::take_toggles();
         if pressed.any() && self.screen == Screen::Main && !self.recording_toggle_key() {
             use crate::hotkey::Toggle;
+            // A shortcut on a key that types (M on its own) is typing while
+            // you write in RustCord.
+            let writing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
+            let pressed = pressed.without(|which| writing && self.voice_ui.prefs.toggle_key(which).is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)));
             if pressed.has(Toggle::Mute) {
                 self.toggle_self_mute();
             }

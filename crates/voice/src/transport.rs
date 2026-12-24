@@ -106,6 +106,8 @@ pub(crate) struct Credentials {
     pub channel: u64,
     /// The channel is a Stage, the one kind Discord may run without DAVE.
     pub stage: bool,
+    /// ...but this one's call was end-to-end encrypted before, so it has to be again.
+    pub encrypted_before: bool,
     pub session: Zeroizing<String>,
     pub token: Zeroizing<String>,
 }
@@ -406,12 +408,13 @@ fn invalid_commit_welcome(id: u16) -> Value {
     json!({"op":31,"d":{"transition_id":id}})
 }
 
-fn websocket_config() -> WebSocketConfig {
+/// `stage`: a Stage's audience of thousands can arrive as one participant list. (DAVE
+/// payloads keep their own `MAX_SIGNAL` check.)
+fn websocket_config(stage: bool) -> WebSocketConfig {
+    let limit = if stage { MAX_SIGNAL * 16 } else { MAX_SIGNAL };
     WebSocketConfig::default()
-        // A Stage's audience of thousands can arrive as one participant list; DAVE payloads
-        // keep their own `MAX_SIGNAL` check.
-        .max_message_size(Some(MAX_SIGNAL * 16))
-        .max_frame_size(Some(MAX_SIGNAL * 16))
+        .max_message_size(Some(limit))
+        .max_frame_size(Some(limit))
         .write_buffer_size(0)
         .max_write_buffer_size(MAX_SIGNAL * 2)
 }
@@ -437,6 +440,7 @@ pub(crate) static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock:
 pub(crate) async fn open_socket(
     url: &str,
     tls: &Connector,
+    stage: bool,
 ) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -448,7 +452,7 @@ pub(crate) async fn open_socket(
     }
     tokio_tungstenite::connect_async_tls_with_config(
         request,
-        Some(websocket_config()),
+        Some(websocket_config(stage)),
         false,
         Some(tls.clone()),
     )
@@ -460,13 +464,14 @@ pub(crate) async fn open_socket(
 async fn connect(
     url: &str,
     tls: &Connector,
+    stage: bool,
     failed: &'static str,
     timed_out: &'static str,
 ) -> Result<Socket, &'static str> {
     let mut outcome = failed;
     for wait in std::iter::once(Duration::ZERO).chain(RECONNECT_BACKOFF) {
         tokio::time::sleep(wait).await;
-        match timeout(CONNECT_TIMEOUT, open_socket(url, tls)).await {
+        match timeout(CONNECT_TIMEOUT, open_socket(url, tls, stage)).await {
             Ok(Ok(socket)) => return Ok(socket),
             Ok(Err(_)) => outcome = failed,
             Err(_) => outcome = timed_out,
@@ -672,7 +677,7 @@ fn resumable_close(code: u16) -> bool {
     code == 4015 || code < 4000
 }
 /// Terminal voice WebSocket close codes, named for the `Disconnected` reason.
-fn close_reason(code: u16) -> &'static str {
+pub(crate) fn close_reason(code: u16) -> &'static str {
     match code {
         4014 => DISCONNECTED_BY_DISCORD,
         4001 => "Discord voice rejected an unknown opcode (4001)",
@@ -848,6 +853,7 @@ pub(crate) async fn run(
     let mut ws = connect(
         &url,
         &tls,
+        credentials.stage,
         "Voice connection failed",
         "Voice connection timed out",
     )
@@ -934,6 +940,7 @@ pub(crate) async fn run(
             ws = connect(
                 &url,
                 &tls,
+                credentials.stage,
                 "Voice resume failed; rejoin the call",
                 "Voice resume timed out; rejoin the call",
             )
@@ -1498,6 +1505,8 @@ pub(crate) async fn run(
                                     Some(1) => {}
                                     // Only here, as the connection starts, and only for a Stage: a
                                     // later change to version 0 (opcodes 21 and 24) is refused.
+                                    // (So is one that comes with a new connection.)
+                                    Some(0) if credentials.encrypted_before => return Err("DAVE encryption downgrade was rejected"),
                                     Some(0) => dave.enter_transport_only()?,
                                     _ => return Err("Required DAVE version 1 encryption was not negotiated"),
                                 }
@@ -1701,6 +1710,7 @@ pub(crate) async fn run(
                         let data = &bytes[3..];
                         match opcode {
                             // External sender package
+                            25 if data.len() > MAX_SIGNAL => return Err("DAVE external sender validation failed"),
                             25 => dave.session.set_external_sender(data).map_err(|_| "DAVE external sender validation failed")?,
                             // Proposals
                             27 => {
@@ -1770,6 +1780,7 @@ mod tests {
             server,
             channel: 3,
             stage: false,
+            encrypted_before: false,
             session: Zeroizing::new("synthetic-session".into()),
             token: Zeroizing::new("synthetic-token".into()),
         }
@@ -2008,7 +2019,7 @@ mod tests {
         });
         let result = timeout(
             Duration::from_secs(10),
-            open_socket(&format!("wss://{address}/?v=8"), &tls),
+            open_socket(&format!("wss://{address}/?v=8"), &tls, false),
         )
         .await
         .unwrap();

@@ -330,7 +330,7 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
 /// last `.theme-…` it names, if any, is the light one for the light base, a
 /// dark one for a dark base (every dark theme's rules count for the others,
 /// as with variables).
-fn for_theme(selector: &str, class: &str) -> bool {
+pub(super) fn for_theme(selector: &str, class: &str) -> bool {
     let lower = selector.to_ascii_lowercase();
     let Some(i) = lower.rfind(".theme-") else { return true };
     let name = &lower[i + 1..];

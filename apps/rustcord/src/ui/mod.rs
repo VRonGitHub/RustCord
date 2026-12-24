@@ -47,6 +47,7 @@ pub use settings::mic_meter;
 mod profile_effect;
 pub(crate) mod profile_theme;
 mod server;
+pub use server::new_channel_name_id;
 mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
@@ -995,6 +996,14 @@ pub fn animating() -> bool {
     ANIMATE.load(std::sync::atomic::Ordering::Relaxed) && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether a sticker that should move now does. With "Animate on
+/// interaction" (which High Performance Mode turns on) one moves because you
+/// point at it, so Reduced Motion doesn't stop it.
+pub fn sticker_plays() -> bool {
+    let relaxed = std::sync::atomic::Ordering::Relaxed;
+    ANIMATE.load(relaxed) && (!REDUCED_MOTION.load(relaxed) || sticker_animation() == 1)
+}
+
 /// Settings → Accessibility → Reduced motion: nothing animates.
 pub static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Settings → Process Viewer → High Performance Mode: extras that cost
@@ -1562,7 +1571,7 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
         LinePiece::Emoji(url) => {
             let r = Rect::from_min_size(pos2(x + 1.0, pos.y - size / 2.0), vec2(size, size));
             if painter.clip_rect().contains_rect(r) {
-                egui::Image::new(std::mem::take(url)).paint_at(ui, r);
+                paint_contained(ui, r, egui::Image::new(std::mem::take(url)));
             }
             x = r.right() + 1.0;
         }
@@ -1757,6 +1766,40 @@ pub fn emoji_text_edit(ui: &mut Ui, text: &mut String, multiline: bool, font: Fo
     let out = edit.font(font.clone()).text_color(color).layouter(&mut layouter).show(ui);
     paint_emoji_gaps(ui, &out, gap);
     out
+}
+
+/// Draws `widget` over what is already laid out, at `rect`, and leaves the
+/// layout as it is. ([`Ui::put`] moves it to just under the widget: with a
+/// button in the middle of a header, what comes next covers the rest of it.)
+pub fn put_over(ui: &mut Ui, rect: Rect, widget: impl egui::Widget) -> Response {
+    let layout = egui::Layout::centered_and_justified(ui.layout().main_dir());
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout)).add(widget)
+}
+
+/// Puts `insert` at the caret of the text box `id`, whose text is `text`,
+/// and the caret after it; nothing if that makes it longer than `limit`.
+pub fn insert_at_caret(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &str, limit: usize) {
+    let len = text.chars().count();
+    if len + insert.chars().count() > limit {
+        return;
+    }
+    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+    let at = state.cursor.char_range().map_or(len, |r| r.primary.index.max(r.secondary.index).min(len));
+    let byte = text.char_indices().nth(at).map_or(text.len(), |(b, _)| b);
+    text.insert_str(byte, insert);
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + insert.chars().count()))));
+    state.store(ctx, id);
+}
+
+/// A field's emoji button (`size` px square), which opens a picker.
+pub fn emoji_button(ui: &mut Ui, t: &Theme, id: egui::Id, size: f32) -> Response {
+    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    let resp = ui.interact(r, id, Sense::click()).on_hover_text(crate::i18n::tr("Select emoji")).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 4.0, crate::style::overlay(0.12));
+    }
+    paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), icon::EMOJI, if resp.hovered() { t.header_primary } else { t.interactive_normal });
+    resp
 }
 
 /// [`emoji_text_edit`] in a field's usual font and colour (egui's own).
@@ -2064,6 +2107,25 @@ pub fn paint_cover(ui: &Ui, rect: Rect, uri: &str, rounding: egui::Rounding) {
         let uv = Rect::from_min_max(pos2((1.0 - vw) / 2.0, (1.0 - vh) / 2.0), pos2((1.0 + vw) / 2.0, (1.0 + vh) / 2.0));
         img.uv(uv).rounding(rounding).paint_at(ui, rect);
     }
+}
+
+/// Paint an image whole inside `rect`, centred, keeping its proportions (CSS
+/// `object-fit: contain`). How Discord shows emoji: a custom one needn't be
+/// square.
+pub fn paint_contained(ui: &Ui, rect: Rect, img: egui::Image<'_>) {
+    match img.load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => egui::widgets::paint_texture_at(ui.painter(), contained(rect, texture.size), img.image_options(), &texture),
+        // (Loading, or it failed: what egui shows then.)
+        _ => img.paint_at(ui, rect),
+    }
+}
+
+/// The largest rect of `size`'s proportions that fits in `rect`, centred.
+pub fn contained(rect: Rect, size: egui::Vec2) -> Rect {
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return rect;
+    }
+    Rect::from_center_size(rect.center(), size * (rect.width() / size.x).min(rect.height() / size.y))
 }
 
 /// A shape at `alpha` of its strength (meshes and filled rects; others as is).
@@ -3688,5 +3750,41 @@ mod gif_auto_play_tests {
     fn a_gif_that_does_not_play_shows_its_first_frame() {
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
+    }
+}
+
+#[cfg(test)]
+mod put_over_tests {
+    use super::*;
+
+    /// #improve-rustcord: a button in a header pulled the list up over it.
+    #[test]
+    fn a_widget_put_over_a_header_leaves_what_comes_next_below_it() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let (head, _) = ui.allocate_exact_size(vec2(200.0, 86.0), Sense::hover());
+                let button = Rect::from_min_size(head.min + vec2(150.0, 16.0), vec2(32.0, 32.0));
+                let resp = put_over(ui, button, egui::Label::new("x"));
+                assert!(button.expand(1.0).contains_rect(resp.rect));
+                assert_eq!(ui.cursor().top(), head.bottom());
+            });
+        });
+    }
+}
+
+#[cfg(test)]
+mod contained_tests {
+    use super::*;
+
+    /// A wide or tall emoji keeps its shape, centred in its square.
+    #[test]
+    fn a_picture_that_isnt_square_keeps_its_proportions() {
+        let cell = Rect::from_min_size(pos2(10.0, 20.0), vec2(40.0, 40.0));
+        assert_eq!(contained(cell, vec2(96.0, 96.0)), cell);
+        assert_eq!(contained(cell, vec2(96.0, 48.0)), Rect::from_min_size(pos2(10.0, 30.0), vec2(40.0, 20.0)));
+        assert_eq!(contained(cell, vec2(24.0, 96.0)), Rect::from_min_size(pos2(25.0, 20.0), vec2(10.0, 40.0)));
+        assert_eq!(contained(cell, vec2(0.0, 96.0)), cell);
     }
 }

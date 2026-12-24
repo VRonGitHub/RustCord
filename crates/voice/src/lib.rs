@@ -27,6 +27,7 @@
 //!         server_id: 2, // guild_id, or the channel id for DM calls
 //!         channel_id: 3,
 //!         stage: false,
+//!         encrypted_before: false,
 //!     },
 //!     rt,
 //!     |event| println!("{event:?}"),
@@ -128,6 +129,9 @@ pub struct VoiceConfig {
     /// The channel is a Stage: Discord may run it without end-to-end encryption, which is
     /// refused everywhere else.
     pub stage: bool,
+    /// This call was end-to-end encrypted on an earlier connection: one without is then
+    /// refused, on a Stage too.
+    pub encrypted_before: bool,
 }
 impl fmt::Debug for VoiceConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -384,6 +388,7 @@ impl VoiceHandle {
             server: cfg.server_id,
             channel: cfg.channel_id,
             stage: cfg.stage,
+            encrypted_before: cfg.encrypted_before,
             session: Zeroizing::new(cfg.session_id),
             token: Zeroizing::new(cfg.token),
         };
@@ -649,7 +654,7 @@ impl Camera {
             settings.cursor = false;
             let preview = video_receive::Output::new(wake);
             let preview_wanted = Arc::new(AtomicBool::new(true));
-            let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone())?;
+            let (worker, video) = screen::Worker::start(settings, None, preview.clone(), preview_wanted.clone(), Arc::default())?;
             Ok(Camera { _worker: worker, preview, preview_wanted, failure: video.failure.clone(), video: Mutex::new(Some(video)) })
         }
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -736,6 +741,11 @@ pub struct ScreenSource {
     /// The desktop itself asks which screen or window to share (Linux's screen-sharing
     /// portal), so the picker can't show it: see [`ScreenSource::pick`].
     pub system_picker: bool,
+    /// The window is a game's (the application knows; [`screen_sources`] says no). Games
+    /// close their window and open another on the way in and out of fullscreen: the share
+    /// goes on in that one (Windows; see [`StreamHandle::followed`]). For anything else a new
+    /// window may be another document, and the share ends.
+    pub game: bool,
     /// What the desktop's picker approved, for as long as a clone of this source lives.
     picked: Option<screen::Pick>,
 }
@@ -784,6 +794,7 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             name: source.name,
             is_window: matches!(source.id, screen::SourceId::Window(_)),
             system_picker: source.id == screen::SourceId::Portal,
+            game: false,
             picked: None,
         })
         .collect())
@@ -972,6 +983,8 @@ struct StreamInner {
     preview_wanted: Arc<AtomicBool>,
     /// What the running connection announces, once the capture has switched to it.
     changes: tokio::sync::mpsc::Sender<screen::Settings>,
+    /// The window the share followed its game to (0: none).
+    followed: Arc<AtomicU64>,
     events: Arc<Events<StreamEvent>>,
 }
 impl StreamInner {
@@ -998,7 +1011,9 @@ impl StreamInner {
         if source.needs_pick() {
             return Err("Choose what to share again");
         }
-        let settings = screen::Settings::new(id, screen::source_size(id)?, quality, with_audio)?;
+        let mut settings =
+            screen::Settings::new(id, screen::source_size(id)?, quality, with_audio)?;
+        settings.follow = source.game;
         let outcome = self
             .worker
             .lock()
@@ -1041,6 +1056,13 @@ impl StreamHandle {
                 error: Some("Could not start screen capture worker".into()),
             });
         }
+    }
+    /// The id of the window that is shared now, once the share has followed a game
+    /// ([`ScreenSource::game`]) to a new one: what a reconnection or a change of quality has
+    /// to start from.
+    pub fn followed(&self) -> Option<String> {
+        let id = self.inner.followed.load(Ordering::Acquire);
+        (id != 0).then(|| screen::SourceId::Window(id).encode())
     }
     /// The latest captured frame, downscaled to at most 1280 wide (cheap: a shared picture).
     /// Previews are rendered only while this is being read, at most 15 per second.
@@ -1132,6 +1154,7 @@ impl VoiceHandle {
         let (stopper, mut stop) = Stopper::new();
         let preview = video_receive::Output::new(wake);
         let preview_wanted = Arc::new(AtomicBool::new(true));
+        let followed = Arc::new(AtomicU64::new(0));
         let (changes, changed) = tokio::sync::mpsc::channel(1);
         let inner = Arc::new(StreamInner {
             stopper,
@@ -1139,6 +1162,7 @@ impl VoiceHandle {
             preview: preview.clone(),
             preview_wanted: preview_wanted.clone(),
             changes,
+            followed: followed.clone(),
             events: events.clone(),
         });
         let supervisor = inner.clone();
@@ -1150,8 +1174,9 @@ impl VoiceHandle {
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
                 let (worker, video) = tokio::task::spawn_blocking(move || {
                     let size = screen::source_size(id)?;
-                    let settings = screen::Settings::new(id, size, quality, with_audio)?;
-                    screen::Worker::start(settings, source.picked, preview, preview_wanted)
+                    let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
+                    settings.follow = source.game;
+                    screen::Worker::start(settings, source.picked, preview, preview_wanted, followed)
                 })
                 .await
                 .map_err(|_| "Screen capture worker could not start")??;
@@ -1307,6 +1332,7 @@ mod tests {
             server_id: 30,
             channel_id: 3,
             stage: false,
+            encrypted_before: false,
         }
     }
     fn stream_config(endpoint: &str) -> StreamConfig {
@@ -1567,6 +1593,7 @@ mod tests {
             name: "Display".into(),
             is_window: false,
             system_picker: false,
+            game: false,
             picked: None,
         };
         for (endpoint, source) in [
@@ -1698,6 +1725,7 @@ mod tests {
             name: "Display".into(),
             is_window: false,
             system_picker: false,
+            game: false,
             picked: None,
         };
         let cancelled = || Arc::new(AtomicBool::new(true));
@@ -1722,6 +1750,7 @@ mod tests {
             name: "gone".into(),
             is_window: true,
             system_picker: false,
+            game: false,
             picked: None,
         };
         assert!(screen_thumbnail(&source, 160).is_none());

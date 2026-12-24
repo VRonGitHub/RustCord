@@ -8,11 +8,14 @@
 //! looked up among the PC's fonts by the app, and so is the wallpaper
 //! (`--background-image`, or a picture on the page's root), which the app
 //! lays behind see-through panels. What a theme paints on Discord's own
-//! elements through their class names is read too (see `surfaces`).
+//! elements through their class names is read too (see `surfaces`), and
+//! the colours of a theme that has nothing else are told by what it paints
+//! most (see `palette`).
 //! Layout rules (sizes, positions) can't be translated.
 
 use std::collections::{BTreeMap, HashMap};
 
+mod palette;
 mod surfaces;
 
 pub type Rgba = [u8; 4];
@@ -231,6 +234,7 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
         }
     }
     surfaces::translate(&css, class, &vars, &mut t);
+    palette::infer(&css, class, &vars, &mut t);
     layout_warnings(&vars, &mut t.warnings);
     t
 }

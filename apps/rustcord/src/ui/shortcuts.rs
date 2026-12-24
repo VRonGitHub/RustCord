@@ -426,9 +426,38 @@ pub(crate) fn current_bindings(id: &str, mac: bool, overrides: &crate::keybinds:
     spec(id).map(|s| s.defaults.iter().filter(|d| d.on.matches(mac)).map(Def::binding).collect()).unwrap_or_default()
 }
 
-/// Whether `candidate` is already another shortcut's combination.
+/// Whether shortcut `s` answers to `b` now.
+fn answers(s: &KeybindSpec, mac: bool, overrides: &crate::keybinds::KeybindOverrides, b: &crate::keybinds::Binding) -> bool {
+    match overrides.get(s.id) {
+        Some(own) => own.as_ref() == Some(b),
+        // (With "Shift doesn't matter" counted: Ctrl + Shift + R reloads too.)
+        None => s.defaults.iter().any(|d| {
+            d.on.matches(mac) && d.key.name() == b.key && d.modifier == b.modifier && d.alt == b.alt && d.shift.is_none_or(|shift| shift == b.shift)
+        }),
+    }
+}
+
+/// Whether `candidate` is taken: another shortcut's combination, one of the
+/// inbox's (which can't be changed), a text box's own, or on Windows one of
+/// the Custom Keybinds, which work in any app.
 pub(crate) fn conflicts(overrides: &crate::keybinds::KeybindOverrides, mac: bool, id: &str, candidate: &crate::keybinds::Binding) -> bool {
-    SPECS.iter().filter(|s| s.id != id).any(|s| current_bindings(s.id, mac, overrides).iter().any(|b| b == candidate))
+    let inbox = candidate.modifier && !candidate.alt && candidate.key() == Some(if candidate.shift { Key::E } else { Key::I });
+    inbox
+        || candidate.edits_text(mac)
+        || candidate.virtual_key().is_some_and(|(vk, mods)| crate::hotkey::is_toggle(vk, mods))
+        || SPECS.iter().any(|s| s.id != id && answers(s, mac, overrides, candidate))
+}
+
+/// Gives shortcuts their built-in combinations back. One recorded for
+/// another shortcut meanwhile leaves that one, which goes back to its own.
+pub(crate) fn reset(overrides: &mut crate::keybinds::KeybindOverrides, mac: bool, ids: &[&str]) {
+    let mut back: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    while let Some(id) = back.pop() {
+        overrides.remove(&id);
+        let Some(s) = spec(&id) else { continue };
+        let taken = overrides.iter().filter(|(_, b)| b.as_ref().is_some_and(|b| answers(s, mac, &Default::default(), b)));
+        back.extend(taken.map(|(other, _)| other.clone()));
+    }
 }
 
 /// A recorded binding's keys, as the shortcut list draws them.
@@ -814,6 +843,10 @@ impl RustCord {
         let signed_in = self.screen == Screen::Main && self.captcha.is_none();
         let combos = self.shortcuts_open;
         let keybinds = &self.prefs.keybinds;
+        // (A Custom Keybind answers in any app, this window too.)
+        let global = |key: Key, m: Modifiers| {
+            crate::keybinds::Binding::from_key(key, m).and_then(|b| b.virtual_key()).is_some_and(|(vk, mods)| crate::hotkey::is_toggle(vk, mods))
+        };
         // The chat keys count only while the chat is what's in front (looked
         // into only when one of their keys went down).
         let chat_key = ctx.input(|i| {
@@ -843,6 +876,7 @@ impl RustCord {
                     return false;
                 }
                 let Some(act) = action_with(*key, *modifiers, MAC, keybinds)
+                    .filter(|_| !global(*key, *modifiers))
                     .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (ringing || *a != Action::AnswerCall))
                 else {
                     return true;
@@ -1357,6 +1391,25 @@ mod tests {
     }
 
     #[test]
+    fn resetting_a_shortcut_takes_its_combination_back() {
+        use crate::keybinds::{Binding, KeybindOverrides};
+        let ctrl = |key: &str, shift| Some(Binding { key: key.into(), modifier: true, alt: false, shift });
+        // Search moved to Ctrl + J, Pins took Ctrl + F and Settings Ctrl + P.
+        let mut overrides = KeybindOverrides::from([
+            ("search".to_string(), ctrl("J", false)),
+            ("pins".to_string(), ctrl("F", false)),
+            ("settings".to_string(), ctrl("P", false)),
+            ("mute".to_string(), ctrl("Q", true)),
+        ]);
+        reset(&mut overrides, false, &["search"]);
+        assert_eq!(overrides.keys().collect::<Vec<_>>(), ["mute"]);
+        let press = |key| action_with(key, Modifiers { ctrl: true, command: true, ..Default::default() }, false, &overrides);
+        assert_eq!(press(Key::F), Some(Action::Search));
+        assert_eq!(press(Key::P), Some(Action::Pins));
+        assert_eq!(press(Key::Comma), Some(Action::Settings));
+    }
+
+    #[test]
     fn keybinds_follow_the_platform_and_spot_conflicts() {
         use crate::keybinds::{Binding, KeybindOverrides};
         let mut overrides = KeybindOverrides::new();
@@ -1370,6 +1423,11 @@ mod tests {
         overrides.insert("mute".into(), None);
         assert!(current_bindings("mute", false, &overrides).is_empty());
         assert!(!conflicts(&overrides, false, "deafen", &ctrl_shift_m));
+        // Reload answers with Shift held too; Ctrl + I opens the inbox; Ctrl + A selects all.
+        for (key, shift) in [(Key::R, true), (Key::I, false), (Key::A, false)] {
+            let taken = Binding { key: key.name().into(), modifier: true, alt: false, shift };
+            assert!(conflicts(&overrides, false, "deafen", &taken), "{key:?}");
+        }
         // Defaults follow the platform: Back is Alt + Left off macOS, ⌘ [ on it.
         assert_eq!(current_bindings("back", false, &overrides), vec![Binding { key: "Left".into(), modifier: false, alt: true, shift: false }]);
         assert_eq!(current_bindings("back", true, &overrides), vec![Binding { key: "OpenBracket".into(), modifier: true, alt: false, shift: false }]);

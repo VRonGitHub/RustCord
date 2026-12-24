@@ -41,9 +41,12 @@ mod audio;
 mod cursor;
 #[path = "duplication_windows.rs"]
 mod duplication;
+#[path = "follow_windows.rs"]
+mod follow;
 #[path = "fullscreen_windows.rs"]
 mod fullscreen;
 
+pub(crate) use follow::Followed;
 pub(crate) use fullscreen::Watch;
 
 const MAX_SOURCES: usize = 64;

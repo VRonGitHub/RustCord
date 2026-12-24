@@ -516,6 +516,53 @@ fn composer_atoms(text: &str, picked: &[crate::features::PickedMention]) -> Vec<
     atoms
 }
 
+/// An emoji or a mention pill is one thing to the keyboard, like Discord:
+/// Backspace / Delete beside one removes all of it (an emoji is `<:name:id>`,
+/// or several code points, underneath), not one character of it. For the
+/// focused box `id`, before it draws; returns where its caret was.
+fn delete_whole_atom(ui: &Ui, id: egui::Id, text: &mut String, picked: &[crate::features::PickedMention]) -> Option<egui::text::CCursorRange> {
+    let caret = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())?;
+    if caret.primary.index != caret.secondary.index {
+        return Some(caret);
+    }
+    let at = caret.primary.index;
+    let atoms = composer_atoms(text, picked);
+    for (key, back) in [(Key::Backspace, true), (Key::Delete, false)] {
+        let hit = atoms.iter().find(|(s, n)| *n > 1 && if back { *s < at && at <= s + n } else { *s <= at && at < s + n });
+        let Some(&(s, n)) = hit else { continue };
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+            text.replace_range(char_to_byte(text, s)..char_to_byte(text, s + n), "");
+            if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(s))));
+                st.store(ui.ctx(), id);
+            }
+            break;
+        }
+    }
+    Some(caret)
+}
+
+/// The caret never rests inside an emoji or a mention pill: an arrow key
+/// steps over it (`before`: where the caret was), a click lands on its
+/// nearer side.
+fn keep_caret_off_atoms(ui: &Ui, id: egui::Id, out: &mut egui::text_edit::TextEditOutput, text: &str, picked: &[crate::features::PickedMention], before: Option<usize>) {
+    let Some(r) = out.state.cursor.char_range() else { return };
+    let p = r.primary.index;
+    let atoms = composer_atoms(text, picked);
+    let Some(&(s, n)) = atoms.iter().find(|(s, n)| *s < p && p < s + n) else { return };
+    let to = match before {
+        Some(o) if o >= s + n => s,
+        Some(o) if o <= s => s + n,
+        _ if p - s < s + n - p => s,
+        _ => s + n,
+    };
+    let primary = egui::text::CCursor::new(to);
+    let secondary = if r.secondary.index == p { primary } else { r.secondary };
+    out.state.cursor.set_char_range(Some(egui::text::CCursorRange { primary, secondary }));
+    out.state.clone().store(ui.ctx(), id);
+    ui.ctx().request_repaint();
+}
+
 /// A pill's colours: its role colour (`color`, 0 for none) on a tint of it,
 /// else Discord's mention blue on the accent, as [`role_chip`] draws them.
 pub(super) fn pill_colors(t: &crate::style::Theme, color: u32) -> (Color32, Color32) {
@@ -685,7 +732,7 @@ fn paint_composer_emoji(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &s
             continue;
         }
         if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), r.size()) {
-            painter.image(texture.id, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            painter.image(texture.id, super::contained(r, texture.size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
     }
 }
@@ -794,12 +841,24 @@ fn system_text(m: &Message, who: &str) -> Option<String> {
         18 | 46 | FRIEND_REQUEST_ACCEPTED => return None,
         _ => {
             if m.content.is_empty() {
+                note_unknown_kind(m.kind);
                 crate::i18n::trf("{who} did something RustCord can't display yet.", &[("who", &who)])
             } else {
                 return None;
             }
         }
     })
+}
+
+/// Notes in the log, once each, which of Discord's message types RustCord
+/// can't draw yet (the number says what to add).
+fn note_unknown_kind(kind: u8) {
+    static SEEN: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&kind) {
+        seen.push(kind);
+        log::info!("chat: messages of type {kind} can't be shown yet");
+    }
 }
 
 /// How long a call lasted, the way Discord says it ("a few seconds", "5 minutes").
@@ -1228,11 +1287,13 @@ fn game_chip(ui: &mut Ui, t: &crate::style::Theme, name: &str, icon: Option<Stri
 /// their full size.
 fn inline_emoji(ui: &mut Ui, url: String, text_size: f32, emoji_size: f32) -> Response {
     if emoji_size > text_size * 1.5 {
-        return ui.add(egui::Image::new(url).fit_to_exact_size(vec2(emoji_size, emoji_size)).sense(Sense::click()));
+        let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, emoji_size), Sense::click());
+        super::paint_contained(ui, rect, egui::Image::new(url));
+        return resp;
     }
     let row_h = ui.fonts(|f| f.row_height(&FontId::proportional(text_size)));
     let (rect, resp) = ui.allocate_exact_size(vec2(emoji_size, row_h.min(emoji_size)), Sense::click());
-    egui::Image::new(url).paint_at(ui, Rect::from_center_size(rect.center(), vec2(emoji_size, emoji_size)));
+    super::paint_contained(ui, Rect::from_center_size(rect.center(), vec2(emoji_size, emoji_size)), egui::Image::new(url));
     resp
 }
 
@@ -2047,11 +2108,13 @@ impl RustCord {
 
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
             let mut actions = Vec::new();
+            self.edit_mention_keys(ui, ch);
             let mut editing = self.editing.take();
             super::gray_text(ui, true);
             self.message_list(ui, &channel, &name, &mut editing, &mut actions);
             super::gray_text(ui, false);
             self.editing = editing;
+            self.track_edit_mention(ui.ctx(), ch);
             for a in actions {
                 self.apply_action(a);
             }
@@ -2157,11 +2220,13 @@ impl RustCord {
         }
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
             let mut actions = Vec::new();
+            self.edit_mention_keys(ui, ch);
             let mut editing = self.editing.take();
             super::gray_text(ui, true);
             self.message_list(ui, &channel, &name, &mut editing, &mut actions);
             super::gray_text(ui, false);
             self.editing = editing;
+            self.track_edit_mention(ui.ctx(), ch);
             for a in actions {
                 self.apply_action(a);
             }
@@ -3745,6 +3810,7 @@ impl RustCord {
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
         let mine = Some(m.author.id) == me;
         let can_edit = live && mine && editable(m);
+        let can_reply = self.can_reply(ch);
         // Discord's MessageTypesSets.UNDELETABLE: group DM and call notices.
         let can_delete = live && (mine || self.can_manage_messages(ch)) && !matches!(m.kind, 1..=5 | 21);
         // Not with the keyboard in charge, nor while this message's emoji
@@ -3774,7 +3840,7 @@ impl RustCord {
                     tools.push(Tool::Thread);
                 }
                 // Your own message's Reply moves up here (Edit has its place).
-                if can_edit {
+                if can_edit && can_reply {
                     tools.push(Tool::Reply);
                 }
             }
@@ -3785,10 +3851,10 @@ impl RustCord {
                 }
                 tools.push(Tool::AddReaction);
             }
-            if !can_edit {
-                tools.push(Tool::Reply);
-            } else {
+            if can_edit {
                 tools.push(Tool::Edit);
+            } else if can_reply {
+                tools.push(Tool::Reply);
             }
             tools.push(Tool::Forward);
             if m.flags & HAS_THREAD != 0 && !self.can_create_thread(m) {
@@ -4480,7 +4546,7 @@ impl RustCord {
         let icon = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(20.0, 20.0));
         let tint = Color32::WHITE.gamma_multiply(p.emoji);
         match (r.emoji.id, r.emoji.name.as_deref()) {
-            (Some(id), _) => egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint).paint_at(ui, icon),
+            (Some(id), _) => super::paint_contained(ui, icon, egui::Image::new(super::emoji_img(id, r.emoji.animated, 48)).tint(tint)),
             (None, Some(name)) => egui::Image::new(twemoji_url(name)).tint(tint).paint_at(ui, icon),
             _ => {}
         }
@@ -4828,7 +4894,13 @@ impl RustCord {
                     .on_hover_cursor(CursorIcon::PointingHand);
                 open_profile(&name, actions);
                 if let Some(also) = also {
-                    ui.label(RichText::new(format!("({also})")).size(text_px() * 0.85).color(t.text_muted));
+                    // (Cut short like the name, or left out where there's no room.)
+                    let room = compact_name_room(ui.available_width());
+                    if room >= 32.0 {
+                        ui.allocate_ui_with_layout(vec2(room, line), Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(Label::new(RichText::new(format!("({also})")).size(text_px() * 0.85).color(t.text_muted)).truncate());
+                        });
+                    }
                 }
                 self.role_dot(ui, m);
                 super::bot_badge(ui, t, &m.author);
@@ -5289,19 +5361,24 @@ impl RustCord {
                 ui.painter().circle_stroke(c, 9.0, Stroke::new(2.0_f32, ring));
             }
         }
+        let replying = self.reply.as_ref().is_some_and(|r| r.channel == m.channel_id && r.msg == m.id);
         let mut fill = t.bg_message;
         if picked {
             fill = t.accent.gamma_multiply(0.12);
         } else if m.meta.deleted && m.meta.deleted_style == DeletedStyle::Overlay {
             fill = t.danger.gamma_multiply(0.15);
+        } else if replying {
+            // The message you're replying to stands out, as on Discord.
+            fill = t.accent.gamma_multiply(0.12);
         } else if mentions_me {
             fill = t.bg_mentioned;
         } else if hovered || focused {
             fill = t.bg_message_hover;
         }
         ui.painter().set(bg, Shape::rect_filled(rect, 0.0, fill));
-        if mentions_me {
-            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, Color32::from_rgb(0xf0, 0xb2, 0x32));
+        if replying || mentions_me {
+            let bar = if replying { t.accent } else { Color32::from_rgb(0xf0, 0xb2, 0x32) };
+            ui.painter().rect_filled(Rect::from_min_size(rect.min, vec2(2.0, rect.height())), 0.0, bar);
         }
         if focused {
             super::message_keys::MessageFocus::paint_ring(ui, rect);
@@ -5468,28 +5545,40 @@ impl RustCord {
         let translation = self.translator.get(m.id, &m.content);
 
         if let Some(es) = editing.as_mut().filter(|e| e.msg == m.id) {
-            let id = egui::Id::new(("edit", m.id.0));
+            let id = super::mentions::edit_id(m.id);
             let has_focus = ui.memory(|mem| mem.has_focus(id));
             let save = has_focus && self.compose.remove_attachment.is_none() && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(Modifiers::NONE, Key::Enter));
             let mut cancel = self.compose.remove_attachment.is_none() && ui.input(|i| i.key_pressed(Key::Escape));
-            Frame::none()
+            // Emoji show as pictures and mentions as pills, as in the message box.
+            let picked = &self.compose.picked;
+            let frame = Frame::none()
                 .fill(t.input_bg)
                 .rounding(8.0)
                 .inner_margin(Margin::symmetric(12.0, 8.0))
                 .show(ui, |ui| {
-                    let r = ui.add(
-                        TextEdit::multiline(&mut es.text)
-                            .id(id)
-                            .frame(false)
-                            .desired_rows(1)
-                            .desired_width(f32::INFINITY)
-                            .font(FontId::proportional(15.0)),
-                    );
+                    let caret_before = if has_focus { delete_whole_atom(ui, id, &mut es.text, picked) } else { None };
+                    let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
+                        let job = composer_layout(ui, t, text, picked, FontId::proportional(text_px()), t.text_normal, wrap);
+                        ui.fonts(|f| f.layout_job(job))
+                    };
+                    let pills = ui.painter().add(Shape::Noop);
+                    let mut out = TextEdit::multiline(&mut es.text)
+                        .id(id)
+                        .frame(false)
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY)
+                        .font(FontId::proportional(text_px()))
+                        .layouter(&mut layouter)
+                        .show(ui);
+                    paint_composer_pills(ui, t, pills, &out, &es.text, picked);
+                    keep_caret_off_atoms(ui, id, &mut out, &es.text, picked, caret_before.map(|r| r.primary.index));
+                    paint_composer_emoji(ui, &out, &es.text, &|_| egui::Vec2::ZERO);
                     if es.focus {
-                        r.request_focus();
+                        out.response.request_focus();
                         es.focus = false;
                     }
                 });
+            es.rect = Some(frame.response.rect);
             let mut save_click = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
@@ -5857,7 +5946,7 @@ impl RustCord {
                         Some(id) => super::emoji_img(id, emoji.animated, 48),
                         None => twemoji_url(emoji.name.as_deref().unwrap_or_default()),
                     };
-                    egui::Image::new(url).paint_at(ui, Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
+                    super::paint_contained(ui, Rect::from_center_size(r.center(), vec2(20.0, 20.0)), egui::Image::new(url));
                     if resp.clicked() {
                         actions.push(UiAction::React { channel: ch, msg: m.id, emoji, burst: false, location: FORUM_TOOLBAR });
                     }
@@ -6672,26 +6761,7 @@ impl RustCord {
                 self.add_upload_bytes(ch, "message.txt".into(), text.into_bytes());
             }
         }
-        // An emoji or a mention pill is one thing to the keyboard, like
-        // Discord: Backspace / Delete beside one removes all of it (an emoji
-        // is `<:name:id>`, or several code points, underneath), not one
-        // character of it.
-        let caret_before = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range());
-        if let Some(at) = caret_before.filter(|r| focused && r.primary.index == r.secondary.index).map(|r| r.primary.index) {
-            let spans = composer_atoms(&draft, &self.compose.picked);
-            for (key, back) in [(Key::Backspace, true), (Key::Delete, false)] {
-                let hit = spans.iter().find(|(s, n)| *n > 1 && if back { *s < at && at <= s + n } else { *s <= at && at < s + n });
-                let Some(&(s, n)) = hit else { continue };
-                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-                    draft.replace_range(char_to_byte(&draft, s)..char_to_byte(&draft, s + n), "");
-                    if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
-                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(s))));
-                        st.store(ui.ctx(), id);
-                    }
-                    break;
-                }
-            }
-        }
+        let caret_before = if focused { delete_whole_atom(ui, id, &mut draft, &self.compose.picked) } else { TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()) };
         // egui moves the caret on a right-click; keep a selection for Cut / Copy.
         let kept_selection = ui
             .input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary))
@@ -6846,24 +6916,7 @@ impl RustCord {
                     }
                     paint_composer_pills(ui, &t, pill_backgrounds, &out, &draft, &self.compose.picked);
                     paint_rtl_selection(ui, rtl_selection, &out);
-                    // The caret never rests inside an emoji or a mention pill: an
-                    // arrow key steps over it, a click lands on its nearer side.
-                    if let Some(r) = out.state.cursor.char_range() {
-                        let p = r.primary.index;
-                        if let Some(&(s, n)) = composer_atoms(&draft, &self.compose.picked).iter().find(|(s, n)| *s < p && p < s + n) {
-                            let to = match caret_before.map(|c| c.primary.index) {
-                                Some(o) if o >= s + n => s,
-                                Some(o) if o <= s => s + n,
-                                _ if p - s < s + n - p => s,
-                                _ => s + n,
-                            };
-                            let primary = egui::text::CCursor::new(to);
-                            let secondary = if r.secondary.index == p { primary } else { r.secondary };
-                            out.state.cursor.set_char_range(Some(egui::text::CCursorRange { primary, secondary }));
-                            out.state.clone().store(ui.ctx(), id);
-                            ui.ctx().request_repaint();
-                        }
-                    }
+                    keep_caret_off_atoms(ui, id, &mut out, &draft, &self.compose.picked, caret_before.map(|r| r.primary.index));
                     let fx_state = fx_style.active().then(|| super::typing_fx::state(ui.ctx(), id));
                     let fx_guard = fx_state.as_ref().map(|s| {
                         let mut st = s.lock().unwrap_or_else(|e| e.into_inner());
@@ -7065,7 +7118,10 @@ impl RustCord {
         let other = self.compose.composer_owner.filter(|&o| o != ch && (Some(o) == self.current_channel || Some(o) == self.split_thread()));
         if other.is_none() {
             self.compose.composer_rect = Some((ch, composer_frame));
-            self.track_mention(ui.ctx(), ch, id, &draft);
+            // (A message being edited has the list then.)
+            if self.focused_edit(ui.ctx()).is_none() {
+                self.track_mention(ui.ctx(), ch, id, &draft);
+            }
         }
         if resp.changed() && !draft.trim().is_empty() {
             self.maybe_send_typing(ch);
@@ -7641,7 +7697,7 @@ impl RustCord {
                             if mine && editable(&m) && menu_row(ui, &t, icon::EDIT, "Edit Message", false, false).clicked() {
                                 choice = Some(Choice::Edit);
                             }
-                            if menu_row(ui, &t, icon::REPLY, "Reply", false, false).clicked() {
+                            if self.can_reply(cm.channel) && menu_row(ui, &t, icon::REPLY, "Reply", false, false).clicked() {
                                 choice = Some(Choice::Reply);
                             }
                             if menu_row(ui, &t, icon::FORWARD, "Forward", false, false).clicked() {

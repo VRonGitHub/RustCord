@@ -1428,6 +1428,7 @@ mod tests {
         assert_eq!(tile_menu(false, Id(1), Id(2)), VoiceMenuKind::User(Id(1), Id(2)));
     }
 
+    #[test]
     fn a_dm_call_shows_who_is_in_it_and_who_is_rung_not_the_rest() {
         let (me, ferris, corro, clippy, bot, gone) = (Id(1), Id(2), Id(3), Id(4), Id(5), Id(9));
         let group = [ferris, corro, clippy, bot];

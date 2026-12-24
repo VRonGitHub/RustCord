@@ -40,6 +40,28 @@ impl Binding {
             && self.shift == m.shift
     }
 
+    /// Whether a text box has its own use for this combination, so that as an
+    /// app-wide shortcut it would take it away: selecting, copying, undoing,
+    /// moving and deleting by word, and the letters typed with AltGr (which
+    /// is Ctrl + Alt; ⌥ on macOS).
+    pub fn edits_text(&self, mac: bool) -> bool {
+        let Some(key) = self.key() else { return false };
+        let character = key.symbol_or_name().chars().count() == 1 && !matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
+        let typed = if mac { self.alt && !self.modifier } else { self.alt && self.modifier && !self.shift };
+        let moves = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::Backspace | Key::Delete);
+        let edits = matches!(key, Key::A | Key::C | Key::X | Key::V | Key::Z | Key::Y | Key::Insert);
+        (typed && character) || (self.modifier && !self.alt && (moves || edits)) || (mac && self.alt && moves)
+    }
+
+    /// This combination as Windows' virtual key and `overlay::MOD_*` bits, as
+    /// toggle keybinds are saved.
+    pub fn virtual_key(&self) -> Option<(u32, u32)> {
+        use crate::overlay::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+        let mods = [(self.alt, MOD_ALT), (self.modifier, MOD_CONTROL), (self.shift, MOD_SHIFT)];
+        let mods = mods.into_iter().filter(|(on, _)| *on).fold(0, |m, (_, bit)| m | bit);
+        Some((crate::overlay::virtual_key(self.key()?)?, mods))
+    }
+
     /// The egui key this binding's name stands for.
     pub fn key(&self) -> Option<Key> {
         Key::from_name(&self.key)
@@ -78,6 +100,33 @@ pub fn stop_recording(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys(key: Key, modifier: bool, alt: bool, shift: bool) -> Binding {
+        Binding { key: key.name().into(), modifier, alt, shift }
+    }
+
+    #[test]
+    fn text_boxes_keep_their_own_combinations() {
+        for key in [Key::A, Key::C, Key::V, Key::X, Key::Z, Key::Backspace, Key::ArrowLeft] {
+            assert!(keys(key, true, false, false).edits_text(false), "{key:?}");
+        }
+        assert!(keys(Key::Z, true, false, true).edits_text(false));
+        // AltGr + E is Ctrl + Alt + E, and ⌥ E types on macOS.
+        assert!(keys(Key::E, true, true, false).edits_text(false));
+        assert!(keys(Key::E, false, true, false).edits_text(true) && !keys(Key::E, false, true, false).edits_text(false));
+        for free in [keys(Key::M, true, false, true), keys(Key::K, true, false, false), keys(Key::F2, false, false, false), keys(Key::ArrowUp, true, true, false)] {
+            assert!(!free.edits_text(false) && !free.edits_text(true), "{free:?}");
+        }
+    }
+
+    #[test]
+    fn combinations_are_known_by_windows_codes() {
+        use crate::overlay::{MOD_ALT, MOD_CONTROL, MOD_SHIFT};
+        assert_eq!(keys(Key::F2, false, false, false).virtual_key(), Some((0x71, 0)));
+        assert_eq!(keys(Key::M, true, false, true).virtual_key(), Some((0x4d, MOD_CONTROL | MOD_SHIFT)));
+        assert_eq!(keys(Key::Num0, false, true, false).virtual_key(), Some((0x30, MOD_ALT)));
+        assert_eq!(keys(Key::Comma, true, false, false).virtual_key(), Some((0xbc, MOD_CONTROL)));
+    }
 
     #[test]
     fn recorded_bindings_need_a_modifier_or_an_f_key() {

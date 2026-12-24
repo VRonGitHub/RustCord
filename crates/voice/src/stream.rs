@@ -465,7 +465,7 @@ pub(crate) async fn run_stream(
         .map(|video| StreamReady::new(video.ready.clone()));
     let tls = tls_connector()?;
     emit(StreamStatus::Connecting);
-    let mut ws = timeout(Duration::from_secs(15), open_socket(&url, &tls))
+    let mut ws = timeout(Duration::from_secs(15), open_socket(&url, &tls, false))
         .await
         .map_err(|_| "Stream connection timed out")?
         .map_err(|_| "Stream connection failed")?;
@@ -1211,6 +1211,10 @@ pub(crate) async fn run_stream(
                         }
                     }
                     Message::Ping(data) => send(&mut ws, Message::Pong(data)).await?,
+                    // (Codes a new connection would only get again are named.)
+                    Message::Close(Some(frame)) if matches!(u16::from(frame.code), 4004 | 4012 | 4016 | 4017 | 4020) => {
+                        return Err(crate::transport::close_reason(u16::from(frame.code)));
+                    }
                     Message::Close(_) => return Err("Discord stream connection closed"),
                     _ => {}
                 }

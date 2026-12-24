@@ -81,6 +81,11 @@ impl Pressed {
     pub fn has(self, which: Toggle) -> bool {
         self.0 & which.bit() != 0
     }
+
+    /// The ones `leave_out` doesn't name.
+    pub fn without(self, leave_out: impl Fn(Toggle) -> bool) -> Self {
+        Toggle::ALL.into_iter().filter(|t| self.has(*t) && leave_out(*t)).fold(self, |left, t| Self(left.0 & !t.bit()))
+    }
 }
 
 /// The toggle keybinds pressed since the last call.
@@ -185,13 +190,39 @@ pub fn pressed(_: u32) -> bool {
     false
 }
 
-/// A key or extra mouse button that is down right now (for recording a
-/// shortcut). The left and right mouse buttons don't count: they're how you
-/// click the button that records.
-pub fn any_pressed() -> Option<u32> {
+/// The keys and buttons that were down already when recording a shortcut
+/// began, until they are let go: the Enter that clicked the record button, or
+/// a key Windows takes for held (a stuck one, or one a tool or an odd
+/// keyboard keeps down) is none you pressed for the shortcut.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Before(Option<[u64; 4]>);
+
+impl Before {
+    /// Look again: `now` is what is down ([`others_down`]).
+    fn look(&mut self, now: [u64; 4]) {
+        self.0.get_or_insert(now).iter_mut().zip(now).for_each(|(b, n)| *b &= n);
+    }
+
+    fn has(&self, vk: u32) -> bool {
+        self.0.is_some_and(|b| b[(vk as usize / 64) & 3] & (1 << (vk % 64)) != 0)
+    }
+}
+
+/// A key or extra mouse button pressed since recording began (for recording
+/// a shortcut). The left and right mouse buttons don't count: they're how
+/// you click the button that records.
+pub fn any_pressed(before: &mut Before) -> Option<u32> {
+    before.look(others_down(0));
     // 4 middle button, 5/6 side buttons, 8.. keyboard. The generic Shift /
     // Ctrl / Alt codes (0x10–0x12) are skipped for their left/right ones.
-    (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12)).find(|vk| pressed(*vk))
+    (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12) && !before.has(*vk)).find(|vk| pressed(*vk))
+}
+
+/// Whether a key on its own types or edits text: a toggle shortcut on one
+/// stays quiet while you write in RustCord, and Settings says that it
+/// answers whenever the key is typed elsewhere.
+pub fn types_text(vk: u32) -> bool {
+    matches!(vk, 0x08 | 0x09 | 0x0d | 0x20..=0x28 | 0x2e | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xdf | 0xe2)
 }
 
 /// The middle mouse button's code.
@@ -211,19 +242,19 @@ fn is_modifier_key(vk: u32) -> bool {
     (0xa0..=0xa5).contains(&vk)
 }
 
-/// The one left or right Shift, Ctrl or Alt down right now (for recording it
-/// as a shortcut on its own): `Some(0)` while more than one is.
+/// The one left or right Shift, Ctrl or Alt pressed since recording began (for
+/// recording it as a shortcut on its own): `Some(0)` while more than one is.
 #[cfg(windows)]
-pub fn modifier_key_down() -> Option<u32> {
+pub fn modifier_key_down(before: &Before) -> Option<u32> {
     // AltGr is Right Alt with a Left Ctrl that Windows adds.
     let right_alt = pressed(0xa5);
-    let mut down = (0xa0..=0xa5u32).filter(|vk| pressed(*vk) && !(right_alt && *vk == 0xa2));
+    let mut down = (0xa0..=0xa5u32).filter(|vk| pressed(*vk) && !before.has(*vk) && !(right_alt && *vk == 0xa2));
     let first = down.next()?;
     Some(if down.next().is_some() { 0 } else { first })
 }
 
 /// The keys and buttons down right now besides `key` (a Shift, Ctrl or Alt
-/// shortcut on its own), as 256 bits.
+/// shortcut on its own; 0: none), as 256 bits.
 fn others_down(key: u32) -> [u64; 4] {
     let mut bits = [0u64; 4];
     for vk in 1..=254u32 {
@@ -258,6 +289,19 @@ fn button_bit(vk: u32) -> u32 {
     }
 }
 
+/// Whether pressing a shortcut takes pressing `vk`: its key, or one of the
+/// mouse buttons held with it.
+pub fn combo_uses((key, mods): (u32, u32), vk: u32) -> bool {
+    vk != 0 && (key == vk || mods & button_bit(vk) != 0)
+}
+
+/// Whether a toggle keybind (System → Custom Keybinds) is this key with
+/// exactly these `overlay::MOD_*` modifiers. RustCord's own shortcut on it
+/// then stays quiet: both would answer the one press.
+pub fn is_toggle(vk: u32, mods: u32) -> bool {
+    vk != 0 && TOGGLE_KEYS.iter().any(|slot| slot.load(Ordering::Acquire) == (vk & 0xffff) | mods << 16)
+}
+
 /// The mouse buttons of a shortcut, its key's and the ones held with it, as bits.
 /// (Toggle shortcuts are recorded on Windows only.)
 #[cfg(any(windows, test))]
@@ -290,14 +334,15 @@ pub fn record_step(best: &mut Option<(u32, u32)>, now: Option<(u32, u32)>) -> Op
 }
 
 /// A Toggle Mute / Toggle Deafen shortcut being pressed right now (for
-/// recording it, through [`record_step`]), as (key, modifiers): what the
-/// overlay's lock shortcut takes ([`crate::overlay::combo_pressed`]: a key
-/// with Shift, Ctrl or Alt, or an F key), or middle and side mouse buttons,
-/// which may be one on its own: it types nothing. (Shift, Ctrl or Alt on its
-/// own is recorded when it's let go: see [`modifier_key_down`].)
+/// recording it, through [`record_step`]), as (key, modifiers): any key with
+/// or without Shift, Ctrl and Alt, as in Discord, or middle and side mouse
+/// buttons. (Shift, Ctrl or Alt on its own is recorded when it's let go: see
+/// [`modifier_key_down`].)
 #[cfg(windows)]
-pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
-    mouse_combo(pressed, held_modifiers()).or_else(crate::overlay::combo_pressed)
+pub fn toggle_combo_pressed(before: &mut Before) -> Option<(u32, u32)> {
+    before.look(others_down(0));
+    let fresh = |vk| pressed(vk) && !before.has(vk);
+    mouse_combo(fresh, held_modifiers()).or_else(|| Some((crate::overlay::key_down(fresh)?, held_modifiers())))
 }
 
 /// Whether a press of one toggle shortcut would also set off the other: the
@@ -332,10 +377,12 @@ pub fn is_push_to_talk(vk: u32) -> bool {
     vk != 0 && PTT_KEY.load(Ordering::Acquire) == vk
 }
 
-/// Whether `vk` is the Push-to-Talk key or a toggle keybind's key (with any
-/// modifiers), so RustCord leaves its own use of it alone.
+/// Whether `vk` is the Push-to-Talk key or part of a toggle keybind (its key
+/// with any modifiers, or a mouse button held with it), so RustCord leaves
+/// its own use of it alone.
 pub fn is_bound(vk: u32) -> bool {
-    is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| vk != 0 && slot.load(Ordering::Acquire) & 0xffff == vk)
+    let part_of = |v: u32| v != 0 && combo_uses((v & 0xffff, v >> 16), vk);
+    is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
 }
 
 /// The side mouse buttons' codes: Mouse 4 (back) and Mouse 5 (forward).
@@ -614,6 +661,24 @@ mod tests {
     }
 
     #[test]
+    fn a_key_held_before_recording_counts_once_it_was_let_go() {
+        let bits = |keys: &[u32]| keys.iter().fold([0u64; 4], |mut b, vk| {
+            b[*vk as usize / 64] |= 1 << (vk % 64);
+            b
+        });
+        let mut before = Before::default();
+        assert!(!before.has(0x0d));
+        // Enter clicked the button; 0xe8 is one a tool keeps down.
+        before.look(bits(&[0x0d, 0xe8]));
+        assert!(before.has(0x0d) && before.has(0xe8) && !before.has(0x56));
+        before.look(bits(&[0xe8, 0x56]));
+        assert!(!before.has(0x0d) && before.has(0xe8) && !before.has(0x56));
+        before.look(bits(&[0x0d]));
+        assert!(!before.has(0x0d) && !before.has(0xe8));
+        assert!(types_text(0x4d) && types_text(0x20) && !types_text(0x70) && !types_text(0x13) && !types_text(5));
+    }
+
+    #[test]
     fn recording_keeps_every_mouse_button_pressed_until_they_are_let_go() {
         let mut best = None;
         // Mouse 5, then Mouse 4 too, then Mouse 5 let go first.
@@ -659,6 +724,16 @@ mod tests {
         assert_eq!(toggle_hits(&keys, &mut down, |_| false, || 0, none), 0);
         // ` alone is typing.
         assert_eq!(toggle_hits(&keys, &mut down, |vk| vk == 0xc0, || 0, none), 0);
+    }
+
+    #[test]
+    fn a_shortcut_uses_every_mouse_button_in_it() {
+        // Mouse 4 + Mouse 5: Push to Talk on either would open with it.
+        let both = (MOUSE_FORWARD, MOD_MOUSE4);
+        assert!(combo_uses(both, MOUSE_BACK) && combo_uses(both, MOUSE_FORWARD));
+        assert!(!combo_uses(both, MIDDLE_BUTTON) && !combo_uses(both, 0x4d) && !combo_uses(both, 0));
+        // Ctrl + M is M's, not a mouse button's.
+        assert!(combo_uses((0x4d, crate::overlay::MOD_CONTROL), 0x4d) && !combo_uses((0x4d, crate::overlay::MOD_CONTROL), MOUSE_BACK));
     }
 
     #[test]

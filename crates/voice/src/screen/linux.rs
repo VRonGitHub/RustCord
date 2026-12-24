@@ -1149,6 +1149,7 @@ mod tests {
             None,
             preview.clone(),
             Arc::new(AtomicBool::new(true)),
+            Arc::default(),
         )
         .unwrap();
         // As when the stream is secure and someone watches.

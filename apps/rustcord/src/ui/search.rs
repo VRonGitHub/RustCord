@@ -46,7 +46,7 @@ impl SearchSuggest {
     }
 }
 
-/// Is `url` a video of this message's (attached, or an embed's file)?
+/// Is `url` a video or audio file of this message's (attached, or an embed's file)?
 fn plays(m: &Message, url: &str) -> bool {
     m.attachments.iter().any(|a| a.url == url) || m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| v.proxy_url.as_deref() == Some(url))
 }
@@ -72,8 +72,9 @@ impl RustCord {
         self.send_search(sent, query);
     }
 
-    /// Stops a video playing in a result, before the results go, unless the
-    /// open channel's chat has the message too: nothing else could stop it.
+    /// Stops a video, audio file or voice message playing in a result, before
+    /// the results go, unless the open channel's chat has the message too:
+    /// nothing else could stop it.
     pub(crate) fn stop_search_players(&mut self) {
         let Some((_, Some(Ok((_, hits))))) = &self.search else { return };
         let playing = self.embed_view.as_ref().and_then(|v| v.playing).map(|((msg, _), _)| msg);
@@ -82,11 +83,20 @@ impl RustCord {
         let only_here = |plays: &dyn Fn(&Message) -> bool| hits.iter().any(plays) && !chat.iter().any(plays);
         let embed = playing.is_some_and(|id| only_here(&|m| m.id == id));
         let video = url.is_some_and(|url| only_here(&|m| plays(m, url)));
+        let audio = self.audio.current.as_ref().is_some_and(|p| only_here(&|m| plays(m, &p.url)));
+        // (Clicked, still downloading: it would start with nothing to stop it.)
+        let audio_soon = self.audio.waiting_for.as_ref().is_some_and(|url| only_here(&|m| plays(m, url)));
         if let Some(v) = self.embed_view.as_mut().filter(|_| embed) {
             v.stop();
         }
         if video {
             self.video_player = None;
+        }
+        if audio {
+            self.audio.current = None;
+        }
+        if audio_soon {
+            self.audio.waiting_for = None;
         }
     }
 

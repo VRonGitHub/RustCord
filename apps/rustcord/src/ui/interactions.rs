@@ -478,6 +478,7 @@ impl RustCord {
             self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
             return;
         }
+        self.rencord.name_uploads(&mut uploads);
         let tag = format!("formfiles:{nonce}");
         self.api_results.remove(&tag);
         self.api_pending.insert(tag.clone());

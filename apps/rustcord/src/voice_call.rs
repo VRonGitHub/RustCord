@@ -140,6 +140,11 @@ pub struct VoiceSession {
     /// The connection is end-to-end encrypted; a Stage's may not be. Means something only
     /// while `connected`.
     pub encrypted: bool,
+    /// This call has been end-to-end encrypted, or connected to a channel that has to be.
+    /// Every later connection of it (another voice server, a rejoin, a Stage a moderator
+    /// moved you to) has to be encrypted too: talking without takes joining that Stage
+    /// yourself.
+    pub secured: bool,
     /// Discord closed the call's socket (moved or disconnected by a moderator): the
     /// gateway says which.
     pub dropped: bool,
@@ -610,10 +615,11 @@ impl VoicePrefs {
         }
     }
 
-    /// A toggle keybind on the Push to Talk key (with or without modifiers):
+    /// A toggle keybind on the Push to Talk key (with or without modifiers),
+    /// or with it as one of its mouse buttons:
     /// pressing it would also hold Push to Talk, so the toggle stays off.
     pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
-        self.push_to_talk && self.toggle_key(which).is_some_and(|(key, _)| key == self.ptt_key)
+        self.push_to_talk && self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.ptt_key))
     }
 
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
@@ -1052,6 +1058,7 @@ impl RustCord {
                 started: true,
                 connected: true,
                 encrypted: !self.is_stage(channel),
+                secured: false,
                 dropped: false,
                 ping: Some(30),
                 speaking: HashSet::new(),
@@ -1350,6 +1357,7 @@ impl RustCord {
             started: false,
             connected: false,
             encrypted: false,
+            secured: false,
             dropped: false,
             ping: None,
             speaking: HashSet::new(),
@@ -1588,6 +1596,11 @@ impl RustCord {
                     OwnState::In(c) => {
                         // Moved to another channel by someone: Discord's "moved" sound.
                         if v.channel != c {
+                            // A Stage's connection may lack end-to-end encryption, which
+                            // the new channel needs: it gets one of its own.
+                            if v.connected && !v.encrypted {
+                                v.connected = false;
+                            }
                             moved = v.connected_at.is_some();
                             v.channel = c;
                             v.speaking.clear();
@@ -1649,9 +1662,11 @@ impl RustCord {
         v.joined_at = Instant::now();
         // A new generation: the call it replaces (voice server move) ends quietly.
         v.gen = next_gen();
+        // (Not only once it says it is encrypted: a move to a Stage may come first.)
+        v.secured |= !stage;
         let server = v.guild.unwrap_or(v.channel);
         log::info!("voice: connecting to {} (call {}, {} ms after the join)", endpoint_name(&endpoint), v.gen, v.joined_at.elapsed().as_millis());
-        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage });
+        self.backend.send(Command::VoiceConnect { gen: v.gen, user, session_id, token, endpoint, server, channel: v.channel, stage, encrypted_before: v.secured });
     }
 
     /// The call dropped (or never came up): rejoin automatically, waiting a little longer
@@ -1784,6 +1799,7 @@ impl RustCord {
                 log::info!("voice: connected (call {gen}) {} ms after the join", v.joined_at.elapsed().as_millis());
                 v.connected = true;
                 v.encrypted = encrypted;
+                v.secured |= encrypted;
                 let first = v.connected_at.is_none();
                 v.connected_at.get_or_insert_with(Instant::now);
                 v.up_since = Some(Instant::now());

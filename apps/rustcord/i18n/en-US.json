@@ -21,6 +21,8 @@
   "Allows members to use emoji from other servers, if they're a Discord Nitro member.": "Allows members to use emoji from other servers, if they’re a Discord Nitro member.",
   "Allows members to use stickers from other servers, if they're a Discord Nitro member.": "Allows members to use stickers from other servers, if they’re a Discord Nitro member.",
   "Always send through the mic": "Always send through the mic",
+  "Anonymise file name: off": "Anonymize file name: off",
+  "Anonymise file name: on": "Anonymize file name: on",
   "Any content": "Any content",
   "Apply Filters": "Apply Filters",
   "Apply saturation setting to custom colours": "Apply saturation setting to custom colors",

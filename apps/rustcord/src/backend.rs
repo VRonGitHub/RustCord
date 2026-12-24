@@ -173,7 +173,7 @@ pub enum Command {
     VoiceMoved(Id),
     /// Both halves of the voice credentials arrived: start the call.
     /// `gen` tags the call's events, so a replaced call's late events are ignored.
-    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool },
+    VoiceConnect { gen: u64, user: Id, session_id: String, token: String, endpoint: String, server: Id, channel: Id, stage: bool, encrypted_before: bool },
     /// End the call (the op 4 to leave is sent separately).
     VoiceDisconnect,
     /// Mute / deafen changed: applied to the running call and sent as one voice state.
@@ -182,8 +182,8 @@ pub enum Command {
     /// mic, whatever your own mute says. Not a voice state: Discord sets it.
     VoiceSuppress(bool),
     /// A soundboard sound for your outgoing voice (the MicSoundboard plugin):
-    /// mono 48 kHz samples, volume applied.
-    VoiceMicSound(std::sync::Arc<[f32]>),
+    /// mono 48 kHz samples, volume applied, for the call `gen` in `channel` only.
+    VoiceMicSound { gen: u64, channel: Id, sound: std::sync::Arc<[f32]> },
     /// Look at what your Spotify is playing and put it in (or take it out of) your
     /// presence (when the Spotify connection's "Display Spotify as your status" is on).
     SpotifyPoll { user: Id, fresh: bool },
@@ -932,6 +932,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut registry: Option<JoinHandle<()>> = None;
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
+    // Which call that is, as the app counts them.
+    let mut call_gen = 0;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
     let mut suppressed = false;
     // Your camera is on in the call (voice states say so: `self_video`).
@@ -1385,8 +1387,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage } => {
-                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage };
+            Command::VoiceConnect { gen, user, session_id, token, endpoint, server, channel, stage, encrypted_before } => {
+                let cfg = voice::VoiceConfig { user_id: user.0, session_id, token, endpoint, server_id: server.0, channel_id: channel.0, stage, encrypted_before };
                 let em2 = em.clone();
                 let on_event = move |e| em2.emit(Event::Voice(gen, e));
                 let rt = tokio::runtime::Handle::current();
@@ -1421,6 +1423,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 feeds.set_wake(em.waker());
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
+                call_gen = gen;
             }
             Command::RpcUser(user) => {
                 if let Ok(mut u) = rpc_user.lock() {
@@ -1700,9 +1703,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     c.set_self_mute(voice_where.is_some_and(|w| w.2) || on);
                 }
             }
-            Command::VoiceMicSound(sound) => {
-                if !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
-                    log::info!("voice: a soundboard sound for the mic was dropped (no call audio, or too many waiting)");
+            Command::VoiceMicSound { gen, channel, sound } => {
+                let there = gen == call_gen && voice_where.is_some_and(|w| w.1 == channel);
+                if !there || !call.as_ref().is_some_and(|c| c.play_mic_sound(sound)) {
+                    log::info!("voice: a soundboard sound for the mic was dropped (another call, no call audio, or too many waiting)");
                 }
             }
             Command::VoiceSelfState { mute, deaf } => {

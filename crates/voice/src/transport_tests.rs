@@ -64,6 +64,7 @@ fn local_credentials(server: u64) -> Credentials {
         server,
         channel: 3,
         stage: false,
+        encrypted_before: false,
         session: Zeroizing::new("synthetic-session".into()),
         token: Zeroizing::new("synthetic-token".into()),
     }
@@ -1014,6 +1015,7 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         fps: 30,
         cursor: false,
         audio: false,
+        follow: false,
     };
     let video = crate::screen::Video {
         settings,
