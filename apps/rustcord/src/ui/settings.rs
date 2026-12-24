@@ -785,6 +785,7 @@ impl RustCord {
     pub fn apply_discord_settings(&mut self) {
         let fast = self.prefs.high_performance;
         super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true) && !fast, std::sync::atomic::Ordering::Relaxed);
+        super::GIF_AUTO_PLAY.store(self.discord_setting("gif_auto_play", true), std::sync::atomic::Ordering::Relaxed);
         // Sticker animations: kept for the next launch too (see LocalPrefs).
         if let Some(n) = self.sticker_animation() {
             let n = n.min(2) as u8;
@@ -3651,6 +3652,7 @@ impl RustCord {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
                     ui.data_mut(|d| {
+                        d.remove::<(u32, u32)>(rec_id.with("buttons"));
                         d.remove::<u32>(rec_id.with("alone"));
                         if recording {
                             d.remove::<Toggle>(rec_id);
@@ -3688,6 +3690,15 @@ impl RustCord {
         if recording {
             note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key, a side mouse button, or Shift, Ctrl or Alt on its own.");
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            // Mouse buttons are kept until all are let go: a second can join the first.
+            let buttons_id = rec_id.with("buttons");
+            let mut buttons = ui.data(|d| d.get_temp::<(u32, u32)>(buttons_id));
+            let now = crate::hotkey::toggle_combo_pressed().filter(|(key, _)| *key != 0x1b);
+            let done = crate::hotkey::record_step(&mut buttons, now);
+            ui.data_mut(|d| match buttons {
+                Some(b) => d.insert_temp(buttons_id, b),
+                None => d.remove::<(u32, u32)>(buttons_id),
+            });
             // Shift, Ctrl or Alt on its own: the one held so far (0 once two
             // were), recorded when it's let go with no key pressed with it.
             let alone_id = rec_id.with("alone");
@@ -3696,11 +3707,12 @@ impl RustCord {
                 ui.data_mut(|d| {
                     d.remove::<Toggle>(rec_id);
                     d.remove::<u32>(alone_id);
+                    d.remove::<(u32, u32)>(buttons_id);
                 });
                 None
-            } else if let Some(c) = crate::hotkey::toggle_combo_pressed().filter(|(key, _)| *key != 0x1b) {
+            } else if now.is_some() || done.is_some() {
                 ui.data_mut(|d| d.remove::<u32>(alone_id));
-                Some(c)
+                done
             } else {
                 match (crate::hotkey::modifier_key_down(), alone) {
                     (Some(vk), None) => ui.data_mut(|d| d.insert_temp(alone_id, vk)),
