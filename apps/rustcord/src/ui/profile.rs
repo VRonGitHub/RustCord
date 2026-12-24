@@ -1053,7 +1053,8 @@ impl RustCord {
                     (None, None) => (app_icon(), None),
                 };
                 match large {
-                    Some(u) => egui::Image::new(u).rounding(6.0).paint_at(ui, art),
+                    // (Any shape of picture fills the square, cropped, as in Discord.)
+                    Some(u) => super::paint_cover(ui, art, &u, Rounding::same(6.0)),
                     None => {
                         ui.painter().rect_filled(art, 6.0, overlay(0.16));
                         ui.painter().text(art.center(), Align2::CENTER_CENTER, icon::GAME, icon_font(art_size * 0.4), t.interactive_normal);
@@ -1065,7 +1066,7 @@ impl RustCord {
                 let badge_rect = Rect::from_center_size(art.right_bottom() - vec2(badge * 0.3, badge * 0.3), vec2(badge, badge));
                 if let Some(u) = &small {
                     ui.painter().circle_filled(badge_rect.center(), badge / 2.0 + 2.0, if t.light { t.bg_secondary } else { t.bg_floating });
-                    egui::Image::new(u.as_str()).rounding(badge / 2.0).paint_at(ui, badge_rect);
+                    super::paint_cover(ui, badge_rect, u, Rounding::same(badge / 2.0));
                 }
                 let over_small = small.is_some() && ui.rect_contains_pointer(badge_rect.expand(2.0));
                 let tip = if over_small { assets.and_then(|x| x.small_text.as_deref()) } else { assets.and_then(|x| x.large_text.as_deref()) };
