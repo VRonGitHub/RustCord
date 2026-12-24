@@ -249,7 +249,8 @@ async function loadData(offline) {
     if (!existsSync(previous)) throw new Error("--offline needs a dist/build.json from an earlier build");
     return JSON.parse(readFileSync(previous, "utf8"));
   }
-  const [channels, starCount, notes] = await Promise.all([releases(), stars(), changelog().catch((error) => error)]);
+  const [channels, starCount] = await Promise.all([releases(), stars()]);
+  const notes = await changelog(channels.beta.tag).catch((error) => error);
   let log = notes;
   if (log instanceof Error) {
     // Without the feed's notes, the last build's changelog is better than none.

@@ -4,6 +4,10 @@
 // unauthenticated limit (60 an hour) is shared by every site on Cloudflare's
 // addresses. Each isolate keeps the last answer for a few minutes, and keeps
 // serving it if GitHub can't be reached.
+//
+// The feed also lists a version whose tag exists but whose release isn't published yet,
+// which for RustCord is the half hour to two hours its builds take. Its files answer 404
+// until then, so a version only counts once its installer is there.
 
 export const REPO = "VRonGitHub/RustCord";
 export const REPO_URL = `https://github.com/${REPO}`;
@@ -73,21 +77,39 @@ export function parseFeed(xml) {
   return found;
 }
 
+/** Whether a release's files can be downloaded: GitHub redirects to them, or answers 404. */
+async function isPublished(release, fetchImpl) {
+  const response = await fetchImpl(assetUrl("windows", release), {
+    method: "HEAD",
+    headers: HEADERS,
+    redirect: "manual",
+    // A release that is out stays out: other isolates needn't ask for 5 minutes.
+    cf: { cacheTtlByStatus: { "200-299": 0, "300-399": 300, "400-599": 0 } },
+  });
+  if (response.status === 404) return false;
+  if (response.status >= 300 && response.status < 400) return true;
+  throw new Error(`${release.tag}'s installer answered ${response.status}`);
+}
+
 /**
  * The two channels: `stable` is the newest full release, `beta` the newest release of
  * any kind, the way RustCord's "Get beta updates" picks one. With no beta newer than the
- * full release, both are the full release.
+ * full release, both are the full release. `published` says whether a release is out.
  */
-export function channels(found) {
-  let stable = null;
+export async function channels(found, published) {
+  const newestFirst = [...found].sort((a, b) => (isNewer(a, b) ? -1 : isNewer(b, a) ? 1 : 0));
   let newest = null;
-  for (const release of found) {
-    if (!release.prerelease && (!stable || isNewer(release, stable))) stable = release;
-    if (!newest || isNewer(release, newest)) newest = release;
+  for (const release of newestFirst) {
+    // Asked one at a time, and only those that can be an answer: that's the first one,
+    // except while a version is being built.
+    if (newest && release.prerelease) continue;
+    if (!(await published(release))) continue;
+    newest ??= release;
+    if (release.prerelease) continue;
+    const describe = ({ tag, version, prerelease, published }) => ({ tag, version, prerelease, published, files: files(version) });
+    return { stable: describe(release), beta: describe(newest) };
   }
-  if (!stable) return null;
-  const describe = ({ tag, version, prerelease, published }) => ({ tag, version, prerelease, published, files: files(version) });
-  return { stable: describe(stable), beta: describe(newest) };
+  return null;
 }
 
 function memo(load) {
@@ -109,7 +131,7 @@ export const releases = memo(async (fetchImpl) => {
   try {
     const response = await fetchImpl(FEED_URL, { headers: HEADERS, cf: EDGE });
     if (!response.ok) throw new Error(`releases feed answered ${response.status}`);
-    const value = channels(parseFeed(await response.text()));
+    const value = await channels(parseFeed(await response.text()), (release) => isPublished(release, fetchImpl));
     if (!value) throw new Error("no release in the releases feed");
     return value;
   } catch (error) {
@@ -118,7 +140,7 @@ export const releases = memo(async (fetchImpl) => {
     const tag = /\/releases\/tag\/([^/?#]+)$/.exec(latest.headers.get("location") || "");
     const release = tag && parseTag(decodeURIComponent(tag[1]));
     if (!release || release.prerelease) throw error;
-    return channels([{ ...release, published: null }]);
+    return channels([{ ...release, published: null }], () => true);
   }
 });
 
@@ -163,15 +185,16 @@ function noteHighlights(html) {
 }
 
 /**
- * The newest releases for the changelog, newest first. A beta is left out once its full
- * release is out: the full release's notes cover it.
+ * The newest releases for the changelog, newest first, up to the tag `newest`: what the
+ * feed has after it isn't published yet. A beta is left out once its full release is out:
+ * the full release's notes cover it.
  */
-export function parseChangelog(xml, limit = 4) {
+export function parseChangelog(xml, newest, limit = 4) {
   const entries = [];
   for (const entry of xml.split("<entry>").slice(1)) {
     const link = /href="https:\/\/github\.com\/VRonGitHub\/RustCord\/releases\/tag\/([^"]+)"/.exec(entry);
     const release = link && parseTag(decodeURIComponent(link[1]));
-    if (!release) continue;
+    if (!release || isNewer(release, parseTag(newest))) continue;
     const updated = /<updated>([^<]+)<\/updated>/.exec(entry);
     const title = /<title>([\s\S]*?)<\/title>/.exec(entry);
     const content = /<content type="html">([\s\S]*?)<\/content>/.exec(entry);
@@ -190,11 +213,11 @@ export function parseChangelog(xml, limit = 4) {
     .map(({ order, ...rest }) => rest);
 }
 
-/** The changelog from the releases feed, for the build. */
-export async function changelog(fetchImpl = fetch) {
+/** The changelog from the releases feed, for the build, up to the tag `newest`. */
+export async function changelog(newest, fetchImpl = fetch) {
   const response = await fetchImpl(FEED_URL, { headers: HEADERS });
   if (!response.ok) throw new Error(`releases feed answered ${response.status}`);
-  return parseChangelog(await response.text());
+  return parseChangelog(await response.text(), newest);
 }
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : null);

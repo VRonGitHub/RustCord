@@ -27,10 +27,12 @@ build says so.
 - `/api/releases` returns both channels' tags and dates, and `/api/stars` the star count.
 
 They read GitHub's `releases.atom` feed and its API, and keep each answer for 5 minutes (in
-the isolate and in Cloudflare's edge cache). Without the feed, stable comes from where
-`releases/latest` redirects; with no answer at all, downloads go to the releases page. The build bakes in the numbers a page
-shows before its script has fetched fresh ones, and what it shows while the Functions are off,
-so each release redeploys the site (see Deploy).
+the isolate and in Cloudflare's edge cache). The feed has a version as soon as its tag is
+pushed, long before its release is published, so a version only counts once its Windows
+installer can be downloaded. Without the feed, stable comes from where `releases/latest`
+redirects; with no answer at all, from `build.json`. The build bakes in the numbers a page
+shows before its script has fetched fresh ones, and what it shows while the Functions are
+off, so each release redeploys the site (see Deploy).
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.
