@@ -72,7 +72,8 @@ fn copy_settings(from: &Path, to: &Path) -> std::io::Result<()> {
 /// `%LOCALAPPDATA%\RustCord\RustCord\cache` on Windows, `~/.cache/rustcord`
 /// on Linux, `~/Library/Caches/dev.RustCord.RustCord` on macOS.
 pub fn cache_dir() -> Option<PathBuf> {
-    project().map(|d| d.cache_dir().to_path_buf())
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| project().map(|d| d.cache_dir().to_path_buf())).clone()
 }
 
 #[cfg(test)]

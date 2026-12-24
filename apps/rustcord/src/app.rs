@@ -2002,6 +2002,23 @@ impl RustCord {
                 self.backend.send(Command::Logout { done: None });
                 self.login_ended("http: Discord refused the session's login");
             }
+            Event::CachedMessages { channel, list } => {
+                let mut applied = false;
+                if let Some(list) = list {
+                    if let Some(cm) = self.store.messages.get_mut(&channel) {
+                        if !cm.loaded && cm.list.is_empty() {
+                            cm.list = list;
+                            cm.loaded = true;
+                            cm.from_cache = true;
+                            cm.has_more = true;
+                            applied = true;
+                        }
+                    }
+                }
+                if applied && self.scans_here(channel) {
+                    self.ask_loaded_scans(channel);
+                }
+            }
             Event::Messages { channel, page, result } => match result {
                 Ok(msgs) => {
                     // History has no member objects: ask the gateway for the
@@ -4279,17 +4296,15 @@ impl RustCord {
             return;
         }
         if !cm.loaded || cm.stale {
-            // Show the page you saw last time straight away (from disk) while
-            // the fresh one loads; the fresh page then replaces it.
+            // Show the page you saw last time (read from disk in the
+            // background, never on this thread) while the fresh one loads;
+            // the fresh page then replaces it.
+            cm.loading = true;
             if !cm.loaded && cm.list.is_empty() && !self.demo {
-                if let Some(cached) = self.account.and_then(|a| crate::cache::load_messages(a, channel)) {
-                    cm.list = cached;
-                    cm.loaded = true;
-                    cm.from_cache = true;
-                    cm.has_more = true;
+                if let Some(account) = self.account {
+                    self.backend.send(Command::LoadCachedMessages { account, channel });
                 }
             }
-            cm.loading = true;
             self.backend.send(Command::FetchMessages { channel, page: Page::Latest });
         }
     }
@@ -4475,25 +4490,25 @@ impl RustCord {
             out.voice = Some(voice);
         }
 
+        // The files go in before the plugins look (AnonymiseFileNames renames
+        // them); the message box keeps its own until nothing blocks the message.
+        let from_box = uploads.is_none();
+        out.uploads = match uploads {
+            Some(files) => files,
+            None => self.uploads.get(&channel).map(|list| list.iter().map(crate::features::PendingUpload::to_upload).collect()).unwrap_or_default(),
+        };
         if !self.rencord.before_send(&mut out) {
             self.toast(crate::i18n::tr("A Rencord plugin blocked this message."), false);
             return;
         }
         self.notify_plugin_failure();
+        if from_box {
+            self.uploads.remove(&channel);
+        }
         // (Discord refuses text on a voice message, whatever a plugin added.)
         if out.voice.is_some() {
             out.content.clear();
         }
-        out.uploads = match uploads {
-            Some(files) => files,
-            None => self
-                .uploads
-                .remove(&channel)
-                .unwrap_or_default()
-                .into_iter()
-                .map(crate::features::PendingUpload::into_upload)
-                .collect(),
-        };
         if out.content.trim().is_empty() && out.uploads.is_empty() {
             return;
         }
@@ -5977,6 +5992,12 @@ impl RustCord {
     }
 }
 
+/// Whether this is a frame's first pass. egui may lay a frame out twice before
+/// it is on screen (`request_discard`), running `update` each time.
+fn first_pass(ctx: &egui::Context) -> bool {
+    ctx.output(|o| o.num_completed_passes) == 0
+}
+
 impl eframe::App for RustCord {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Minimized or in the tray, the window is a 160 x 28 sliver: lay out
@@ -6055,7 +6076,11 @@ impl eframe::App for RustCord {
                     }
                 }
             }
-        } else if std::mem::take(&mut self.start_minimized) {
+        } else if self.start_minimized && first_pass(ctx) {
+            // (Not in the first frame's second pass: eframe would show the
+            // window again after it, maximized and with RustCord still laid
+            // out for the size it had in the tray.)
+            self.start_minimized = false;
             let to_tray = self.tray_available();
             crate::tray::start_minimized(self.hwnd, to_tray, self.window_place.is_some_and(|p| p.maximized));
             self.window_hidden = to_tray;
@@ -6370,6 +6395,29 @@ pub(crate) fn as_discord_spells(mut emoji: ReactionEmoji) -> ReactionEmoji {
         }
     }
     emoji
+}
+
+#[cfg(test)]
+mod first_pass_tests {
+    use super::first_pass;
+    use eframe::egui;
+
+    /// "Start RustCord minimized" waits for the frame after the first, as eframe
+    /// shows the window in between: the first frame's second pass isn't it.
+    #[test]
+    fn a_frame_laid_out_twice_is_still_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut passes = Vec::new();
+        for _frame in 0..2 {
+            let _ = ctx.run(Default::default(), |ctx| {
+                if passes.is_empty() {
+                    ctx.request_discard("the chat's height changed");
+                }
+                passes.push(first_pass(ctx));
+            });
+        }
+        assert_eq!(passes, [true, false, true]);
+    }
 }
 
 #[cfg(test)]

@@ -1412,6 +1412,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     }
                 }
             }
+            Command::LoadCachedMessages { .. } => {}
             Command::FetchMessages { channel, page } => {
                 use crate::store::Page;
                 let before = match page {

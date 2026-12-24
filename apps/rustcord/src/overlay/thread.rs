@@ -473,6 +473,7 @@ impl<P: Platform> Core<P> {
         }
     }
 
+    #[cfg(windows)]
     pub fn layer_mut(&mut self, id: u64) -> Option<&mut P::Layer> {
         self.layers.iter_mut().find(|s| s.layer.id() == id).map(|s| &mut s.layer)
     }

@@ -3,7 +3,7 @@
 //!
 //! A quiet microphone is raised toward a steady speech level before noise suppression,
 //! which otherwise mistakes soft speech for noise and turns it down further. The gain only
-//! adapts while you speak (a frame well above the background), never attenuates, and a
+//! adapts while you speak (a voiced frame well above the background), never attenuates, and a
 //! limiter keeps peaks under -1 dBFS. Between words the gain holds, so room noise is not
 //! pumped up in the pauses.
 use crate::Frame;
@@ -21,6 +21,9 @@ const START_FRAMES: u32 = 50;
 /// A frame counts as speech this far above the background, and never below this level.
 const SPEECH_ABOVE_FLOOR_DB: f32 = 10.0;
 const QUIETEST_SPEECH_DB: f32 = -65.0;
+/// ... and only from the third such frame in a row (60 ms): a vowel lasts, while a ringing
+/// key strike or a stretch of noise that happens to look pitched is over by then.
+const VOICED_FRAMES: u8 = 3;
 /// How fast the background estimate rises again after it dropped (5 dB/s).
 const FLOOR_RISE_DB: f32 = 0.1;
 /// Limiter ceiling: -1 dBFS.
@@ -33,6 +36,8 @@ pub(crate) struct Agc {
     speech_db: Option<f32>,
     floor_db: f32,
     speech_frames: u32,
+    /// Frames in a row that looked like a voice.
+    voiced_frames: u8,
 }
 
 impl Default for Agc {
@@ -43,6 +48,7 @@ impl Default for Agc {
             speech_db: None,
             floor_db: -60.0,
             speech_frames: 0,
+            voiced_frames: 0,
         }
     }
 }
@@ -52,7 +58,9 @@ impl Agc {
     pub fn apply(&mut self, frame: &mut Frame) -> f32 {
         let level = crate::activity::level_db(frame);
         self.floor_db = level.min(self.floor_db + FLOOR_RISE_DB);
-        if level > QUIETEST_SPEECH_DB && level > self.floor_db + SPEECH_ABOVE_FLOOR_DB {
+        let voice = level > QUIETEST_SPEECH_DB && level > self.floor_db + SPEECH_ABOVE_FLOOR_DB && voiced(frame);
+        self.voiced_frames = if voice { self.voiced_frames.saturating_add(1) } else { 0 };
+        if self.voiced_frames >= VOICED_FRAMES {
             let speech = self.speech_db.map_or(level, |speech| speech + (level - speech) * 0.05);
             self.speech_db = Some(speech);
             let step = if self.speech_frames < START_FRAMES { START_DB } else { RISE_DB };
@@ -76,6 +84,14 @@ impl Agc {
         self.applied = end;
         20.0 * end.log10()
     }
+}
+
+/// Pitched and mostly low, not a burst, as the send gate of Voice Isolation asks of a voice
+/// (`settings.rs`). A fan that runs when the call begins or a key strike is as far above
+/// the background as speech is, so the level alone can't tell them apart.
+fn voiced(frame: &Frame) -> bool {
+    let (crest, low, periodic) = crate::settings::voice_features(frame);
+    periodic && low > 0.3 && crest < 0.6
 }
 
 #[cfg(test)]
@@ -114,6 +130,102 @@ mod tests {
             gain = agc.apply(&mut tone(-62.0, n * 960));
         }
         assert!(gain < 1.0, "steady room noise is not speech: {gain}");
+    }
+
+    /// Noise with `level_db` RMS (the same every run).
+    fn noise(level_db: f32, seed: &mut u32) -> Frame {
+        let amplitude = 10f32.powf(level_db / 20.0) * 3f32.sqrt();
+        std::array::from_fn(|_| {
+            *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            amplitude * ((*seed >> 8) as f32 / 8_388_608.0 - 1.0)
+        })
+    }
+
+    #[test]
+    fn a_fan_running_from_the_first_frame_is_not_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1;
+        let mut gain = 0.0f32;
+        // Ten seconds of a fan at -45 dBFS, there before the call began.
+        for _ in 0..500 {
+            gain = gain.max(agc.apply(&mut noise(-45.0, &mut seed)));
+        }
+        assert!(gain < 1.0, "a fan is not speech: {gain}");
+    }
+
+    #[test]
+    fn a_rumbling_fan_running_from_the_first_frame_is_not_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1;
+        let mut gain = 0.0f32;
+        let mut last = 0.0;
+        // The same fan through a low-pass filter (about 400 Hz): mostly low, like a voice.
+        for _ in 0..500 {
+            let mut frame = noise(-20.0, &mut seed);
+            for sample in &mut frame {
+                last += 0.05 * (*sample - last);
+                *sample = last;
+            }
+            gain = gain.max(agc.apply(&mut frame));
+        }
+        assert!(gain < 1.0, "a fan is not speech: {gain}");
+    }
+
+    #[test]
+    fn key_strikes_that_ring_are_not_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1;
+        let mut gain = 0.0f32;
+        // A strike every 140 ms that leaves the desk ringing at 200 Hz for some 15 ms.
+        for n in 0..500 {
+            let mut frame = noise(-62.0, &mut seed);
+            if n % 7 == 0 {
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let t = i as f32 / 48_000.0;
+                    *sample += 0.1 * (2.0 * std::f32::consts::PI * 200.0 * t).sin() * (-t / 0.015).exp();
+                }
+            }
+            gain = gain.max(agc.apply(&mut frame));
+        }
+        assert!(gain < 1.0, "typing is not speech: {gain}");
+    }
+
+    #[test]
+    fn a_quiet_voice_in_syllables_is_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1;
+        let mut gain = 0.0;
+        // 120 Hz with overtones at about -40 dBFS, 200 ms on and 100 ms off, over a -65 dBFS room.
+        for n in 0..300 {
+            let mut frame = noise(-65.0, &mut seed);
+            if n % 15 < 10 {
+                for (i, sample) in frame.iter_mut().enumerate() {
+                    let phase = 2.0 * std::f32::consts::PI * 120.0 * (n * 960 + i) as f32 / 48_000.0;
+                    *sample += 0.01 * (phase.sin() + 0.6 * (2.0 * phase).sin() + 0.4 * (3.0 * phase).sin() + 0.2 * (5.0 * phase).sin());
+                }
+            }
+            gain = agc.apply(&mut frame);
+        }
+        assert!((15.0..25.0).contains(&gain), "raised by about 20 dB: {gain}");
+    }
+
+    #[test]
+    fn key_strikes_in_a_quiet_room_are_not_raised() {
+        let mut agc = Agc::default();
+        let mut seed = 1;
+        let mut gain = 0.0f32;
+        // A strike every 140 ms: a burst of noise that has died away after 5 ms.
+        for n in 0..500 {
+            let mut frame = noise(-62.0, &mut seed);
+            if n % 7 == 0 {
+                let strike = noise(-10.0, &mut seed);
+                for (i, (sample, strike)) in frame.iter_mut().zip(strike).enumerate() {
+                    *sample += strike * (-(i as f32) / 96.0).exp();
+                }
+            }
+            gain = gain.max(agc.apply(&mut frame));
+        }
+        assert!(gain < 1.0, "typing is not speech: {gain}");
     }
 
     #[test]

@@ -213,6 +213,7 @@ fn is_modifier_key(vk: u32) -> bool {
 
 /// The one left or right Shift, Ctrl or Alt down right now (for recording it
 /// as a shortcut on its own): `Some(0)` while more than one is.
+#[cfg(windows)]
 pub fn modifier_key_down() -> Option<u32> {
     // AltGr is Right Alt with a Left Ctrl that Windows adds.
     let right_alt = pressed(0xa5);
@@ -238,25 +239,79 @@ fn others_down(key: u32) -> [u64; 4] {
     bits
 }
 
-/// A Toggle Mute / Toggle Deafen shortcut being pressed right now (for
-/// recording it), as (key, modifiers): what the overlay's lock shortcut
-/// takes ([`crate::overlay::combo_pressed`]: a key with Shift, Ctrl or Alt,
-/// or an F key), or a middle or side mouse button, which may be one on its
-/// own: it types nothing. (Shift, Ctrl or Alt on its own is recorded when
-/// it's let go: see [`modifier_key_down`].)
-#[cfg(windows)]
-pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
-    match MOUSE_BUTTONS.into_iter().find(|vk| pressed(*vk)) {
-        Some(button) => Some((button, held_modifiers())),
-        None => crate::overlay::combo_pressed(),
+/// Mouse buttons held with a shortcut's mouse button, as modifier bits past
+/// `overlay::MOD_*` (Alt, Ctrl, Shift): Mouse 4 + Mouse 5 is Mouse 5 with
+/// [`MOD_MOUSE4`]. The highest button is always the key, so the order they
+/// are pressed in doesn't matter.
+pub const MOD_MIDDLE: u32 = 0x10;
+pub const MOD_MOUSE4: u32 = 0x20;
+pub const MOD_MOUSE5: u32 = 0x40;
+const MOUSE_MODS: u32 = MOD_MIDDLE | MOD_MOUSE4 | MOD_MOUSE5;
+
+/// A mouse button's modifier bit (0 for anything else).
+fn button_bit(vk: u32) -> u32 {
+    match vk {
+        MIDDLE_BUTTON => MOD_MIDDLE,
+        5 => MOD_MOUSE4,
+        6 => MOD_MOUSE5,
+        _ => 0,
     }
 }
 
+/// The mouse buttons of a shortcut, its key's and the ones held with it, as bits.
+/// (Toggle shortcuts are recorded on Windows only.)
+#[cfg(any(windows, test))]
+fn buttons((key, mods): (u32, u32)) -> u32 {
+    button_bit(key) | mods & MOUSE_MODS
+}
+
+/// The mouse buttons down, as a shortcut with `keyboard` modifiers: the
+/// highest one is the key, the others modifiers.
+#[cfg(any(windows, test))]
+fn mouse_combo(down: impl Fn(u32) -> bool, keyboard: u32) -> Option<(u32, u32)> {
+    MOUSE_BUTTONS.into_iter().filter(|vk| down(*vk)).fold(None, |combo, vk| Some((vk, combo.map_or(keyboard, |(key, mods)| mods | button_bit(key)))))
+}
+
+/// Recording a toggle shortcut, one look at what is pressed (`now`, from
+/// [`toggle_combo_pressed`]): the shortcut once it is complete. Mouse
+/// buttons are kept until they are all let go, so a second one can join the
+/// first; `best` holds the most of them pressed together so far.
+#[cfg(any(windows, test))]
+pub fn record_step(best: &mut Option<(u32, u32)>, now: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    match now {
+        Some(c) if is_mouse_button(c.0) => {
+            if best.is_none_or(|b| buttons(c).count_ones() >= buttons(b).count_ones()) {
+                *best = Some(c);
+            }
+            None
+        }
+        _ => best.take().or(now),
+    }
+}
+
+/// A Toggle Mute / Toggle Deafen shortcut being pressed right now (for
+/// recording it, through [`record_step`]), as (key, modifiers): what the
+/// overlay's lock shortcut takes ([`crate::overlay::combo_pressed`]: a key
+/// with Shift, Ctrl or Alt, or an F key), or middle and side mouse buttons,
+/// which may be one on its own: it types nothing. (Shift, Ctrl or Alt on its
+/// own is recorded when it's let go: see [`modifier_key_down`].)
+#[cfg(windows)]
+pub fn toggle_combo_pressed() -> Option<(u32, u32)> {
+    mouse_combo(pressed, held_modifiers()).or_else(crate::overlay::combo_pressed)
+}
+
 /// Whether a press of one toggle shortcut would also set off the other: the
-/// same key with the same modifiers, or the same mouse button when either is
-/// set on its own (which counts with any modifiers held).
+/// same key with the same modifiers, or mouse buttons that are all part of
+/// the other's, either with the same Shift, Ctrl and Alt or with none (which
+/// counts with any held).
+#[cfg(any(windows, test))]
 pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
-    a.0 == b.0 && (a.1 == b.1 || (is_mouse_button(a.0) && (a.1 == 0 || b.1 == 0)))
+    let keyboard = |c: (u32, u32)| c.1 & !MOUSE_MODS;
+    let fires = |x: (u32, u32), y: (u32, u32)| match buttons(x) {
+        0 => x == y,
+        bits => bits & buttons(y) == bits && (keyboard(x) == 0 || keyboard(x) == keyboard(y)),
+    };
+    fires(a, b) || fires(b, a)
 }
 
 /// What the key thread keeps about the watched shortcuts between looks.
@@ -443,8 +498,8 @@ fn watch() {
     }
 }
 
-/// One look at the watched shortcuts: the ones (their bits) whose key went
-/// down since the last look while exactly their modifiers are held (a
+/// One look at the watched shortcuts: the ones (their bits) whose key (and
+/// mouse buttons) went down since the last look while exactly their modifiers are held (a
 /// mouse button set on its own counts with any: Shift held to run in a
 /// game mustn't stop it). Shift, Ctrl or Alt set on its own counts when
 /// it's let go, if no other key or button went down meanwhile: so Alt+Tab,
@@ -477,7 +532,9 @@ fn toggle_hits(keys: &[(u8, Option<(u32, u32)>)], held: &mut Held, key_down: imp
                     held.alone &= !bit;
                 }
             }
-            Some((key, mods)) if key_down(key) => {
+            // (Mouse buttons held with it: all of them down too.)
+            Some((key, mods)) if key_down(key) && MOUSE_BUTTONS.into_iter().all(|vk| mods & button_bit(vk) == 0 || key_down(vk)) => {
+                let mods = mods & !MOUSE_MODS;
                 let held_mods = |m: u32| m == mods || (mods == 0 && is_mouse_button(key));
                 if held.down & bit == 0 && held_mods(modifiers()) {
                     hit |= bit;
@@ -535,6 +592,61 @@ mod tests {
         assert_eq!(look(&mut down, 0, 0), 0);
         assert_eq!(look(&mut down, 6, 2), Toggle::Deafen.bit());
         assert!(is_mouse_button(5) && is_mouse_button(MIDDLE_BUTTON) && !is_mouse_button(0x4d));
+    }
+
+    #[test]
+    fn two_mouse_buttons_together_toggle_once_in_either_order() {
+        // Toggle Mute on Mouse 4 + Mouse 5 (#499).
+        let keys = [(Toggle::Mute.bit(), Some((6, MOD_MOUSE4)))];
+        let mut down = Held::default();
+        let look = |down: &mut Held, held: &[u32]| toggle_hits(&keys, down, |vk| held.contains(&vk), || 0, none);
+        // Either button on its own: nothing.
+        assert_eq!(look(&mut down, &[6]), 0);
+        assert_eq!(look(&mut down, &[5, 6]), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, &[5, 6]), 0, "held: no repeat");
+        assert_eq!(look(&mut down, &[]), 0);
+        assert_eq!(look(&mut down, &[5]), 0);
+        assert_eq!(look(&mut down, &[5, 6]), Toggle::Mute.bit());
+        assert_eq!(look(&mut down, &[]), 0);
+        // With Shift held (running in a game), as for one button.
+        let shift = toggle_hits(&keys, &mut down, |vk| vk == 5 || vk == 6, || 4, none);
+        assert_eq!(shift, Toggle::Mute.bit());
+    }
+
+    #[test]
+    fn recording_keeps_every_mouse_button_pressed_until_they_are_let_go() {
+        let mut best = None;
+        // Mouse 5, then Mouse 4 too, then Mouse 5 let go first.
+        assert_eq!(record_step(&mut best, Some((6, 0))), None);
+        assert_eq!(record_step(&mut best, Some((6, MOD_MOUSE4))), None);
+        assert_eq!(record_step(&mut best, Some((5, 0))), None);
+        assert_eq!(record_step(&mut best, None), Some((6, MOD_MOUSE4)));
+        assert_eq!(best, None);
+        // One button: recorded once it is let go.
+        assert_eq!(record_step(&mut best, Some((5, 2))), None);
+        assert_eq!(record_step(&mut best, None), Some((5, 2)));
+        // A key combination: at once.
+        assert_eq!(record_step(&mut best, Some((0x4d, 4))), Some((0x4d, 4)));
+        // The pressed buttons, the highest one as the key.
+        let held = |set: &'static [u32]| mouse_combo(|vk| set.contains(&vk), 0);
+        assert_eq!(held(&[5, 6]), Some((6, MOD_MOUSE4)));
+        assert_eq!(held(&[MIDDLE_BUTTON, 5]), Some((5, MOD_MIDDLE)));
+        assert_eq!(held(&[]), None);
+    }
+
+    #[test]
+    fn shortcuts_with_mouse_buttons_overlap_when_one_press_sets_off_both() {
+        let both = (6, MOD_MOUSE4);
+        assert!(combos_overlap((6, 0), both), "Mouse 5 alone fires on the way to both");
+        assert!(combos_overlap(both, (5, 0)));
+        assert!(combos_overlap(both, (6, MOD_MOUSE4 | 2)), "both, and Ctrl + both");
+        assert!(!combos_overlap((5, 2), (6, MOD_MOUSE4 | 4)), "Ctrl + Mouse 4, Shift + both");
+        assert!(!combos_overlap((6, 0), (5, MOD_MIDDLE)));
+        assert!(!combos_overlap(both, (0x4d, 4)));
+        // Unchanged: keys, and one mouse button.
+        assert!(combos_overlap((0x4d, 4), (0x4d, 4)) && !combos_overlap((0x4d, 4), (0x4d, 2)));
+        assert!(combos_overlap((5, 0), (5, 2)) && !combos_overlap((5, 4), (5, 2)));
+        assert_eq!(crate::overlay::shortcut_keys(6, MOD_MOUSE4 | 2), ["CTRL", "MOUSE 4", "MOUSE 5"]);
     }
 
     #[test]

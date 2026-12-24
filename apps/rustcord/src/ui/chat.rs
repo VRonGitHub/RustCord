@@ -916,9 +916,7 @@ fn reactors_tag(msg: Id, emoji: &ReactionEmoji, count: u32, burst: bool) -> Stri
 }
 
 fn local_day(ts: &str) -> Option<chrono::NaiveDate> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|d| d.with_timezone(&chrono::Local).date_naive())
+    chrono::DateTime::parse_from_rfc3339(ts).ok().and_then(|d| crate::dates::local_date(d.timestamp()))
 }
 
 /// What an image attachment shows at most `max_w` wide, and at what size:
@@ -937,7 +935,7 @@ fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
     if base.starts_with("bytes://") {
         base.clone()
     } else if is_gif_attachment(a) {
-        super::anim(&a.url)
+        a.url.clone()
     } else {
         let sep = if base.contains('?') { '&' } else { '?' };
         format!("{base}{sep}width={}&height={}", w as u32, h as u32)
@@ -1316,7 +1314,10 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
     super::ctx_separator(ui, t);
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum UploadAction {
+    /// AnonymiseFileNames: rename this file or keep its name.
+    Anonymise,
     Compress,
     CancelCompression,
     Spoiler,
@@ -1324,7 +1325,9 @@ pub(super) enum UploadAction {
     Remove,
 }
 
-fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>) -> Option<UploadAction> {
+/// `anonymise`: with AnonymiseFileNames on, whether this file gets a new name
+/// (its button shows it).
+fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>, anonymise: Option<bool>) -> Option<UploadAction> {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
     ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
@@ -1361,23 +1364,39 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
         FontId::proportional(12.0),
         t.text_muted,
     );
-    let bar = Rect::from_min_size(pos2(rect.right() - 90.0, rect.top() - 10.0), vec2(96.0, 32.0));
-    ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
     let eye = if u.spoiler { icon::EYE_SLASH } else { "\u{E7B3}" };
-    let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
-    for (i, (action, glyph, label)) in [
+    let actions = [
+        (UploadAction::Anonymise, "\u{E8B9}", if anonymise == Some(true) { "Anonymise file name: on" } else { "Anonymise file name: off" }),
         (UploadAction::Spoiler, eye, "Spoiler Attachment"),
         (UploadAction::Modify, icon::EDIT, "Modify Attachment"),
         (UploadAction::Remove, icon::DELETE, "Remove Attachment"),
-    ].into_iter().enumerate() {
+    ];
+    // (AnonymiseFileNames' button only while it is on.)
+    let actions = &actions[usize::from(anonymise.is_none())..];
+    let width = actions.len() as f32 * 32.0;
+    let bar = Rect::from_min_size(pos2(rect.right() + 6.0 - width, rect.top() - 10.0), vec2(width, 32.0));
+    ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
+    for (i, &(action, glyph, label)) in actions.iter().enumerate() {
         let cell = Rect::from_min_size(bar.min + vec2(i as f32 * 32.0, 0.0), vec2(32.0, 32.0));
-        let r = ui.interact(cell, egui::Id::new(("upload_action", &u.uri, i)), Sense::click());
+        let r = ui.interact(cell, egui::Id::new(("upload_action", &u.uri, action as u8)), Sense::click());
         let danger = matches!(action, UploadAction::Remove);
         let color = if r.hovered() {
             ui.painter().rect_filled(cell, 6.0, if danger { t.danger } else { t.bg_hover });
             Color32::WHITE
-        } else if danger { t.danger } else { t.interactive_normal };
+        } else if danger {
+            t.danger
+        } else if matches!(action, UploadAction::Anonymise) && anonymise == Some(true) {
+            // (Renamed: lit up, like a switch that is on.)
+            t.accent
+        } else {
+            t.interactive_normal
+        };
         ui.painter().text(cell.center(), Align2::CENTER_CENTER, glyph, icon_font(16.0), color);
+        if matches!(action, UploadAction::Anonymise) && anonymise == Some(false) {
+            // Keeping its name: the picture struck through.
+            ui.painter().line_segment([cell.center() + vec2(-8.0, 8.0), cell.center() + vec2(8.0, -8.0)], Stroke::new(2.0_f32, color));
+        }
         super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr(label));
         if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr(label)).clicked() {
             picked = Some(action);
@@ -1418,11 +1437,18 @@ fn compression_overlay(ui: &mut Ui, t: &crate::style::Theme, uri: &str, preview:
 }
 
 impl RustCord {
+    /// AnonymiseFileNames, while it is on: whether files are renamed unless
+    /// their own button says otherwise.
+    fn anonymise_by_default(&self) -> Option<bool> {
+        self.rencord.enabled("AnonymiseFileNames").map(|e| e.settings.bool("anonymiseByDefault"))
+    }
+
     /// The files waiting to go with a channel's next message, as tiles above
     /// its message box (the New Post form of a forum has one too); returns
     /// the tile button clicked.
     pub(super) fn upload_tray(&self, ui: &mut Ui, t: &crate::style::Theme, ch: Id) -> Option<(usize, UploadAction)> {
         let list = self.uploads.get(&ch).filter(|l| !l.is_empty())?;
+        let anonymise = self.anonymise_by_default();
         let mut clicked = None;
         crate::ui::scroll::horizontal().id_salt(("uploads", ch.0)).show(ui, |ui| {
             ui.vertical(|ui| {
@@ -1436,7 +1462,7 @@ impl RustCord {
                             // (Started on a coming frame.)
                             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                         }
-                        if let Some(action) = upload_tile(ui, t, u, compression) {
+                        if let Some(action) = upload_tile(ui, t, u, compression, anonymise.map(|d| u.anonymise.unwrap_or(d))) {
                             clicked = Some((i, action));
                         }
                     }
@@ -1450,8 +1476,10 @@ impl RustCord {
     }
 
     pub(super) fn apply_upload_action(&mut self, ctx: &egui::Context, ch: Id, (i, action): (usize, UploadAction)) {
+        let anonymise = self.anonymise_by_default().unwrap_or(true);
         let Some(u) = self.uploads.get_mut(&ch).and_then(|list| list.get_mut(i)) else { return };
         match action {
+            UploadAction::Anonymise => u.anonymise = Some(!u.anonymise.unwrap_or(anonymise)),
             UploadAction::Compress => self.compress_upload(ch, i),
             UploadAction::CancelCompression => self.cancel_compression(ch, i),
             UploadAction::Remove => self.remove_upload(ch, i),
@@ -1465,6 +1493,21 @@ impl RustCord {
             }
         }
     }
+}
+
+/// In a compact row, how wide the name may be from `left` (what remains of
+/// the row after its time and avatar): the message text keeps 100 px and
+/// the 24 px right gap beside it.
+fn compact_name_room(left: f32) -> f32 {
+    (left - 24.0 - 100.0).max(0.0)
+}
+
+/// In a compact row, how wide the message text may be from `left` (what
+/// remains after the time, name and badges): the 24 px right gap stays
+/// free, and the text never runs past the row's edge (a narrow panel used
+/// to force 100 px and cut the text off).
+fn compact_text_room(left: f32) -> f32 {
+    (left - 24.0).max(0.0)
 }
 
 impl RustCord {
@@ -3987,7 +4030,9 @@ impl RustCord {
         }
         super::a11y(resp, egui::WidgetType::Button, crate::i18n::tr(if v.muted { "Unmute" } else { "Mute" }));
         // Over the messages around it: on a layer of its own.
-        let id = egui::Id::new(("media_volume", url));
+        // (Ids from where it is drawn: the same file can show in the chat and
+        // the search results at once.)
+        let id = resp.id.with("media_volume");
         let on = resp.hovered();
         let accent = self.theme.accent;
         let level = if v.muted { 0.0 } else { v.level };
@@ -4028,7 +4073,7 @@ impl RustCord {
 
                 // Play / pause.
                 let play = Rect::from_center_size(pos2(bar.left() + 20.0, bar.center().y), vec2(28.0, 28.0));
-                let pr = ui.interact(play, egui::Id::new(("audio_play", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let pr = ui.interact(play, ui.id().with(("audio_play", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if st.loading {
                     egui::Spinner::new().size(16.0).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
                 } else {
@@ -4049,7 +4094,7 @@ impl RustCord {
 
                 // Mute, with Discord's volume slider over it.
                 let vol = Rect::from_center_size(pos2(bar.right() - 20.0, bar.center().y), vec2(28.0, 28.0));
-                let vr = ui.interact(vol, egui::Id::new(("audio_vol", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let vr = ui.interact(vol, ui.id().with(("audio_vol", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 self.media_volume_button(ui, &a.url, vol, &vr, 16.0, if vr.hovered() { t.header_primary } else { t.interactive_normal }, actions);
 
                 // Seek bar. click or drag, the knob follows the pointer while dragging and the seek happens on release
@@ -4058,7 +4103,7 @@ impl RustCord {
                     pos2(vol.left() - 10.0, bar.center().y + 3.0),
                 );
                 if rail.width() > 20.0 {
-                    let sr = ui.interact(rail.expand2(vec2(0.0, 8.0)), egui::Id::new(("audio_seek", &a.url)), Sense::click_and_drag());
+                    let sr = ui.interact(rail.expand2(vec2(0.0, 8.0)), ui.id().with(("audio_seek", &a.url)), Sense::click_and_drag());
                     let at = |x: f32| ((x - rail.left()) / rail.width()).clamp(0.0, 1.0);
                     let frac = match st.duration {
                         Some(d) if d.as_secs_f32() > 0.0 => (st.position.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0),
@@ -4113,7 +4158,7 @@ impl RustCord {
 
         // Play / pause: a blurple gradient, white while playing.
         let play = Rect::from_min_size(pos2(card.left() + 8.0, card.center().y - 16.0), vec2(32.0, 32.0));
-        let pr = ui.interact(play, egui::Id::new(("voice_play", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let pr = ui.interact(play, ui.id().with(("voice_play", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let pressed = pr.is_pointer_button_down_on();
         let radius = if pressed { 14.0 } else { 16.0 };
         let icon_colour = if st.playing {
@@ -4142,14 +4187,14 @@ impl RustCord {
 
         // Mute.
         let vol = Rect::from_min_size(pos2(card.right() - 36.0, card.center().y - 12.0), vec2(24.0, 24.0));
-        let vr = ui.interact(vol, egui::Id::new(("voice_vol", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let vr = ui.interact(vol, ui.id().with(("voice_vol", &a.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let rest = t.interactive_normal.lerp_to_gamma(shade(0xdee0fc), lit);
         let hover = t.interactive_hover.lerp_to_gamma(Color32::WHITE, lit);
         self.media_volume_button(ui, &a.url, vol, &vr, 18.0, if vr.hovered() { hover } else { rest }, actions);
 
         // The waveform, with a 32 px tall hit area: press or drag to seek.
         let wave = Rect::from_min_max(pos2(play.right() + 12.0, card.center().y - 16.0), pos2(vol.left() - 24.0 - time_w, card.center().y + 16.0));
-        let sr = ui.interact(wave, egui::Id::new(("voice_seek", &a.url)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+        let sr = ui.interact(wave, ui.id().with(("voice_seek", &a.url)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
         let at = |x: f32| ((x - wave.left()) / wave.width().max(1.0)).clamp(0.0, 1.0);
         let dragging = sr.interact_pointer_pos().filter(|_| sr.dragged()).map(|p| at(p.x));
         let progress = match dragging {
@@ -4273,14 +4318,14 @@ impl RustCord {
         } else if a.is_image() {
             let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
             let (url, size) = attachment_picture(a, max_w);
-            let r = super::media_image(ui, url, size, 8.0, a.placeholder.as_deref());
+            let r = super::media_image(ui, &url, size, 8.0, a.placeholder.as_deref());
             super::note_media(ui, &r, if base.starts_with("bytes://") { base } else { &a.url }, &a.url);
             // Discord's "ALT" tag: the picture's description on hover.
             if let Some(alt) = a.description.as_deref().filter(|d| !d.is_empty() && super::IMAGE_ALT.load(std::sync::atomic::Ordering::Relaxed)) {
                 let chip = Rect::from_min_size(pos2(r.rect.left() + 6.0, r.rect.bottom() - 26.0), vec2(34.0, 20.0));
                 ui.painter().rect_filled(chip, 4.0, Color32::from_black_alpha(175));
                 ui.painter().text(chip.center(), Align2::CENTER_CENTER, "ALT", bold_font(12.0), Color32::WHITE);
-                ui.interact(chip, egui::Id::new(("alt", a.id)), Sense::hover()).on_hover_text(alt);
+                ui.interact(chip, ui.id().with(("alt", a.id)), Sense::hover()).on_hover_text(alt);
             }
             if r.clicked() {
                 actions.push(open(a));
@@ -4327,7 +4372,7 @@ impl RustCord {
         if video.width() < 80.0 || !ui.rect_contains_pointer(video) {
             return;
         }
-        let r = ui.interact(button, egui::Id::new(("video_save", url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let r = ui.interact(button, ui.id().with(("video_save", url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let painter = ui.painter();
         painter.rect_filled(button, 5.0, t.bg_secondary_alt);
         if r.hovered() {
@@ -4380,7 +4425,7 @@ impl RustCord {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-                super::paint_cover(ui, rect, &picture_url(a, cw, ch), rounding);
+                super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &picture_url(a, cw, ch)), rounding);
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
@@ -4774,8 +4819,12 @@ impl RustCord {
                 self.timed_out_icon(ui, m);
                 let name_font = self.author_font(m, crate::style::medium(text_px()));
                 let (shown, also) = self.header_names(m);
-                let name = self
-                    .name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).sense(Sense::click()), Some(false))
+                let name_room = compact_name_room(ui.available_width());
+                let name = ui
+                    .allocate_ui_with_layout(vec2(name_room, line), Layout::left_to_right(Align::Center), |ui| {
+                        self.name_label(ui, m, Label::new(RichText::new(shown).font(name_font).color(self.name_color(m))).truncate().sense(Sense::click()), Some(false))
+                    })
+                    .inner
                     .on_hover_cursor(CursorIcon::PointingHand);
                 open_profile(&name, actions);
                 if let Some(also) = also {
@@ -4792,7 +4841,7 @@ impl RustCord {
                 self.timeout_mark(ui, m);
             }
             ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 24.0).max(100.0));
+                ui.set_max_width(compact_text_room(ui.available_width()));
                 ui.spacing_mut().item_spacing.y = 3.0;
                 self.message_body(ui, m, color, forced, editing, actions);
             });
@@ -7901,6 +7950,7 @@ impl RustCord {
     pub(super) fn start_thread_from(&mut self, m: &Message, location: &'static str) {
         let default_name = self.default_thread_name(m);
         // The panel shows beside its channel, in search's place.
+        self.stop_search_players();
         self.search = None;
         if self.current_channel != Some(m.channel_id) {
             self.select_channel(Some(m.channel_id));
@@ -8291,6 +8341,24 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_rows_keep_their_text_inside_a_narrow_panel() {
+        // A voice chat panel at its narrowest (300 px, 284 inside the
+        // scrollbar): the time and small avatar leave 194 px. The name takes
+        // what is left once the message keeps 100 px and the 24 px gap.
+        let left = 194.0;
+        let name = super::compact_name_room(left);
+        assert!((name + 100.0 + 24.0 - left).abs() < 0.01, "{name}");
+        // Whatever the badges leave, the text stays inside the row instead of
+        // keeping a 100 px minimum past its edge.
+        for left in [194.0, 90.0, 40.0, 10.0] {
+            let text = super::compact_text_room(left);
+            assert!(text <= left, "{text} is wider than {left}");
+            assert!(text >= 0.0);
+        }
+        assert_eq!(super::compact_text_room(90.0), 66.0);
+    }
 
     #[test]
     fn a_greeting_is_always_the_same_for_a_join() {
