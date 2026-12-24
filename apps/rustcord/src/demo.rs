@@ -1378,6 +1378,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
                 }
             }
+            Command::LoadCachedMessages { .. } => {}
             Command::FetchMessages { channel, page } => {
                 use crate::store::Page;
                 let before = match page {

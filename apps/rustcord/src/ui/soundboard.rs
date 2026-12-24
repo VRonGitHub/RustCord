@@ -62,6 +62,20 @@ impl Sound {
     }
 }
 
+/// A downloaded sound keeps its sender and call until it is actually played.
+#[derive(Clone, Copy)]
+struct PendingSound {
+    gain: f32,
+    user: Option<Id>,
+    channel: Option<Id>,
+}
+
+impl PendingSound {
+    fn allowed(self, channel: Option<Id>, deafened: bool, muted: bool) -> bool {
+        self.channel.is_none() || (self.channel == channel && !deafened && !muted)
+    }
+}
+
 #[derive(Default)]
 pub struct Soundboard {
     /// The picker: the button it hangs from and the frame it opened.
@@ -70,8 +84,8 @@ pub struct Soundboard {
     /// Each server's sounds (SOUNDBOARD_SOUNDS), once asked for.
     pub guild_sounds: HashMap<Id, Vec<Sound>>,
     pub requested: bool,
-    /// Downloads to play when they land: URL → volume.
-    pub pending: HashMap<String, f32>,
+    /// Downloads to play when they land: URL → sounds with their sender and call.
+    pending: HashMap<String, Vec<PendingSound>>,
     /// Downloads to send through your mic when they land (MicSoundboard):
     /// URL → volume.
     mic_pending: HashMap<String, f32>,
@@ -103,6 +117,13 @@ fn blocked_note(why: Blocked) -> &'static str {
 }
 
 impl Soundboard {
+    fn cancel_pending(&mut self, user: Id) {
+        self.pending.retain(|_, sounds| {
+            sounds.retain(|sound| sound.user != Some(user));
+            !sounds.is_empty()
+        });
+    }
+
     /// A download some sound waits for.
     pub fn waiting(&self, url: &str) -> bool {
         self.pending.contains_key(url) || self.mic_pending.contains_key(url)
@@ -397,16 +418,16 @@ impl RustCord {
                 if self.voice.as_ref().map(|v| v.channel) != Some(channel) || self.self_deaf {
                     return;
                 }
-                let user = Id::from_value(&d["user_id"]);
-                if user.is_some_and(|u| self.voice_ui.locally_muted(u) || self.voice_ui.soundboard_muted(u)) {
+                let Some(user) = Id::from_value(&d["user_id"]) else { return };
+                if self.voice_ui.locally_muted(user) || self.voice_ui.soundboard_muted(user) {
                     return;
                 }
-                let ours = user.is_some() && user == self.store.me_id();
+                let ours = Some(user) == self.store.me_id();
                 if ours && self.soundboard.last_sent.is_some_and(|(id, at)| id == sound && at.elapsed() < Duration::from_secs(4)) {
                     return;
                 }
                 let volume = d["sound_volume"].as_f64().unwrap_or(1.0) as f32;
-                self.play_sound(sound, volume);
+                self.play_sound_from(sound, volume, Some(user), Some(channel));
             }
             _ => {}
         }
@@ -414,15 +435,25 @@ impl RustCord {
 
     /// Play a sound locally at Discord's volume × the soundboard and output volumes.
     pub fn play_sound(&mut self, id: Id, volume: f32) {
+        self.play_sound_from(id, volume, None, None);
+    }
+
+    fn play_sound_from(&mut self, id: Id, volume: f32, user: Option<Id>, channel: Option<Id>) {
         let gain = volume.clamp(0.0, 1.0) * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
         let url = Sound::url(id);
         match self.audio.cache.get(&url).cloned() {
-            Some(bytes) => self.audio.play_effect(bytes, gain),
+            Some(bytes) => self.audio.play_user_effect(bytes, gain, user.map(|u| u.0)),
             None => {
-                self.soundboard.pending.insert(url.clone(), gain);
+                self.soundboard.pending.entry(url.clone()).or_default().push(PendingSound { gain, user, channel });
                 self.backend.send(crate::backend::Command::FetchBytes(url));
             }
         }
+    }
+
+    /// Cancel sounds already playing or waiting for a download from this person.
+    pub fn stop_user_soundboard(&mut self, user: Id) {
+        self.audio.stop_user_effects(user.0);
+        self.soundboard.cancel_pending(user);
     }
 
     /// A download finished: true if it was a sound waiting to play (here,
@@ -439,8 +470,11 @@ impl RustCord {
         if let Some(gain) = mic {
             self.decode_for_mic(b.clone(), gain);
         }
-        if let Some(gain) = local {
-            self.audio.play_effect(b, gain);
+        for sound in local.into_iter().flatten() {
+            let muted = sound.user.is_some_and(|user| self.voice_ui.locally_muted(user) || self.voice_ui.soundboard_muted(user));
+            if sound.allowed(self.voice.as_ref().map(|v| v.channel), self.self_deaf, muted) {
+                self.audio.play_user_effect(b.clone(), sound.gain, sound.user.map(|u| u.0));
+            }
         }
         true
     }
@@ -950,5 +984,35 @@ pub fn button_fill(open: bool, hovered: bool, t: &Theme) -> Color32 {
         overlay(0.2)
     } else {
         t.bg_tertiary.gamma_multiply(0.6)
+    }
+}
+
+#[cfg(test)]
+mod mute_tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_one_sender_preserves_other_senders_of_the_same_sound() {
+        let mut board = Soundboard::default();
+        let sound = |user| PendingSound { gain: 1.0, user: Some(Id(user)), channel: Some(Id(10)) };
+        board.pending.insert("shared.mp3".into(), vec![sound(7), sound(8)]);
+        board.pending.insert("only-muted.mp3".into(), vec![sound(7)]);
+        board.cancel_pending(Id(7));
+        assert!(!board.pending.contains_key("only-muted.mp3"));
+        let remaining = &board.pending["shared.mp3"];
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].user, Some(Id(8)));
+    }
+
+    #[test]
+    fn downloaded_soundboard_sound_checks_mute_and_call_again() {
+        let sound = PendingSound { gain: 1.0, user: Some(Id(7)), channel: Some(Id(10)) };
+        assert!(sound.allowed(Some(Id(10)), false, false));
+        assert!(!sound.allowed(Some(Id(10)), false, true));
+        assert!(!sound.allowed(Some(Id(10)), true, false));
+        assert!(!sound.allowed(None, false, false));
+        assert!(!sound.allowed(Some(Id(11)), false, false));
+        let preview = PendingSound { gain: 1.0, user: None, channel: None };
+        assert!(preview.allowed(None, true, true), "local picker previews are independent of call playback");
     }
 }

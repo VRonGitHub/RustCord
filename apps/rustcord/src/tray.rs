@@ -562,13 +562,27 @@ mod linux {
         // A click runs the default action, which opens the conversation.
         let open = crate::i18n::tr("Open");
         let actions: &[&str] = &["default", open];
-        // A newer message in the same conversation replaces its notification
-        // while that one is still on screen, as Discord's do.
+        // A newer message in the same conversation takes the place of its
+        // notification while that one is still around, as Discord's do.
+        // (Close it first, then show the new one: a notif replaced through
+        // `replaces_id` is updated silently by some daemons, KDE's included,
+        // when its popup is already gone, so no notification would show.)
         let key = target.map(|t| (t.account, t.guild, t.channel));
-        let replaces = key.and_then(|key| replacements().lock().ok().and_then(|map| map.get(&key).copied())).unwrap_or(0);
+        let previous = key.and_then(|key| replacements().lock().ok().and_then(|map| map.get(&key).copied())).unwrap_or(0);
+        if previous != 0 {
+            let _ = connection
+                .call_method(
+                    Some("org.freedesktop.Notifications"),
+                    "/org/freedesktop/Notifications",
+                    Some("org.freedesktop.Notifications"),
+                    "CloseNotification",
+                    &(previous,),
+                )
+                .await;
+        }
         // Notify(app_name, replaces_id, app_icon, summary, body, actions,
         // hints, expire_timeout), the daemon's default timeout.
-        let args = ("RustCord", replaces, "", title, text, actions, hints, -1i32);
+        let args = ("RustCord", 0u32, "", title, text, actions, hints, -1i32);
         let reply = connection
             .call_method(
                 Some("org.freedesktop.Notifications"),
@@ -580,8 +594,8 @@ mod linux {
             .await?;
         let id: u32 = reply.body().deserialize()?;
         if let Ok(mut shown) = shown().lock() {
-            if replaces != 0 && replaces != id {
-                shown.remove(&replaces);
+            if previous != 0 && previous != id {
+                shown.remove(&previous);
             }
             shown.insert(id, target);
             // (Daemon ids count up: the smallest is the oldest.)
@@ -592,8 +606,8 @@ mod linux {
         }
         if let Some(key) = key {
             if let Ok(mut map) = replacements().lock() {
-                if replaces != 0 && replaces != id {
-                    map.retain(|_, value| *value != replaces);
+                if previous != 0 && previous != id {
+                    map.retain(|_, value| *value != previous);
                 }
                 map.insert(key, id);
                 if map.len() > MAX_SHOWN {

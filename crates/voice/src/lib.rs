@@ -880,9 +880,14 @@ pub struct StreamStats {
 /// Events of one Go Live connection, delivered from background threads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// Joined the stream server and encrypted; media flows (for a stream nobody watches yet:
-    /// ready, video starts when the first viewer joins).
+    /// Joined the stream server (once media can start or the stream is waiting for someone
+    /// else to join). Setup timeouts stop here.
     Connected,
+    /// Nobody else is in the stream yet, so DAVE has no key to encrypt media with: RustCord
+    /// sends no frames until someone joins or watches (the preview and capture keep running).
+    WaitingForPeer,
+    /// Media flows: a sender's first keyframe went out, or a viewer subscribed.
+    Ready,
     /// Stream gateway heartbeat round trip (ms).
     Ping(u32),
     /// How [`StreamHandle::change`] went: `None` once the new source or quality is shared,
@@ -929,10 +934,17 @@ fn forward_stream(
     connected: &AtomicBool,
 ) {
     match status {
-        stream::StreamStatus::Ready | stream::StreamStatus::WaitingForPeer => {
+        stream::StreamStatus::Ready => {
             if !connected.swap(true, Ordering::AcqRel) {
                 events.emit(StreamEvent::Connected);
             }
+            events.emit(StreamEvent::Ready);
+        }
+        stream::StreamStatus::WaitingForPeer => {
+            if !connected.swap(true, Ordering::AcqRel) {
+                events.emit(StreamEvent::Connected);
+            }
+            events.emit(StreamEvent::WaitingForPeer);
         }
         stream::StreamStatus::Ping(ms) => events.emit(StreamEvent::Ping(ms)),
         stream::StreamStatus::Connecting
@@ -1503,6 +1515,28 @@ mod tests {
         let debug = format!("{:?}", stream_config("c-1.discord.media"));
         assert!(!debug.contains("synthetic-token") && !debug.contains("synthetic-session"));
         assert!(debug.contains("rtc_server_id: 31"));
+    }
+
+    #[test]
+    fn stream_waiting_state_and_media_start_are_reported_separately() {
+        let (callback, events) = collector::<StreamEvent>();
+        let emitter = Events::new(move |event| callback(event));
+        let connected = AtomicBool::new(false);
+        forward_stream(
+            stream::StreamStatus::WaitingForPeer,
+            &emitter,
+            &connected,
+        );
+        forward_stream(stream::StreamStatus::Securing, &emitter, &connected);
+        forward_stream(stream::StreamStatus::Ready, &emitter, &connected);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                StreamEvent::Connected,
+                StreamEvent::WaitingForPeer,
+                StreamEvent::Ready,
+            ]
+        );
     }
 
     #[test]

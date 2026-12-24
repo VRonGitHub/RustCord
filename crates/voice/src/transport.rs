@@ -619,6 +619,38 @@ impl PathCheck {
         Ok(())
     }
 }
+/// The media path's round trip, as Discord's own clients show it: a UDP keepalive timed until
+/// the voice server's answer, which carries the same sequence number. The signaling heartbeat
+/// can take a much slower route, so it is shown only while keepalives go unanswered.
+#[derive(Default)]
+struct UdpPing {
+    sent: Option<(u32, Instant)>,
+    answered: Option<Instant>,
+}
+impl UdpPing {
+    fn sent(&mut self, now: Instant, sequence: u32) {
+        self.sent = Some((sequence, now));
+    }
+    /// The round trip in milliseconds, when `packet` answers the latest keepalive.
+    fn arrived(&mut self, now: Instant, packet: &[u8]) -> Option<u32> {
+        let (sequence, sent) = self.sent?;
+        if packet.len() != 8 || packet[..4] != [0x13, 0x37, 0xf0, 0x0d] || packet[4..] != sequence.to_le_bytes() {
+            return None;
+        }
+        let rtt = now.saturating_duration_since(sent).as_millis();
+        if self.answered.is_none() {
+            log::info!("voice: UDP ping {rtt} ms");
+        }
+        self.sent = None;
+        self.answered = Some(now);
+        Some(u32::try_from(rtt).unwrap_or(u32::MAX))
+    }
+    fn fresh(&self, now: Instant) -> bool {
+        self.answered.is_some_and(|at| now.saturating_duration_since(at) < UDP_PING_FRESH)
+    }
+}
+/// How long an answered keepalive is shown before the heartbeat's round trip is (three keepalives).
+const UDP_PING_FRESH: Duration = Duration::from_secs(15);
 /// Whether a heartbeat acknowledgement names the latest outstanding nonce or one of the
 /// `missed` heartbeats sent before it; a late acknowledgement still proves liveness.
 /// Others are stale duplicates of an already answered heartbeat and are ignored.
@@ -812,6 +844,7 @@ pub(crate) async fn run(
     let mut next_udp_ping = Instant::now();
     let mut udp_ping_sequence = 0;
     let mut udp_failures = UdpFailures::default();
+    let mut udp_ping = UdpPing::default();
     let mut path = PathCheck { external: None, until: None, next_probe: Instant::now() };
     let mut discovering = false;
     let mut discovery_deadline = Instant::now();
@@ -985,6 +1018,10 @@ pub(crate) async fn run(
                     for _ in 0..256 {
                         let Ok(length) = socket.try_recv(&mut packet) else { break };
                         path.arrived(&packet[..length], ssrc, crypto)?;
+                        if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
+                            emit(Status::Ping(ms));
+                            continue;
+                        }
                         if video_announced
                             && length <= MAX_PACKET
                             && let Some(source) = &video
@@ -1018,6 +1055,7 @@ pub(crate) async fn run(
                 }
                 if !discovering && now >= next_udp_ping && let Some(socket) = &udp {
                     udp_keepalive(socket, &mut udp_failures, &mut udp_ping_sequence)?;
+                    udp_ping.sent(Instant::now(), udp_ping_sequence);
                     next_udp_ping = now + Duration::from_secs(5);
                 }
                 if let Some(interval) = heartbeat_ms && now >= heartbeat_at {
@@ -1319,6 +1357,10 @@ pub(crate) async fn run(
                 }
                 let Some(crypto) = &encryption else { continue };
                 path.arrived(&packet[..length], ssrc, crypto)?;
+                if let Some(ms) = udp_ping.arrived(Instant::now(), &packet[..length]) {
+                    emit(Status::Ping(ms));
+                    continue;
+                }
                 if video_announced
                     && let Some(source) = &video
                     && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)
@@ -1378,7 +1420,7 @@ pub(crate) async fn run(
                             6 => {
                                 let nonce = data["t"].as_u64();
                                 if acknowledges(awaiting_ack, missed_acks, nonce) {
-                                    if nonce == awaiting_ack {
+                                    if nonce == awaiting_ack && !udp_ping.fresh(Instant::now()) {
                                         let rtt = Instant::now().saturating_duration_since(heartbeat_sent);
                                         emit(Status::Ping(u32::try_from(rtt.as_millis()).unwrap_or(u32::MAX)));
                                     }
