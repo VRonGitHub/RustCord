@@ -374,6 +374,16 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
                 "description": "A language empowering everyone to build reliable and efficient software.",
                 "thumbnail": { "url": cdn(3), "proxy_url": cdn(3), "width": 256, "height": 256 },
             }])),
+            // A link preview made of message components: a site's own card.
+            "components" => ("https://rustacean.net/card".into(), json!([{
+                "type": "components", "url": "https://rustacean.net/card",
+                "components": [{ "type": 17, "accent_color": 0xE8590C, "spoiler": false, "components": [
+                    { "type": 10, "content": "### Ferris the Crab" },
+                    { "type": 9, "components": [{ "type": 10, "content": "The unofficial mascot for Rust, as a card\nthat a website sends with its link." }],
+                      "accessory": { "type": 11, "media": { "url": cdn(4), "proxy_url": cdn(4), "width": 256, "height": 256 } } },
+                    { "type": 1, "components": [{ "type": 2, "style": 5, "label": "Meet Ferris", "emoji": { "id": null, "name": "🦀" }, "url": "https://rustacean.net" }] },
+                ] }],
+            }])),
             // An article: its thumbnail is the big picture.
             "article" => ("https://github.com/rust-lang/rust".into(), json!([{
                 "type": "article", "url": "https://github.com/rust-lang/rust",
@@ -1009,6 +1019,7 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CORRO, "Mentions: <@1001> <@1002> <#12> <#13> @everyone and ||a spoiler that is long enough to show its rounded corners|| plus <t:1700000000:R>"),
             (FERRIS, "[[embed:link]]"),
             (CLIPPY, "[[embed:article]]"),
+            (CORRO, "[[embed:components]]"),
             (BOT, "[[embed:gallery]]"),
             (CORRO, "[[embed:spoiler]]"),
             (FERRIS, "[[video]]"),

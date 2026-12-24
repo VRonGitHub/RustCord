@@ -195,6 +195,13 @@ fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) 
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A list whose unreadable items are left out, so that a piece Discord adds
+/// later doesn't cost the whole message. Null is empty.
+fn readable_items<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let items = Option::<Vec<serde_json::Value>>::deserialize(d)?.unwrap_or_default();
+    Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
 /// A list given as itself, or as its JSON text. READY's servers keep their
 /// channels, roles, emoji and stickers as the text they arrived in (see
 /// `gateway::ready_lite`) and are read from it straight into these records:
@@ -1551,6 +1558,10 @@ pub struct Embed {
     #[serde(deserialize_with = "null_default")]
     pub flags: u64,
     pub content_scan_version: Option<i64>,
+    /// A link preview built from Components V2 pieces (type "components"):
+    /// these are the whole of it, the fields above are empty.
+    #[serde(deserialize_with = "readable_items", skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<Component>,
 }
 
 impl Embed {
