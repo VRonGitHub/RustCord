@@ -465,6 +465,8 @@ async function main() {
           fileWindows: stable.files.windows,
           fileLinux: stable.files.linux,
           fileMacos: stable.files.macos,
+          urlWindows: assetUrl("windows", stable),
+          urlMacos: assetUrl("macos", stable),
         },
         raw: {
           languageMenu,

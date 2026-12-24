@@ -114,6 +114,7 @@
     "managersNote": "Scoop och AUR följer bara fullständiga versioner.",
     "copy": "Kopiera",
     "copied": "Kopierat",
+    "started": "Nedladdningen bör starta strax. Om den inte gör det finns filen på [GitHubs versionssida](releases).",
     "allBuilds": "Alla versioner, betor och kontrollsummor finns på [GitHubs versionssida](releases).",
     "warnFake": "**Ladda bara ned RustCord från den här sidan eller dess versioner på GitHub.** Andra webbplatser som erbjuder det, till exempel rustcord.net, är förfalskningar, och den sprider skadlig kod.",
     "warnTos": "RustCord är inofficiellt och varken gjort eller godkänt av Discord. Tredjepartsklienter strider mot Discords [Användarvillkor](discordTerms) och kan leda till att ditt konto flaggas. Använd det på egen risk."

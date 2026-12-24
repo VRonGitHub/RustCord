@@ -114,6 +114,7 @@
     "managersNote": "Scoop と AUR で配信されるのは正式リリースのみです。",
     "copy": "コピー",
     "copied": "コピーしました",
+    "started": "まもなくダウンロードが始まります。始まらない場合は、[GitHub のリリースページ](releases) からファイルを入手してください。",
     "allBuilds": "すべてのリリース、ベータ版、チェックサムは [GitHub のリリースページ](releases) にあります。",
     "warnFake": "**RustCord はこのページか、その GitHub リリースからのみダウンロードしてください。** rustcord.net など、RustCord を配布しているほかのサイトは偽物で、rustcord.net はマルウェアを拡散しています。",
     "warnTos": "RustCord は非公式のアプリで、Discord が開発または承認したものではありません。サードパーティ製クライアントは Discord の [利用規約](discordTerms) に違反しており、アカウントにフラグが付く可能性があります。自己責任でご利用ください。"

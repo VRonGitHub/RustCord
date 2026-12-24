@@ -237,6 +237,11 @@ html[data-os="other"] .os-other { display: block; }
 html[data-os="other"] .hero-also { display: none; }
 @media (hover: hover) { .hero-also a:hover { color: var(--fg); text-decoration-color: var(--fg); } }
 
+.dl-started { max-width: 460px; color: var(--fg-2); font-size: 14px; line-height: 1.55; text-wrap: balance; }
+.dl-started a { color: var(--fg); text-decoration: underline; text-decoration-color: rgb(245 245 244 / 0.3); text-underline-offset: 3px; }
+.cta-actions .dl-started { flex-basis: 100%; margin-inline: auto; }
+.dl-os .dl-started { max-width: none; margin-top: 14px; text-wrap: wrap; }
+
 .hero-shot { position: relative; max-width: 1180px; margin: 56px auto 0; }
 .shot-frame {
   position: relative;

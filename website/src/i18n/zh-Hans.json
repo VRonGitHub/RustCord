@@ -114,6 +114,7 @@
     "managersNote": "Scoop 和 AUR 只提供正式版。",
     "copy": "复制",
     "copied": "已复制",
+    "started": "下载即将开始。如果没有开始，请从 [GitHub 发布页面](releases)获取文件。",
     "allBuilds": "所有正式版、测试版和校验和都在 [GitHub 发布页面](releases)上。",
     "warnFake": "**请只从本页面或其 GitHub 发布页面下载 RustCord。** 其他提供 RustCord 的网站（例如 rustcord.net）都是假冒的，而 rustcord.net 会传播恶意软件。",
     "warnTos": "RustCord 是非官方应用，并非由 Discord 制作或认可。第三方客户端违反 Discord 的[服务条款](discordTerms)，可能导致你的账号被标记。使用风险自负。"

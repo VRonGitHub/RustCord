@@ -114,6 +114,7 @@
     "managersNote": "Scoop und das AUR folgen nur vollständigen Versionen.",
     "copy": "Kopieren",
     "copied": "Kopiert",
+    "started": "Dein Download sollte gleich beginnen. Falls nicht, findest du die Datei auf der [GitHub-Releases-Seite](releases).",
     "allBuilds": "Alle Releases, Betas und Prüfsummen findest du auf der [GitHub-Releases-Seite](releases).",
     "warnFake": "**Lade RustCord nur von dieser Seite oder seinen GitHub-Releases herunter.** Andere Websites, die es anbieten, etwa rustcord.net, sind Fälschungen, und diese verbreitet Malware.",
     "warnTos": "RustCord ist inoffiziell und wird weder von Discord entwickelt noch unterstützt. Clients von Drittanbietern verstoßen gegen Discords [Nutzungsbedingungen](discordTerms) und könnten dazu führen, dass dein Konto markiert wird. Die Nutzung erfolgt auf eigenes Risiko."

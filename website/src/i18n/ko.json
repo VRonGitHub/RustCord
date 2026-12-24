@@ -114,6 +114,7 @@
     "managersNote": "Scoop과 AUR은 정식 릴리스만 제공합니다.",
     "copy": "복사",
     "copied": "복사됨",
+    "started": "곧 다운로드가 시작됩니다. 시작되지 않으면 [GitHub 릴리스 페이지](releases)에서 파일을 받으세요.",
     "allBuilds": "모든 릴리스, 베타, 체크섬은 [GitHub 릴리스 페이지](releases)에 있습니다.",
     "warnFake": "**RustCord는 이 페이지나 GitHub 릴리스에서만 다운로드하세요.** rustcord.net 등 RustCord를 제공하는 다른 사이트는 가짜이며, rustcord.net은 악성 코드를 퍼뜨립니다.",
     "warnTos": "RustCord는 비공식 앱이며 Discord가 만들거나 보증한 것이 아닙니다. 서드파티 클라이언트는 Discord [이용 약관](discordTerms)에 위배되며, 계정에 플래그가 지정될 수 있습니다. 사용에 따른 책임은 본인에게 있습니다."

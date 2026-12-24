@@ -27,11 +27,23 @@
   for (const button of document.querySelectorAll("[data-download]")) {
     const label = button.querySelector("[data-download-label]");
     if (label && button.dataset[OS_KEY[os]]) label.textContent = button.dataset[OS_KEY[os]];
-    // Windows and macOS get the file straight away. Linux has two ways to install, so it
-    // goes to the download page, like phones and anything unknown.
-    if (os === "windows" || os === "macos") button.href = `/download/${os}`;
+    // Windows and macOS get the file straight away, from GitHub. Linux has two ways to
+    // install, so it goes to the download page, like phones and anything unknown.
+    if (os === "windows") button.href = button.dataset.urlWindows;
+    else if (os === "macos") button.href = button.dataset.urlMacos;
     else button.href = os === "linux" ? `${button.dataset.page}#linux` : button.dataset.page;
   }
+  // A download shows nothing on the page itself, and a browser can hold one back without a
+  // word, so a line under the button says what to do then.
+  document.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-download], [data-asset]");
+    if (!link || !/\/(releases\/)?download\/./.test(new URL(link.href).pathname)) return;
+    const area = link.closest(".hero-actions, .cta-actions, .dl-body");
+    const note = area && area.querySelector(".dl-started");
+    if (!note) return;
+    if (link.dataset.asset) link.after(note);
+    note.hidden = false;
+  });
   // "Also for …" lists the two other systems.
   for (const link of document.querySelectorAll(`[data-also="${os}"]`)) link.remove();
 
@@ -173,6 +185,12 @@
         if (fresh) addNewReleases(fresh);
         const release = fresh && fresh.stable;
         if (!release || !/^v\d+\.\d+\.\d+$/.test(release.tag) || !release.files) return;
+        for (const button of document.querySelectorAll("[data-download]")) {
+          const name = release.files[os];
+          if ((os === "windows" || os === "macos") && typeof name === "string") {
+            button.href = `https://github.com/VRonGitHub/RustCord/releases/download/${release.tag}/${name}`;
+          }
+        }
         const tags = [...document.querySelectorAll("[data-tag]")];
         const versions = [...document.querySelectorAll("[data-version]")];
         if (tags.every((e) => e.textContent === release.tag) && versions.every((e) => e.textContent === release.version)) return;
