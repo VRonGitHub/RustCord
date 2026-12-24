@@ -159,6 +159,7 @@
   "Slowmode is enabled. Members can send one message every {seconds} seconds.": {"plural": "seconds", "one": "Slowmode is enabled. Members can send one message every {seconds} second.", "other": "Slowmode is enabled. Members can send one message every {seconds} seconds."},
   "Something went wrong": "Something went wrong",
   "Sort": "Sort",
+  "Soundboard Muted": "Soundboard Muted",
   "Streamer Mode hides your personal info so others watching your stream can't see it.": "Streamer Mode hides your personal info so others watching your stream can’t see it.",
   "Tell the world a bit about this server.": "Tell the world a bit about this server.",
   "Temporarily stop new direct messages from being sent between members in your server. Friends can still DM each other, moderators can still DM members and your Apps can still DM members.": "Temporarily stop new direct messages from being sent between members in your server. Friends can still DM each other, moderators can still DM members, and your Apps can still DM members.",

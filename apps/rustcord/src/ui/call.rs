@@ -24,6 +24,8 @@ const TILE_GAP: f32 = 8.0;
 const TILE_RADIUS: f32 = 8.0;
 /// How long the pointer can rest over a call before its controls fade out.
 const CONTROLS_IDLE_SECS: f64 = 3.0;
+/// The text chat beside a call is at least this wide.
+const CHAT_MIN_W: f32 = 300.0;
 /// The control bar's button sections: opaque, with Discord's faint border.
 const SECTION_BG: Color32 = Color32::from_rgb(10, 10, 12);
 const SECTION_BORDER: Color32 = Color32::from_rgba_premultiplied(24, 24, 25, 41);
@@ -118,6 +120,17 @@ fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick
         true => TileClick::OwnStream,
         false if picture => TileClick::Camera,
         false => TileClick::Profile,
+    }
+}
+
+/// The menu a right-click on a tile opens: your own stream has one of its own,
+/// everyone else's tiles (and yours without the stream) their person's.
+fn tile_menu(own_stream: bool, user: Id, channel: Id) -> super::voice_menu::VoiceMenuKind {
+    use super::voice_menu::VoiceMenuKind;
+    if own_stream {
+        VoiceMenuKind::OwnStream
+    } else {
+        VoiceMenuKind::User(user, channel)
     }
 }
 
@@ -282,7 +295,9 @@ impl RustCord {
         // Discord's bar: 50 px tall, 16 px off the bottom.
         let bar_h: f32 = if in_call { 82.0 } else { 0.0 };
         // The voice channel's text chat, on the right.
-        let chat_w = if self.golive_ui.chat_open { (full.width() * 0.34).clamp(300.0, 420.0) } else { 0.0 };
+        // (As wide as it was last dragged, but never more than half the call.)
+        let chat_max = (full.width() / 2.0).max(CHAT_MIN_W);
+        let chat_w = if self.golive_ui.chat_open { self.prefs.call_chat_width.clamp(CHAT_MIN_W, chat_max).round() } else { 0.0 };
         let main_right = full.right() - chat_w;
         let bar = Rect::from_min_max(pos2(full.left(), full.bottom() - bar_h), pos2(main_right, full.bottom()));
         let shown = if in_call { self.call_controls_shown(ui, full.with_max_x(main_right), header, bar) } else { 1.0 };
@@ -390,6 +405,16 @@ impl RustCord {
             let mut child = base.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
             if self.voice_chat_panel(&mut child, channel) {
                 self.golive_ui.chat_open = false;
+            }
+            // Its left edge is dragged for more or less room, as in Discord.
+            let grab = base.style().interaction.resize_grab_radius_side;
+            let edge = Rect::from_x_y_ranges(panel.left() - grab..=panel.left() + grab, panel.y_range());
+            let grip = base.interact(edge, egui::Id::new("call_chat_grip"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            if let Some(at) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                self.prefs.call_chat_width = (full.right() - at.x).clamp(CHAT_MIN_W, chat_max).round();
+            }
+            if grip.drag_stopped() {
+                self.save_prefs();
             }
         }
         if invite {
@@ -638,7 +663,7 @@ impl RustCord {
         let n = tiles.len().max(1);
         let (cols, size) = tile_grid(n, grid.size(), TILE_GAP);
         let mut clicked: Option<(usize, egui::Pos2)> = None;
-        let mut menu: Option<(Id, egui::Pos2)> = None;
+        let mut menu: Option<(super::voice_menu::VoiceMenuKind, egui::Pos2)> = None;
         let mut tile_act: Option<(Id, TileAct)> = None;
         let mut grid_bottom = area.bottom() - below;
         if size.x >= MIN_TILE_W {
@@ -660,7 +685,7 @@ impl RustCord {
                     clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                 }
                 if resp.secondary_clicked() {
-                    menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
+                    menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
                 }
             }
         } else {
@@ -684,13 +709,13 @@ impl RustCord {
                         clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
                     }
                     if resp.secondary_clicked() {
-                        menu = Some((tile.id, resp.interact_pointer_pos().unwrap_or(min)));
+                        menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
                     }
                 }
             });
         }
-        if let Some((uid, at)) = menu {
-            self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(uid, channel), Rect::from_min_size(at, vec2(1.0, 1.0)));
+        if let Some((kind, at)) = menu {
+            self.toggle_voice_menu(kind, Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         match tile_act {
             Some((uid, TileAct::Beside)) => self.watch_stream_beside(uid),
@@ -1394,6 +1419,13 @@ mod tests {
         assert_eq!(tile_click(true, true, false, true), Stage);
         assert_eq!(tile_click(true, false, false, false), Watch);
         assert_eq!(tile_click(true, false, true, true), OwnStream, "your own stream goes onto the stage");
+    }
+
+    #[test]
+    fn your_own_stream_has_its_own_menu() {
+        use crate::ui::voice_menu::VoiceMenuKind;
+        assert_eq!(tile_menu(true, Id(1), Id(2)), VoiceMenuKind::OwnStream);
+        assert_eq!(tile_menu(false, Id(1), Id(2)), VoiceMenuKind::User(Id(1), Id(2)));
     }
 
     #[test]

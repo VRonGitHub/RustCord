@@ -50,6 +50,8 @@ pub enum Command {
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
     FetchMessages { channel: Id, page: crate::store::Page },
+    /// Read a channel's saved history from disk for the UI (off its thread).
+    LoadCachedMessages { account: Id, channel: Id },
     /// Messages around one (paced like history), answered as `Event::Api`.
     FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
@@ -295,6 +297,8 @@ pub enum Event {
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
     Messages { channel: Id, page: crate::store::Page, result: Result<Vec<Message>, String> },
+    /// A channel's saved history read from disk (`None` if there is none).
+    CachedMessages { channel: Id, list: Option<Vec<Message>> },
     SendFailed { channel: Id, nonce: String, error: String },
     /// Discord wants a captcha solved before it takes this friend request.
     FriendCaptcha { user: Id, challenge: crate::captcha_view::Challenge, stranger: bool },
@@ -2062,6 +2066,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Page::Around(m) => http.messages_around(channel, m, JUMP_PAGE as u8).await.and_then(|v| Ok(serde_json::from_value(v)?)),
                     };
                     em.emit(Event::Messages { channel, page, result: result.map_err(|e| format!("{e:#}")) });
+                });
+            }
+            Command::LoadCachedMessages { account, channel } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    let list = tokio::task::spawn_blocking(move || crate::cache::load_messages(account, channel)).await.ok().flatten();
+                    em.emit(Event::CachedMessages { channel, list });
                 });
             }
             Command::Send(msg) if !msg.uploads.is_empty() => {

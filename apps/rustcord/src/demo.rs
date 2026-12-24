@@ -45,6 +45,8 @@ const C_VEN_CAT: u64 = 21;
 const C_VEN_CHAT: u64 = 22;
 const C_THEMES: u64 = 23;
 const C_MOD_ONLY: u64 = 24;
+/// A voice channel you see but can't join.
+const C_STAFF_VOICE: u64 = 25;
 
 const DM_FERRIS: u64 = 30;
 const DM_GROUP: u64 = 31;
@@ -128,7 +130,8 @@ const ROLES: &[(u64, u64, &str, u32, i32, Option<&str>)] = &[
 ];
 
 fn roles_json(guild: u64) -> Value {
-    let mut roles = vec![json!({ "id": guild.to_string(), "name": "@everyone", "permissions": "3072", "position": 0 })];
+    // (View Channels, Send Messages, Connect and Speak.)
+    let mut roles = vec![json!({ "id": guild.to_string(), "name": "@everyone", "permissions": "3148800", "position": 0 })];
     for (rust, ven, name, color, pos, emoji) in ROLES {
         let id = if guild == G_RUST { rust } else { ven };
         roles.push(json!({ "id": id.to_string(), "name": name, "color": color, "position": pos, "permissions": "0", "unicode_emoji": emoji }));
@@ -629,7 +632,9 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         "channel_id": channel.to_string(),
         "guild_id": guild.map(|g| g.to_string()),
         "author": user(author),
-        "member": guild.map(|g| json!({ "roles": member_roles(author, g) })),
+        // (Corro is in a timeout: the red clock before the name.)
+        "member": guild.map(|g| json!({ "roles": member_roles(author, g),
+            "communication_disabled_until": (author == CORRO && g == G_RUST).then(|| iso(crate::app::now_ms() + 3_600_000)) })),
         "content": content,
         "timestamp": iso(Id(id).timestamp_ms()),
         "edited_timestamp": null,
@@ -732,6 +737,10 @@ fn demo_ready() -> Value {
     // @everyone is denied VIEW_CHANNEL here, so RustCord's permission
     // calculation hides it like the official client would.
     mod_only["permission_overwrites"] = json!([{ "id": G_VEN.to_string(), "type": 0, "allow": "0", "deny": "1024" }]);
+    let mut staff_voice = chan(C_STAFF_VOICE, 2, "Staff Voice", Some(C_VEN_CAT), 4);
+    staff_voice["permission_overwrites"] = json!([{ "id": G_VEN.to_string(), "type": 0, "allow": "0", "deny": "1048576" }]);
+    // Dev aid: RUSTCORD_DEV_TIMEOUT=1 times you out in the second server.
+    let timed_out = crate::diagnostics::dev_var_os("RUSTCORD_DEV_TIMEOUT").map(|_| iso(crate::app::now_ms() + 7_509_000));
     // A user limit, for Discord's "people / limit" pill on the row.
     let mut hangout = chan(C_HANGOUT, 2, "Hangout", Some(C_RUST_VOICE_CAT), 0);
     hangout["user_limit"] = json!(5);
@@ -787,6 +796,7 @@ fn demo_ready() -> Value {
                     chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
                     chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
                     mod_only,
+                    staff_voice,
                 ],
             },
         ],
@@ -802,7 +812,7 @@ fn demo_ready() -> Value {
         ],
         "merged_members": [
             [{ "user_id": ME.to_string(), "roles": [] }],
-            [{ "user_id": ME.to_string(), "roles": [] }],
+            [{ "user_id": ME.to_string(), "roles": [], "communication_disabled_until": timed_out }],
         ],
         "user_settings": {},
         // Unread channels and mention badges.
@@ -1368,6 +1378,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
                 }
             }
+            Command::LoadCachedMessages { .. } => {}
             Command::FetchMessages { channel, page } => {
                 use crate::store::Page;
                 let before = match page {

@@ -1014,6 +1014,9 @@ pub fn pressed_with_mouse(resp: &egui::Response) -> bool {
 }
 /// Settings → Chat → "Play animated emoji" (Discord's animate_emoji).
 pub static ANIMATE_EMOJI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Settings → Chat → "Play GIFs when RustCord is focused" (Discord's
+/// gif_auto_play). Off: a GIF in chat plays only while the pointer is on it.
+pub static GIF_AUTO_PLAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Discord's "Play sticker animations": 0 always, 1 on hover, 2 never.
 pub static STICKER_ANIM: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1079,6 +1082,31 @@ pub fn chat_text() -> f32 {
 /// Anything that isn't a GIF comes back as it is. (A GIF's bare address
 /// shows its first frame too; nothing but the player plays GIFs.)
 pub fn anim(url: &str) -> String {
+    anim_if(url, animating())
+}
+
+/// [`anim`] for a picture in chat drawn at `rect`, where GIFs follow
+/// [`GIF_AUTO_PLAY`]. A file being sent (`bytes://`) stays as it is: only
+/// egui's own loader has it.
+pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
+    if url.starts_with("bytes://") {
+        return url.to_string();
+    }
+    anim_if(url, chat_gif_plays(ui, rect))
+}
+
+/// Whether a GIF in chat drawn at `rect` plays right now.
+pub fn chat_gif_plays(ui: &Ui, rect: Rect) -> bool {
+    // (The pointer's place, not a response's hover: the star and the ALT tag
+    // on a GIF take that from it.)
+    gif_plays(animating(), GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed), ui.rect_contains_pointer(rect))
+}
+
+fn gif_plays(animating: bool, auto_play: bool, pointed_at: bool) -> bool {
+    animating && (auto_play || pointed_at)
+}
+
+fn anim_if(url: &str, play: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") {
         return url.to_string();
@@ -1099,7 +1127,7 @@ pub fn anim(url: &str) -> String {
         // (The same file the player fetches: one download for both.)
         format!("{base}#still")
     };
-    if !animating() {
+    if !play {
         return still;
     }
     // Playing: through the shared animation player (bounded memory, one clock).
@@ -1365,12 +1393,12 @@ pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
     anim(&discord::model::emoji_url(id, animated, size))
 }
 
-/// An image that should play if it's a GIF: shows `still` until (or unless)
-/// the animated version loads.
-pub fn animated_or_still(ui: &Ui, animated: Option<&str>, still: &str, size: egui::Vec2) -> String {
+/// A picture in chat drawn at `rect` that should play if it's a GIF: shows
+/// `still` until (or unless) the animated version loads.
+pub fn animated_or_still(ui: &Ui, rect: Rect, animated: Option<&str>, still: &str) -> String {
     if let Some(a) = animated {
-        let uri = anim(a);
-        match egui::Image::new(uri.clone()).load_for_size(ui.ctx(), size) {
+        let uri = chat_anim(ui, rect, a);
+        match egui::Image::new(uri.clone()).load_for_size(ui.ctx(), rect.size()) {
             Ok(egui::load::TexturePoll::Ready { .. }) => return uri,
             Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
         }
@@ -1962,26 +1990,25 @@ pub fn menu_media(ctx: &egui::Context) -> Option<(String, String)> {
     ctx.data(|d| d.get_temp(egui::Id::new(MENU_MEDIA)))
 }
 
-/// A clickable picture of `size`. While it loads, Discord's blurred preview of it
+/// A clickable picture in chat of `size` (a GIF plays: see [`chat_anim`]). While it loads, Discord's blurred preview of it
 /// (`placeholder`) fills its place, or a quiet grey box, instead of a spinner;
 /// when it arrives it fades in over that preview (95 % in 0.2 s), unless it
 /// was already loaded or motion is off.
-pub fn media_image(ui: &mut Ui, url: String, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
+pub fn media_image(ui: &mut Ui, url: &str, size: egui::Vec2, rounding: f32, placeholder: Option<&str>) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let url = chat_anim(ui, rect, url);
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
     let fade = egui::Id::new(("media_fade", url.as_str()));
     if ready {
         let alpha = media_fade_in(ui, fade);
-        let under = (alpha < 1.0).then(|| ui.painter().add(egui::Shape::Noop));
-        let image = egui::Image::new(url).fit_to_exact_size(size).rounding(rounding).tint(Color32::WHITE.gamma_multiply(alpha));
-        let resp = ui.add(image.sense(Sense::click()));
-        if let Some(slot) = under {
-            ui.painter().set(slot, media_stand_in(ui.ctx(), resp.rect, rounding, placeholder));
+        if alpha < 1.0 {
+            ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
         }
+        egui::Image::new(url).rounding(rounding).tint(Color32::WHITE.gamma_multiply(alpha)).paint_at(ui, rect);
         return resp;
     }
     // (Waiting for it: it fades in when it comes.)
     ui.ctx().data_mut(|d| d.insert_temp(fade, f64::NAN));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
     resp
@@ -3638,5 +3665,28 @@ mod group_dm_icon_tests {
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), "bytes://group-dm-3.png", "an empty hash is no picture");
         group.icon = Some("abc".into());
         assert_eq!(super::group_dm_icon(&ctx, &group, 64), format!("https://cdn.discordapp.com/channel-icons/{}/abc.png?size=64", 3u64 << 22));
+    }
+}
+
+#[cfg(test)]
+mod gif_auto_play_tests {
+    use super::{anim_if, gif_plays};
+
+    #[test]
+    fn gifs_in_chat_follow_the_setting_and_the_pointer() {
+        // On: every GIF plays. Off: only the one the pointer is on.
+        assert!(gif_plays(true, true, false));
+        assert!(!gif_plays(true, false, false));
+        assert!(gif_plays(true, false, true));
+        // Another window focused, or Reduced Motion: none, pointer or not.
+        for (auto_play, pointed_at) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(!gif_plays(false, auto_play, pointed_at));
+        }
+    }
+
+    #[test]
+    fn a_gif_that_does_not_play_shows_its_first_frame() {
+        assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still");
+        assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
     }
 }

@@ -590,6 +590,9 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
 struct RowExtras {
     /// Hidden from @everyone: a lock on the #.
     private: bool,
+    /// A voice channel you can see but not join: Discord's padlock in place
+    /// of the speaker, and a "not allowed" pointer.
+    no_entry: bool,
     can_invite: bool,
     can_edit: bool,
     /// A voice channel with a user limit: (people in it, the limit).
@@ -630,10 +633,19 @@ struct RowOut {
 
 fn channel_row_ex(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, muted: bool, mentions: u32, icon_text: &str, name: &str, ex: RowExtras) -> RowOut {
     // Private channels get Discord's locked icon (# / speaker with a padlock).
-    let icon_text = if ex.private { super::locked_icon(icon_text) } else { icon_text };
+    let icon_text = if ex.no_entry {
+        icon::LOCK
+    } else if ex.private {
+        super::locked_icon(icon_text)
+    } else {
+        icon_text
+    };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8;
     let right = RowRight { buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live };
-    let (resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
+    let (mut resp, marks) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
+    if ex.no_entry {
+        resp = resp.on_hover_cursor(egui::CursorIcon::NotAllowed);
+    }
     let r = resp.rect;
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit) = (false, false);
@@ -2342,20 +2354,25 @@ impl RustCord {
                     let ch = self.store.channels.get(id);
                     // Discord's user-limit pill: voice channels with a limit
                     // (10000 means none) that you may join.
-                    const CONNECT: u64 = 1 << 20;
                     let users = ch
                         .filter(|c| channel_kind::is_voice(c.kind) && (1..10_000).contains(&c.user_limit))
-                        .filter(|c| self.store.channel_perms(c).is_none_or(|p| p & CONNECT != 0))
+                        .filter(|c| self.store.can_connect(c))
                         .map(|c| (self.store.voice.get(id).map_or(0, Vec::len), c.user_limit));
                     let typing = if channel_kind::is_voice(*kind) { None } else { self.typing_indicator(*id, selected, muted) };
                     // Rencord's BetterNsfwTag: a badge after an age-restricted channel's name.
                     let nsfw_tag = ch.is_some_and(|c| c.nsfw) && self.rencord.enabled("BetterNsfwTag").is_some();
+                    // (Where you already are, you may stay: a moderator can
+                    // move you into a channel you couldn't join.)
+                    let no_entry = channel_kind::is_voice(*kind)
+                        && self.voice.as_ref().is_none_or(|v| v.channel != *id)
+                        && ch.is_some_and(|c| !self.store.can_connect(c) && !self.store.is_hidden(c));
                     let ex = RowExtras {
                         // Lock icon on anything hidden, not only what a
                         // @everyone deny overwrite locks (ShowHiddenChannels).
-                        private: ch.is_some_and(|c| self.store.is_private(c) || self.store.is_hidden(c)),
-                        can_invite,
-                        can_edit: can_manage,
+                        private: ch.is_some_and(|c| self.store.draws_lock(c) || self.store.is_hidden(c)),
+                        no_entry,
+                        can_invite: can_invite && !no_entry,
+                        can_edit: can_manage && !no_entry,
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
@@ -2383,6 +2400,8 @@ impl RustCord {
                         // A hidden voice channel (ShowHiddenChannels port):
                         // selecting it shows the lock screen; never connect.
                         select = Some(*id);
+                    } else if no_entry {
+                        // (Discord does nothing on a click here.)
                     } else if out.resp.clicked() && channel_kind::is_voice(*kind) {
                         if self.voice_click_joins(&out.resp, *id) {
                             join_voice = Some(*id);
@@ -2544,6 +2563,14 @@ impl RustCord {
                             }
                             for (glyph, color) in marks {
                                 ui.painter().text(pos2(right - 8.0, r.center().y), Align2::CENTER_CENTER, glyph, icon_font(14.0), color);
+                                right -= 20.0;
+                            }
+                            if self.voice_ui.soundboard_muted(uid) {
+                                let mark = Rect::from_center_size(pos2(right - 8.0, r.center().y), vec2(16.0, 16.0));
+                                let p = ui.painter();
+                                p.text(mark.center(), Align2::CENTER_CENTER, super::soundboard::SOUNDBOARD, icon_font(14.0), t.interactive_normal);
+                                p.line_segment([mark.left_bottom() + vec2(1.0, -1.0), mark.right_top() + vec2(-1.0, 1.0)], Stroke::new(1.5_f32, t.interactive_normal));
+                                ui.interact(mark, egui::Id::new(("soundboard_muted", id.0, uid.0)), Sense::hover()).on_hover_text(crate::i18n::tr("Soundboard Muted"));
                                 right -= 20.0;
                             }
                             if flags.streaming {

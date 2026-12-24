@@ -1373,8 +1373,6 @@ dependencies = [
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f02e8d0327b42d3e2e4ab2119af397344eb9fc54a34bf0ddeaa1277af8681f1"
 dependencies = [
  "alsa",
  "block2 0.6.2",
@@ -1789,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "discord"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4434,7 +4432,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -4448,7 +4446,7 @@ dependencies = [
 
 [[package]]
 name = "nowplaying-mac-helper"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
@@ -5971,7 +5969,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rencord"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "chrono",
  "discord",
@@ -6160,7 +6158,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "ab_glyph",
  "arboard",
@@ -6233,7 +6231,7 @@ dependencies = [
 
 [[package]]
 name = "rustcord-setup"
-version = "0.4.53-beta.2"
+version = "0.4.54"
 dependencies = [
  "ed25519-dalek",
  "embed-resource",
