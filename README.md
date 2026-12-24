@@ -623,6 +623,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | OnePingPerDM | OnePingPerDM | Play only one notification sound per unread DM or group DM, with optional mention exceptions. |
 | StreamerModeOnStream | StreamerModeOnStream | Automatically enable Streamer Mode while sharing your own screen in a Discord call. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
+| BetterSearch | BetterSearch | Extra channel search filters that Discord's search box doesn't offer: NSFW channels, replies, role mentions, @everyone, embed type and provider, commands, and the word gap between search words. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows a box for each kind
 of plugin (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice & Video, Media,

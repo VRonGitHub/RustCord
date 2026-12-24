@@ -8,7 +8,8 @@
 //! label, a 14/18 subtle line under it and a 40 px box; "Clear Filters" on
 //! the left of the footer, Cancel and Apply Filters on the right.
 
-use super::{filter_value, parse_date, same, words, Filter, AUTHOR_TYPES, HAS};
+use super::{filter_value, parse_date, same, words_with, Filter, AUTHOR_TYPES, HAS};
+use rencord::plugins::better_search::Kind as BetterFilter;
 use crate::app::RustCord;
 use crate::style::{icon, icon_font, Theme};
 use discord::model::{Id, User};
@@ -75,6 +76,8 @@ pub struct SearchFilters {
     dates: Vec<(When, chrono::NaiveDate)>,
     author: Vec<String>,
     pinned: Option<bool>,
+    /// BetterSearch's filters as typed, kept while the window edits the rest.
+    better: Vec<(BetterFilter, String)>,
     /// The words that aren't filters, kept as they are.
     rest: String,
     /// The filters as they were opened: Apply waits for a change.
@@ -88,7 +91,7 @@ pub struct SearchFilters {
 
 impl SearchFilters {
     /// The window for a search from `ch`, filled in from `text`.
-    pub fn new(ch: Id, text: &str) -> Self {
+    pub fn new(ch: Id, text: &str, better: bool) -> Self {
         let mut f = SearchFilters {
             ch,
             from: Vec::new(),
@@ -98,6 +101,7 @@ impl SearchFilters {
             dates: Vec::new(),
             author: Vec::new(),
             pinned: None,
+            better: Vec::new(),
             rest: String::new(),
             start: String::new(),
             open: None,
@@ -110,7 +114,7 @@ impl SearchFilters {
                 list.push(v);
             }
         };
-        for (filter, v) in words(text) {
+        for (filter, v) in words_with(text, better) {
             match filter {
                 None => rest.push(v),
                 Some(Filter::From) => push(&mut f.from, v.trim_start_matches('@').to_string()),
@@ -137,6 +141,11 @@ impl SearchFilters {
                         f.dates.push((when, day));
                     }
                 }
+                Some(Filter::Better(kind)) => {
+                    if !v.is_empty() && !f.better.iter().any(|(k, x)| *k == kind && same(x, &v)) {
+                        f.better.push((kind, v));
+                    }
+                }
             }
         }
         f.rest = rest.join(" ");
@@ -146,7 +155,14 @@ impl SearchFilters {
 
     /// How many filters are set (the "Filters (N)" of Discord's button).
     pub fn count(&self) -> usize {
-        self.from.len() + self.mentions.len() + self.in_.len() + self.has.len() + self.dates.len() + self.author.len() + usize::from(self.pinned.is_some())
+        self.from.len()
+            + self.mentions.len()
+            + self.in_.len()
+            + self.has.len()
+            + self.dates.len()
+            + self.author.len()
+            + self.better.len()
+            + usize::from(self.pinned.is_some())
     }
 
     /// The filters as search-box text, in Discord's order: from, mentions,
@@ -175,6 +191,9 @@ impl SearchFilters {
         for v in &self.author {
             put(Filter::AuthorType, v);
         }
+        for (kind, v) in &self.better {
+            out.push(format!("{} {}", kind.key(), filter_value(v)));
+        }
         out.join(" ")
     }
 
@@ -191,6 +210,7 @@ impl SearchFilters {
         self.dates.clear();
         self.author.clear();
         self.pinned = None;
+        self.better.clear();
         self.open = None;
     }
 
@@ -306,12 +326,12 @@ enum Done {
 impl RustCord {
     /// Opens the Filters window on what's in the search box.
     pub(crate) fn open_search_filters(&mut self, ch: Id) {
-        self.search_filters = Some(SearchFilters::new(ch, &self.search_input));
+        self.search_filters = Some(SearchFilters::new(ch, &self.search_input, self.better_search_enabled()));
     }
 
     /// How many filters the search box's text names.
     pub(crate) fn search_filter_count(&self) -> usize {
-        words(&self.search_input).iter().filter(|(f, v)| f.is_some() && !v.is_empty()).count()
+        words_with(&self.search_input, self.better_search_enabled()).iter().filter(|(f, v)| f.is_some() && !v.is_empty()).count()
     }
 
     /// The Filters window, while it's open.
@@ -839,7 +859,7 @@ mod tests {
 
     #[test]
     fn the_form_reads_and_writes_the_search_text() {
-        let f = SearchFilters::new(Id(1), "hello from: vr has:image in:\"Road Trip\" before: 2026-01-02 pinned:true world authorType:bot");
+        let f = SearchFilters::new(Id(1), "hello from: vr has:image in:\"Road Trip\" before: 2026-01-02 pinned:true world authorType:bot", false);
         assert_eq!(f.from, ["vr"]);
         assert_eq!(f.has, ["image"]);
         assert_eq!(f.in_, ["Road Trip"]);
@@ -850,14 +870,28 @@ mod tests {
         assert_eq!(f.count(), 6);
         assert_eq!(f.query(), "from: vr in: \"Road Trip\" has: image before: 2026-01-02 pinned: true authorType: bot hello world");
         // What it writes reads back the same.
-        let again = SearchFilters::new(Id(1), &f.query());
+        let again = SearchFilters::new(Id(1), &f.query(), false);
         assert_eq!(again.filter_text(), f.filter_text());
         assert_eq!(again.rest, f.rest);
     }
 
     #[test]
+    fn better_search_filters_are_counted_and_kept_when_enabled() {
+        let f = SearchFilters::new(Id(1), "cats includeNsfw:true embedType:gif", true);
+        assert_eq!(f.count(), 2);
+        assert_eq!(f.better, [(BetterFilter::IncludeNsfw, "true".into()), (BetterFilter::EmbedType, "gif".into())]);
+        assert_eq!(f.query(), "includeNsfw: true embedType: gif cats");
+        let off = SearchFilters::new(Id(1), "cats includeNsfw:true", false);
+        assert_eq!(off.count(), 0);
+        assert_eq!(off.rest, "cats includeNsfw:true");
+        let mut cleared = f;
+        cleared.clear();
+        assert_eq!(cleared.query(), "cats");
+    }
+
+    #[test]
     fn picking_toggles_and_clearing_keeps_the_words() {
-        let mut f = SearchFilters::new(Id(1), "cats has:link");
+        let mut f = SearchFilters::new(Id(1), "cats has:link", false);
         f.pick(Field::Has, "video");
         f.pick(Field::Has, "link");
         assert_eq!(f.has, ["video"]);

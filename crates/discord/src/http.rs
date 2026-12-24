@@ -106,6 +106,18 @@ pub struct SearchQuery {
     /// File types (Mod View's Media: Discord's list of picture, video and
     /// sound extensions).
     pub attachment_extension: Vec<String>,
+    /// BetterSearch's filters (`include_nsfw`, `embed_type`, ...), sent
+    /// only when the plugin is on.
+    pub include_nsfw: Option<bool>,
+    pub replied_to_message_id: Vec<Id>,
+    pub replied_to_user_id: Vec<Id>,
+    pub mentions_role_id: Vec<Id>,
+    pub mention_everyone: Option<bool>,
+    pub embed_type: Vec<String>,
+    pub embed_provider: Vec<String>,
+    pub command_id: Vec<Id>,
+    pub command_name: Vec<String>,
+    pub slop: Option<u8>,
     /// The results' order (Discord's Sort menu).
     pub sort: SearchSort,
     /// How many results come before this page (pages of [`SEARCH_PAGE`]).
@@ -152,6 +164,16 @@ impl SearchQuery {
         out.extend(self.min_id.map(|id| format!("min_id={id}")));
         out.extend(self.pinned.map(|p| format!("pinned={p}")));
         out.extend(self.author_type.iter().map(|t| format!("author_type={}", url_encode(t))));
+        out.extend(self.include_nsfw.map(|v| format!("include_nsfw={v}")));
+        out.extend(self.replied_to_message_id.iter().map(|id| format!("replied_to_message_id={id}")));
+        out.extend(self.replied_to_user_id.iter().map(|id| format!("replied_to_user_id={id}")));
+        out.extend(self.mentions_role_id.iter().map(|id| format!("mentions_role_id={id}")));
+        out.extend(self.mention_everyone.map(|v| format!("mention_everyone={v}")));
+        out.extend(self.embed_type.iter().map(|t| format!("embed_type={}", url_encode(t))));
+        out.extend(self.embed_provider.iter().map(|p| format!("embed_provider={}", url_encode(p))));
+        out.extend(self.command_id.iter().map(|id| format!("command_id={id}")));
+        out.extend(self.command_name.iter().map(|n| format!("command_name={}", url_encode(n))));
+        out.extend(self.slop.map(|n| format!("slop={n}")));
         let (by, order) = self.sort.api();
         out.push(format!("sort_by={by}&sort_order={order}&offset={}", self.offset));
         out.join("&")
@@ -190,6 +212,36 @@ impl SearchQuery {
         }
         if !self.author_type.is_empty() {
             tab.insert("author_type".into(), json!(self.author_type));
+        }
+        if let Some(v) = self.include_nsfw {
+            tab.insert("include_nsfw".into(), json!(v));
+        }
+        if !self.replied_to_message_id.is_empty() {
+            tab.insert("replied_to_message_id".into(), ids(&self.replied_to_message_id));
+        }
+        if !self.replied_to_user_id.is_empty() {
+            tab.insert("replied_to_user_id".into(), ids(&self.replied_to_user_id));
+        }
+        if !self.mentions_role_id.is_empty() {
+            tab.insert("mentions_role_id".into(), ids(&self.mentions_role_id));
+        }
+        if let Some(v) = self.mention_everyone {
+            tab.insert("mention_everyone".into(), json!(v));
+        }
+        if !self.embed_type.is_empty() {
+            tab.insert("embed_type".into(), json!(self.embed_type));
+        }
+        if !self.embed_provider.is_empty() {
+            tab.insert("embed_provider".into(), json!(self.embed_provider));
+        }
+        if !self.command_id.is_empty() {
+            tab.insert("command_id".into(), ids(&self.command_id));
+        }
+        if !self.command_name.is_empty() {
+            tab.insert("command_name".into(), json!(self.command_name));
+        }
+        if let Some(n) = self.slop {
+            tab.insert("slop".into(), json!(n));
         }
         tab.insert("offset".into(), json!(self.offset));
         tab.insert("limit".into(), json!(SEARCH_PAGE));
@@ -1899,6 +1951,44 @@ mod tests {
         // Discord web's Oldest, page 3.
         let q = SearchQuery { content: "hi".into(), sort: SearchSort::Oldest, offset: 50, ..Default::default() };
         assert_eq!(q.to_dm_tabs_body()["tabs"]["messages"], json!({ "sort_by": "timestamp", "sort_order": "asc", "content": "hi", "offset": 50, "limit": 25 }));
+    }
+
+    #[test]
+    fn better_search_filters_are_sent_in_the_query_and_dm_tabs() {
+        let q = SearchQuery {
+            content: "hi".into(),
+            include_nsfw: Some(true),
+            replied_to_message_id: vec![Id(11)],
+            replied_to_user_id: vec![Id(12)],
+            mentions_role_id: vec![Id(13)],
+            mention_everyone: Some(false),
+            embed_type: vec!["gif".into(), "video".into()],
+            embed_provider: vec!["Tenor".into()],
+            command_id: vec![Id(14)],
+            command_name: vec!["ping".into()],
+            slop: Some(25),
+            ..Default::default()
+        };
+        assert_eq!(
+            q.to_query_string(),
+            "content=hi&include_nsfw=true&replied_to_message_id=11&replied_to_user_id=12&mentions_role_id=13&mention_everyone=false&embed_type=gif&embed_type=video&embed_provider=Tenor&command_id=14&command_name=ping&slop=25&sort_by=timestamp&sort_order=desc&offset=0"
+        );
+        let body = q.to_dm_tabs_body();
+        let tab = &body["tabs"]["messages"];
+        assert_eq!(tab["include_nsfw"], json!(true));
+        assert_eq!(tab["replied_to_message_id"], json!(["11"]));
+        assert_eq!(tab["replied_to_user_id"], json!(["12"]));
+        assert_eq!(tab["mentions_role_id"], json!(["13"]));
+        assert_eq!(tab["mention_everyone"], json!(false));
+        assert_eq!(tab["embed_type"], json!(["gif", "video"]));
+        assert_eq!(tab["embed_provider"], json!(["Tenor"]));
+        assert_eq!(tab["command_id"], json!(["14"]));
+        assert_eq!(tab["command_name"], json!(["ping"]));
+        assert_eq!(tab["slop"], json!(25));
+        // Off unless the plugin sets them: the query is unchanged.
+        let plain = SearchQuery { content: "hi".into(), ..Default::default() };
+        assert_eq!(plain.to_query_string(), "content=hi&sort_by=timestamp&sort_order=desc&offset=0");
+        assert!(plain.to_dm_tabs_body()["tabs"]["messages"].get("include_nsfw").is_none());
     }
 
     #[test]

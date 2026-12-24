@@ -11,6 +11,7 @@ use crate::app::RustCord;
 use discord::http::{SearchQuery, SearchSort};
 use discord::model::{Id, Message, User, DISCORD_EPOCH};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rect, Sense, Stroke};
+use rencord::plugins::better_search::{self, Kind as BetterFilter};
 
 /// A search as it was sent, so a page or another order can ask again.
 #[derive(Clone)]
@@ -119,6 +120,8 @@ enum Filter {
     After,
     Pinned,
     AuthorType,
+    /// One of BetterSearch's filters, read only while the plugin is on.
+    Better(BetterFilter),
 }
 
 impl Filter {
@@ -136,16 +139,30 @@ impl Filter {
             Filter::After => "after:",
             Filter::Pinned => "pinned:",
             Filter::AuthorType => "authorType:",
+            Filter::Better(kind) => kind.key(),
         }
     }
 
     /// The filter a word starts with (case aside), and the rest of it.
-    fn split(word: &str) -> Option<(Filter, &str)> {
-        Filter::ALL.into_iter().find_map(|f| {
+    fn split_with(word: &str, better: bool) -> Option<(Filter, &str)> {
+        let base = Filter::ALL.into_iter().find_map(|f| {
             let k = f.key();
             let head = word.get(..k.len())?;
             head.eq_ignore_ascii_case(k).then(|| (f, &word[k.len()..]))
+        });
+        if base.is_some() || !better {
+            return base;
+        }
+        BetterFilter::ALL.into_iter().find_map(|kind| {
+            let k = kind.key();
+            let head = word.get(..k.len())?;
+            head.eq_ignore_ascii_case(k).then(|| (Filter::Better(kind), &word[k.len()..]))
         })
+    }
+
+    #[cfg(test)]
+    fn split(word: &str) -> Option<(Filter, &str)> {
+        Filter::split_with(word, false)
     }
 }
 
@@ -165,15 +182,15 @@ const AUTHOR_TYPES: [&str; 3] = ["user", "bot", "webhook"];
 
 /// Walk the same token boundaries for submission and autocomplete. Keep
 /// offsets into the input so replacing a suggestion preserves its prefix.
-fn tokens(text: &str) -> impl Iterator<Item = (usize, Option<Filter>, &str)> {
+fn tokens_with(text: &str, better: bool) -> impl Iterator<Item = (usize, Option<Filter>, &str)> {
     let mut it = text.split_whitespace().peekable();
     let offset = |word: &str| word.as_ptr() as usize - text.as_ptr() as usize;
     std::iter::from_fn(move || {
         let word = it.next()?;
         let start = offset(word);
-        let Some((filter, mut value)) = Filter::split(word) else { return Some((start, None, word)) };
+        let Some((filter, mut value)) = Filter::split_with(word, better) else { return Some((start, None, word)) };
         if value.is_empty() {
-            if let Some(next) = it.next_if(|next| Filter::split(next).is_none()) {
+            if let Some(next) = it.next_if(|next| Filter::split_with(next, better).is_none()) {
                 value = next;
             }
         }
@@ -191,8 +208,8 @@ fn tokens(text: &str) -> impl Iterator<Item = (usize, Option<Filter>, &str)> {
     })
 }
 
-fn words(text: &str) -> Vec<(Option<Filter>, String)> {
-    tokens(text).map(|(_, filter, value)| {
+fn words_with(text: &str, better: bool) -> Vec<(Option<Filter>, String)> {
+    tokens_with(text, better).map(|(_, filter, value)| {
         let value = if filter.is_some() && value.starts_with('"') {
             value.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches('"').to_owned()
         } else {
@@ -200,6 +217,11 @@ fn words(text: &str) -> Vec<(Option<Filter>, String)> {
         };
         (filter, value)
     }).collect()
+}
+
+#[cfg(test)]
+fn words(text: &str) -> Vec<(Option<Filter>, String)> {
+    words_with(text, false)
 }
 
 /// A name as a filter value: in quotes when it has spaces.
@@ -228,13 +250,18 @@ fn day_start(day: chrono::NaiveDate) -> Option<Id> {
 }
 
 /// Prefix to retain, filter and value currently being typed.
-fn current(text: &str) -> (&str, Option<Filter>, &str) {
-    let Some((start, filter, value)) = tokens(text).last() else { return (text, None, "") };
+fn current_with(text: &str, better: bool) -> (&str, Option<Filter>, &str) {
+    let Some((start, filter, value)) = tokens_with(text, better).last() else { return (text, None, "") };
     if !value.is_empty() && text.ends_with(char::is_whitespace) && !value.ends_with(char::is_whitespace) {
         return (text, None, "");
     }
     let value = if filter.is_some() && value.starts_with('"') { value.trim_matches('"') } else { value };
     (&text[..start], filter, value)
+}
+
+#[cfg(test)]
+fn current(text: &str) -> (&str, Option<Filter>, &str) {
+    current_with(text, false)
 }
 
 /// One row of the list.
@@ -304,12 +331,17 @@ const VALUE_ROW_H: f32 = 36.0;
 const MAX_VALUES: usize = 10;
 
 impl RustCord {
+    /// Whether BetterSearch's extra search filters are on.
+    fn better_search_enabled(&self) -> bool {
+        self.rencord.enabled(better_search::ID).is_some()
+    }
+
     /// What the search box's text asks Discord for, or what in it can't be
     /// asked ("Couldn't find …").
     pub(super) fn search_query(&self, ch: Id, text: &str) -> Result<SearchQuery, String> {
         let mut q = SearchQuery::default();
         let mut content = Vec::new();
-        for (filter, v) in words(text) {
+        for (filter, v) in words_with(text, self.better_search_enabled()) {
             let Some(filter) = filter else {
                 content.push(v);
                 continue;
@@ -367,6 +399,25 @@ impl RustCord {
                 Filter::AuthorType => {
                     let kind = AUTHOR_TYPES.iter().find(|t| same(t, &v)).ok_or_else(|| "authorType: is user, bot or webhook.".to_string())?;
                     once(&mut q.author_type, kind.to_string());
+                }
+                Filter::Better(kind) => {
+                    match (kind, kind.parse(&v)?) {
+                        (BetterFilter::IncludeNsfw, better_search::Value::Bool(b)) => {
+                            q.include_nsfw = Some(q.include_nsfw.unwrap_or(false) || b);
+                        }
+                        (BetterFilter::MentionEveryone, better_search::Value::Bool(b)) => {
+                            q.mention_everyone = Some(q.mention_everyone.unwrap_or(false) || b);
+                        }
+                        (BetterFilter::RepliedToMessageId, better_search::Value::Snowflake(id)) => once(&mut q.replied_to_message_id, id),
+                        (BetterFilter::RepliedToUserId, better_search::Value::Snowflake(id)) => once(&mut q.replied_to_user_id, id),
+                        (BetterFilter::MentionsRoleId, better_search::Value::Snowflake(id)) => once(&mut q.mentions_role_id, id),
+                        (BetterFilter::CommandId, better_search::Value::Snowflake(id)) => once(&mut q.command_id, id),
+                        (BetterFilter::EmbedType, better_search::Value::Text(t)) => once(&mut q.embed_type, t),
+                        (BetterFilter::EmbedProvider, better_search::Value::Text(p)) => once(&mut q.embed_provider, p),
+                        (BetterFilter::CommandName, better_search::Value::Text(n)) => once(&mut q.command_name, n),
+                        (BetterFilter::Slop, better_search::Value::Slop(n)) => q.slop = Some(n),
+                        _ => {}
+                    }
                 }
             }
         }
@@ -456,7 +507,8 @@ impl RustCord {
         // no in: across DMs, and no history.
         let hiding = crate::streamer::hides_personal();
         let in_guild = self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) || (self.cross_dm_search(ch) && !hiding);
-        let (_, filter, value) = current(text);
+        let better = self.better_search_enabled();
+        let (_, filter, value) = current_with(text, better);
         let q = value.to_lowercase();
         let Some(filter) = filter else {
             // Discord's "Filters", narrowed to the keys a word starts.
@@ -478,13 +530,22 @@ impl RustCord {
             if !hiding {
                 rows.push(row(Filter::Mentions, Some("search-at"), "Mentions a specific user", "user"));
             }
-            let more = [
+            let mut more = vec![
                 row(Filter::Before, None, "When the message was sent", "specific date"),
                 row(Filter::During, None, "When the message was sent", "specific date"),
                 row(Filter::After, None, "When the message was sent", "specific date"),
                 row(Filter::Pinned, None, "If the message is pinned or not", "true or false"),
                 row(Filter::AuthorType, None, "Sent by any of the selected types of author", "user, bot or webhook"),
             ];
+            if better {
+                more.extend(BetterFilter::ALL.into_iter().map(|kind| Row::Filter {
+                    filter: Some(Filter::Better(kind)),
+                    icon: None,
+                    title: kind.title(),
+                    key: kind.key(),
+                    hint: kind.hint(),
+                }));
+            }
             if !q.is_empty() {
                 // "be" → before:. Words that start no filter get no list.
                 rows.extend(more);
@@ -544,6 +605,11 @@ impl RustCord {
                 let dates = days.into_iter().flatten().map(|d| d.format("%Y-%m-%d").to_string());
                 dates.filter(|d| d.starts_with(&q)).map(Row::Value).collect()
             }
+            Filter::Better(kind) => kind
+                .completions(&q, MAX_VALUES)
+                .into_iter()
+                .map(|v| Row::Value(v.to_string()))
+                .collect(),
         }
     }
 
@@ -578,6 +644,7 @@ impl RustCord {
     /// `picked`: a row chosen with the keyboard this frame.
     pub(super) fn search_suggest_ui(&mut self, ctx: &egui::Context, bar: Rect, ch: Id, box_id: egui::Id, picked: Option<usize>) {
         let focused = ctx.memory(|m| m.has_focus(box_id));
+        let better = self.better_search_enabled();
         let s = &mut self.search_suggest;
         if focused {
             s.open = true;
@@ -594,7 +661,7 @@ impl RustCord {
             return;
         }
         let text = &self.search_input;
-        let query = match current(text) {
+        let query = match current_with(text, better) {
             (_, Some(Filter::From | Filter::Mentions), value) => value.trim_start_matches('@'),
             _ => "",
         };
@@ -616,7 +683,7 @@ impl RustCord {
         }
         // Naming someone, a channel or a value: the first match is chosen,
         // so Enter takes it (as on Discord). The filter list waits for the arrows.
-        if self.search_suggest.highlight.is_none() && current(text).1.is_some() && !rows.is_empty() {
+        if self.search_suggest.highlight.is_none() && current_with(text, better).1.is_some() && !rows.is_empty() {
             self.search_suggest.highlight = Some(0);
         }
         if rows.is_empty() {
@@ -704,7 +771,7 @@ impl RustCord {
             self.search_suggest.highlight = hovered;
         }
         let Some(row) = clicked.or(picked).and_then(|i| rows.get(i)) else { return };
-        let (before, filter, _) = current(&text);
+        let (before, filter, _) = current_with(text, better);
         let key = filter.map_or("", |f| f.key());
         let new_text = match row {
             Row::Filter { filter: None, .. } => {
@@ -890,6 +957,44 @@ mod tests {
         // A no-break space (two bytes) between words, as pasted from a web page.
         assert_eq!(current("hello\u{a0}world"), ("hello\u{a0}", None, "world"));
         assert_eq!(current("hello\u{a0}from:\u{a0}vr"), ("hello\u{a0}", Some(Filter::From), "vr"));
+    }
+
+    #[test]
+    fn better_search_filters_are_read_only_when_the_plugin_is_on() {
+        let text = "hello includeNsfw:true repliedToMessageId:123456789012345678 embedType:GIF slop:25";
+        let off = words_with(text, false);
+        assert_eq!(
+            off,
+            vec![
+                (None, "hello".into()),
+                (None, "includeNsfw:true".into()),
+                (None, "repliedToMessageId:123456789012345678".into()),
+                (None, "embedType:GIF".into()),
+                (None, "slop:25".into()),
+            ]
+        );
+        let on = words_with(text, true);
+        assert_eq!(
+            on,
+            vec![
+                (None, "hello".into()),
+                (Some(Filter::Better(BetterFilter::IncludeNsfw)), "true".into()),
+                (Some(Filter::Better(BetterFilter::RepliedToMessageId)), "123456789012345678".into()),
+                (Some(Filter::Better(BetterFilter::EmbedType)), "GIF".into()),
+                (Some(Filter::Better(BetterFilter::Slop)), "25".into()),
+            ]
+        );
+        assert_eq!(Filter::split_with("EMBEDTYPE:gif", true), Some((Filter::Better(BetterFilter::EmbedType), "gif")));
+        assert_eq!(Filter::split_with("EMBEDTYPE:gif", false), None);
+    }
+
+    #[test]
+    fn better_search_autocomplete_keeps_the_typed_prefix() {
+        assert_eq!(current_with("hi embedType:", true), ("hi ", Some(Filter::Better(BetterFilter::EmbedType)), ""));
+        assert_eq!(current_with("hi embedType:vi", true), ("hi ", Some(Filter::Better(BetterFilter::EmbedType)), "vi"));
+        assert_eq!(current_with("hi includeNsfw:", true), ("hi ", Some(Filter::Better(BetterFilter::IncludeNsfw)), ""));
+        assert_eq!(current_with("hi includeNsfw:tr", true), ("hi ", Some(Filter::Better(BetterFilter::IncludeNsfw)), "tr"));
+        assert_eq!(current_with("hi embedType:vi", false), ("hi ", None, "embedType:vi"));
     }
 
     #[test]
