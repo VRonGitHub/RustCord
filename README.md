@@ -223,7 +223,7 @@ xattr -dr com.apple.quarantine /Applications/RustCord.app
 <a id="highlights"></a>
 ## ⚡ Highlights
 
-- 🪶 **Light:** one native process, idling around 50 MB of RAM in the background and well under 1% CPU.
+- 🪶 **Light:** one native process, idling around 50 MB of RAM in the background on Windows and well under 1% CPU.
 - 🚀 **Fast:** your servers are on screen about a third of a second after you start it.
 - 🎨 **Looks like Discord:** Discord's layout, icons, font, colours, Nitro gradient themes and menus, rebuilt natively.
 - 🎙️ **Voice, video and Go Live:** calls with noise suppression and echo cancellation, camera, screen sharing up to 60 fps, soundboard.
@@ -260,6 +260,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | --- | --- |
 | Processes | **1** (plus WebView2 only while you log in) |
 | RAM, idle in the background | **~50 MB** working set, ~250 MB private |
+| RAM, idle on Linux (0.4.54, measured by a user) | ~105 MB of its own, ~245 MB resident with the libraries it maps |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
 | Installer download | **~60 MB** (the programs are stored uncompressed, so antivirus programs see what they are) |

@@ -3727,6 +3727,10 @@ impl RustCord {
             self.voice_ui.prefs.always_preview_video = v;
             self.voice_ui.changed();
         }
+        if let Some(v) = toggle_row(ui, t, "Mirror my own camera", "Flips your camera on your own screen, as in a mirror. Others see it the right way round.", self.voice_ui.prefs.mirror_camera) {
+            self.voice_ui.prefs.mirror_camera = v;
+            self.voice_ui.changed();
+        }
         note(ui, t, "Your camera is sent end-to-end encrypted, like your voice.");
         note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
     }

@@ -387,7 +387,7 @@ async fn local_voice_exchange(guild: bool) {
     })
     .await
     .unwrap();
-    assert!(pcm.iter().any(|s| s.abs() > 0.01));
+    assert!(pcm.as_flattened().iter().any(|s| s.abs() > 0.01));
     if guild {
         done_tx.send(()).unwrap();
         assert_eq!(
@@ -1318,7 +1318,7 @@ async fn a_crowded_stage_without_dave_carries_audio_both_ways() {
             while let Ok(status) = status_rx.try_recv() {
                 seen.push(status);
             }
-            if seen.contains(&Status::RemoteAudio) && playback_rx.try_iter().any(|pcm| pcm.iter().any(|s| s.abs() > 0.01)) {
+            if seen.contains(&Status::RemoteAudio) && playback_rx.try_iter().any(|pcm| pcm.as_flattened().iter().any(|s| s.abs() > 0.01)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

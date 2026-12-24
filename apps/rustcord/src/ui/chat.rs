@@ -5251,10 +5251,7 @@ impl RustCord {
                 ui.set_max_width((full_w - 72.0 - 24.0).max(100.0));
                 ui.spacing_mut().item_spacing.y = 3.0;
                 if !grouped && !system {
-                    // Measured once per time text and scale (see chat_cache),
-                    // not laid out a second time every frame.
-                    let time = format_timestamp(&m.timestamp);
-                    let time_width = self.chat_cache.borrow_mut().clock_width(ui, &time);
+                    let time = RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted);
                     let time_below = super::within_width(ui, |ui| ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         self.timed_out_icon(ui, m);
@@ -5289,14 +5286,15 @@ impl RustCord {
                         ui.add_space(2.0);
                         // No room left for the time (a narrow panel): it goes on
                         // the next line, as Discord's wraps.
-                        let below = time_width > ui.available_width();
+                        let width = ui.painter().layout_no_wrap(time.text().to_owned(), crate::style::medium(12.0), t.text_muted).size().x;
+                        let below = width > ui.available_width();
                         if !below {
-                            ui.label(RichText::new(&*time).font(crate::style::medium(12.0)).color(t.text_muted));
+                            ui.label(time.clone());
                         }
                         below
                     }).inner);
                     if time_below {
-                        ui.label(RichText::new(&*time).font(crate::style::medium(12.0)).color(t.text_muted));
+                        ui.label(time);
                     }
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);

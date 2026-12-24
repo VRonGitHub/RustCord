@@ -1,13 +1,11 @@
 //! What the message list keeps between frames instead of rebuilding it on
-//! every frame: parsed markdown per message content, and the width of the
-//! header's time.
+//! every frame: parsed markdown per message content.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use discord::model::Id;
-use eframe::egui::{Color32, Ui};
 
 use crate::markdown::{self, Block};
 
@@ -15,15 +13,9 @@ use crate::markdown::{self, Block};
 /// back through recent messages stays parsed, without growing without bound.
 const MAX_PARSED: usize = 512;
 
-/// Header times measured at once (one per clock minute and locale, at most).
-const MAX_CLOCK_WIDTHS: usize = 256;
-
 #[derive(Default)]
 pub(crate) struct ChatCaches {
     markdown: MarkdownCache,
-    /// Keyed by the time's text and the pixels-per-point scale it was laid
-    /// out at.
-    clock_widths: HashMap<(Rc<str>, u32), f32>,
 }
 
 impl ChatCaches {
@@ -32,25 +24,6 @@ impl ChatCaches {
     /// the blocks instead of copying them.
     pub(crate) fn blocks(&mut self, message: Id, text: &str) -> Rc<Vec<Block>> {
         self.markdown.blocks(message, text)
-    }
-
-    /// How wide the header's time reads in the header's font: laid out once
-    /// per text and scale, not every frame just to measure it.
-    pub(crate) fn clock_width(&mut self, ui: &Ui, text: &Rc<str>) -> f32 {
-        let key = (text.clone(), ui.ctx().pixels_per_point().to_bits());
-        if let Some(width) = self.clock_widths.get(&key) {
-            return *width;
-        }
-        let width = ui
-            .painter()
-            .layout_no_wrap(text.to_string(), crate::style::medium(12.0), Color32::WHITE)
-            .size()
-            .x;
-        if self.clock_widths.len() >= MAX_CLOCK_WIDTHS {
-            self.clock_widths.clear();
-        }
-        self.clock_widths.insert(key, width);
-        width
     }
 }
 

@@ -82,7 +82,7 @@ mod hpke_sha3;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
@@ -110,6 +110,13 @@ pub const SPEAKING_THRESHOLD_DB: f32 = audio::SEND_THRESHOLD_DB as f32;
 
 /// One 20 ms mono 48 kHz PCM frame.
 pub(crate) type Frame = [f32; 960];
+
+/// One 20 ms stereo 48 kHz PCM frame for the speakers: each sample's left and right.
+pub(crate) type Stereo = [[f32; 2]; 960];
+/// A mono frame on both sides.
+pub(crate) fn both(frame: &Frame) -> Stereo {
+    frame.map(|sample| [sample; 2])
+}
 
 /// Voice credentials for one call, collected from the main gateway.
 #[derive(Clone)]
@@ -168,6 +175,9 @@ pub enum VoiceEvent {
     /// received, DAVE group negotiation), "waiting for a peer" (secured, alone in the
     /// channel). Each is sent when that phase begins.
     Progress(&'static str),
+    /// The speakers don't open or don't play (the log says why): the call has no sound yet. It
+    /// goes on, and they are tried again until they do. Sent at most once per connection.
+    NoSound,
     /// The call ended. `None` after `disconnect()`/drop; otherwise why it failed. Always the
     /// last event. Speaking users get `Speaking { speaking: false }` before it.
     Disconnected { reason: Option<String> },
@@ -363,25 +373,21 @@ impl VoiceHandle {
         let (playback, playback_receive) = mpsc::sync_channel(audio::QUEUE);
         let (controls, control_receive) = watch::channel(Controls::default());
         let (camera_send, camera_receive) = mpsc::channel();
-        let shared = Arc::new_cyclic(|weak: &Weak<Shared>| {
-            let weak = weak.clone();
-            let audio = audio::Audio::start(capture_send, playback_receive, move |error| {
-                if let Some(shared) = weak.upgrade() {
-                    let _ = shared.failure.set(error);
-                    shared.stop();
-                }
-            });
-            let failure = OnceLock::new();
-            let audio = audio.map_err(|error| failure.set(error)).ok();
-            Shared {
-                controls: Mutex::new(audio.is_some().then_some(controls)),
-                audio: Mutex::new(audio),
-                failure,
-                identity: crypto::Identity::generate(),
-                streams,
-                camera: Mutex::new(camera_send),
-                feeds: Arc::default(),
-            }
+        let events = Events::new(move |event| on_event(event));
+        let sound_events = events.clone();
+        let audio = audio::Audio::start(capture_send, playback_receive, move |_| {
+            sound_events.emit(VoiceEvent::NoSound);
+        });
+        let failure = OnceLock::new();
+        let audio = audio.map_err(|error| failure.set(error)).ok();
+        let shared = Arc::new(Shared {
+            controls: Mutex::new(audio.is_some().then_some(controls)),
+            audio: Mutex::new(audio),
+            failure,
+            identity: crypto::Identity::generate(),
+            streams,
+            camera: Mutex::new(camera_send),
+            feeds: Arc::default(),
         });
         let credentials = Credentials {
             user: cfg.user_id,
@@ -392,7 +398,6 @@ impl VoiceHandle {
             session: Zeroizing::new(cfg.session_id),
             token: Zeroizing::new(cfg.token),
         };
-        let events = Events::new(move |event| on_event(event));
         let speaking: Arc<Mutex<Vec<u64>>> = Arc::default();
         let media_shared = shared.clone();
         let media_events = events.clone();

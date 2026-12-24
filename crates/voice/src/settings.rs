@@ -252,9 +252,9 @@ pub(crate) fn wanted_devices() -> (Option<String>, Option<String>) {
 }
 
 /// Scale a frame in place (skipped at unity gain).
-pub(crate) fn scale(frame: &mut Frame, gain: f32) {
+pub(crate) fn scale(samples: &mut [f32], gain: f32) {
     if gain != 1.0 {
-        for sample in frame.iter_mut() {
+        for sample in samples {
             *sample *= gain;
         }
     }

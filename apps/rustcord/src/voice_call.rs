@@ -425,6 +425,8 @@ pub struct VoicePrefs {
     pub camera_device_name: Option<String>,
     /// Show your picture and ask before the camera is turned on.
     pub always_preview_video: bool,
+    /// Your own camera is flipped on your screen, as in a mirror (what others see isn't).
+    pub mirror_camera: bool,
     /// "Video Hardware Acceleration": streams and cameras encoded and decoded on the GPU.
     pub video_hardware_acceleration: bool,
     /// Windows' "Fix Frozen Fullscreen Games": a shared game whose exclusive fullscreen froze
@@ -516,6 +518,7 @@ impl Default for VoicePrefs {
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
+            mirror_camera: false,
             video_hardware_acceleration: true,
             fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
@@ -1830,6 +1833,7 @@ impl RustCord {
                 log::info!("voice: {phase} (call {gen}, {} ms after the join)", v.joined_at.elapsed().as_millis());
                 v.phase = phase;
             }
+            voice::VoiceEvent::NoSound => self.toast(crate::i18n::tr("This call has no sound: your speakers couldn't be opened"), true),
             // Others coming and going, once you're in (the roster at join time is silent).
             // (Discord stays quiet in channels of more than 25 people.)
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) if v.connected => {

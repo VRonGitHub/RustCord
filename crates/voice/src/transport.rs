@@ -800,7 +800,7 @@ pub(crate) async fn stopped(controls: &mut watch::Receiver<Controls>) {
 /// Run one call until the controls sender is dropped (`Ok`) or the call fails (`Err`).
 ///
 /// `capture` delivers gated 20 ms mono 48 kHz microphone frames (at most eight queued);
-/// `playback` receives the mixed 20 ms mono frames, including watched Go Live audio from
+/// `playback` receives the mixed 20 ms frames, including watched Go Live audio from
 /// `streams`. `identity` is the call's DAVE signing identity, shared with its streams.
 /// No audio device opens here. `allow_loopback` admits a loopback media address in unit
 /// tests only.
@@ -809,7 +809,7 @@ pub(crate) async fn run(
     credentials: Credentials,
     url: String,
     capture: Receiver<Frame>,
-    playback: SyncSender<Frame>,
+    playback: SyncSender<crate::Stereo>,
     mut controls: watch::Receiver<Controls>,
     emit: impl Fn(Status),
     identity: Arc<Identity>,
