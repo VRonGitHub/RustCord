@@ -559,7 +559,9 @@ fn plain_color(value: &str) -> Option<Rgba> {
 }
 
 /// The colour a `background` shorthand paints: its last layer's, clear when
-/// it names none (the shorthand resets it). None: one RustCord can't read.
+/// it names none (the shorthand resets it). A gradient image paints over a
+/// solid colour in the same layer, so composite it over the solid when both
+/// are present; None: one RustCord can't read.
 fn shorthand_color(value: &str) -> Option<Rgba> {
     let value = value.trim();
     if is_clear(value) {
@@ -567,19 +569,30 @@ fn shorthand_color(value: &str) -> Option<Rgba> {
     }
     let layers = split_top(value, |c| c == ',');
     let last = layers.last().copied().unwrap_or_default();
+    let (mut solid, mut gradient) = (None, None);
     for token in split_top(last, char::is_whitespace).into_iter().filter(|t| !t.is_empty()) {
         let lower = token.to_ascii_lowercase();
-        if lower.starts_with("url(") || lower.contains("gradient(") || lower.starts_with("image-set(") {
+        if lower.contains("gradient(") {
+            gradient = gradient.or_else(|| parse_color(token));
+            continue;
+        }
+        if lower.starts_with("url(") || lower.starts_with("image-set(") {
             continue;
         }
         if let Some(c) = parse_color(token) {
-            return Some(c);
+            solid = solid.or(Some(c));
+            continue;
         }
         if lower.starts_with('#') || (lower.contains('(') && !lower.starts_with("calc(")) {
             return None;
         }
     }
-    Some(CLEAR)
+    Some(match (solid, gradient) {
+        (Some(s), Some(g)) => over(s, g),
+        (_, Some(g)) => g,
+        (Some(s), None) => s,
+        (None, None) => CLEAR,
+    })
 }
 
 /// A `filter`'s or `backdrop-filter`'s blur, saturation and brightness
@@ -670,6 +683,14 @@ mod tests {
         assert_eq!(shorthand_color("url(https://a.example/b.png) center / cover no-repeat"), Some(CLEAR));
         assert_eq!(shorthand_color("rgba(255,255,255, 0.125)"), Some([255, 255, 255, 32]));
         assert_eq!(shorthand_color("linear-gradient(red, blue), #102030 url(x.png)"), Some([0x10, 0x20, 0x30, 255]));
+        assert_eq!(shorthand_color("linear-gradient(red, blue)"), Some([128, 0, 128, 255]));
+        assert_eq!(shorthand_color("#101014 linear-gradient(#101014, #202024)"), Some([24, 24, 28, 255]));
+        assert_eq!(shorthand_color("#101014 linear-gradient(transparent, transparent)"), Some([16, 16, 20, 255]));
+        assert_eq!(
+            shorthand_color("#101014 linear-gradient(rgba(255, 255, 255, .05), rgba(255, 255, 255, .05))"),
+            Some([28, 28, 32, 255])
+        );
+        assert_eq!(shorthand_color("#101014 linear-gradient(color-mix(in srgb, red, blue))"), Some([16, 16, 20, 255]));
         assert_eq!(shorthand_color("color-mix(in srgb, red, blue)"), None);
         assert_eq!(plain_color("initial"), Some(CLEAR));
         assert_eq!(plain_color("inherit"), None);
@@ -679,6 +700,13 @@ mod tests {
         assert!(backdrop("none").is_plain());
         assert_eq!(over([0, 0, 0, 204], [0, 0, 0, 153]), [0, 0, 0, 235]);
         assert_eq!(over([10, 20, 30, 0], [200, 100, 50, 0]), CLEAR);
+    }
+
+    #[test]
+    fn a_gradient_painted_on_a_surface_is_its_average() {
+        // The theme variable is a gradient, as Cyberpunk 2077's are.
+        let t = super::super::translate(":root { --grad: linear-gradient(#101014, #202024); } .chat_abc123 { background: var(--grad); }");
+        assert_eq!(t.palette.get("bg_primary"), Some([24, 24, 28, 255]));
     }
 
     #[test]

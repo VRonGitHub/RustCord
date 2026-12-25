@@ -22,18 +22,22 @@ pub type Rgba = [u8; 4];
 
 /// (slot, human label, CSS variables in priority order). Discord's own
 /// variables come first; after them, what ClearVision (`--main-color`,
-/// `--normal-text`, …) and NotAnotherAnimeTheme (`--main-theme-color`) name
-/// their colours, as most of their look is set through Discord's class
-/// names; `--text-brand`, Discord's brand-coloured text, is the accent's last
-/// resort (Translucence's accent is only there). The message and card slots
-/// have no variable of Discord's: only a theme's rules for Discord's classes
-/// set them. A theme that sets no colour for cards gives them its menus'.
+/// `--normal-text`, …), NotAnotherAnimeTheme (`--main-theme-color`) and
+/// Cyberpunk 2077 (`--primary`, `--primary-text-color`) name their colours,
+/// as most of their look is set through Discord's class names. Older and
+/// newer Discord names (`--channels-default`, `--modal-background`,
+/// `--text-brand`) are last resorts; `--channels-default` has its own slot
+/// because RustCord paints channel names from it separately from icons.
+/// `--primary` is generic, so only the bare RGB channel triples Cyberpunk
+/// writes are accepted for it. The message and card slots have no variable of
+/// Discord's: only a theme's rules for Discord's classes set them. A theme
+/// that sets no colour for cards gives them its menus'.
 pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary"]),
     ("bg_secondary", "Channel list", &["--background-secondary", "--background-base-lowest", "--bg-base-secondary"]),
     ("bg_secondary_alt", "User panel", &["--background-secondary-alt", "--bg-base-tertiary"]),
     ("bg_tertiary", "Server list", &["--background-tertiary", "--background-base-lowest", "--bg-base-tertiary"]),
-    ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay"]),
+    ("bg_floating", "Menus & popups", &["--background-floating", "--background-surface-high", "--bg-surface-overlay", "--modal-background", "--primary"]),
     ("surface_high", "Cards & profiles", &["--background-surface-high"]),
     ("bg_hover", "Hovered item", &["--background-modifier-hover", "--bg-mod-faint"]),
     ("bg_selected", "Selected item", &["--background-modifier-selected", "--bg-mod-strong"]),
@@ -42,14 +46,15 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_message", "Message", &[]),
     ("bg_card", "Embeds", &[]),
     ("input_bg", "Message box", &["--channeltextarea-background", "--input-background", "--bg-base-secondary"]),
-    ("text_normal", "Text", &["--text-normal", "--text-default", "--normal-text"]),
+    ("text_normal", "Text", &["--text-normal", "--text-default", "--normal-text", "--primary-text-color"]),
     ("text_muted", "Muted text", &["--text-muted", "--muted-text"]),
     ("header_primary", "Headings", &["--header-primary", "--text-strong"]),
     ("header_secondary", "Subheadings", &["--header-secondary", "--text-subtle"]),
-    ("interactive_normal", "Channel names", &["--interactive-normal", "--interactive-icon-default"]),
+    ("interactive_normal", "Interactive icons", &["--interactive-normal", "--interactive-icon-default"]),
     ("interactive_hover", "Hovered channel", &["--interactive-hover", "--interactive-icon-hover"]),
     ("interactive_active", "Selected channel", &["--interactive-active", "--interactive-icon-active"]),
     ("interactive_muted", "Muted channel", &["--interactive-muted"]),
+    ("channel_default", "Channel names", &["--channels-default"]),
     ("text_link", "Links", &["--text-link", "--main-color"]),
     ("accent", "Accent", &["--brand-experiment", "--brand-500", "--bg-brand", "--brand-experiment-500", "--main-color", "--main-theme-color", "--text-brand"]),
     ("danger", "Danger", &["--status-danger", "--text-danger", "--red-400", "--danger-color"]),
@@ -223,6 +228,11 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
         for var in *candidates {
             let Some(raw) = vars.get(*var) else { continue };
             let resolved = resolve(raw, &vars, 0);
+            // `--primary` is too generic to trust unless it is the bare RGB
+            // channels Cyberpunk 2077 stores there.
+            if *var == "--primary" && rgb_triplet(resolved.trim()).is_none() {
+                continue;
+            }
             match parse_color(&resolved) {
                 Some(color) => {
                     t.palette.0.insert(slot, color);
@@ -628,8 +638,9 @@ impl<'a> Calc<'a> {
 }
 
 /// Parse a CSS color. Supports hex, rgb[a](), hsl[a]() (both comma and space
-/// syntax, with `/ alpha`, and relative colours: `hsl(from #2780e6 h s l / .5)`)
-/// and a few keywords.
+/// syntax, with `/ alpha`, and relative colours: `hsl(from #2780e6 h s l / .5)`),
+/// CSS's named colours, bare `r, g, b(A)` channel triples and gradients (a
+/// flat approximation of their stops; see [`gradient_color`]).
 pub fn parse_color(input: &str) -> Option<Rgba> {
     parse_color_in(input, 0)
 }
@@ -641,6 +652,21 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
         return None;
     }
     let lower = input.trim().to_ascii_lowercase();
+    if let Some(open) = lower.find('(') {
+        if lower[..open].trim_end().ends_with("-gradient") {
+            let close = lower.rfind(')')?;
+            if open >= close {
+                return None;
+            }
+            let inner = &lower[open + 1..close];
+            if !parens_balanced(inner) {
+                return None;
+            }
+            // Each stop is parsed on its own: `eval_calcs` over the whole
+            // gradient would strip the `calc()` relative colours need.
+            return gradient_color(inner, depth);
+        }
+    }
     if let Some(relative) = relative_color(&lower, depth) {
         return relative;
     }
@@ -650,16 +676,19 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     if let Some(hex) = s.strip_prefix('#') {
         return parse_hex(hex);
     }
-    match s {
-        "transparent" => return Some([0, 0, 0, 0]),
-        "white" => return Some([255, 255, 255, 255]),
-        "black" => return Some([0, 0, 0, 255]),
-        _ => {}
+    if let Some(color) = named_color(s) {
+        return Some(color);
+    }
+    if let Some(color) = rgb_triplet(s) {
+        return Some(color);
     }
 
     let open = s.find('(')?;
     let func = &s[..open];
     let close = s.rfind(')')?;
+    if open >= close {
+        return None;
+    }
     let args: Vec<&str> = s[open + 1..close]
         .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
         .filter(|a| !a.is_empty())
@@ -673,16 +702,7 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
     };
 
     match func {
-        "rgb" | "rgba" => {
-            let ch = |a: &str| -> Option<u8> {
-                Some(if let Some(p) = a.strip_suffix('%') {
-                    (p.parse::<f64>().ok()? * 2.55).round().clamp(0.0, 255.0) as u8
-                } else {
-                    a.parse::<f64>().ok()?.round().clamp(0.0, 255.0) as u8
-                })
-            };
-            Some([ch(args[0])?, ch(args[1])?, ch(args[2])?, alpha])
-        }
+        "rgb" | "rgba" => Some([rgb_channel(args[0])?, rgb_channel(args[1])?, rgb_channel(args[2])?, alpha]),
         "hsl" | "hsla" => {
             let h = args[0]
                 .trim_end_matches("deg")
@@ -694,6 +714,276 @@ fn parse_color_in(input: &str, depth: u8) -> Option<Rgba> {
         }
         _ => None,
     }
+}
+
+fn rgb_channel(a: &str) -> Option<u8> {
+    Some(if let Some(p) = a.strip_suffix('%') {
+        (p.parse::<f64>().ok()? * 2.55).round().clamp(0.0, 255.0) as u8
+    } else {
+        a.parse::<f64>().ok()?.round().clamp(0.0, 255.0) as u8
+    })
+}
+
+/// BetterDiscord themes often store channels bare (`23, 13, 22`) and pass them
+/// to `rgb(var(--primary))` or straight to a slot variable. An optional fourth
+/// value is alpha as in `rgba()` (0–1 or a percentage), not an 0–255 channel.
+fn rgb_triplet(s: &str) -> Option<Rgba> {
+    if s.contains('(') || s.contains(')') || s.contains('#') || s.chars().any(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+    if !(3..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty()) {
+        return None;
+    }
+    let alpha = match parts.get(3) {
+        Some(a) => parse_alpha(a)?,
+        None => 255,
+    };
+    Some([rgb_channel(parts[0])?, rgb_channel(parts[1])?, rgb_channel(parts[2])?, alpha])
+}
+
+/// A gradient's stops averaged into one colour: each channel is weighted by
+/// its stop's alpha, and alpha is the mean of the stops' alphas. Stop
+/// positions are ignored, so each stop counts once. RustCord paints surfaces
+/// flat, so a gradient variable such as Cyberpunk 2077's
+/// `--background-primary` is approximated rather than skipped as unreadable.
+fn gradient_color(inner: &str, depth: u8) -> Option<Rgba> {
+    let (mut rgb, mut alpha, mut stops) = ([0u64; 3], 0u64, 0u64);
+    for arg in split_top(inner, |c| c == ',') {
+        let Some(stop) = stop_color(arg, depth) else { continue };
+        let a = u64::from(stop[3]);
+        for (sum, channel) in rgb.iter_mut().zip(&stop[..3]) {
+            *sum += u64::from(*channel) * a;
+        }
+        alpha += a;
+        stops += 1;
+    }
+    if stops == 0 {
+        return None;
+    }
+    if alpha == 0 {
+        return Some([0, 0, 0, 0]);
+    }
+    let channel = |sum: u64| (sum as f64 / alpha as f64).round() as u8;
+    Some([channel(rgb[0]), channel(rgb[1]), channel(rgb[2]), (alpha as f64 / stops as f64).round() as u8])
+}
+
+/// Whether `s`'s parentheses are balanced: none close before opening, and
+/// none are left open.
+fn parens_balanced(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The first colour a gradient's argument names (`red 10%`, `rgba(…) 65%`):
+/// the position (and a direction or shape) is ignored.
+fn stop_color(arg: &str, depth: u8) -> Option<Rgba> {
+    let mut rest = arg.trim();
+    while !rest.is_empty() {
+        let end = first_token_end(rest);
+        let token = &rest[..end];
+        if let Some(color) = parse_color_in(token, depth + 1) {
+            return Some(color);
+        }
+        rest = rest[end..].trim_start();
+    }
+    None
+}
+
+/// The end of the token starting `s`, without cutting through a function's
+/// parentheses (`rgba(23, 0, 5)`).
+fn first_token_end(s: &str) -> usize {
+    let mut depth = 0i32;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if depth == 0 && c.is_whitespace() => return i,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// `s` cut where `at` says, at the top level (outside parentheses).
+fn split_top(s: &str, at: impl Fn(char) -> bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut from) = (0i32, 0);
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ if depth == 0 && at(c) => {
+                out.push(&s[from..i]);
+                from = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[from..]);
+    out
+}
+
+/// CSS's named colours (`lightgray`, `rebeccapurple`, …).
+fn named_color(s: &str) -> Option<Rgba> {
+    let c = |v: u32| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255];
+    Some(match s {
+        "transparent" => [0, 0, 0, 0],
+        "aliceblue" => c(0xf0f8ff),
+        "antiquewhite" => c(0xfaebd7),
+        "aqua" => c(0x00ffff),
+        "aquamarine" => c(0x7fffd4),
+        "azure" => c(0xf0ffff),
+        "beige" => c(0xf5f5dc),
+        "bisque" => c(0xffe4c4),
+        "black" => c(0x000000),
+        "blanchedalmond" => c(0xffebcd),
+        "blue" => c(0x0000ff),
+        "blueviolet" => c(0x8a2be2),
+        "brown" => c(0xa52a2a),
+        "burlywood" => c(0xdeb887),
+        "cadetblue" => c(0x5f9ea0),
+        "chartreuse" => c(0x7fff00),
+        "chocolate" => c(0xd2691e),
+        "coral" => c(0xff7f50),
+        "cornflowerblue" => c(0x6495ed),
+        "cornsilk" => c(0xfff8dc),
+        "crimson" => c(0xdc143c),
+        "cyan" => c(0x00ffff),
+        "darkblue" => c(0x00008b),
+        "darkcyan" => c(0x008b8b),
+        "darkgoldenrod" => c(0xb8860b),
+        "darkgray" | "darkgrey" => c(0xa9a9a9),
+        "darkgreen" => c(0x006400),
+        "darkkhaki" => c(0xbdb76b),
+        "darkmagenta" => c(0x8b008b),
+        "darkolivegreen" => c(0x556b2f),
+        "darkorange" => c(0xff8c00),
+        "darkorchid" => c(0x9932cc),
+        "darkred" => c(0x8b0000),
+        "darksalmon" => c(0xe9967a),
+        "darkseagreen" => c(0x8fbc8f),
+        "darkslateblue" => c(0x483d8b),
+        "darkslategray" | "darkslategrey" => c(0x2f4f4f),
+        "darkturquoise" => c(0x00ced1),
+        "darkviolet" => c(0x9400d3),
+        "deeppink" => c(0xff1493),
+        "deepskyblue" => c(0x00bfff),
+        "dimgray" | "dimgrey" => c(0x696969),
+        "dodgerblue" => c(0x1e90ff),
+        "firebrick" => c(0xb22222),
+        "floralwhite" => c(0xfffaf0),
+        "forestgreen" => c(0x228b22),
+        "fuchsia" => c(0xff00ff),
+        "gainsboro" => c(0xdcdcdc),
+        "ghostwhite" => c(0xf8f8ff),
+        "gold" => c(0xffd700),
+        "goldenrod" => c(0xdaa520),
+        "gray" | "grey" => c(0x808080),
+        "green" => c(0x008000),
+        "greenyellow" => c(0xadff2f),
+        "honeydew" => c(0xf0fff0),
+        "hotpink" => c(0xff69b4),
+        "indianred" => c(0xcd5c5c),
+        "indigo" => c(0x4b0082),
+        "ivory" => c(0xfffff0),
+        "khaki" => c(0xf0e68c),
+        "lavender" => c(0xe6e6fa),
+        "lavenderblush" => c(0xfff0f5),
+        "lawngreen" => c(0x7cfc00),
+        "lemonchiffon" => c(0xfffacd),
+        "lightblue" => c(0xadd8e6),
+        "lightcoral" => c(0xf08080),
+        "lightcyan" => c(0xe0ffff),
+        "lightgoldenrodyellow" => c(0xfafad2),
+        "lightgray" | "lightgrey" => c(0xd3d3d3),
+        "lightgreen" => c(0x90ee90),
+        "lightpink" => c(0xffb6c1),
+        "lightsalmon" => c(0xffa07a),
+        "lightseagreen" => c(0x20b2aa),
+        "lightskyblue" => c(0x87cefa),
+        "lightslategray" | "lightslategrey" => c(0x778899),
+        "lightsteelblue" => c(0xb0c4de),
+        "lightyellow" => c(0xffffe0),
+        "lime" => c(0x00ff00),
+        "limegreen" => c(0x32cd32),
+        "linen" => c(0xfaf0e6),
+        "magenta" => c(0xff00ff),
+        "maroon" => c(0x800000),
+        "mediumaquamarine" => c(0x66cdaa),
+        "mediumblue" => c(0x0000cd),
+        "mediumorchid" => c(0xba55d3),
+        "mediumpurple" => c(0x9370db),
+        "mediumseagreen" => c(0x3cb371),
+        "mediumslateblue" => c(0x7b68ee),
+        "mediumspringgreen" => c(0x00fa9a),
+        "mediumturquoise" => c(0x48d1cc),
+        "mediumvioletred" => c(0xc71585),
+        "midnightblue" => c(0x191970),
+        "mintcream" => c(0xf5fffa),
+        "mistyrose" => c(0xffe4e1),
+        "moccasin" => c(0xffe4b5),
+        "navajowhite" => c(0xffdead),
+        "navy" => c(0x000080),
+        "oldlace" => c(0xfdf5e6),
+        "olive" => c(0x808000),
+        "olivedrab" => c(0x6b8e23),
+        "orange" => c(0xffa500),
+        "orangered" => c(0xff4500),
+        "orchid" => c(0xda70d6),
+        "palegoldenrod" => c(0xeee8aa),
+        "palegreen" => c(0x98fb98),
+        "paleturquoise" => c(0xafeeee),
+        "palevioletred" => c(0xdb7093),
+        "papayawhip" => c(0xffefd5),
+        "peachpuff" => c(0xffdab9),
+        "peru" => c(0xcd853f),
+        "pink" => c(0xffc0cb),
+        "plum" => c(0xdda0dd),
+        "powderblue" => c(0xb0e0e6),
+        "purple" => c(0x800080),
+        "rebeccapurple" => c(0x663399),
+        "red" => c(0xff0000),
+        "rosybrown" => c(0xbc8f8f),
+        "royalblue" => c(0x4169e1),
+        "saddlebrown" => c(0x8b4513),
+        "salmon" => c(0xfa8072),
+        "sandybrown" => c(0xf4a460),
+        "seagreen" => c(0x2e8b57),
+        "seashell" => c(0xfff5ee),
+        "sienna" => c(0xa0522d),
+        "silver" => c(0xc0c0c0),
+        "skyblue" => c(0x87ceeb),
+        "slateblue" => c(0x6a5acd),
+        "slategray" | "slategrey" => c(0x708090),
+        "snow" => c(0xfffafa),
+        "springgreen" => c(0x00ff7f),
+        "steelblue" => c(0x4682b4),
+        "tan" => c(0xd2b48c),
+        "teal" => c(0x008080),
+        "thistle" => c(0xd8bfd8),
+        "tomato" => c(0xff6347),
+        "turquoise" => c(0x40e0d0),
+        "violet" => c(0xee82ee),
+        "wheat" => c(0xf5deb3),
+        "white" => c(0xffffff),
+        "whitesmoke" => c(0xf5f5f5),
+        "yellow" => c(0xffff00),
+        "yellowgreen" => c(0x9acd32),
+        _ => return None,
+    })
 }
 
 /// CSS's relative colour syntax, which ClearVision writes every colour in:
@@ -787,6 +1077,9 @@ fn parse_alpha(a: &str) -> Option<u8> {
 }
 
 fn parse_hex(hex: &str) -> Option<Rgba> {
+    if !hex.is_ascii() {
+        return None;
+    }
     let digit = |i: usize| u8::from_str_radix(&hex[i..i + 1], 16).ok().map(|d| d * 17);
     let pair = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
     match hex.len() {
@@ -839,6 +1132,144 @@ mod tests {
         assert_eq!(parse_color("rgb(10 20 30 / 50%)"), Some([10, 20, 30, 128]));
         assert_eq!(parse_color("hsl(0, 100%, 50%)"), Some([255, 0, 0, 255]));
         assert_eq!(parse_color("hsl(220 calc(1*7.7%) 22.9% / 1)"), Some([54, 57, 63, 255]));
+        // CSS named colours, as BetterDiscord themes write them.
+        assert_eq!(parse_color("lightgray"), Some([0xd3, 0xd3, 0xd3, 255]));
+        assert_eq!(parse_color("LIGHTGRAY"), Some([0xd3, 0xd3, 0xd3, 255]));
+        assert_eq!(parse_color("rebeccapurple"), Some([0x66, 0x33, 0x99, 255]));
+        assert_eq!(parse_color("transparent"), Some([0, 0, 0, 0]));
+        assert_eq!(parse_color("none"), None);
+        // Bare channel triples, as BetterDiscord settings files store them.
+        assert_eq!(parse_color("23, 13, 22"), Some([23, 13, 22, 255]));
+        assert_eq!(parse_color("23, 13, 22, 0.5"), Some([23, 13, 22, 128]));
+        assert_eq!(parse_color("23, 13"), None);
+        assert_eq!(parse_color("23, 13, 22, nope"), None);
+    }
+
+    #[test]
+    fn gradients_become_flat_colors() {
+        assert_eq!(parse_color("linear-gradient(red, blue)"), Some([128, 0, 128, 255]));
+        assert_eq!(parse_color("linear-gradient(180deg, rgba(23,0,5,.75) 10%, rgba(0,0,0,1) 65%)"), Some([10, 0, 2, 223]));
+        // Transparent stops don't darken the colours beside them.
+        assert_eq!(parse_color("linear-gradient(to right, #fff 0%, transparent 50%, #000 100%)"), Some([128, 128, 128, 170]));
+        assert_eq!(parse_color("radial-gradient(circle at center, red 0%, blue 100%)"), Some([128, 0, 128, 255]));
+        assert_eq!(parse_color("linear-gradient(red)"), Some([255, 0, 0, 255]));
+        assert_eq!(parse_color("linear-gradient(180deg)"), None);
+        assert_eq!(parse_color("color-mix(in srgb, red, blue)"), None);
+    }
+
+    #[test]
+    fn gradient_stops_keep_relative_colours_and_calc() {
+        // ClearVision writes relative colours with `calc(1 * s)`; evaluating
+        // calc over the whole gradient would strip that wrapper.
+        assert_eq!(parse_color("hsl(from #2780e6 h calc(1 * s) l/alpha)"), Some([39, 128, 230, 255]));
+        assert_eq!(parse_color("linear-gradient(hsl(from #2780e6 h calc(1 * s) l/alpha), #000)"), Some([20, 64, 115, 255]));
+        let t = translate(
+            r#":root {
+                --main-color: #2780e6;
+                --hsl-main-color: hsl(from var(--main-color) h calc(var(--saturation-factor, 1) * s) l/alpha);
+                --background-primary: linear-gradient(var(--hsl-main-color), #000);
+            }"#,
+        );
+        assert_eq!(t.palette.get("bg_primary"), Some([20, 64, 115, 255]));
+    }
+
+    #[test]
+    fn malformed_colors_are_given_up_on() {
+        // A malformed stop used to slip `open > close` into a slice.
+        assert_eq!(parse_color(")("), None);
+        assert_eq!(parse_color("linear-gradient(red, )()"), None);
+        assert_eq!(parse_color("linear-gradient((red))"), None);
+        assert_eq!(parse_color("rgb(1, 2"), None);
+        // Multi-byte characters in a hex colour aren't on char boundaries.
+        assert_eq!(parse_color("#éé"), None);
+        assert_eq!(parse_color("#ééé"), None);
+    }
+
+    #[test]
+    fn converts_betterdiscord_theme_variables() {
+        // Cyberpunk 2077's settings: gradient backgrounds, a named text colour
+        // and bare RGB channels.
+        let cyberpunk = r#"
+            :root {
+                --background-primary: linear-gradient(180deg, rgba(23,0,5,.75) 10%, rgba(0,0,0,1) 65%);
+                --background-secondary: linear-gradient(180deg, rgba(23,0,5,.75) 10%, rgba(0,0,0,1) 65%);
+                --font-primary: 'Rajdhani';
+                --primary-text-color: lightgray;
+                --primary: 23, 13, 22;
+                --red: 255, 0, 60;
+            }
+        "#;
+        let t = translate(cyberpunk);
+        assert_eq!(t.palette.get("bg_primary"), Some([10, 0, 2, 223]));
+        assert_eq!(t.palette.get("bg_secondary"), Some([10, 0, 2, 223]));
+        assert_eq!(t.palette.get("text_normal"), Some([0xd3, 0xd3, 0xd3, 255]));
+        assert_eq!(t.palette.get("bg_floating"), Some([23, 13, 22, 255]));
+        assert!(!t.warnings.iter().any(|w| w.contains("as a color")), "{:?}", t.warnings);
+        // `--primary` is generic: only bare RGB channels are trusted.
+        assert_eq!(translate(":root { --primary: #ff0000; }").palette.get("bg_floating"), None);
+
+        // Ultra's settings: `:root, .theme-dark`, 8-digit hex alpha, rgba()
+        // and both the standard variables and the older aliases.
+        let ultra = r#"
+            :root,
+            .theme-dark {
+                --text-normal: #dcddde;
+                --text-muted: #4a4a52;
+                --text-link: #6e6af6;
+                --text-positive: #50dc7d;
+                --text-warning: #8d4949;
+                --text-danger: #8d4949;
+                --text-brand: #6e6af6;
+                --interactive-normal: #b9bbbe;
+                --interactive-hover: #dcddde;
+                --interactive-active: #c9ced0;
+                --interactive-muted: #4f545c;
+                --background-primary: #101014;
+                --background-secondary: #17161b;
+                --background-secondary-alt: #17161b;
+                --background-tertiary: #101014;
+                --background-accent: #4f545c;
+                --background-floating: #17161b;
+                --modal-background: #101014;
+                --channeltextarea-background: #17161b;
+                --info-positive-text: #fff;
+                --info-warning-text: #fff;
+                --info-warning-foreground: #6e6af6;
+                --info-danger-text: #fff;
+                --info-help-text: #fff;
+                --status-warning-text: #000;
+                --background-mentioned: #6f6af62c;
+                --background-mentioned-hover: #6f6af615;
+                --background-message-hover: rgba(4, 4, 5, 0.07);
+                --scrollbar-auto-thumb: #6e6af6;
+                --brand-experiment: #6e6af6;
+                --brand-experiment-hover: #6f6af64d;
+                --brand-experiment-560: #6e6af6;
+                --channels-default: #4a4a52;
+                --selected-indicator: #97ffa5;
+                --hover-indicator: #ffffff;
+                --font: "Lato";
+                --code-font: "Source Code Pro";
+                --boost-bar: none;
+            }
+        "#;
+        let t = translate(ultra);
+        assert_eq!(t.palette.get("bg_primary"), Some([16, 16, 20, 255]));
+        assert_eq!(t.palette.get("bg_secondary"), Some([23, 22, 27, 255]));
+        assert_eq!(t.palette.get("bg_floating"), Some([23, 22, 27, 255]));
+        assert_eq!(t.palette.get("text_normal"), Some([0xdc, 0xdd, 0xde, 255]));
+        assert_eq!(t.palette.get("interactive_normal"), Some([0xb9, 0xbb, 0xbe, 255]));
+        assert_eq!(t.palette.get("channel_default"), Some([0x4a, 0x4a, 0x52, 255]));
+        assert_eq!(t.palette.get("accent"), Some([0x6e, 0x6a, 0xf6, 255]));
+        assert_eq!(t.palette.get("bg_mentioned"), Some([0x6f, 0x6a, 0xf6, 0x2c]));
+        assert_eq!(t.palette.get("bg_message_hover"), Some([4, 4, 5, 18]));
+        // The standard names win over the aliases where the theme sets both.
+        assert_eq!(t.mapped.iter().find(|m| m.slot == "bg_floating").map(|m| m.variable.as_str()), Some("--background-floating"));
+        assert_eq!(t.mapped.iter().find(|m| m.slot == "interactive_normal").map(|m| m.variable.as_str()), Some("--interactive-normal"));
+        let both = translate(":root { --background-floating: #17161b; --modal-background: #101014; --interactive-normal: #b9bbbe; --channels-default: #4a4a52; }");
+        assert_eq!(both.palette.get("bg_floating"), Some([23, 22, 27, 255]));
+        assert_eq!(both.palette.get("interactive_normal"), Some([0xb9, 0xbb, 0xbe, 255]));
+        assert_eq!(both.palette.get("channel_default"), Some([0x4a, 0x4a, 0x52, 255]));
     }
 
     #[test]

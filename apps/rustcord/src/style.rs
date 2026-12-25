@@ -847,7 +847,7 @@ impl Theme {
         set!(
             bg_hover, bg_selected, bg_message_hover, bg_mentioned, text_normal, text_muted,
             header_primary, header_secondary, interactive_normal, interactive_hover,
-            interactive_active, interactive_muted, text_link, accent, danger, bg_message
+            interactive_active, interactive_muted, channel_default, text_link, accent, danger, bg_message
         );
         if let Some(c) = card_surface(p) {
             t.surface_high = laid_over(t.surface_high, c);
@@ -2168,6 +2168,17 @@ mod tests {
         assert_eq!(cards(".menu_M3qk4j { background: #1e1e2e } .user-profile-popout { background: #313244 }").0, both, "the popout's class rule");
         let own = Theme::preset("dark").surface_high;
         assert_eq!(cards(":root { --background-primary: #101010; }").0, own, "left alone");
+    }
+
+    /// Channel names have their own CSS slot (--channels-default), separate
+    /// from interactive icons (--interactive-normal): Ultra sets both.
+    #[test]
+    fn channel_names_follow_the_css_theme() {
+        use super::{rgb, Theme};
+        let p = rencord::theme::translate(":root { --interactive-normal: #b9bbbe; --channels-default: #4a4a52; }").palette;
+        let t = Theme::from_palette("dark", &p);
+        assert_eq!(t.interactive_normal, rgb(0xb9bbbe));
+        assert_eq!(t.channel_default, rgb(0x4a4a52));
     }
 
     /// A theme's own accent gets shades of itself: a red accent hovers a
