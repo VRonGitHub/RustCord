@@ -554,7 +554,7 @@ async function main() {
           changelog: page.id === "home" ? changelogList(data.changelog, locale, messages, stable.tag) : "",
           donateMeter: donateMeter(given, locale, messages),
           donateNames: page.id === "donate" ? donateNames(given, locale, messages) : "",
-          donateNote: given ? `<p>${plain(messages["donate.names"])}</p>` : "",
+          donateNote: given && (given.names.length || !given.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
           armHidden: arm ? "" : " hidden",
           armNoteHidden: !arm && betaArm ? "" : " hidden",
           content: "",

@@ -6,8 +6,11 @@ const API = "https://developers.buymeacoffee.com/api/v1/supporters";
 const TOP = 10;
 const LONGEST_NAME = 32;
 
-/** Every one-time donation, tallied. `hide` lists donation IDs whose names stay off the site. */
-export async function donations(token, { goal, hide = [] }) {
+/**
+ * Every one-time donation, tallied. `names` false keeps every name off the site, and `hide`
+ * lists donation IDs whose names stay off it.
+ */
+export async function donations(token, { goal, names, hide }) {
   const rows = [];
   for (let page = 1, last = 1; page <= last; page++) {
     const response = await fetch(`${API}?page=${page}`, {
@@ -20,10 +23,10 @@ export async function donations(token, { goal, hide = [] }) {
     else if (!/no supporters/i.test(body?.error ?? "")) throw new Error(`Buy Me a Coffee answered ${response.status}`);
     last = Number(body.last_page) || 1;
   }
-  return tally(rows, { goal, hide });
+  return tally(rows, { goal, names, hide });
 }
 
-export function tally(rows, { goal, hide = [] }) {
+export function tally(rows, { goal, names = true, hide = [] }) {
   const counted = rows
     .map((row) => ({ row, cents: Math.round(Number(row.support_coffees) * Number(row.support_coffee_price) * 100) }))
     .filter(({ row, cents }) => cents > 0 && !Number(row.is_refunded))
@@ -44,7 +47,7 @@ export function tally(rows, { goal, hide = [] }) {
       continue;
     }
     total += cents;
-    const name = hide.includes(row.support_id) ? null : publicName(row);
+    const name = names && !hide.includes(row.support_id) ? publicName(row) : null;
     if (!name) {
       unnamed++;
       continue;

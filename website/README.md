@@ -60,11 +60,12 @@ numbers the live site shows (`/donations.json`), and with neither the pages leav
 - Only one-time donations count, not memberships, and only those in the currency most of them
   came in. Refunded ones don't.
 - A name shows only if the donor's message is public. Donations with a private message, ones
-  without a name and names that are an address or an advert count as "without a public name". Donations from one
-  e-mail address are one person. The address itself, the name on the payment and the message
-  never leave the build.
-- `donations.json` sets the `goal`. Its `hide` list takes the IDs (`support_id`) of donations
-  whose names shouldn't show.
+  without a name and names that are an address or an advert count as "without a public name".
+  Donations from one e-mail address are one person. The address itself, the name on the payment
+  and the message never leave the build.
+- `donations.json` sets the `goal`. While `names` is `false`, the site shows the total and no
+  names at all. Its `hide` list takes the IDs (`support_id`) of donations whose names shouldn't
+  show.
 
 ## Run it locally
 
