@@ -4,7 +4,8 @@
     "homeDescription": "Rust で書かれた、Windows、Linux、macOS 向けの軽量なネイティブ Discord クライアント。ブラウザではなく小さなプログラムひとつで動作し、ボイス、ビデオ、Go Live に対応。テレメトリーはありません。",
     "ogDescription": "ブラウザではなく、小さなプログラムひとつ。Windows、Linux、macOS に対応。",
     "downloadTitle": "RustCord をダウンロード",
-    "downloadDescription": "Windows、Linux、macOS 向けの RustCord をダウンロード。最新リリースまたは最新ベータ版を GitHub から直接入手できます。"
+    "downloadDescription": "Windows、Linux、macOS 向けの RustCord をダウンロード。最新リリースまたは最新ベータ版を GitHub から直接入手できます。",
+    "donateDescription": "RustCord の開発資金をご支援ください。これまでの寄付総額、寄付額の上位、寄付してくださった方々を掲載しています。"
   },
   "nav": {
     "skip": "コンテンツへスキップ",
@@ -118,6 +119,22 @@
     "allBuilds": "すべてのリリース、ベータ版、チェックサムは [GitHub のリリースページ](releases) にあります。",
     "warnFake": "**RustCord はこのページか、その GitHub リリースからのみダウンロードしてください。** rustcord.net など、RustCord を配布しているほかのサイトは偽物で、rustcord.net はマルウェアを拡散しています。",
     "warnTos": "RustCord は非公式のアプリで、Discord が開発または承認したものではありません。サードパーティ製クライアントは Discord の [利用規約](discordTerms) に違反しており、アカウントにフラグが付く可能性があります。自己責任でご利用ください。"
+  },
+  "donate": {
+    "heading": "RustCord を支援する",
+    "lede": "RustCord は無料で、広告も有料版もありません。気に入っていただけたら、開発資金の支援にご協力ください。",
+    "button": "Buy Me a Coffee で寄付する",
+    "buttonNote": "お支払いは Buy Me a Coffee が処理します。アカウントは必要ありません。",
+    "goal": "/ 目標 {goal}",
+    "barLabel": "これまでの寄付",
+    "topTitle": "寄付額の上位",
+    "everyoneTitle": "寄付してくださった方々",
+    "unnamed": "名前を公開していない寄付：{count}",
+    "empty": "まだ寄付はありません。最初の寄付からここに表示されます。",
+    "names": "名前は Buy Me a Coffee で入力されたとおりに表示されます。名前を出したくない場合は、Buy Me a Coffee で名前を空欄にするか、メッセージを非公開にしてください。一覧は 1 日に数回更新されます。",
+    "help": "ほかの支援方法：[GitHub で RustCord にスターを付ける](repo)、[問題を報告する](issues)、[翻訳を改善する](translations)。",
+    "strip": "寄付は開発資金になります。",
+    "stripButton": "寄付する"
   },
   "footer": {
     "label": "フッター",

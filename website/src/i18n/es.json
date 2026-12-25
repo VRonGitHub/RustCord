@@ -4,7 +4,8 @@
     "homeDescription": "Un cliente nativo y ligero de Discord para Windows, Linux y macOS, escrito en Rust. Un programa pequeño en lugar de un navegador, con voz, vídeo, Go Live y sin telemetría.",
     "ogDescription": "Un programa pequeño en lugar de un navegador. Windows, Linux y macOS.",
     "downloadTitle": "Descargar RustCord",
-    "downloadDescription": "Descarga RustCord para Windows, Linux o macOS: la versión más reciente o la beta más reciente, directamente desde GitHub."
+    "downloadDescription": "Descarga RustCord para Windows, Linux o macOS: la versión más reciente o la beta más reciente, directamente desde GitHub.",
+    "donateDescription": "Ayuda a financiar el desarrollo de RustCord: las donaciones hasta ahora, las mayores donaciones y todas las personas que han donado."
   },
   "nav": {
     "skip": "Ir al contenido",
@@ -118,6 +119,22 @@
     "allBuilds": "Todas las versiones, betas y sumas de verificación están en la [página de versiones de GitHub](releases).",
     "warnFake": "**Descarga RustCord solo desde esta página o desde sus versiones en GitHub.** Otros sitios que lo ofrecen, como rustcord.net, son falsos, y ese en concreto distribuye malware.",
     "warnTos": "RustCord no es oficial y no está creado ni respaldado por Discord. Los clientes de terceros van en contra de las [Condiciones del Servicio](discordTerms) de Discord y podrían hacer que tu cuenta sea marcada. Úsalo bajo tu propia responsabilidad."
+  },
+  "donate": {
+    "heading": "Apoya a RustCord",
+    "lede": "RustCord es gratis, sin anuncios ni versión de pago. Si te gusta usarlo, puedes ayudar a financiar su desarrollo.",
+    "button": "Donar en Buy Me a Coffee",
+    "buttonNote": "Buy Me a Coffee gestiona el pago. No necesitas tener cuenta allí.",
+    "goal": "de {goal}",
+    "barLabel": "Donaciones hasta ahora",
+    "topTitle": "Mayores donaciones",
+    "everyoneTitle": "Todas las personas que han donado",
+    "unnamed": "Donaciones sin nombre público: {count}",
+    "empty": "Todavía no hay donaciones. La primera abrirá la lista.",
+    "names": "Los nombres aparecen aquí tal como se escribieron en Buy Me a Coffee. Deja allí el nombre vacío o haz privado tu mensaje para no aparecer. La lista se actualiza varias veces al día.",
+    "help": "Otras formas de ayudar: [dar una estrella a RustCord en GitHub](repo), [informar de un problema](issues) o [mejorar una traducción](translations).",
+    "strip": "Las donaciones financian su desarrollo.",
+    "stripButton": "Donar"
   },
   "footer": {
     "label": "Pie de página",

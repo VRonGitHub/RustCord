@@ -3,6 +3,8 @@
 //   node build.mjs            fetch the newest release and the star count from GitHub
 //   node build.mjs --offline  use the numbers from the last build (dist/build.json)
 //
+// With BMC_TOKEN set, the donations come from Buy Me a Coffee; without it, from the live site.
+//
 // Templates use {{kind:value}}:
 //   {{t:key}}       a translated string: HTML-escaped, with [label](link), **bold** and
 //                   {placeholders} filled from the page's values
@@ -18,6 +20,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { donations } from "./lib/donations.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -45,6 +48,7 @@ const LOCALES = [
 const PAGES = [
   { id: "home", src: "home.html", path: "/", localized: true, title: "meta.homeTitle", description: "meta.homeDescription" },
   { id: "download", src: "download.html", path: "/download", localized: true, title: "meta.downloadTitle", description: "meta.downloadDescription" },
+  { id: "donate", src: "donate.html", path: "/donate", localized: true, title: "donate.heading", description: "meta.donateDescription" },
   { id: "legal", src: "terms.html", path: "/terms", title: "RustCord terms of use", description: "The terms for using rustcord.app and the RustCord downloads offered on it." },
   { id: "legal", src: "privacy.html", path: "/privacy", title: "RustCord privacy notice", description: "What rustcord.app and the RustCord app collect, send and keep: no analytics, no cookies, no telemetry." },
   { id: "legal", src: "security.html", path: "/security", title: "RustCord security policy", description: "How to report a security problem in RustCord privately, and how to check that a download is genuine." },
@@ -261,6 +265,28 @@ async function loadData(offline) {
   return { releases: channels, stars: starCount.stars, verify: await verifyDetails(channels.stable), changelog: log };
 }
 
+// The donations, from Buy Me a Coffee when the build has its token. Otherwise, or when it
+// doesn't answer, the numbers the live site shows. Null without either: the pages then ask
+// for donations without any numbers. Never a reason for the build to fail.
+async function loadDonations(offline) {
+  const config = JSON.parse(read(ROOT, "donations.json"));
+  const previous = join(DIST, "donations.json");
+  if (offline) return existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")) : null;
+  if (process.env.BMC_TOKEN) {
+    try {
+      return await donations(process.env.BMC_TOKEN, config);
+    } catch (error) {
+      console.log(`donations: ${error.message}, using the live site's`);
+    }
+  }
+  try {
+    const response = await fetch(`${SITE}/donations.json`, { signal: AbortSignal.timeout(10_000) });
+    return response.ok ? { ...(await response.json()), goal: config.goal } : null;
+  } catch {
+    return null;
+  }
+}
+
 // The Windows setup's checksum and the commit its tag points at, for the home page's
 // "gh release verify-asset" terminal. Null when GitHub can't say: the lines are left out.
 async function verifyDetails(stable) {
@@ -343,11 +369,57 @@ function changelogList(entries, locale, messages, latestTag) {
         ${template}`;
 }
 
+// ---------------------------------------------------------------- donations
+
+const money = (locale, currency) => (amount) =>
+  escapeHtml(
+    new Intl.NumberFormat(locale.code, {
+      style: "currency",
+      currency,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+    }).format(amount),
+  );
+
+// "$42 of $100" and its bar, for the home page and the donate page.
+function donateMeter(given, locale, messages) {
+  if (!given) return "";
+  const amount = money(locale, given.currency);
+  return `<div class="goal">
+          <p><strong>${amount(given.total)}</strong> <span>${plain(messages["donate.goal"]).replace("{goal}", amount(given.goal))}</span></p>
+          <progress max="${given.goal}" value="${Math.min(given.total, given.goal)}" aria-label="${plain(messages["donate.barLabel"])}"></progress>
+        </div>`;
+}
+
+// The highest amounts and everyone's names, newest first.
+function donateNames(given, locale, messages) {
+  if (!given) return "";
+  const text = (key) => plain(messages[`donate.${key}`]);
+  if (!given.names.length && !given.unnamed) return `<p class="donate-unnamed">${text("empty")}</p>`;
+  const amount = money(locale, given.currency);
+  const name = (value) => `<bdi>${escapeHtml(value)}</bdi>`;
+  const top = given.top.map((person) => `<li><b>${name(person.name)}</b> <span>${amount(person.amount)}</span></li>`);
+  const names = given.names.map((value) => `<li>${name(value)}</li>`);
+  const unnamed = given.unnamed ? `<p class="donate-unnamed">${text("unnamed").replace("{count}", String(given.unnamed))}</p>` : "";
+  if (!names.length) return unnamed;
+  return `<div class="donate-names rise d2">
+        <section>
+          <h2>${text("topTitle")}</h2>
+          <ol class="donors-top">${top.join("")}</ol>
+        </section>
+        <section>
+          <h2>${text("everyoneTitle")}</h2>
+          <ul class="donors">${names.join("")}</ul>
+          ${unnamed}
+        </section>
+      </div>`;
+}
+
 // ---------------------------------------------------------------- build
 
 async function main() {
   const offline = process.argv.includes("--offline");
-  const data = await loadData(offline);
+  const [data, given] = await Promise.all([loadData(offline), loadDonations(offline)]);
   const { all, problems } = loadMessages();
 
   rmSync(DIST, { recursive: true, force: true });
@@ -361,6 +433,7 @@ async function main() {
   writeFileSync(join(DIST, ".well-known", "security.txt"), securityTxt());
   writeFileSync(join(DIST, "sitemap.xml"), sitemap());
   writeFileSync(join(DIST, "build.json"), `${JSON.stringify(data, null, 2)}\n`);
+  if (given) writeFileSync(join(DIST, "donations.json"), `${JSON.stringify(given)}\n`);
   // Every running RustCord reads this one every few minutes (apps/rustcord/src/updater.rs),
   // so it is a static file, not a Function, and holds nothing but the version numbers.
   const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version };
@@ -397,6 +470,7 @@ async function main() {
         releases: RELEASES_URL,
         license: `${REPO_URL}/blob/main/LICENSE`,
         issues: `${REPO_URL}/issues`,
+        translations: `${REPO_URL}/tree/main/apps/rustcord/i18n`,
         report: `${REPO_URL}/security/advisories/new`,
         connections: `${REPO_URL}#privacy`,
         aur: "https://aur.archlinux.org/packages/rustcord-bin",
@@ -478,6 +552,9 @@ async function main() {
           alternates,
           verifyDetails: verifyLines(stable, data.verify),
           changelog: page.id === "home" ? changelogList(data.changelog, locale, messages, stable.tag) : "",
+          donateMeter: donateMeter(given, locale, messages),
+          donateNames: page.id === "donate" ? donateNames(given, locale, messages) : "",
+          donateNote: given ? `<p>${plain(messages["donate.names"])}</p>` : "",
           armHidden: arm ? "" : " hidden",
           armNoteHidden: !arm && betaArm ? "" : " hidden",
           content: "",
@@ -495,7 +572,7 @@ async function main() {
   }
 
   const files = readdirSync(DIST, { recursive: true }).length;
-  console.log(`built ${written} pages (${files} files) for ${stable.tag}, beta ${data.releases.beta.tag}, ${data.stars} stars, ${(data.changelog ?? []).length} releases in the changelog${offline ? " (offline)" : ""}`);
+  console.log(`built ${written} pages (${files} files) for ${stable.tag}, beta ${data.releases.beta.tag}, ${data.stars} stars, ${(data.changelog ?? []).length} releases in the changelog, donations ${given ? "shown" : "without numbers"}${offline ? " (offline)" : ""}`);
   if (problems.length) {
     console.log(`${problems.length} translation problems (English used instead):`);
     for (const problem of problems.slice(0, 40)) console.log(`  ${problem}`);

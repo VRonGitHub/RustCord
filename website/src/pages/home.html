@@ -164,6 +164,17 @@
       </div>
     </section>
 
+    <aside class="support" aria-labelledby="support-title">
+      <div class="container support-inner reveal">
+        <div class="support-text">
+          <h2 id="support-title">{{t:donate.heading}}</h2>
+          <p>{{t:donate.strip}}</p>
+        </div>
+        {{raw:donateMeter}}
+        <a class="btn btn-ghost" href="{{href:/donate}}">{{t:donate.stripButton}}</a>
+      </div>
+    </aside>
+
     <section class="cta">
       <div class="container center">
         <h2 class="cta-title reveal">{{t:home.ctaTitle1}}<br>{{t:home.ctaTitle2}}</h2>
