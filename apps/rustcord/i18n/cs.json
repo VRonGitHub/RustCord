@@ -1357,6 +1357,8 @@
   "Discord is still indexing this server's members…": "Discord stále indexuje členy tohoto serveru…",
   "Discord refused the change": "Discord změnu odmítl",
   "Discord sends updates for moderators of Community servers here.": "Discord sem posílá aktualizace pro moderátory komunitních serverů.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord tvému účtu zabránil v připojení. Pozvánkou to není.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord zabránil uživateli {name} v připojení k serveru a účet odhlásil. Obvykle to znamená, že ho Discord označil. Než to zkusíš znovu, změň si heslo a kontaktuj podporu Discordu.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord zapnul pro toto pódium koncové šifrování; připoj se k hovoru znovu",
   "Discord wanted a captcha": "Discord vyžadoval captchu",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord pro tuto zprávu vyžaduje captchu a RustCord ji nedokázal dokončit. Zkus to znovu, nebo ji jednou odešli přímo z Discordu.",

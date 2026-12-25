@@ -1360,6 +1360,8 @@
   "Discord is still indexing this server's members…": "Discord досі індексує учасників цього сервера…",
   "Discord refused the change": "Discord відхилив зміну",
   "Discord sends updates for moderators of Community servers here.": "Сюди Discord надсилає оновлення для модераторів серверів спільноти.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord не дозволив вашому обліковому запису приєднатися. Справа не в запрошенні.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord не дозволив {name} приєднатися до сервера й завершив сеанси облікового запису. Зазвичай це означає, що Discord вважає його підозрілим. Перш ніж пробувати знову, змініть пароль і зверніться до підтримки Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord увімкнув наскрізне шифрування для цієї трибуни; приєднайся до дзвінка ще раз",
   "Discord wanted a captcha": "Discord запитав капчу",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord запитує капчу для цього повідомлення, а RustCord не зміг її пройти. Спробуйте знову або надішліть повідомлення один раз із самого Discord.",

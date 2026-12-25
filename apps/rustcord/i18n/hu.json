@@ -1359,6 +1359,8 @@
   "Discord is still indexing this server's members…": "A Discord még indexeli a szerver tagjait…",
   "Discord refused the change": "A Discord elutasította a módosítást",
   "Discord sends updates for moderators of Community servers here.": "A Discord ide küldi a közösségi szerverek moderátorainak szóló frissítéseket.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "A Discord megakadályozta, hogy a fiókod csatlakozzon. Nem a meghívóval van a baj.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "A Discord megakadályozta, hogy {name} csatlakozzon egy szerverhez, és kijelentkeztette a fiókot. Ez általában azt jelenti, hogy a Discord megjelölte. Mielőtt újra próbálkoznál, változtasd meg a jelszavad, és lépj kapcsolatba a Discord ügyfélszolgálatával.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "A Discord bekapcsolta a végpontok közötti titkosítást ezen a pódiumon; csatlakozz újra a híváshoz",
   "Discord wanted a captcha": "A Discord captchát kért",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "A Discord captchát kér ehhez az üzenethez, amit a RustCord nem tudott teljesíteni. Próbáld újra, vagy küldd el egyszer magából a Discordból.",

@@ -1357,6 +1357,8 @@
   "Discord is still indexing this server's members…": "Discord indexerar fortfarande den här serverns medlemmar…",
   "Discord refused the change": "Discord nekade ändringen",
   "Discord sends updates for moderators of Community servers here.": "Discord skickar uppdateringar för moderatorer av communityservrar hit.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord hindrade ditt konto från att gå med. Det är inte inbjudan som är problemet.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord hindrade {name} från att gå med i en server och loggade ut kontot. Det betyder oftast att Discord har flaggat det. Byt lösenord och kontakta Discords support innan du försöker igen.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord slog på end-to-end-kryptering för den här podiekanalen; gå med i samtalet igen",
   "Discord wanted a captcha": "Discord ville ha en captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord vill ha en captcha för det här meddelandet och RustCord kunde inte slutföra den. Försök igen eller skicka det en gång från Discord själv.",

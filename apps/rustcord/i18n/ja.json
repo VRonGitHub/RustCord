@@ -1360,6 +1360,8 @@
   "Discord is still indexing this server's members…": "Discordはまだこのサーバーのメンバーをインデックス中です…",
   "Discord refused the change": "Discordが変更を拒否しました",
   "Discord sends updates for moderators of Community servers here.": "Discordからコミュニティサーバーのモデレーター向けのお知らせがここに届きます。",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discordがあなたのアカウントの参加を止めました。招待に問題はありません。",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discordが{name}のサーバーへの参加を止め、アカウントをログアウトさせました。通常、Discordがアカウントにフラグを付けたことを意味します。もう一度試す前に、パスワードを変更してDiscordサポートに連絡してください。",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discordがこのステージでエンドツーエンド暗号化を有効にしました。通話に再参加してください",
   "Discord wanted a captcha": "DiscordがCAPTCHAを求めました",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discordがこのメッセージの送信にCAPTCHAを求めましたが、RustCordでは完了できませんでした。もう一度お試しいただくか、Discordから一度送信してください。",

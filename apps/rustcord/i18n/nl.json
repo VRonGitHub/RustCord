@@ -1342,6 +1342,8 @@
   "Discord is still indexing this server's members…": "Discord is de leden van deze server nog aan het indexeren…",
   "Discord refused the change": "Discord heeft de wijziging geweigerd",
   "Discord sends updates for moderators of Community servers here.": "Discord stuurt hier updates voor moderators van communityservers.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord hield je account tegen bij het deelnemen. Het ligt niet aan de uitnodiging.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord hield {name} tegen bij het deelnemen aan een server en heeft het account uitgelogd. Meestal betekent dat dat Discord het heeft gemarkeerd. Wijzig je wachtwoord en neem contact op met Discord Support voordat je het opnieuw probeert.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord heeft end-to-end-versleuteling aangezet voor dit podium; neem opnieuw deel aan het gesprek",
   "Discord wanted a captcha": "Discord wilde een captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord wil een captcha voor dit bericht en RustCord kon die niet voltooien. Probeer het opnieuw of verstuur het één keer vanuit Discord zelf.",

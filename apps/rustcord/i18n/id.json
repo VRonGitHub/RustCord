@@ -1322,6 +1322,8 @@
   "Discord is still indexing this server's members…": "Discord masih mengindeks anggota server ini…",
   "Discord refused the change": "Discord menolak perubahan itu",
   "Discord sends updates for moderators of Community servers here.": "Discord mengirim pembaruan untuk moderator server Komunitas di sini.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord mencegah akunmu bergabung. Masalahnya bukan pada undangannya.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord mencegah {name} bergabung ke server dan mengeluarkan akun itu. Biasanya itu berarti Discord menandainya. Sebelum mencoba lagi, ganti kata sandimu dan hubungi Dukungan Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord mengaktifkan enkripsi end-to-end untuk Stage ini; gabung kembali ke panggilan",
   "Discord wanted a captcha": "Discord meminta captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord meminta captcha untuk pesan ini, dan RustCord tidak bisa menyelesaikannya. Coba lagi, atau kirim sekali dari Discord sendiri.",

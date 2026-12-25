@@ -1358,6 +1358,8 @@
   "Discord is still indexing this server's members…": "Το Discord ευρετηριάζει ακόμη τα μέλη αυτού του διακομιστή…",
   "Discord refused the change": "Το Discord απέρριψε την αλλαγή",
   "Discord sends updates for moderators of Community servers here.": "Το Discord στέλνει εδώ ενημερώσεις για τους συντονιστές διακομιστών κοινότητας.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Το Discord εμπόδισε τον λογαριασμό σου να συμμετάσχει. Το πρόβλημα δεν είναι η πρόσκληση.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Το Discord εμπόδισε τον χρήστη {name} να συμμετάσχει σε διακομιστή και αποσύνδεσε τον λογαριασμό. Συνήθως αυτό σημαίνει ότι το Discord τον έχει επισημάνει. Πριν προσπαθήσεις ξανά, άλλαξε τον κωδικό σου και επικοινώνησε με την Υποστήριξη του Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Το Discord ενεργοποίησε τη διατερματική κρυπτογράφηση για αυτή τη σκηνή· μπες ξανά στην κλήση",
   "Discord wanted a captcha": "Το Discord ζήτησε captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Το Discord ζητά captcha για αυτό το μήνυμα και το RustCord δεν μπόρεσε να το ολοκληρώσει. Δοκίμασε ξανά ή στείλ' το μία φορά από το ίδιο το Discord.",

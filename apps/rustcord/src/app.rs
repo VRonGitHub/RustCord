@@ -1984,8 +1984,15 @@ impl RustCord {
         // A login the page handed over moments ago: logging in again and
         // again is what Discord may count against the account (#75, #153).
         let fresh = self.login_handed_at.take().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        // Discord stopped a join and then ended every login of the account:
+        // "Log in again" would only send people back to the same invite (#643).
+        let stopped = name.as_ref().filter(|_| self.invites.stopped_before(Instant::now()));
+        let stopped = stopped.map(|n| crate::i18n::trf("Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.", &[("name", n)]));
         self.account_gone();
-        let text = if fresh {
+        let text = if let Some(text) = stopped {
+            log::warn!("login: Discord ended it right after stopping a join");
+            text
+        } else if fresh {
             log::warn!("login: Discord ended a login that started moments ago");
             crate::i18n::tr("Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on RustCord's GitHub.").to_string()
         } else {
@@ -2036,6 +2043,8 @@ impl RustCord {
         self.relationship_undo.clear();
         self.poll_undo.clear();
         self.settings_retry = None;
+        // (A join Discord stopped was this account's.)
+        self.invites.stopped_at = None;
         // (Its answer, if one was on its way, is dropped with the session.)
         self.usrbg_loading = false;
         // Scans asked for, and filters read, for the account that left.
@@ -5864,7 +5873,7 @@ impl RustCord {
             if let Some(view) = &prompt.view {
                 view.hide();
             }
-            log::info!("captcha: solved ({} characters); sending the message again", key.len());
+            log::info!("captcha: solved ({} characters); sending the request again", key.len());
             if matches!(crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref(), Ok("captcha" | "captcha-turnstile")) {
                 self.toast(crate::i18n::tr("Captcha solved (test)."), false);
                 return;

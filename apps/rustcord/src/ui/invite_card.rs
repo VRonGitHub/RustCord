@@ -184,12 +184,19 @@ fn established(guild: Id) -> String {
         .unwrap_or_default()
 }
 
+/// What a join Discord's checks stopped says instead of its "Unknown
+/// Message": the invite is fine, so another one won't help.
+pub(super) fn stopped_join() -> &'static str {
+    crate::i18n::tr("Discord stopped your account from joining. The invite isn't the problem.")
+}
+
 /// What Discord's error card and the window say about a join that failed
 /// (web's `g3`): a title and a line, by error code.
 fn join_error(code: Option<u64>, nitro: bool) -> Option<(String, &'static str)> {
     match code {
         Some(invites::TOO_MANY_USER_GUILDS) => Some((crate::i18n::trf("You are at the {quantity} server limit.", &[("quantity", &if nitro { 200 } else { 100 })]), crate::i18n::tr("You must leave a server first to join."))),
         Some(invites::GUILD_AT_CAPACITY) => Some((crate::i18n::tr("This server is currently full.").to_string(), crate::i18n::tr("Please try again later."))),
+        Some(invites::UNKNOWN_MESSAGE) => Some((crate::i18n::tr("Unable to accept invite").to_string(), stopped_join())),
         _ => None,
     }
 }
@@ -396,6 +403,7 @@ impl RustCord {
                     w.error = Some(match code {
                         Some(invites::TOO_MANY_USER_GUILDS) => crate::i18n::tr("You must leave a server first to join.").to_string(),
                         Some(invites::GUILD_AT_CAPACITY) => crate::i18n::tr("This server is currently full. Please try again later.").to_string(),
+                        Some(invites::UNKNOWN_MESSAGE) => stopped_join().to_string(),
                         _ => crate::i18n::tr("Unable to accept invite").to_string(),
                     });
                 }

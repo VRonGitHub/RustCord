@@ -1350,6 +1350,8 @@
   "Discord is still indexing this server's members…": "Discord još indeksira članove ovog servera…",
   "Discord refused the change": "Discord je odbio promjenu",
   "Discord sends updates for moderators of Community servers here.": "Discord ovdje šalje ažuriranja za moderatore Community servera.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord je spriječio tvoj račun da se pridruži. Problem nije u pozivnici.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord je spriječio korisnika {name} da se pridruži poslužitelju i odjavio račun. To obično znači da ga je Discord označio. Prije nego što pokušaš ponovno, promijeni lozinku i obrati se Discordovoj podršci.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord je uključio šifriranje s kraja na kraj za ovu pozornicu; ponovno se pridruži pozivu",
   "Discord wanted a captcha": "Discord je tražio captchu",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord traži captchu za ovu poruku, a RustCord je nije mogao dovršiti. Pokušaj ponovno ili je jednom pošalji iz samog Discorda.",

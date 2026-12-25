@@ -1352,6 +1352,8 @@
   "Discord is still indexing this server's members…": "Discord încă indexează membrii acestui server…",
   "Discord refused the change": "Discord a refuzat modificarea",
   "Discord sends updates for moderators of Community servers here.": "Discord trimite aici actualizări pentru moderatorii serverelor de comunitate.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord a împiedicat contul tău să se alăture. Nu invitația este problema.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord a împiedicat {name} să se alăture unui server și a deconectat contul. De obicei, asta înseamnă că Discord l-a marcat. Înainte să încerci din nou, schimbă-ți parola și contactează asistența Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord a pornit criptarea de la un capăt la altul pentru acest podium; intră din nou în apel",
   "Discord wanted a captcha": "Discord a cerut captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord cere captcha pentru acest mesaj, iar RustCord nu a putut-o finaliza. Încearcă din nou sau trimite-l o dată din Discord.",

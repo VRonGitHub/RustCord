@@ -1359,6 +1359,8 @@
   "Discord is still indexing this server's members…": "Discord 仍在为此服务器的成员建立索引……",
   "Discord refused the change": "Discord 拒绝了该更改",
   "Discord sends updates for moderators of Community servers here.": "Discord 会在此向社区服务器的管理员发送更新。",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord 阻止了您的帐户加入。问题不在邀请。",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord 阻止了 {name} 加入服务器，并让该帐户退出了登录。这通常表示 Discord 已标记该帐户。再次尝试之前，请更改密码并联系 Discord 支持团队。",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord 已为此讲堂开启端到端加密，请重新加入通话",
   "Discord wanted a captcha": "Discord 需要验证码",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord 要求为此消息完成验证码，而 RustCord 无法完成。请重试，或直接在 Discord 上发送一次。",

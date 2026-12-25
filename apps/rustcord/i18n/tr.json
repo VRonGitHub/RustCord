@@ -1357,6 +1357,8 @@
   "Discord is still indexing this server's members…": "Discord bu sunucunun üyelerini hâlâ dizinliyor…",
   "Discord refused the change": "Discord değişikliği reddetti",
   "Discord sends updates for moderators of Community servers here.": "Discord, Topluluk sunucularının moderatörleri için güncellemeleri buraya gönderir.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord hesabının katılmasını engelledi. Sorun davette değil.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord, {name} adlı kullanıcının bir sunucuya katılmasını engelledi ve hesabın oturumunu kapattı. Bu genellikle Discord'un hesabı işaretlediği anlamına gelir. Tekrar denemeden önce şifreni değiştir ve Discord Destek ile iletişime geç.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord bu sahne için uçtan uca şifrelemeyi açtı; aramaya yeniden katıl",
   "Discord wanted a captcha": "Discord captcha istedi",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord bu mesaj için captcha istiyor ve RustCord bunu tamamlayamadı. Tekrar dene veya bir kez Discord'un kendisinden gönder.",

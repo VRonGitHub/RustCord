@@ -1352,6 +1352,8 @@
   "Discord is still indexing this server's members…": "Discord indekserer stadig denne servers medlemmer…",
   "Discord refused the change": "Discord afviste ændringen",
   "Discord sends updates for moderators of Community servers here.": "Discord sender opdateringer til moderatorer af community-servere hertil.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord forhindrede din konto i at deltage. Det er ikke invitationen, der er problemet.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord forhindrede {name} i at deltage på en server og loggede kontoen ud. Det betyder som regel, at Discord har markeret den. Skift din adgangskode, og kontakt Discords support, før du prøver igen.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord slog end-to-end-kryptering til for denne podiekanal; deltag i opkaldet igen",
   "Discord wanted a captcha": "Discord ville have en captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord vil have en captcha til denne besked, og RustCord kunne ikke gennemføre den. Prøv igen, eller send den én gang fra Discord selv.",

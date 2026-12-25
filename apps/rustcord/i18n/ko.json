@@ -1360,6 +1360,8 @@
   "Discord is still indexing this server's members…": "Discord가 아직 이 서버의 멤버를 색인하고 있어요…",
   "Discord refused the change": "Discord가 변경을 거부했어요",
   "Discord sends updates for moderators of Community servers here.": "커뮤니티 서버 운영자를 위한 Discord 업데이트가 여기에 와요.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord가 계정의 참가를 막았어요. 초대에는 문제가 없어요.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord가 {name}의 서버 참가를 막고 계정을 로그아웃시켰어요. 보통 Discord가 계정을 의심스럽다고 표시했다는 뜻이에요. 다시 시도하기 전에 비밀번호를 바꾸고 Discord 고객지원에 문의하세요.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord가 이 스테이지에 종단 간 암호화를 켰어요. 통화에 다시 참가하세요",
   "Discord wanted a captcha": "Discord가 캡차를 요구했어요",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord가 이 메시지에 캡차를 요구했는데 RustCord가 완료하지 못했어요. 다시 시도하거나, Discord에서 직접 한 번 보내 주세요.",

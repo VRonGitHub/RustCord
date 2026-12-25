@@ -1360,6 +1360,8 @@
   "Discord is still indexing this server's members…": "Discord अभी इस सर्वर के मेम्बर्स को इंडेक्स कर रहा है…",
   "Discord refused the change": "Discord ने बदलाव मना कर दिया",
   "Discord sends updates for moderators of Community servers here.": "Discord कम्युनिटी सर्वर के मॉडरेटर्स के लिए अपडेट यहाँ भेजता है.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord ने आपके अकाउंट को जुड़ने से रोक दिया. समस्या इनवाइट में नहीं है.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord ने {name} को सर्वर से जुड़ने से रोक दिया और अकाउंट को लॉग आउट कर दिया. आमतौर पर इसका मतलब है कि Discord ने उसे फ़्लैग किया है. दोबारा कोशिश करने से पहले अपना पासवर्ड बदलें और Discord सपोर्ट से संपर्क करें.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord ने इस स्टेज के लिए एंड-टू-एंड एन्क्रिप्शन चालू कर दिया है; कॉल में दोबारा शामिल हों",
   "Discord wanted a captcha": "Discord ने कैप्चा माँगा",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord इस मैसेज के लिए कैप्चा माँग रहा है, और RustCord उसे पूरा नहीं कर पाया. दोबारा कोशिश करें, या एक बार Discord से ही भेजें.",

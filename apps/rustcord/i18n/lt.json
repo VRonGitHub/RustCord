@@ -1359,6 +1359,8 @@
   "Discord is still indexing this server's members…": "Discord vis dar indeksuoja šio serverio narius…",
   "Discord refused the change": "Discord atmetė pakeitimą",
   "Discord sends updates for moderators of Community servers here.": "Discord čia siunčia atnaujinimus bendruomenės serverių moderatoriams.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord neleido tavo paskyrai prisijungti prie serverio. Problema ne pakvietime.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord neleido {name} prisijungti prie serverio ir atjungė paskyrą. Paprastai tai reiškia, kad Discord ją pažymėjo. Prieš bandydamas dar kartą, pasikeisk slaptažodį ir susisiek su Discord pagalba.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "„Discord“ įjungė visapusį šifravimą šiai scenai; prisijunk prie skambučio iš naujo",
   "Discord wanted a captcha": "Discord pareikalavo captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord reikalauja captcha šiai žinutei, o RustCord jos neįveikė. Bandyk dar kartą arba kartą išsiųsk iš paties Discord.",

@@ -1360,6 +1360,8 @@
   "Discord is still indexing this server's members…": "Discord ยังจัดทำดัชนีสมาชิกของเซิร์ฟเวอร์นี้อยู่…",
   "Discord refused the change": "Discord ปฏิเสธการเปลี่ยนแปลง",
   "Discord sends updates for moderators of Community servers here.": "Discord ส่งการอัปเดตสำหรับผู้ดูแลเซิร์ฟเวอร์คอมมูนิตี้มาที่นี่",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord ไม่ให้บัญชีของคุณเข้าร่วม ปัญหาไม่ได้อยู่ที่คำเชิญ",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord ไม่ให้ {name} เข้าร่วมเซิร์ฟเวอร์และนำบัญชีออกจากระบบ โดยปกติหมายความว่า Discord ติดธงบัญชีนี้ไว้ ก่อนลองอีกครั้ง ให้เปลี่ยนรหัสผ่านและติดต่อฝ่ายสนับสนุนของ Discord",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord เปิดการเข้ารหัสจากต้นทางถึงปลายทางสำหรับเวทีนี้แล้ว โปรดเข้าร่วมการโทรอีกครั้ง",
   "Discord wanted a captcha": "Discord ต้องการ Captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord ต้องการ Captcha สำหรับข้อความนี้ และ RustCord ทำไม่สำเร็จ ลองอีกครั้ง หรือส่งจาก Discord โดยตรงสักครั้ง",

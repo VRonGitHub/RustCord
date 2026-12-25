@@ -1358,6 +1358,8 @@
   "Discord is still indexing this server's members…": "Discord indeksoi vielä tämän palvelimen jäseniä…",
   "Discord refused the change": "Discord hylkäsi muutoksen",
   "Discord sends updates for moderators of Community servers here.": "Discord lähettää tänne päivityksiä yhteisöpalvelinten moderaattoreille.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord esti tiliäsi liittymästä. Vika ei ole kutsussa.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord esti käyttäjää {name} liittymästä palvelimelle ja kirjasi tilin ulos. Yleensä se tarkoittaa, että Discord on liputtanut tilin. Vaihda salasanasi ja ota yhteyttä Discordin tukeen ennen kuin yrität uudelleen.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord otti päästä päähän -salauksen käyttöön tällä esityskanavalla; liity puheluun uudelleen",
   "Discord wanted a captcha": "Discord vaati captchan",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord vaatii captchan tälle viestille, eikä RustCord pystynyt suorittamaan sitä. Yritä uudelleen tai lähetä viesti kerran Discordista itsestään.",

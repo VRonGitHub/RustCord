@@ -1357,6 +1357,8 @@
   "Discord is still indexing this server's members…": "O Discord ainda está indexando os membros deste servidor…",
   "Discord refused the change": "O Discord recusou a alteração",
   "Discord sends updates for moderators of Community servers here.": "O Discord envia aqui as atualizações para moderadores de servidores de Comunidade.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "O Discord impediu sua conta de entrar. O problema não é o convite.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "O Discord impediu {name} de entrar em um servidor e desconectou a conta. Isso geralmente significa que o Discord a sinalizou. Antes de tentar de novo, mude sua senha e entre em contato com o suporte do Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "O Discord ativou a criptografia de ponta a ponta neste palco; entre na chamada de novo",
   "Discord wanted a captcha": "O Discord pediu um captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "O Discord quer um captcha para esta mensagem e o RustCord não conseguiu completá-lo. Tente novamente ou envie uma vez pelo próprio Discord.",

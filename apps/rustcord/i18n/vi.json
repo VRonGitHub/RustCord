@@ -1357,6 +1357,8 @@
   "Discord is still indexing this server's members…": "Discord vẫn đang lập chỉ mục thành viên của máy chủ này…",
   "Discord refused the change": "Discord từ chối thay đổi",
   "Discord sends updates for moderators of Community servers here.": "Discord gửi cập nhật cho người điều hành máy chủ Cộng đồng tại đây.",
+  "Discord stopped your account from joining. The invite isn't the problem.": "Discord đã chặn tài khoản của bạn tham gia. Vấn đề không nằm ở lời mời.",
+  "Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.": "Discord đã chặn {name} tham gia máy chủ và đăng xuất tài khoản. Điều đó thường có nghĩa là Discord đã gắn cờ tài khoản. Trước khi thử lại, hãy đổi mật khẩu và liên hệ bộ phận hỗ trợ của Discord.",
   "Discord turned on end-to-end encryption for this Stage; rejoin the call": "Discord đã bật mã hóa đầu cuối cho sân khấu này; hãy tham gia lại cuộc gọi",
   "Discord wanted a captcha": "Discord yêu cầu captcha",
   "Discord wants a captcha for this message, and RustCord couldn't complete it. Try again, or send it once from Discord itself.": "Discord yêu cầu captcha cho tin nhắn này và RustCord không thể hoàn thành. Hãy thử lại, hoặc gửi một lần từ chính Discord.",
