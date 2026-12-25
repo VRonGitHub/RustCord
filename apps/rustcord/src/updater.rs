@@ -67,6 +67,10 @@ const DOWNLOADS: &str = "https://github.com/VRonGitHub/RustCord/releases/downloa
 pub const RELEASES_PAGE: &str = "https://github.com/VRonGitHub/RustCord/releases";
 /// RustCord's GitHub page (Settings → About → GitHub).
 pub const REPO_PAGE: &str = "https://github.com/VRonGitHub/RustCord";
+/// RustCord's licence (Settings → About → View License).
+pub const LICENSE_PAGE: &str = "https://github.com/VRonGitHub/RustCord/blob/main/LICENSE";
+/// The terms added under the GPL's section 7 (Settings → About → Additional Terms).
+pub const TERMS_PAGE: &str = "https://github.com/VRonGitHub/RustCord/blob/main/ADDITIONAL_TERMS.md";
 /// The public half of RustCord's update key. A download is installed only
 /// with a `.sig` made with its secret half (`rustcord-sign` in apps/setup, run
 /// on the maintainer's PC by build-installer.cmd for the Windows installer and

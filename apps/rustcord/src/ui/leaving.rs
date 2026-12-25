@@ -180,8 +180,8 @@ impl RustCord {
     /// Discord's own links do, and the login screen's WebView2 download.
     /// Those match exactly: anything else on GitHub still asks.
     pub fn link_trusted(&self, url: &str) -> bool {
-        use crate::updater::{LATEST_PAGE, RELEASES_PAGE, REPO_PAGE};
-        if [REPO_PAGE, RELEASES_PAGE, LATEST_PAGE, crate::login_view::RUNTIME_DOWNLOAD].contains(&url) || crate::updater::is_release_page(url) {
+        use crate::updater::{LATEST_PAGE, LICENSE_PAGE, RELEASES_PAGE, REPO_PAGE, TERMS_PAGE};
+        if [REPO_PAGE, LICENSE_PAGE, TERMS_PAGE, RELEASES_PAGE, LATEST_PAGE, crate::login_view::RUNTIME_DOWNLOAD].contains(&url) || crate::updater::is_release_page(url) {
             return true;
         }
         let Some(h) = host(url) else { return false };

@@ -328,6 +328,7 @@ is granted here:
   platform icons (the logos are trademarks of their owners).
 - `apps/rustcord/assets/call/`, `keyboard-combos/`, `sensitive/` and `standing/`: Discord's
   interface icons and artwork.
+- Many of the texts in `apps/rustcord/i18n/`: Discord's own interface strings and translations.
 
 RustCord's own logo (`apps/rustcord/assets/rustcord.*`, `icon-256.png`) is under RustCord's
 licence. Emoji images and Discord's notification sounds are not in the repository: they are

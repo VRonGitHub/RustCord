@@ -4542,6 +4542,11 @@ pub fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
 /// RustCord community"; the button is hidden while this is empty).
 const COMMUNITY_INVITE: &str = "TgKP2PYwc8";
 
+/// Who made RustCord, shown in About. Never translated: ADDITIONAL_TERMS.md
+/// asks every copy and fork to keep it, word for word.
+const CREDIT: &str = "RustCord by VRonGitHub";
+const COPYRIGHT: &str = "Copyright \u{a9} 2026 VRonGitHub and contributors";
+
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
@@ -4573,6 +4578,8 @@ impl RustCord {
         ui.label(
             RichText::new(crate::i18n::tr("Unofficial and not endorsed by Discord. Third-party clients are against Discord's Terms of Service; use at your own risk.")).color(t.text_muted),
         );
+        divider(ui, t);
+        license_section(ui, t);
         divider(ui, t);
         subheading(ui, t, "Updates");
         let title = crate::i18n::trf("What's new in RustCord {version}", &[("version", &super::whats_new::VERSION)]);
@@ -4645,6 +4652,27 @@ impl RustCord {
             }
         }
     }
+}
+
+/// Settings → About: the credit and the GPL's "Appropriate Legal
+/// Notices" (copyright, no warranty, the right to share, where the licence is).
+fn license_section(ui: &mut Ui, t: &Theme) {
+    use crate::updater::{LICENSE_PAGE, REPO_PAGE, TERMS_PAGE};
+    subheading(ui, t, "License");
+    ui.label(RichText::new(CREDIT).font(bold_font(14.0)).color(t.header_primary));
+    ui.hyperlink_to(REPO_PAGE, REPO_PAGE);
+    ui.label(RichText::new(COPYRIGHT).size(14.0).color(t.text_muted));
+    ui.add_space(12.0);
+    ui.label(crate::i18n::tr("RustCord is free software: you may share and change it under the GNU General Public License, version 3, with additional terms. It comes with no warranty, to the extent the law allows."));
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (label, page) in [("View License", LICENSE_PAGE), ("Additional Terms", TERMS_PAGE)] {
+            if secondary_button(ui, t, label).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(page));
+            }
+        }
+    });
 }
 
 /// Settings → About's line about updates: (title, description).
