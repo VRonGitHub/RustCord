@@ -88,6 +88,7 @@ enum Act {
     OutputVolume(f32, bool),
     ToggleDeafen,
     ListenToMic,
+    PushToTalk,
     Sensitivity(f32, bool),
     Settings,
     Invite,
@@ -424,6 +425,8 @@ impl RustCord {
         let iso = self.voice_ui.prefs.voice_isolation;
         let custom = self.voice_ui.prefs.custom_profile;
         let listen = self.voice_ui.prefs.listen_to_mic;
+        let ptt = self.voice_ui.prefs.push_to_talk;
+        let ptt_key = self.voice_ui.prefs.ptt_key;
         let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
         let (auto_sens, meter_mark) = (self.voice_ui.prefs.auto_sensitivity_on(), self.voice_ui.prefs.meter_mark());
         let mut in_vol = self.voice_ui.prefs.input_volume;
@@ -616,6 +619,20 @@ impl RustCord {
                                 }
                                 if r.clicked() {
                                     acts.push(Act::ListenToMic);
+                                }
+                                // Ticked with no shortcut yet: say so, as Voice Settings does, instead of
+                                // letting the tick read as "the microphone already uses push to talk".
+                                let tip = if ptt && ptt_key == 0 {
+                                    "Until a shortcut is set, RustCord keeps sending while you speak."
+                                } else {
+                                    "Send your microphone only while the shortcut is held (Voice & Video → Input Mode)."
+                                };
+                                let r = check_row(ui, &t, "Push to Talk", ptt).on_hover_text(crate::i18n::tr(tip));
+                                if r.hovered() {
+                                    clear_sub = true;
+                                }
+                                if r.clicked() {
+                                    acts.push(Act::PushToTalk);
                                 }
                             }
                             let r = item_row(ui, &t, Some(icon::SETTINGS), "Voice Settings", false);
@@ -1019,6 +1036,10 @@ impl RustCord {
                 Act::ToggleDeafen => self.toggle_self_deaf(),
                 Act::ListenToMic => {
                     self.voice_ui.prefs.listen_to_mic = !self.voice_ui.prefs.listen_to_mic;
+                    self.voice_ui.changed();
+                }
+                Act::PushToTalk => {
+                    self.voice_ui.prefs.push_to_talk = !self.voice_ui.prefs.push_to_talk;
                     self.voice_ui.changed();
                 }
                 Act::Settings => {
