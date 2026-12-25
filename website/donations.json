@@ -1,5 +1,5 @@
 {
   "goal": 100,
-  "names": false,
+  "names": true,
   "hide": []
 }
