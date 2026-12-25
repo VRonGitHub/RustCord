@@ -400,9 +400,10 @@ function donateNames(given, locale, messages) {
   const name = (value) => `<bdi>${escapeHtml(value)}</bdi>`;
   const top = given.top.map((person) => `<li><b>${name(person.name)}</b> <span>${amount(person.amount)}</span></li>`);
   const names = given.names.map((value) => `<li>${name(value)}</li>`);
-  const unnamed = given.unnamed ? `<p class="donate-unnamed">${text("unnamed").replace("{count}", String(given.unnamed))}</p>` : "";
+  // app.js puts newer donations into these, so what is still empty is there, but hidden.
+  const unnamed = `<p class="donate-unnamed" data-text="${text("unnamed")}"${given.unnamed ? "" : " hidden"}>${text("unnamed").replace("{count}", String(given.unnamed))}</p>`;
   if (!names.length) return unnamed;
-  return `<div class="donate-names rise d2">
+  return `<div class="donate-names rise d2" data-donations="${Number(given.count) || 0}">
         <section>
           <h2>${text("topTitle")}</h2>
           <ol class="donors-top">${top.join("")}</ol>

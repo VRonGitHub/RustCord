@@ -131,7 +131,7 @@
     "everyoneTitle": "所有捐款者",
     "unnamed": "未公开姓名的捐款：{count}",
     "empty": "还没有捐款。第一笔捐款会出现在这里。",
-    "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。名单每天更新几次。",
+    "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。新的捐款会在几分钟内显示。",
     "help": "其他支持方式：[在 GitHub 上给 RustCord 加星](repo)、[报告问题](issues)或[改进翻译](translations)。",
     "strip": "捐款用于资助它的开发。",
     "stripButton": "捐款"

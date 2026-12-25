@@ -131,7 +131,7 @@
     "everyoneTitle": "Alle, die gespendet haben",
     "unnamed": "Spenden ohne öffentlichen Namen: {count}",
     "empty": "Noch keine Spenden. Mit der ersten beginnt die Liste.",
-    "names": "Namen erscheinen hier so, wie sie auf Buy Me a Coffee eingegeben wurden. Lass dort den Namen leer oder mach deine Nachricht privat, um ungenannt zu bleiben. Die Liste wird mehrmals am Tag aktualisiert.",
+    "names": "Namen erscheinen hier so, wie sie auf Buy Me a Coffee eingegeben wurden. Lass dort den Namen leer oder mach deine Nachricht privat, um ungenannt zu bleiben. Neue Spenden erscheinen innerhalb weniger Minuten.",
     "help": "Andere Wege zu helfen: [RustCord auf GitHub einen Stern geben](repo), [ein Problem melden](issues) oder [eine Übersetzung verbessern](translations).",
     "strip": "Spenden finanzieren die Entwicklung.",
     "stripButton": "Spenden"

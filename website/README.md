@@ -58,12 +58,16 @@ the numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without th
 the API doesn't answer, it takes the ones the live site shows (`/donations.json`), and with
 neither the pages leave them out.
 
+A new donation is on `/donate` within about a minute: the page asks `/api/donations`, which
+asks Buy Me a Coffee at most every 30 seconds per Cloudflare location, and only while somebody
+has the page open. The home page gets its total from the build, so within the hour.
+
 - Only one-time donations count, not memberships, and only those in the currency most of them
   came in. Refunded ones don't.
 - A name shows only if the donor's message is public. Donations with a private message, ones
   without a name and names that are an address or an advert count as "without a public name".
-  Donations from one e-mail address are one person. The address itself, the name on the payment
-  and the message never leave the build.
+  Donations from one e-mail address or under one name are one person. The address itself, the
+  name on the payment and the message never reach the site.
 - `donations.json` sets the `goal`. While `names` is `false`, the site shows the total and no
   names at all. Its `hide` list takes the IDs (`support_id`) of donations whose names shouldn't
   show.
@@ -88,7 +92,7 @@ Every published release, full or beta, deploys the site from `main` by itself: t
 `Website` workflow (`.github/workflows/website.yml`) waits for the release in the feed,
 builds and deploys. That keeps the version numbers, downloads and changelog current even
 while the account's Functions are off (they stop for the day at Cloudflare's daily limit,
-and the pages then show what the build baked in). It also runs every six hours, and then
+and the pages then show what the build baked in). It also runs every hour, and then
 deploys only if the donations or the version numbers on the live site are out of date. After
 a change to the site, run the workflow by hand, or deploy from here:
 
@@ -101,8 +105,10 @@ npx wrangler pages deploy --branch main
 
 The workflow's Cloudflare token (secret `CLOUDFLARE_API_TOKEN`) has one permission,
 Cloudflare Pages: Edit, and only its deploy step gets it. The Buy Me a Coffee token (secret
-`BMC_TOKEN`) can read the donors' e-mail addresses, so only the build step gets that one. The
-workflow's actions are pinned to commits.
+`BMC_TOKEN`) can read the donors' e-mail addresses, so only the build step gets that one, and
+the `/api/donations` Function, from the Pages project's own secret of the same name
+(`npx wrangler pages secret put BMC_TOKEN --project-name rustcord-site`). The workflow's
+actions are pinned to commits.
 
 Every static file a page links (`/styles.css?v=…`, `/img/…?v=…`) carries a hash of its
 content, so browsers can keep them for a year and still get each new version.

@@ -131,7 +131,7 @@
     "everyoneTitle": "Wszyscy darczyńcy",
     "unnamed": "Wpłaty bez publicznej nazwy: {count}",
     "empty": "Na razie nie ma wpłat. Pierwsza rozpocznie listę.",
-    "names": "Nazwy pojawiają się tu tak, jak wpisano je na Buy Me a Coffee. Zostaw tam pustą nazwę albo ustaw swoją wiadomość jako prywatną, aby pozostać anonimowo. Lista aktualizuje się kilka razy dziennie.",
+    "names": "Nazwy pojawiają się tu tak, jak wpisano je na Buy Me a Coffee. Zostaw tam pustą nazwę albo ustaw swoją wiadomość jako prywatną, aby pozostać anonimowo. Nowe wpłaty pojawiają się w ciągu kilku minut.",
     "help": "Inne sposoby pomocy: [daj RustCordowi gwiazdkę na GitHubie](repo), [zgłoś problem](issues) albo [popraw tłumaczenie](translations).",
     "strip": "Darowizny finansują jego rozwój.",
     "stripButton": "Wesprzyj"

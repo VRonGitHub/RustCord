@@ -131,7 +131,7 @@
     "everyoneTitle": "Todas las personas que han donado",
     "unnamed": "Donaciones sin nombre público: {count}",
     "empty": "Todavía no hay donaciones. La primera abrirá la lista.",
-    "names": "Los nombres aparecen aquí tal como se escribieron en Buy Me a Coffee. Deja allí el nombre vacío o haz privado tu mensaje para no aparecer. La lista se actualiza varias veces al día.",
+    "names": "Los nombres aparecen aquí tal como se escribieron en Buy Me a Coffee. Deja allí el nombre vacío o haz privado tu mensaje para no aparecer. Las donaciones nuevas aparecen en pocos minutos.",
     "help": "Otras formas de ayudar: [dar una estrella a RustCord en GitHub](repo), [informar de un problema](issues) o [mejorar una traducción](translations).",
     "strip": "Las donaciones financian su desarrollo.",
     "stripButton": "Donar"

@@ -131,7 +131,7 @@
     "everyoneTitle": "Alla som har donerat",
     "unnamed": "Donationer utan offentligt namn: {count}",
     "empty": "Inga donationer ännu. Den första inleder listan.",
-    "names": "Namnen visas här som de skrevs in på Buy Me a Coffee. Lämna namnet tomt där eller gör ditt meddelande privat för att förbli anonym. Listan uppdateras några gånger om dagen.",
+    "names": "Namnen visas här som de skrevs in på Buy Me a Coffee. Lämna namnet tomt där eller gör ditt meddelande privat för att förbli anonym. Nya donationer syns inom några minuter.",
     "help": "Andra sätt att hjälpa till: [ge RustCord en stjärna på GitHub](repo), [rapportera ett problem](issues) eller [förbättra en översättning](translations).",
     "strip": "Donationer finansierar utvecklingen.",
     "stripButton": "Donera"

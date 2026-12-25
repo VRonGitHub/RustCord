@@ -1,5 +1,5 @@
-// rustcord.app: picks the visitor's download, keeps the star count and release numbers
-// live, and runs the hero motion and the download page's Stable/Beta switch. Everything
+// rustcord.app: picks the visitor's download, keeps the star count, donations and release
+// numbers live, and runs the hero motion and the download page's Stable/Beta switch. Everything
 // works without it.
 (() => {
   const root = document.documentElement;
@@ -113,6 +113,60 @@
   if (starCount) {
     refreshStars();
     setInterval(() => document.visibilityState === "visible" && refreshStars(), 5 * 60 * 1000);
+  }
+
+  // ---------------------------------------------------------- live donations
+  // The donate page's lists come from the build; ask for the newest ones, also when the
+  // visitor comes back from donating.
+  const donors = document.querySelector("[data-donations]");
+  if (donors) {
+    let shown = Number(donors.dataset.donations);
+    let asked = 0;
+
+    const listed = (name, amount) => {
+      const item = document.createElement("li");
+      const label = document.createElement("bdi");
+      label.textContent = name;
+      if (!amount) return item.append(label), item;
+      const strong = document.createElement("b");
+      const sum = document.createElement("span");
+      strong.append(label);
+      sum.textContent = amount;
+      item.append(strong, " ", sum);
+      return item;
+    };
+
+    const showDonations = (given) => {
+      const money = (amount) =>
+        new Intl.NumberFormat(lang, {
+          style: "currency",
+          currency: given.currency,
+          currencyDisplay: "narrowSymbol",
+          minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+        }).format(amount);
+      shown = given.count;
+      document.querySelector(".goal strong").textContent = money(given.total);
+      document.querySelector(".goal progress").value = Math.min(given.total, given.goal);
+      donors.querySelector(".donors-top").replaceChildren(...given.top.map((one) => listed(one.name, money(one.amount))));
+      donors.querySelector(".donors").replaceChildren(...given.names.map((name) => listed(name)));
+      const unnamed = donors.querySelector(".donate-unnamed");
+      unnamed.textContent = unnamed.dataset.text.replace("{count}", given.unnamed);
+      unnamed.hidden = !given.unnamed;
+    };
+
+    const refreshDonations = () => {
+      if (document.visibilityState !== "visible" || Date.now() - asked < 20 * 1000) return;
+      asked = Date.now();
+      fetch("/api/donations", { cache: "no-cache" })
+        .then((response) => (response.ok ? response.json() : null))
+        // An older copy never takes a donation off the page again.
+        .then((given) => given && given.count > shown && showDonations(given))
+        .catch(() => {});
+    };
+    refreshDonations();
+    setInterval(refreshDonations, 60 * 1000);
+    document.addEventListener("visibilitychange", refreshDonations);
+    window.addEventListener("pageshow", refreshDonations);
   }
 
   // ---------------------------------------------------------- reveal on scroll

@@ -1,29 +1,40 @@
 // The donations on Buy Me a Coffee, for the donate page and the line about them on the home
-// page. Only the build reads them, so the API token never leaves it, and only what the pages
-// show comes out: names people chose to show, the ten highest amounts and the total. E-mail
-// addresses, messages and the name on the payment never do.
+// page. Only the build and the /api/donations Function read them, and only what the pages show
+// comes out: names people chose to show, the ten highest amounts, the total and how many there
+// are. E-mail addresses, messages and the name on the payment never do.
 const API = "https://developers.buymeacoffee.com/api/v1/supporters";
 const TOP = 10;
 const LONGEST_NAME = 32;
 
 /**
  * Every one-time donation, tallied. `names` false keeps every name off the site, and `hide`
- * lists donation IDs whose names stay off it.
+ * lists donation IDs whose names stay off it. With `known`, an earlier tally, the first page is
+ * all it asks for when no donation has come in since.
  */
-export async function donations(token, { goal, names, hide }) {
-  const rows = [];
-  for (let page = 1, last = 1; page <= last; page++) {
-    const response = await fetch(`${API}?page=${page}`, {
-      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
-      signal: AbortSignal.timeout(20_000),
-    });
-    const body = await response.json().catch(() => null);
-    if (Array.isArray(body?.data)) rows.push(...body.data);
-    // An account nobody has donated to yet may get an error in place of an empty list.
-    else if (!/no supporters/i.test(body?.error ?? "")) throw new Error(`Buy Me a Coffee answered ${response.status}`);
-    last = Number(body.last_page) || 1;
-  }
-  return tally(rows, { goal, names, hide });
+export async function donations(token, { goal, names, hide }, known = null) {
+  if (!token) throw new Error("no Buy Me a Coffee token");
+  const first = await fetchPage(token, 1);
+  const count = Number(first.total) || first.data.length;
+  if (known && known.count === count) return known;
+  // Five donations to a page, newest first.
+  const others = Array.from({ length: (Number(first.last_page) || 1) - 1 }, (_, i) => fetchPage(token, i + 2));
+  const rows = [first, ...(await Promise.all(others))].flatMap((page) => page.data);
+  // One that comes in meanwhile moves the others down, so one can be on two pages.
+  const unique = new Map(rows.map((row) => [row.support_id, row]));
+  return { count, ...tally([...unique.values()], { goal, names, hide }) };
+}
+
+async function fetchPage(token, page) {
+  const response = await fetch(`${API}?page=${page}`, {
+    // Without a User-Agent, which Workers don't send on their own, the API answers 403.
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "User-Agent": "donate-page" },
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = await response.json().catch(() => null);
+  if (Array.isArray(body?.data)) return body;
+  // An account nobody has donated to yet may get an error in place of an empty list.
+  if (/no supporters/i.test(body?.error ?? "")) return { data: [] };
+  throw new Error(`Buy Me a Coffee answered ${response.status}`);
 }
 
 export function tally(rows, { goal, names = true, hide = [] }) {
@@ -52,14 +63,17 @@ export function tally(rows, { goal, names = true, hide = [] }) {
       unnamed++;
       continue;
     }
-    // Donations from one address are one person, under the name of the newest one.
-    const key = String(row.payer_email || row.support_email || `#${row.support_id}`).trim().toLowerCase();
-    const person = people.get(key);
-    if (person) person.cents += cents;
-    else people.set(key, { name, cents });
+    // Donations from one address, or under one name, are one person: a second payment can come
+    // from another address. The newest one gives the name.
+    const keys = [`name ${name.toLowerCase()}`];
+    const address = String(row.payer_email || row.support_email || "").trim().toLowerCase();
+    if (address) keys.push(`address ${address}`);
+    const person = keys.map((key) => people.get(key)).find(Boolean) ?? { name, cents: 0 };
+    person.cents += cents;
+    for (const key of keys) if (!people.has(key)) people.set(key, person);
   }
 
-  const named = [...people.values()];
+  const named = [...new Set(people.values())];
   const top = [...named].sort((a, b) => b.cents - a.cents).slice(0, TOP);
   if (otherCurrency) console.log(`donations: ${otherCurrency} in another currency than ${currency} left out`);
   return {
