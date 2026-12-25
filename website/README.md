@@ -53,9 +53,10 @@ there are no analytics or cookies.
 ## Donations
 
 `/donate` shows the total against the goal, the ten highest amounts and everyone's names, and
-the home page has the total on one line. The build reads them from Buy Me a Coffee's API with
-the token in `BMC_TOKEN`. Without the token, or when the API doesn't answer, it takes the
-numbers the live site shows (`/donations.json`), and with neither the pages leave them out.
+the home page has the total on one line. The button in the top bar leads there. The build reads
+the numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
+the API doesn't answer, it takes the ones the live site shows (`/donations.json`), and with
+neither the pages leave them out.
 
 - Only one-time donations count, not memberships, and only those in the currency most of them
   came in. Refunded ones don't.
