@@ -97,7 +97,7 @@ pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMess
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_fullscreen_fix, set_macos_cameras, set_push_to_talk,
+    set_audio_settings, set_fullscreen_fix, set_macos_cameras, set_push_to_mute, set_push_to_talk,
     set_takes_nv12, set_video_hardware_acceleration, video_hardware_acceleration,
 };
 

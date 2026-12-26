@@ -6373,7 +6373,7 @@ impl eframe::App for RustCord {
         }
         dev_input(ctx, raw);
         crate::ui::scroll::note_input(ctx, raw);
-        self.autoscroll.filter(ctx, raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
+        self.autoscroll.filter(ctx, raw, !crate::hotkey::is_hold_key(crate::hotkey::MIDDLE_BUTTON));
     }
 
     /// What shows where nothing is drawn: the system's backdrop when the

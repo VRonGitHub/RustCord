@@ -34,7 +34,7 @@ const AT_ONCE: &str = "link_opened_at_once";
 /// `url` as it always does. While the pointer is on it, the middle button
 /// is the link's rather than autoscroll's, unless it's the Push-to-Talk key.
 pub fn link_clicked(resp: &egui::Response, url: &str) -> bool {
-    if crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON) {
+    if crate::hotkey::is_hold_key(crate::hotkey::MIDDLE_BUTTON) {
         return resp.clicked();
     }
     if resp.hovered() {

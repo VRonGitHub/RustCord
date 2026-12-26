@@ -1,5 +1,5 @@
 //! Keys read system-wide (also while RustCord isn't the focused window):
-//! Push-to-Talk's shortcut, the Toggle Mute / Toggle Deafen / Toggle
+//! Push-to-Talk's and Push-to-Mute's shortcuts, the Toggle Mute / Toggle Deafen / Toggle
 //! Screen Share / Toggle Streamer Mode keybinds, and the game overlay's
 //! Toggle Overlay Lock while the overlay is over a game.
 //! Windows only; elsewhere nothing is ever pressed.
@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 
 /// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
+/// The Push-to-Mute key; 0 = none.
+static MUTE_KEY: AtomicU32 = AtomicU32::new(0);
+/// How long you keep sending after letting go of Push to Talk, in ms.
+static RELEASE_MS: AtomicU32 = AtomicU32::new(RELEASE_DEFAULT_MS);
 /// Held while the input mode changes, and while the key thread tells the
 /// voice engine to send or not: so a send can't land after the switch back
 /// to voice activity.
@@ -172,9 +176,12 @@ fn held_modifiers() -> u32 {
     0
 }
 
-/// How long you keep sending after letting go (Discord's default release delay).
-const RELEASE_MS: u64 = 20;
-/// How often the keys are looked at: with Push to Talk on, and with only a
+/// Push to Talk's release delay: Discord's range, and the default. (Discord's is 20 ms, but
+/// RustCord always sent for about 200 ms more, so word endings came through.)
+pub const RELEASE_MIN_MS: u32 = 20;
+pub const RELEASE_MAX_MS: u32 = 2000;
+pub const RELEASE_DEFAULT_MS: u32 = 200;
+/// How often the keys are looked at: with Push to Talk or Push to Mute on, and with only a
 /// toggle keybind set (a key press lasts far longer).
 const PTT_POLL: Duration = Duration::from_millis(8);
 const TOGGLE_POLL: Duration = Duration::from_millis(20);
@@ -372,17 +379,17 @@ struct Held {
     before: [[u64; 4]; 5],
 }
 
-/// Whether `vk` is the Push-to-Talk key right now.
-pub fn is_push_to_talk(vk: u32) -> bool {
-    vk != 0 && PTT_KEY.load(Ordering::Acquire) == vk
+/// Whether `vk` is a key you hold to talk or to mute (Push to Talk, Push to Mute).
+pub fn is_hold_key(vk: u32) -> bool {
+    vk != 0 && (PTT_KEY.load(Ordering::Acquire) == vk || MUTE_KEY.load(Ordering::Acquire) == vk)
 }
 
-/// Whether `vk` is the Push-to-Talk key or part of a toggle keybind (its key
+/// Whether `vk` is the Push-to-Talk or Push-to-Mute key or part of a toggle keybind (its key
 /// with any modifiers, or a mouse button held with it), so RustCord leaves
 /// its own use of it alone.
 pub fn is_bound(vk: u32) -> bool {
     let part_of = |v: u32| v != 0 && combo_uses((v & 0xffff, v >> 16), vk);
-    is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
+    is_hold_key(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
 }
 
 /// The side mouse buttons' codes: Mouse 4 (back) and Mouse 5 (forward).
@@ -462,6 +469,25 @@ pub fn set_push_to_talk(key: Option<u32>) {
     }
 }
 
+/// Push to Talk's release delay (Voice & Video → Input Mode), in ms.
+pub fn set_release_delay(ms: u32) {
+    RELEASE_MS.store(ms.clamp(RELEASE_MIN_MS, RELEASE_MAX_MS), Ordering::Release);
+}
+
+/// System → Custom Keybinds → Push to Mute: nothing is sent while that key is held.
+pub fn set_push_to_mute(key: Option<u32>) {
+    let key = key.unwrap_or(0);
+    let _mode = PTT_MODE.lock().unwrap_or_else(|e| e.into_inner());
+    if MUTE_KEY.swap(key, Ordering::AcqRel) == key {
+        return;
+    }
+    // (The thread mutes again if the new key is held.)
+    voice::set_push_to_mute(false);
+    if key != 0 {
+        wake_watcher();
+    }
+}
+
 /// Starts the key thread the first time; wakes it if it is parked.
 fn wake_watcher() {
     let watcher = WATCHER.get_or_init(|| match std::thread::Builder::new().name("rustcord-keys".into()).spawn(watch) {
@@ -482,12 +508,15 @@ fn wake_watcher() {
 fn watch() {
     let mut released_at: Option<Instant> = None;
     let mut sending = false;
+    // The Push to Mute key that is held (0: none).
+    let mut muting = 0;
     // The shortcuts' keys between looks, and the shortcuts they were looked
     // at with.
     let mut held = Held::default();
     let mut seen = [None; 5];
     loop {
         let ptt = PTT_KEY.load(Ordering::Acquire);
+        let mute = MUTE_KEY.load(Ordering::Acquire);
         let keys = watched_keys();
         // A shortcut just set (or changed) counts only once its key has been
         // let go: recording it ends while the key is still held.
@@ -503,9 +532,9 @@ fn watch() {
             sending = false;
             push_edge(false);
         }
-        if ptt == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
-            (released_at, held) = (None, Held::default());
-            // (Unparked by set_push_to_talk / set_toggle_keys /
+        if ptt == 0 && mute == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
+            (released_at, held, muting) = (None, Held::default(), 0);
+            // (Unparked by set_push_to_talk / set_push_to_mute / set_toggle_keys /
             // set_overlay_lock_key; a wake-up with nothing set parks again.)
             std::thread::park();
             continue;
@@ -516,7 +545,7 @@ fn watch() {
                 true
             } else {
                 let since = *released_at.get_or_insert_with(Instant::now);
-                sending && since.elapsed() < Duration::from_millis(RELEASE_MS)
+                sending && since.elapsed() < Duration::from_millis(RELEASE_MS.load(Ordering::Acquire).into())
             };
             if want != sending {
                 // (Checked again under the lock: the mode may have changed
@@ -527,6 +556,15 @@ fn watch() {
                     voice::set_push_to_talk(Some(sending));
                     push_edge(sending);
                 }
+            }
+        }
+        let want = if pressed(mute) { mute } else { 0 };
+        if want != muting {
+            // (Under the lock, as above; a key changed meanwhile is looked at next time.)
+            let _mode = PTT_MODE.lock().unwrap_or_else(|e| e.into_inner());
+            if MUTE_KEY.load(Ordering::Acquire) == mute {
+                muting = want;
+                voice::set_push_to_mute(muting != 0);
             }
         }
         let hit = toggle_hits(&keys, &mut held, pressed, held_modifiers, others_down);
@@ -541,7 +579,7 @@ fn watch() {
         if hit & OVERLAY_LOCK != 0 {
             crate::overlay::lock_key_pressed();
         }
-        std::thread::sleep(if ptt != 0 { PTT_POLL } else { TOGGLE_POLL });
+        std::thread::sleep(if ptt != 0 || mute != 0 { PTT_POLL } else { TOGGLE_POLL });
     }
 }
 

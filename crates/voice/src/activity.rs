@@ -49,7 +49,8 @@ impl Default for InputGate {
     }
 }
 impl InputGate {
-    /// `threshold`: dBFS, or `i16::MIN` for Push to Talk held and `i16::MAX` released;
+    /// `threshold`: dBFS, or `i16::MIN` for Push to Talk held and `i16::MAX` released
+    /// or Push to Mute held;
     /// `None` sends everything. `speech` is Voice Isolation's verdict on the frame (`None`
     /// while it is off): with it, only speech above the threshold opens the gate or keeps
     /// it open. Typing and breathing in a pause stay home, while anything within 200 ms of
@@ -64,13 +65,24 @@ impl InputGate {
         };
         let closing = self.remaining > 0;
         let held = threshold == i16::MIN;
+        // Push to Talk let go, or Push to Mute held: closed at once, without the 200 ms
+        // release (Push to Talk's release delay has run out by now).
+        let shut = threshold == i16::MAX;
         let threshold = f32::from(threshold.clamp(-80, 0)) - if closing { 3.0 } else { 0.0 };
-        if speech != Some(false) && level_db(frame) > threshold {
+        if shut {
+            self.remaining = 0;
+        } else if speech != Some(false) && level_db(frame) > threshold {
             self.remaining = 10;
         } else {
             self.remaining = self.remaining.saturating_sub(1);
         }
         let open = self.remaining > 0;
+        if shut && self.gain == 0.0 {
+            // (Nor is any of it kept: it must not go out as a lead-in once the key is up.)
+            self.forget();
+            frame.fill(0.0);
+            return false;
+        }
         if !open && self.gain == 0.0 {
             self.previous.copy_within(1.., 0);
             self.previous[KEPT - 1] = *frame;
@@ -201,6 +213,22 @@ mod tests {
         assert!(!gate.apply(&mut [0.0005; 960], Some(-55), None));
         gate.forget();
         assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
+    }
+
+    #[test]
+    fn a_key_closes_the_gate_at_once_and_leaves_nothing_behind() {
+        for before in [i16::MIN, -55] {
+            let mut gate = InputGate::default();
+            assert!(gate.apply(&mut [0.1; 960], Some(before), None));
+            // The frame the key changes on fades out in 5 ms, and that was it.
+            let mut last = [0.1; 960];
+            assert!(gate.apply(&mut last, Some(i16::MAX), None));
+            assert!(last[0] > 0.09 && last[240..] == [0.0; 720]);
+            let mut cough = [0.5; 960];
+            assert!(!gate.apply(&mut cough, Some(i16::MAX), Some(true)) && cough == [0.0; 960]);
+            // Push to Mute let go: the cough isn't sent as the next word's start.
+            assert!(gate.apply(&mut [0.1; 960], Some(-55), None) && gate.take_lead().is_empty());
+        }
     }
 
     #[test]

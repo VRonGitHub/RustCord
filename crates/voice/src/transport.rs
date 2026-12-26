@@ -1286,7 +1286,7 @@ pub(crate) async fn run(
                     // The speaking indicator follows the send gate's sensitivity; with the
                     // automatic one, or a soundboard sound through the mic, whatever the gate
                     // let through counts.
-                    let threshold = if (crate::settings::automatic_sensitivity() && !crate::settings::push_to_talk_on()) || crate::mic_sound::playing() {
+                    let threshold = if (crate::settings::automatic_sensitivity() && !crate::settings::key_decides()) || crate::mic_sound::playing() {
                         -80
                     } else {
                         crate::settings::call_threshold_db()

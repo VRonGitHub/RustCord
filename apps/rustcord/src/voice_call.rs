@@ -409,6 +409,11 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
+    /// Push to Talk's release delay (ms): how long you keep sending after letting go.
+    pub ptt_release_ms: u32,
+    /// Push to Mute: nothing is sent while this key is held, whatever the input
+    /// mode (a Windows virtual-key code; 0: not set).
+    pub push_to_mute_key: u32,
     /// System > Custom Keybinds: Toggle Mute, Toggle Deafen, Toggle Screen
     /// Share and Toggle Streamer Mode (Windows), a virtual key (a mouse button
     /// too) with `overlay::MOD_*` modifier bits, as recorded by
@@ -509,6 +514,8 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            ptt_release_ms: crate::hotkey::RELEASE_DEFAULT_MS,
+            push_to_mute_key: 0,
             toggle_screen_share_key: 0,
             toggle_screen_share_mods: 0,
             toggle_streamer_mode_key: 0,
@@ -628,6 +635,17 @@ impl VoicePrefs {
         self.push_to_talk && self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.ptt_key))
     }
 
+    /// A toggle keybind on the Push to Mute key, off for the same reason.
+    pub fn toggle_is_push_to_mute(&self, which: crate::hotkey::Toggle) -> bool {
+        self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.push_to_mute_key))
+    }
+
+    /// The Push to Mute key, unless Push to Talk is on with the same one.
+    pub fn push_to_mute(&self) -> Option<u32> {
+        let taken = self.push_to_talk && self.push_to_mute_key == self.ptt_key;
+        (self.push_to_mute_key != 0 && !taken).then_some(self.push_to_mute_key)
+    }
+
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
     /// app). It only works with noise suppression on, whose speech detection it uses.
     pub fn auto_sensitivity(&self) -> bool {
@@ -735,7 +753,9 @@ impl VoiceUi {
         voice::set_fullscreen_fix(self.prefs.fullscreen_fix);
         // (Push to Talk without a key yet would mute you for good: voice activity until one is set.)
         crate::hotkey::set_push_to_talk((self.prefs.push_to_talk && self.prefs.ptt_key != 0).then_some(self.prefs.ptt_key));
-        let toggle = |which| self.prefs.toggle_key(which).filter(|_| !self.prefs.toggle_is_push_to_talk(which));
+        crate::hotkey::set_release_delay(self.prefs.ptt_release_ms);
+        crate::hotkey::set_push_to_mute(self.prefs.push_to_mute());
+        let toggle = |which| self.prefs.toggle_key(which).filter(|_| !self.prefs.toggle_is_push_to_talk(which) && !self.prefs.toggle_is_push_to_mute(which));
         crate::hotkey::set_toggle_keys(crate::hotkey::Toggle::ALL.map(toggle));
     }
 
@@ -2442,6 +2462,19 @@ mod tests {
         // A chosen device is named as it is.
         ui.prefs.input_device = Some("mic".into());
         assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
+    }
+
+    #[test]
+    fn push_to_mute_yields_to_push_to_talk_on_the_same_key() {
+        let p: VoicePrefs = serde_json::from_str(r#"{"ptt_key": 5}"#).unwrap();
+        assert_eq!((p.push_to_mute(), p.ptt_release_ms), (None, 200));
+        let mut p = VoicePrefs { push_to_mute_key: 5, toggle_mute_key: 5, ..p };
+        assert_eq!(p.push_to_mute(), Some(5), "Push to Talk is off");
+        assert!(p.toggle_is_push_to_mute(crate::hotkey::Toggle::Mute) && !p.toggle_is_push_to_mute(crate::hotkey::Toggle::Deafen));
+        p.push_to_talk = true;
+        assert_eq!(p.push_to_mute(), None);
+        p.push_to_mute_key = 6;
+        assert_eq!(p.push_to_mute(), Some(6));
     }
 
     #[test]

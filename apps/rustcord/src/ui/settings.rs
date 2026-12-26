@@ -1170,6 +1170,7 @@ impl RustCord {
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
             d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
+            d.remove::<bool>(egui::Id::new("settings_ptm_recording"));
         });
         // (Anything typed for an account change is forgotten.)
         self.account_edit = Default::default();
@@ -3149,6 +3150,7 @@ impl RustCord {
         self.ptt_shortcut_row(ui, t);
         #[cfg(windows)]
         {
+            self.push_to_mute_row(ui, t);
             for which in crate::hotkey::Toggle::ALL {
                 self.toggle_keybind_row(ui, t, which);
             }
@@ -3864,45 +3866,53 @@ impl RustCord {
     /// The Push-to-Talk shortcut: its key, and a button that records the
     /// next key (or extra mouse button) you press, wherever the pointer is.
     fn ptt_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
-        let rec_id = egui::Id::new("settings_ptt_recording");
-        let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
         let key = self.voice_ui.prefs.ptt_key;
-        ui.horizontal(|ui| {
-            ui.set_height(40.0);
-            ui.label(RichText::new(crate::i18n::tr("Shortcut")).font(crate::style::medium(16.0)).color(t.header_primary));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
-                if b.clicked() {
-                    ui.data_mut(|d| {
-                        d.insert_temp(rec_id, !recording);
-                        d.remove::<crate::hotkey::Before>(rec_id);
-                    });
-                }
-                ui.add_space(8.0);
-                if key != 0 {
-                    keycap(ui, t, &crate::hotkey::name(key).to_uppercase());
-                } else {
-                    ui.label(RichText::new(crate::i18n::tr("No keybind set")).size(14.0).color(t.text_muted));
-                }
-            });
-        });
-        if recording {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-            let mut before = ui.data(|d| d.get_temp::<crate::hotkey::Before>(rec_id)).unwrap_or_default();
-            let pressed = crate::hotkey::any_pressed(&mut before).filter(|vk| *vk != 0x1b);
-            ui.data_mut(|d| d.insert_temp(rec_id, before));
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
-            } else if let Some(vk) = pressed {
-                self.voice_ui.prefs.ptt_key = vk;
-                self.voice_ui.changed();
-                ui.data_mut(|d| d.insert_temp(rec_id, false));
-            }
+        if let Some(vk) = hold_key_row(ui, t, "Shortcut", "settings_ptt_recording", key, false) {
+            self.voice_ui.prefs.ptt_key = vk;
+            self.voice_ui.changed();
         }
         if self.voice_ui.prefs.push_to_talk && self.voice_ui.prefs.ptt_key == 0 {
             note(ui, t, "Until a shortcut is set, RustCord keeps sending while you speak.");
         }
         ui.add_space(8.0);
+    }
+
+    /// Push to Mute's shortcut, recorded like Push to Talk's.
+    #[cfg(windows)]
+    fn push_to_mute_row(&mut self, ui: &mut Ui, t: &Theme) {
+        let key = self.voice_ui.prefs.push_to_mute_key;
+        if let Some(vk) = hold_key_row(ui, t, "Push to Mute", "settings_ptm_recording", key, true) {
+            self.voice_ui.prefs.push_to_mute_key = vk;
+            self.voice_ui.changed();
+        }
+        note(ui, t, "Hold to mute your microphone, for a cough or a word to someone in the room.");
+        if key != 0 && self.voice_ui.prefs.push_to_mute().is_none() {
+            note(ui, t, "Push to Talk uses this key, so this shortcut is off.");
+        }
+        ui.add_space(8.0);
+    }
+
+    /// Push to Talk's release delay, as Discord's slider under the shortcut.
+    fn ptt_release_row(&mut self, ui: &mut Ui, t: &Theme) {
+        use crate::hotkey::{RELEASE_MAX_MS, RELEASE_MIN_MS};
+        const MIN: f32 = RELEASE_MIN_MS as f32;
+        const SPAN: f32 = (RELEASE_MAX_MS - RELEASE_MIN_MS) as f32;
+        // (Whole tens of ms: a pixel of the slider is about five.)
+        let ms = |v: f32| ((v + MIN) / 10.0).round() * 10.0;
+        field_label(ui, t, "Push-to-Talk Release Delay");
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+        let mut v = (self.voice_ui.prefs.ptt_release_ms as f32 - MIN).clamp(0.0, SPAN);
+        let (changed, done) = super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_ptt_release"), track, &mut v, SPAN, |v| format!("{:.0} ms", ms(v)));
+        if changed || done {
+            self.voice_ui.prefs.ptt_release_ms = ms(v) as u32;
+            if done {
+                self.voice_ui.changed();
+            } else {
+                self.voice_ui.apply();
+            }
+        }
+        ui.add_space(6.0);
+        note(ui, t, "How long your microphone stays on after you let go of the shortcut, so the end of a sentence isn't cut off.");
     }
 
     /// A toggle keybind is being recorded in Settings: its shortcut, pressed
@@ -4016,6 +4026,8 @@ impl RustCord {
             }
         } else if combo.is_some() && self.voice_ui.prefs.toggle_is_push_to_talk(which) {
             note(ui, t, "Push to Talk uses this key, so this shortcut is off.");
+        } else if combo.is_some() && self.voice_ui.prefs.toggle_is_push_to_mute(which) {
+            note(ui, t, "Push to Mute uses this key, so this shortcut is off.");
         } else if combo.is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)) {
             note(ui, t, "This key types too: the shortcut answers whenever you press it in another app.");
         }
@@ -4356,6 +4368,7 @@ impl RustCord {
         if ptt {
             ui.add_space(8.0);
             self.ptt_shortcut_row(ui, t);
+            self.ptt_release_row(ui, t);
         }
         ui.add_space(12.0);
 
@@ -4519,6 +4532,52 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) 
     } else {
         resp.on_hover_text(format!("{:.0}%", *value))
     }
+}
+
+/// A shortcut of one key that is held (Push to Talk, Push to Mute): its key, and a button
+/// that records the next key or extra mouse button you press. The new key, or 0 to remove it.
+fn hold_key_row(ui: &mut Ui, t: &Theme, title: &str, id: &str, key: u32, removable: bool) -> Option<u32> {
+    let rec_id = egui::Id::new(id);
+    let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
+    let mut set = None;
+    ui.horizontal(|ui| {
+        ui.set_height(40.0);
+        ui.label(RichText::new(crate::i18n::tr(title)).font(crate::style::medium(16.0)).color(t.header_primary));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if key == 0 { "Record Keybind" } else { "Edit Keybind" }) };
+            if b.clicked() {
+                ui.data_mut(|d| {
+                    d.insert_temp(rec_id, !recording);
+                    d.remove::<crate::hotkey::Before>(rec_id);
+                });
+            }
+            if removable && key != 0 && !recording {
+                ui.add_space(8.0);
+                if secondary_button(ui, t, "Remove Keybind").clicked() {
+                    set = Some(0);
+                }
+            }
+            ui.add_space(8.0);
+            if key != 0 {
+                keycap(ui, t, &crate::hotkey::name(key).to_uppercase());
+            } else {
+                ui.label(RichText::new(crate::i18n::tr("No keybind set")).size(14.0).color(t.text_muted));
+            }
+        });
+    });
+    if recording {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        let mut before = ui.data(|d| d.get_temp::<crate::hotkey::Before>(rec_id)).unwrap_or_default();
+        let pressed = crate::hotkey::any_pressed(&mut before).filter(|vk| *vk != 0x1b);
+        ui.data_mut(|d| d.insert_temp(rec_id, before));
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            ui.data_mut(|d| d.insert_temp(rec_id, false));
+        } else if pressed.is_some() {
+            set = pressed;
+            ui.data_mut(|d| d.insert_temp(rec_id, false));
+        }
+    }
+    set
 }
 
 /// The mic test meter: thin ticks lit up to the level, dim below the level

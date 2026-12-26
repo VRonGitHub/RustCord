@@ -228,9 +228,20 @@ pub fn set_push_to_talk(mode: Option<bool>) {
     PUSH_TO_TALK.store(value, Ordering::Release);
 }
 
+static PUSH_TO_MUTE: AtomicBool = AtomicBool::new(false);
+
+/// Push to Mute: nothing of the microphone is sent while its key is held (`true`), whatever
+/// the input mode. The mic test ignores it, as it does Push to Talk.
+pub fn set_push_to_mute(held: bool) {
+    PUSH_TO_MUTE.store(held, Ordering::Release);
+}
+
 /// The call's send threshold: the input sensitivity, or with Push to Talk a level
-/// nothing reaches (key up) or everything does (key held).
+/// nothing reaches (key up, or Push to Mute held) or everything does (key held).
 pub(crate) fn call_threshold_db() -> i16 {
+    if PUSH_TO_MUTE.load(Ordering::Acquire) {
+        return i16::MAX;
+    }
     match PUSH_TO_TALK.load(Ordering::Acquire) {
         1 => i16::MAX,
         2 => i16::MIN,
@@ -238,9 +249,10 @@ pub(crate) fn call_threshold_db() -> i16 {
     }
 }
 
-/// Push to Talk is the input mode (key held or not).
-pub(crate) fn push_to_talk_on() -> bool {
-    PUSH_TO_TALK.load(Ordering::Acquire) != 0
+/// A key decides what is sent: Push to Talk is the input mode (held or not), or Push to
+/// Mute is held.
+pub(crate) fn key_decides() -> bool {
+    PUSH_TO_TALK.load(Ordering::Acquire) != 0 || PUSH_TO_MUTE.load(Ordering::Acquire)
 }
 
 /// The send gate's and the speaking indicator's threshold, in dBFS.
@@ -591,6 +603,20 @@ mod tests {
         assert_eq!(device_revision(), revision);
         assert_eq!(output_gain(), 1.5);
         set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
+    fn push_to_mute_closes_the_call_in_every_input_mode() {
+        let _serial = test_serial();
+        for mode in [None, Some(false), Some(true)] {
+            set_push_to_talk(mode);
+            let before = call_threshold_db();
+            set_push_to_mute(true);
+            assert_eq!((call_threshold_db(), key_decides()), (i16::MAX, true));
+            set_push_to_mute(false);
+            assert_eq!((call_threshold_db(), key_decides()), (before, mode.is_some()));
+        }
+        set_push_to_talk(None);
     }
 
     /// A key strike every 300 ms, or low-pass noise swelling with each breath.
