@@ -16,6 +16,7 @@ use crate::app::{RustCord, SettingsTab};
 use crate::dates::Clock;
 use crate::hibernate::GameMode;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
+use crate::voice_call::InputProfile;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CollapsingHeader, Color32, FontId, Frame, Grid, Key, Layout, Margin, Order, Rect, RichText,
     Sense, Slider, Stroke, TextEdit, Ui,
@@ -4275,8 +4276,12 @@ impl RustCord {
             None => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),
         };
 
-        ui.add_space(18.0);
-        field_label(ui, t, "Input Sensitivity");
+        // (Studio is an open microphone: no sensitivity to set.)
+        let open_mic = self.voice_ui.prefs.open_mic();
+        if !open_mic {
+            ui.add_space(18.0);
+            field_label(ui, t, "Input Sensitivity");
+        }
         // Discord's switch. It uses noise suppression's speech detection, so it is
         // offered while noise suppression is on (and costs nothing extra).
         if self.voice_ui.prefs.voice_isolation {
@@ -4286,7 +4291,7 @@ impl RustCord {
             }
         }
         // The slider is for setting it yourself, as in Discord.
-        if !auto {
+        if self.voice_ui.prefs.manual_sensitivity() {
             let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
             let mut v = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0) + 70.0;
             let (changed, done) =
@@ -4313,22 +4318,21 @@ impl RustCord {
         ui.add_space(16.0);
         subheading(ui, t, "Input Profile");
         let iso = self.voice_ui.prefs.voice_isolation;
-        let custom = self.voice_ui.prefs.custom_profile;
-        for (on, title, desc) in [
-            (true, "Voice Isolation", "Just your voice: background noise like fans, keys and traffic is cut out"),
-            (false, "Studio", "Pure audio: open mic with no processing"),
+        let profile = self.voice_ui.prefs.input_profile();
+        if profile.is_none() {
+            note(ui, t, "Noise Suppression was turned off, so no profile is chosen. Your microphone is still sent only above the Input Sensitivity level.");
+        }
+        for (pick, title, desc) in [
+            (InputProfile::VoiceIsolation, "Voice Isolation", "Just your voice: background noise like fans, keys and traffic is cut out"),
+            (InputProfile::Studio, "Studio", "Pure audio: open mic with no processing"),
+            (InputProfile::Custom, "Custom", "Advanced mode: set the processing switches below yourself."),
         ] {
-            if radio_row(ui, t, title, desc, !custom && iso == on) && (custom || iso != on) {
-                self.voice_ui.prefs.custom_profile = false;
-                self.voice_ui.set_voice_isolation(on);
+            if radio_row(ui, t, title, desc, profile == Some(pick)) && profile != Some(pick) {
+                self.voice_ui.prefs.set_input_profile(pick);
                 self.voice_ui.changed();
             }
         }
-        if radio_row(ui, t, "Custom", "Advanced mode: set the processing switches below yourself.", custom) && !custom {
-            self.voice_ui.prefs.custom_profile = true;
-            self.voice_ui.changed();
-        }
-        if custom {
+        if profile == Some(InputProfile::Custom) {
         if let Some(v) = toggle_row(ui, t, "Noise Suppression", "Reduces background noise from your microphone.", iso) {
             self.voice_ui.set_voice_isolation(v);
         }
@@ -4343,7 +4347,7 @@ impl RustCord {
         }
         subheading(ui, t, "Input Mode");
         let ptt = self.voice_ui.prefs.push_to_talk;
-        let activity = if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
+        let activity = if open_mic { "Your microphone stays open: everything it picks up is sent." } else if auto { "RustCord sends while it hears you speak." } else { "RustCord sends while you speak, above the Input Sensitivity level." };
         for (on, title, desc) in [
             (false, "Voice Activity", activity),
             (true, "Push to Talk", "Your microphone is sent only while you hold the shortcut, in any app."),

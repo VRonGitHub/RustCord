@@ -12,6 +12,7 @@
 use super::SizedOffScreen;
 use crate::app::{RustCord, SettingsTab};
 use crate::style::{icon, icon_font, overlay, rgba, Theme};
+use crate::voice_call::InputProfile;
 use discord::model::{permissions, Id};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, Rounding, Sense, Stroke, Ui};
 
@@ -82,8 +83,7 @@ pub struct VoiceMenu {
 /// What a click in the menu asks for (applied after drawing).
 enum Act {
     PickDevice { input: bool, id: Option<String>, name: Option<String> },
-    Isolation(bool),
-    CustomProfile,
+    InputProfile(InputProfile),
     InputVolume(f32, bool),
     OutputVolume(f32, bool),
     ToggleDeafen,
@@ -421,11 +421,10 @@ impl RustCord {
         }
         let in_sub = self.voice_ui.device_subtitle(true);
         let out_sub = self.voice_ui.device_subtitle(false);
-        let iso = self.voice_ui.prefs.voice_isolation;
-        let custom = self.voice_ui.prefs.custom_profile;
+        let input_profile = self.voice_ui.prefs.input_profile();
         let listen = self.voice_ui.prefs.listen_to_mic;
         let sens = self.voice_ui.prefs.input_sensitivity.clamp(-70.0, 0.0);
-        let (auto_sens, meter_mark) = (self.voice_ui.prefs.auto_sensitivity_on(), self.voice_ui.prefs.meter_mark());
+        let (manual_sens, meter_mark) = (self.voice_ui.prefs.manual_sensitivity(), self.voice_ui.prefs.meter_mark());
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
@@ -536,7 +535,12 @@ impl RustCord {
                             new_sub = Some((which, r.rect.top()));
                         }
                     };
-                    let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
+                    let profile = crate::i18n::tr(match input_profile {
+                        Some(InputProfile::Custom) => "Custom",
+                        Some(InputProfile::VoiceIsolation) => "Voice Isolation",
+                        Some(InputProfile::Studio) => "Studio",
+                        None => "Noise Suppression off",
+                    });
                     match kind {
                         VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
                             sub(ui, Sub::InputDevice, "Input Device", &in_sub);
@@ -578,8 +582,8 @@ impl RustCord {
                                     level_row(ui, &t, level, meter_mark);
                                 }
                                 // Same scale as the meter above: -70 dB at the left, 0 at the
-                                // right. (Hidden while automatic sensitivity decides.)
-                                if !auto_sens {
+                                // right. (Hidden while automatic sensitivity decides, and in Studio.)
+                                if manual_sens {
                                     let mut v = sens + 70.0;
                                     let (changed, done) =
                                         slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
@@ -942,16 +946,15 @@ impl RustCord {
                             }
                         }
                         None => {
-                            for (on, title) in [(true, "Voice Isolation"), (false, "Studio")] {
-                                let r = radio_row(ui, &t, title, !custom && iso == on);
-                                let r = r.on_hover_text(crate::i18n::tr(if on { "Cuts background noise (RNNoise)." } else { "No processing: your microphone as it is." }));
-                                if r.clicked() {
-                                    acts.push(Act::Isolation(on));
+                            // (Custom, as in Discord's menu and the settings page: the switches you set yourself.)
+                            for (pick, title, hover) in [
+                                (InputProfile::VoiceIsolation, "Voice Isolation", "Cuts background noise (RNNoise)."),
+                                (InputProfile::Studio, "Studio", "No processing: your microphone as it is."),
+                                (InputProfile::Custom, "Custom", "Your own processing switches (Settings → Voice & Video)."),
+                            ] {
+                                if radio_row(ui, &t, title, input_profile == Some(pick)).on_hover_text(crate::i18n::tr(hover)).clicked() {
+                                    acts.push(Act::InputProfile(pick));
                                 }
-                            }
-                            // As in Discord's menu and the settings page: the switches you set yourself.
-                            if radio_row(ui, &t, "Custom", custom).on_hover_text(crate::i18n::tr("Your own processing switches (Settings → Voice & Video).")).clicked() {
-                                acts.push(Act::CustomProfile);
                             }
                         }
                     }
@@ -980,15 +983,8 @@ impl RustCord {
                     self.voice_ui.choose_device(input, id, name);
                     close = true;
                 }
-                Act::Isolation(on) => {
-                    // A profile picked here replaces Custom, as on the settings page.
-                    self.voice_ui.prefs.custom_profile = false;
-                    self.voice_ui.prefs.voice_isolation = on;
-                    self.voice_ui.changed();
-                    close = true;
-                }
-                Act::CustomProfile => {
-                    self.voice_ui.prefs.custom_profile = true;
+                Act::InputProfile(pick) => {
+                    self.voice_ui.prefs.set_input_profile(pick);
                     self.voice_ui.changed();
                     close = true;
                 }

@@ -3,6 +3,9 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //! Display activity, microphone levels and the send gate.
+/// The level (dBFS) [`hold`] shows someone as speaking above.
+pub(crate) const SPEAKING_DB: i16 = -45;
+
 // (A -45 dBFS level threshold detects sound, not speech: steady noise above it shows as talking.)
 pub(crate) fn hold(energy: f32, previous: u8) -> u8 {
     if energy.is_finite() && energy > 960.0 * 0.000_031_623 {
