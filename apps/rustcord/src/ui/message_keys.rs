@@ -81,6 +81,7 @@ enum Escape {
     StopEdit,
     StopReply,
     StopSchedule,
+    RemoveFiles,
     CloseNewThread,
     EndKeyboardMode,
     /// Both chats on screen read, or back at their newest messages.
@@ -97,6 +98,8 @@ struct ChatState {
     editing: bool,
     replying: bool,
     scheduling: bool,
+    /// Files wait in a message box on screen.
+    files: bool,
     new_thread: bool,
     keyboard: bool,
     /// Unread messages, or older ones than the newest on screen.
@@ -106,13 +109,15 @@ struct ChatState {
     call_chat: bool,
 }
 
-/// Discord's order (web module 92960), one step a press.
+/// Discord's order (web module 92960), one step a press; the files waiting in
+/// the message box go once its reply and schedule are gone.
 fn escape(s: ChatState) -> Escape {
     [
         (s.searching, Escape::CloseSearch),
         (s.editing, Escape::StopEdit),
         (s.replying, Escape::StopReply),
         (s.scheduling, Escape::StopSchedule),
+        (s.files, Escape::RemoveFiles),
         (s.new_thread, Escape::CloseNewThread),
         (s.keyboard, Escape::EndKeyboardMode),
         (s.behind, Escape::CatchUp),
@@ -220,11 +225,18 @@ impl RustCord {
         let shown = [Some(ch), beside];
         let on = |c: Id| shown.contains(&Some(c));
         let behind: Vec<Id> = shown.into_iter().flatten().filter(|c| self.behind(*c)).collect();
+        // (Not files behind a call, where the message box can't be seen.)
+        let call_only = self.showing_call_view() && !self.golive_ui.chat_open;
+        let with_files = |c: &Id| self.uploads.get(c).is_some_and(|l| !l.is_empty()) && !(call_only && *c == ch);
+        let mut files: Vec<Id> = shown.into_iter().flatten().filter(with_files).collect();
+        // The message box being written in goes first.
+        files.sort_by_key(|c| !ctx.memory(|m| m.had_focus_last_frame(super::translate_send::composer_id(*c))));
         let step = escape(ChatState {
             searching,
             editing: self.editing.as_ref().is_some_and(|e| on(e.channel)),
             replying: self.reply.as_ref().is_some_and(|r| on(r.channel)),
             scheduling: self.compose.schedule.is_some_and(|(c, _)| on(c)),
+            files: !files.is_empty(),
             new_thread: self.compose.new_thread.as_ref().is_some_and(|d| d.channel == ch),
             keyboard: self.msg_focus.keyboard,
             behind: !behind.is_empty(),
@@ -239,6 +251,11 @@ impl RustCord {
                 self.msg_focus.keyboard = false;
             }
             Escape::StopSchedule => self.compose.schedule = None,
+            Escape::RemoveFiles => {
+                if let Some(c) = files.first() {
+                    self.drop_uploads(*c);
+                }
+            }
             Escape::CloseNewThread => self.compose.new_thread = None,
             Escape::EndKeyboardMode => self.msg_focus.keyboard = false,
             Escape::CatchUp => {
@@ -471,7 +488,7 @@ mod tests {
 
     #[test]
     fn escape_takes_one_step_at_a_time_in_discords_order() {
-        let mut s = ChatState { searching: true, editing: true, replying: true, scheduling: true, new_thread: true, keyboard: true, behind: true, beside: true, call_chat: true };
+        let mut s = ChatState { searching: true, editing: true, replying: true, scheduling: true, files: true, new_thread: true, keyboard: true, behind: true, beside: true, call_chat: true };
         let mut steps = Vec::new();
         loop {
             let step = escape(s);
@@ -480,6 +497,7 @@ mod tests {
                 Escape::StopEdit => s.editing = false,
                 Escape::StopReply => s.replying = false,
                 Escape::StopSchedule => s.scheduling = false,
+                Escape::RemoveFiles => s.files = false,
                 Escape::CloseNewThread => s.new_thread = false,
                 Escape::EndKeyboardMode => s.keyboard = false,
                 Escape::CatchUp => s.behind = false,
@@ -490,7 +508,7 @@ mod tests {
             steps.push(step);
         }
         use Escape::*;
-        assert_eq!(steps, [CloseSearch, StopEdit, StopReply, StopSchedule, CloseNewThread, EndKeyboardMode, CatchUp, CloseBeside, CloseCallChat]);
+        assert_eq!(steps, [CloseSearch, StopEdit, StopReply, StopSchedule, RemoveFiles, CloseNewThread, EndKeyboardMode, CatchUp, CloseBeside, CloseCallChat]);
     }
 
     #[test]
