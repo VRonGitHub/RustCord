@@ -376,6 +376,13 @@ pub struct VoicePrefs {
     pub automatic_sensitivity: Option<bool>,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
+    /// How loud those chimes are by kind (0–100 %), on top of Notification Volume: people and
+    /// streams coming and going, your own mute, deafen and Push to Talk, and calls ringing.
+    pub join_sounds_volume: f32,
+    pub mute_sounds_volume: f32,
+    pub ring_sounds_volume: f32,
+    /// The "User Volume" of everyone you haven't set one for (0–200 %).
+    pub default_user_volume: f32,
     /// "User Volume" per person (0–200 %), like Discord's right-click slider.
     pub user_volumes: std::collections::HashMap<u64, f32>,
     /// "Stream Volume" per streamer (0–200 %), kept for their next stream like Discord's.
@@ -493,6 +500,10 @@ impl Default for VoicePrefs {
             input_sensitivity: voice::SPEAKING_THRESHOLD_DB,
             automatic_sensitivity: None,
             sounds: true,
+            join_sounds_volume: 100.0,
+            mute_sounds_volume: 100.0,
+            ring_sounds_volume: 100.0,
+            default_user_volume: 100.0,
             user_volumes: Default::default(),
             stream_volumes: Default::default(),
             stream_mutes: Default::default(),
@@ -626,6 +637,19 @@ impl VoicePrefs {
     /// pressing it would also hold Push to Talk, so the toggle stays off.
     pub fn toggle_is_push_to_talk(&self, which: crate::hotkey::Toggle) -> bool {
         self.push_to_talk && self.toggle_key(which).is_some_and(|combo| crate::hotkey::combo_uses(combo, self.ptt_key))
+    }
+
+    /// The volume chosen for `cue`'s kind of sound, as a gain (0.0–1.0).
+    fn cue_gain(&self, cue: crate::audio::Cue) -> f32 {
+        use crate::audio::Cue;
+        let percent = match cue {
+            Cue::Mute | Cue::Unmute | Cue::Deafen | Cue::Undeafen | Cue::PttStart | Cue::PttStop => self.mute_sounds_volume,
+            Cue::Join | Cue::Leave | Cue::UserJoin | Cue::UserLeave | Cue::UserMoved => self.join_sounds_volume,
+            Cue::StreamStarted | Cue::StreamEnded | Cue::StreamUserJoined | Cue::StreamUserLeft => self.join_sounds_volume,
+            Cue::Calling | Cue::Ringing => self.ring_sounds_volume,
+            Cue::Message => 100.0,
+        };
+        (percent / 100.0).clamp(0.0, 1.0)
     }
 
     /// Automatic input sensitivity is chosen (on out of the box, as in Discord's
@@ -895,9 +919,9 @@ impl VoiceUi {
         }
     }
 
-    /// Someone's "User Volume" (percent, 100 unless changed).
+    /// Someone's "User Volume" (percent, the default one unless changed).
     pub fn user_volume(&self, user: Id) -> f32 {
-        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0)
+        self.prefs.user_volumes.get(&user.0).copied().unwrap_or(self.prefs.default_user_volume)
     }
 
     pub fn locally_muted(&self, user: Id) -> bool {
@@ -912,12 +936,13 @@ impl VoiceUi {
         self.prefs.disabled_videos.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
-    pub fn playback_gain(&self, user: Id) -> f32 {
+    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you;
+    /// `None` for the default volume.
+    pub fn playback_gain(&self, user: Id) -> Option<f32> {
         if self.locally_muted(user) {
-            0.0
+            Some(0.0)
         } else {
-            self.user_volume(user) / 100.0
+            self.prefs.user_volumes.get(&user.0).map(|percent| percent / 100.0)
         }
     }
 }
@@ -934,16 +959,16 @@ impl RustCord {
         wanted.min(limit).max(8_000)
     }
 
-    /// How loud Discord's sounds play before each sound's own level (`Cue::gain`): the
-    /// output volume times Notifications → Notification Volume.
-    pub fn cue_volume(&self) -> f32 {
-        self.voice_ui.prefs.output_volume / 100.0 * self.prefs.notification_gain()
+    /// How loud `cue` plays before Discord's own level for it (`Cue::gain`): the output
+    /// volume times Notifications → Notification Volume times its kind's volume.
+    pub fn cue_volume(&self, cue: crate::audio::Cue) -> f32 {
+        self.voice_ui.prefs.output_volume / 100.0 * self.prefs.notification_gain() * self.voice_ui.prefs.cue_gain(cue)
     }
 
     /// Discord's voice cue for `cue`, if sounds are on.
     pub fn voice_cue(&mut self, cue: crate::audio::Cue) {
         if self.voice_ui.prefs.sounds && self.prefs.sounds_allowed() && !self.prefs.muted_cues.iter().any(|c| c == cue.name()) {
-            self.audio.cue(cue, self.cue_volume());
+            self.audio.cue(cue, self.cue_volume(cue));
         }
     }
 
@@ -1152,7 +1177,7 @@ impl RustCord {
         let ring = ring.filter(|_| crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none());
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
-        self.audio.set_ring(ring, self.cue_volume());
+        self.audio.set_ring(ring, ring.map_or(0.0, |cue| self.cue_volume(cue)));
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -1363,7 +1388,8 @@ impl RustCord {
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
         let percent = percent.clamp(0.0, 200.0);
-        if (percent - 100.0).abs() < 0.5 {
+        // (At the default volume they follow it.)
+        if (percent - self.voice_ui.prefs.default_user_volume).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
             self.voice_ui.prefs.user_volumes.insert(user.0, percent);
@@ -1372,6 +1398,11 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+    }
+
+    /// Tell the call the "Default User Volume" (as chosen now).
+    pub(crate) fn send_default_volume(&self) {
+        self.backend.send(Command::VoiceDefaultVolume(self.voice_ui.prefs.default_user_volume.clamp(0.0, 200.0) / 100.0));
     }
 
     /// Discord's local "Mute": you stop hearing them; nobody else is affected.
@@ -1493,6 +1524,7 @@ impl RustCord {
         if let Some(guild) = guild {
             self.backend.send(Command::SubscribeGuild(guild));
         }
+        self.send_default_volume();
         // Saved per-person volumes and local mutes ride along with every call.
         let people: HashSet<u64> = self.voice_ui.prefs.user_volumes.keys().chain(self.voice_ui.prefs.local_mutes.iter()).copied().collect();
         for user in people {
@@ -2329,6 +2361,10 @@ fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
 mod tests {
     use super::*;
 
+    fn voice_ui() -> VoiceUi {
+        VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None }
+    }
+
     #[test]
     fn per_person_choices_are_saved_and_survive_a_reset() {
         let mut prefs = VoicePrefs { input_volume: 40.0, ..Default::default() };
@@ -2429,7 +2465,7 @@ mod tests {
 
     #[test]
     fn the_default_device_row_names_the_device_like_discord() {
-        let mut ui = VoiceUi { prefs: VoicePrefs::default(), devices: None, listed_at: None, listing: None, mic_test: None, meter: -100.0, test_deafened: false, menu: None, menu_drawn: 0, hide_own_video_alert: None };
+        let mut ui = voice_ui();
         let word = system_default_name();
         assert_eq!(ui.device_subtitle(true), word);
         let mic = voice::AudioDevice { id: "mic".into(), name: "Микрофон (HK2)".into() };
@@ -2442,6 +2478,29 @@ mod tests {
         // A chosen device is named as it is.
         ui.prefs.input_device = Some("mic".into());
         assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
+    }
+
+    #[test]
+    fn people_without_a_volume_follow_the_default() {
+        let mut ui = voice_ui();
+        assert_eq!((ui.user_volume(Id(1)), ui.playback_gain(Id(1))), (100.0, None));
+        ui.prefs.user_volumes.insert(2, 100.0);
+        ui.prefs.local_mutes.insert(3);
+        ui.prefs.default_user_volume = 60.0;
+        assert_eq!((ui.user_volume(Id(1)), ui.playback_gain(Id(1))), (60.0, None));
+        assert_eq!((ui.user_volume(Id(2)), ui.playback_gain(Id(2))), (100.0, Some(1.0)), "set by hand");
+        assert_eq!(ui.playback_gain(Id(3)), Some(0.0), "muted");
+    }
+
+    #[test]
+    fn each_kind_of_call_sound_has_its_own_volume() {
+        use crate::audio::Cue;
+        // A settings file from before these volumes: everything as loud as it was.
+        let p: VoicePrefs = serde_json::from_str("{}").unwrap();
+        assert!(Cue::FILES.iter().all(|cue| p.cue_gain(*cue) == 1.0));
+        let p = VoicePrefs { join_sounds_volume: 50.0, mute_sounds_volume: 0.0, ring_sounds_volume: 20.0, ..p };
+        let gains = [Cue::UserJoin, Cue::StreamStarted, Cue::Deafen, Cue::PttStart, Cue::Ringing, Cue::Calling, Cue::Message].map(|cue| p.cue_gain(cue));
+        assert_eq!(gains, [0.5, 0.5, 0.0, 0.0, 0.2, 0.2, 1.0]);
     }
 
     #[test]

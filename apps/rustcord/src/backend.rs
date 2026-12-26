@@ -222,8 +222,11 @@ pub enum Command {
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
     FetchDetectables(Option<String>),
-    /// How loud one person plays (0.0–2.0; 0 for a local mute). Kept for later calls too.
-    VoiceUserVolume { user: Id, volume: f32 },
+    /// How loud one person plays (0.0–2.0; 0 for a local mute), `None` at the default
+    /// volume. Kept for later calls too.
+    VoiceUserVolume { user: Id, volume: Option<f32> },
+    /// How loud everyone without a volume of their own plays (0.0–2.0). Kept likewise.
+    VoiceDefaultVolume(f32),
     /// The call's outgoing voice bitrate (bit/s), from its channel.
     VoiceBitrate(u32),
     /// Any REST call (settings screens use this): the answer comes back as
@@ -1048,6 +1051,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     };
     // Per-person volumes (and local mutes as 0), applied to every call.
     let mut user_volumes: std::collections::HashMap<u64, f32> = std::collections::HashMap::new();
+    let mut default_volume = 1.0;
     // The voice channel's bitrate, applied to every call (64 kbit/s until the app says).
     let mut voice_bitrate: Option<u32> = None;
     // Discord hands back a token with each ack; the next ack sends it.
@@ -1513,8 +1517,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     handle.set_self_mute(mute || suppressed);
                     handle.set_self_deaf(deaf);
                 }
+                handle.set_default_volume(default_volume);
                 for (user, volume) in &user_volumes {
-                    handle.set_user_volume(*user, *volume);
+                    handle.set_user_volume(*user, Some(*volume));
                 }
                 if let Some(bitrate) = voice_bitrate {
                     handle.set_bitrate(bitrate);
@@ -1626,13 +1631,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::VoiceUserVolume { user, volume } => {
-                if (volume - 1.0).abs() < 0.005 {
-                    user_volumes.remove(&user.0);
-                } else {
-                    user_volumes.insert(user.0, volume);
-                }
+                match volume {
+                    Some(volume) => user_volumes.insert(user.0, volume),
+                    None => user_volumes.remove(&user.0),
+                };
                 if let Some(c) = &call {
                     c.set_user_volume(user.0, volume);
+                }
+            }
+            Command::VoiceDefaultVolume(volume) => {
+                default_volume = volume;
+                if let Some(c) = &call {
+                    c.set_default_volume(volume);
                 }
             }
             Command::VoiceDisconnect => {

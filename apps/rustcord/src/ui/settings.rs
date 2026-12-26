@@ -2021,7 +2021,7 @@ impl RustCord {
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.save_prefs();
             if self.prefs.sounds_allowed() {
-                self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+                self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
             }
         }
         note(ui, t, "How loud message sounds, incoming rings and call sounds are. Voices in calls keep their own volume.");
@@ -2041,7 +2041,7 @@ impl RustCord {
         if changed {
             self.save_prefs();
             if self.prefs.sound_message && self.prefs.sounds_allowed() {
-                self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+                self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
             }
         }
         if related(ui, t, "voice", "Voice & Video", "Enable/disable sounds that play when you're in a call, like Mute, Unmute, Deafen and more.") {
@@ -4249,6 +4249,17 @@ impl RustCord {
         if save {
             self.voice_ui.changed();
         }
+        ui.add_space(18.0);
+        field_label(ui, t, "Default User Volume");
+        let w = ui.available_width().min(420.0);
+        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.default_user_volume, 200.0, w);
+        if r.changed() {
+            self.send_default_volume();
+        }
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            self.voice_ui.changed();
+        }
+        note(ui, t, "How loud people in calls are until you change their own User Volume.");
 
         // Mic test: your voice as others get it (processing and send gate
         // applied), played back on the speaker above.
@@ -4388,6 +4399,27 @@ impl RustCord {
             }
         }
         if self.voice_ui.prefs.sounds {
+            use crate::audio::Cue;
+            let w = ui.available_width().min(420.0);
+            for (label, cue) in [("Join and Leave Volume", Cue::UserJoin), ("Mute and Deafen Volume", Cue::Mute), ("Ring Volume", Cue::Ringing)] {
+                field_label(ui, t, label);
+                let prefs = &mut self.voice_ui.prefs;
+                let value = match cue {
+                    Cue::Mute => &mut prefs.mute_sounds_volume,
+                    Cue::Ringing => &mut prefs.ring_sounds_volume,
+                    _ => &mut prefs.join_sounds_volume,
+                };
+                let r = volume_slider(ui, t, value, 100.0, w);
+                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                    self.voice_ui.changed();
+                    // (A ring loops until it's answered: no preview.)
+                    if cue != Cue::Ringing {
+                        self.voice_cue(cue);
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            note(ui, t, "On top of Notification Volume. Streams starting and stopping count as Join and Leave, Push to Talk as Mute and Deafen.");
             let mut seen: Vec<&str> = Vec::new();
             let mut flip: Option<(&'static str, bool)> = None;
             for cue in crate::audio::Cue::ALL {
@@ -4406,7 +4438,7 @@ impl RustCord {
                         }
                         let play = ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Preview")).size(13.0).color(t.text_link)).selectable(false).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if play.clicked() && self.prefs.sounds_allowed() && !matches!(cue, crate::audio::Cue::Calling | crate::audio::Cue::Ringing) {
-                            self.audio.cue(cue, self.cue_volume());
+                            self.audio.cue(cue, self.cue_volume(cue));
                         }
                     });
                 });
@@ -4463,6 +4495,7 @@ impl RustCord {
         if button_row(ui, t, "Reset all Voice & Video settings", "Return to the default set of Voice & Video settings: devices, volumes, input sensitivity, input profile, input mode and sounds.", if sure { "Click again to confirm" } else { "Reset Voice Settings" }, ButtonKind::Critical) {
             if sure {
                 self.voice_ui.prefs.reset();
+                self.send_default_volume();
                 self.voice_ui.changed();
                 self.prefs.muted_cues.clear();
                 self.save_prefs();

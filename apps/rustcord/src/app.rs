@@ -5381,7 +5381,7 @@ impl RustCord {
         let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && !suppress_sound && self.prefs.sounds_allowed() {
-            self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+            self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
         }
         if reading || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
             return;
