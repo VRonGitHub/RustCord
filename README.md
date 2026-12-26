@@ -875,6 +875,10 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 - an Activity's own page (`<app id>.discordsays.com`, Discord's proxy for the app) **only while**
   you are in that Activity. It runs in a private web view without your token or cookies, and what
   it may know of you it asks for in RustCord's own approval window
+- the payment services Discord's own payment page uses (Stripe, PayPal and so on), **only while**
+  you have that page open to pay for something
+- GitHub's file server (raw.githubusercontent.com), **only when** you use `/petpet` of the petpet
+  plugin: it downloads the pictures of the hand, and sees your IP address
 - any theme URL you enter, and the stylesheets (`@import`) and wallpaper a theme names (https only)
 - Spotify's Web API, for the Spotify controller and Listen Along, with the Spotify token
   Discord keeps for your connected account
