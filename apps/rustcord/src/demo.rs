@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::sleep;
 
+mod big;
+
 const ME: u64 = 1000;
 const FERRIS: u64 = 1001;
 const CLIPPY: u64 = 1002;
@@ -117,6 +119,38 @@ fn user(id: u64) -> Value {
     })
 }
 
+/// The shop's products your demo profile wears, as Discord describes them.
+const EFFECT: &str = "1516560602187825362";
+const FRAME: &str = "1574570037417611376";
+
+fn shop_product(sku: &str) -> Option<Value> {
+    let picture = |hash: &str| format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{hash}");
+    let layer = |id: &str, kind: &str, anchor: &str, order: &str| json!({ "id": id, "type": kind, "anchor": anchor, "order": order, "responsive": kind == "rail" });
+    let item = match sku {
+        EFFECT => json!({
+            "type": 1, "sku_id": EFFECT, "animationType": 2,
+            "reducedMotionSrc": picture("6ed5df054c6dd16df5f7f5fc5a9f746599cf4ba730ba65fd3af75dfe6db77bcd"),
+            "effects": [
+                { "src": picture("84168a5adc7db3805121683b85f398b21ebfd9e0396bc9a2bbf70591acb482fb"), "start": 0, "duration": 4904, "loop": false, "loopDelay": 0, "zIndex": 110 },
+                { "src": picture("be67d92063f863236b59b19e84ab4a82c43d9cf99b1640636c69cfecad3dbcb2"), "start": 7906, "duration": 4906, "loop": true, "loopDelay": 3000, "zIndex": 100 },
+            ],
+        }),
+        FRAME => json!({
+            "type": 3, "sku_id": FRAME, "inner_width": 1200, "overflow_top": 298, "overflow_bottom": 211, "overflow_horizontal": 56,
+            "layers": [
+                layer("1574571364709572720", "rail", "center", "front"),
+                layer("1574571369033633972", "staple", "top", "front"),
+                layer("1574571372540207164", "staple", "bottom", "front"),
+                layer("1574571375853707314", "rail", "center", "back"),
+                layer("1574571378760359998", "staple", "top", "back"),
+                layer("1574571383050997832", "staple", "bottom", "back"),
+            ],
+        }),
+        _ => return None,
+    };
+    Some(json!({ "sku_id": sku, "items": [item] }))
+}
+
 fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let (bio, pronouns, accent) = match user_id {
         ME => ("Trying out **RustCord** 🦀", "they/them", 0x5865F2),
@@ -129,7 +163,12 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
     let roles = guild.map(|g| member_roles(user_id, g)).unwrap_or_default();
     json!({
         "user": user(user_id),
-        "user_profile": { "bio": bio, "pronouns": pronouns, "accent_color": accent },
+        "user_profile": {
+            "bio": bio, "pronouns": pronouns, "accent_color": accent,
+            // You wear an effect and a frame from Discord's shop.
+            "profile_effect": (user_id == ME).then(|| json!({ "id": EFFECT, "sku_id": EFFECT })),
+            "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),
+        },
         "guild_member_profile": guild.filter(|_| user_id == FERRIS).map(|_| json!({ "bio": "Keeper of the Rust Lounge.", "accent_color": 0x2b8a3e })),
         "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })),
         "badges": [],
@@ -945,6 +984,7 @@ fn chan(id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32) -> Va
 /// The demo's READY, with the onboarding server when it's asked for.
 fn ready() -> Value {
     let mut v = demo_ready();
+    big::grow_ready(&mut v);
     if onboarding_demo() {
         if let Some(guilds) = v["guilds"].as_array_mut() {
             guilds.push(onboarding_guild());
@@ -1224,6 +1264,9 @@ fn with_pin(mut channel: Value) -> Value {
 
 /// The member list Discord would stream for a server (grouped by hoisted role).
 fn member_list(guild: u64, rows: &Value) -> Value {
+    if let Some(v) = big::member_list(guild) {
+        return v;
+    }
     let presence = |id: u64, status: &str, activities: Value| json!({ "user": { "id": id.to_string() }, "status": status, "activities": activities });
     let member = |id: u64, status: &str, activities: Value| json!({ "member": {
         "user": user(id), "roles": member_roles(id, guild), "presence": presence(id, status, activities),
@@ -1365,6 +1408,7 @@ fn demo_settings() -> discord::settings_proto::UserSettings {
         fav(900, Some("Channels"), true, 2, None),
         fav(C_THEMES, None, false, 3, Some(900)),
     ];
+    s.folders.extend(big::folders());
     s
 }
 
@@ -1684,8 +1728,9 @@ fn in_activity(channel: &str, me: bool) -> Value {
 fn hangout_voice() -> Value {
     let state = |id: u64, mute: bool, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": C_HANGOUT.to_string(), "self_mute": mute, "self_deaf": deaf });
     let mut people = vec![state(CLIPPY, false, false)];
+    people[0]["self_stream"] = crate::diagnostics::dev_var_os("RUSTCORD_DEV_STREAM").is_some().into();
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
-        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BOT, false, false)]);
+        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BLOCKED, false, false)]);
         // On the stage: you speak, somebody listens with a hand up.
         people.push(json!({ "user_id": ME.to_string(), "channel_id": C_STAGE.to_string(), "suppress": false }));
         people.push(json!({ "user_id": SUGGESTED.to_string(), "channel_id": C_STAGE.to_string(), "suppress": true, "request_to_speak_timestamp": iso(crate::app::now_ms()), "member": { "user": user(SUGGESTED), "roles": [] } }));
@@ -1753,6 +1798,9 @@ fn history_page(channel: u64, around: Option<u64>, after: Option<u64>) -> Vec<Va
 }
 
 fn history(channel: u64, before: Option<u64>) -> Vec<Value> {
+    if let Some(v) = big::history(channel, before) {
+        return v;
+    }
     let now = history_now();
     let end = before.map(|b| Id(b).timestamp_ms()).unwrap_or(now - 30_000);
     // (#general's filler is hours apart, so it goes a few pages back: enough
@@ -2029,6 +2077,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 if !started {
                     started = true;
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
+                    tokio::spawn(big::traffic(em.clone()));
                     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
                         tokio::spawn(group_call(em.clone()));
                     }
@@ -2213,6 +2262,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),
             Command::FetchSpotifyPage(src) => crate::backend::spawn_spotify_page(client.clone(), src, em.clone()),
+            Command::FetchUsrbg => em.emit(Event::Usrbg { result: Err("USRBG is not available in demo mode".into()) }),
             Command::FetchTextPreview(url) => {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };
@@ -2355,6 +2405,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchShop => em.emit(Event::Shop(Ok(crate::demo_shop::shop()))),
             // (No call audio in the demo: the sound stops here, decoded.)
             Command::VoiceMicSound { sound, .. } => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),
+            Command::VoiceMicApp { app, .. } => log::info!("demo: live application audio for the mic asked for {app:?}"),
             // Servers' soundboard sounds (op 31), asked for when the soundboard opens.
             Command::GatewaySend(v) if v["op"] == 37 => {
                 for (guild, asked) in v["d"]["subscriptions"].as_object().into_iter().flatten() {
@@ -2373,7 +2424,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceFlags(_) | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::VoicePrioritySpeaker { .. } | Command::VoiceMayPrioritise(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceFlags(_) | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::MusicRichPresence { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::VoicePrioritySpeaker { .. } | Command::VoiceMayPrioritise(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::CustomActivity(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
@@ -2581,6 +2632,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::Api { tag, path, body: None, .. } if path == format!("/applications/public?application_ids={}", activity_app()) => {
                 em.emit(Event::Api { tag, result: Ok(json!([{ "id": activity_app(), "name": "Crab Races" }])) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/collectibles-products/") => {
+                let sku = path.trim_start_matches("/collectibles-products/").split('?').next().unwrap_or_default();
+                em.emit(Event::Api { tag, result: shop_product(sku).ok_or_else(|| "Not in the demo's shop.".into()) });
             }
             Command::Api { tag, path, .. } if path == "/users/@me/connections" => {
                 em.emit(Event::Api {

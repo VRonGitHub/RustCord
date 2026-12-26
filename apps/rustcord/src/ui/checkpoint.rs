@@ -1479,7 +1479,7 @@ fn page_ui(ui: &mut Ui, t: &crate::style::Theme, c: &mut Checkpoint, me: &str, n
                 for (i, e) in emojis.iter().enumerate() {
                     let image = egui::Image::new(emoji_url(e.id, &e.name)).fit_to_exact_size(vec2(32.0, 32.0));
                     let r = ui.add(egui::ImageButton::new(image).selected(i == c.emoji));
-                    super::a11y(&r, egui::WidgetType::Button, &trf("{emojiName}, number {rank}", &[("emojiName", &e.name), ("rank", &(i + 1))]));
+                    super::a11y(&r, egui::WidgetType::Button, trf("{emojiName}, number {rank}", &[("emojiName", &e.name), ("rank", &(i + 1))]));
                     if r.on_hover_text(format!("#{}", i + 1)).clicked() {
                         c.emoji = i;
                     }

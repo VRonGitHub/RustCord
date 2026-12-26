@@ -702,7 +702,7 @@ impl RustCord {
                             let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
                             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            let over = ui.rect_contains_pointer(r);
+                            let over = eframe::pointer_over(ui, r);
                             if over {
                                 hovered = Some(i);
                             }

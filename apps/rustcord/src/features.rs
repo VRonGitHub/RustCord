@@ -37,6 +37,8 @@ pub enum PickerTarget {
     NewChannelName,
     /// A reaction to the call you're in.
     CallReaction { channel: Id },
+    /// Into the optional message on the Forward dialog, at the caret.
+    ForwardNote { channel: Option<Id> },
 }
 
 /// Where a Channel Settings pick goes.
@@ -81,6 +83,7 @@ impl PickerTarget {
         match self {
             Self::React { channel, .. } | Self::CallReaction { channel } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
+            Self::ForwardNote { channel } => *channel,
             Self::StatusReact { .. } | Self::ProfileBio | Self::NewChannelName => None,
         }
     }
@@ -152,8 +155,6 @@ pub struct ComposeTools {
     /// The misspelled word that menu was opened on: its byte range in the
     /// draft and the word (suggestions go at the top of the menu).
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
-    /// Ctrl+V went down this frame (see `crate::clipboard`).
-    pub paste_key: bool,
     /// Ctrl + B and the like went down this frame: the text box, and what it
     /// puts on the selection.
     pub format: Option<(egui::Id, crate::ui::format_bar::Fmt)>,
@@ -480,6 +481,12 @@ pub struct ForwardState {
     pub target: Option<Id>,
 }
 
+/// The Forward dialog's optional message box (the emoji picker inserts at
+/// its caret).
+pub fn forward_note_id() -> egui::Id {
+    egui::Id::new("forward_note")
+}
+
 pub struct UploadEdit {
     pub channel: Id,
     pub uri: String,
@@ -738,6 +745,10 @@ pub struct LocalPrefs {
     /// Spotify player pages, no webview made ahead on a hover). Your Discord
     /// settings themselves stay as they are.
     pub high_performance: bool,
+    /// Settings → System → Game Mode: what the window shows while a game is open.
+    pub game_mode: crate::hibernate::GameMode,
+    /// ... and whether pictures are let go while RustCord is minimized or in the tray.
+    pub tray_saves_memory: bool,
     /// Activity Privacy → "Listening to SoundCloud": what SoundCloud plays
     /// in a browser shows in your presence (`crate::soundcloud`). On by default.
     pub soundcloud_status: bool,
@@ -800,6 +811,14 @@ pub struct LocalPrefs {
     /// Somebody has logged in here, or RustCord has asked the browser for its
     /// account by itself: like Discord's app, it does that only the first time.
     pub browser_login_tried: bool,
+    /// "Show what's new after an update" (Settings → About), and the version
+    /// whose "What's New" window was last due here.
+    pub show_whats_new: bool,
+    pub whats_new_seen: String,
+    /// "Announce new versions" (Settings → About), and the version whose bar
+    /// you closed.
+    pub announce_updates: bool,
+    pub update_dismissed: String,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -863,6 +882,8 @@ pub struct LocalPrefs {
     /// The whole-UI theme (Settings → Appearance → UI Themes): Classic is
     /// Discord's own look.
     pub ui_theme: crate::ui::ui_theme::UiTheme,
+    /// The app icon picked in Settings → Appearance → App Icon.
+    pub app_icon: crate::ui::app_icon::AppIcon,
     /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
     /// An Acrylic see-through window stays see-through while another window
@@ -1059,7 +1080,7 @@ pub const PICKER_AS_CHAT: f32 = 100_000.0;
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, pip_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, picker_size: None, call_chat_width: 480.0, tried_activities: Vec::new(), dm_call_height: None, theme_color: None, custom_theme: None,
+        Self { call_window: None, pip_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, picker_size: None, call_chat_width: 480.0, tried_activities: Vec::new(), dm_call_height: None, theme_color: None, custom_theme: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -1074,6 +1095,10 @@ impl Default for LocalPrefs {
             checkpoint: None,
             christmas_2026_seen: false,
             browser_login_tried: false,
+            show_whats_new: true,
+            whats_new_seen: String::new(),
+            announce_updates: true,
+            update_dismissed: String::new(),
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
@@ -1097,6 +1122,7 @@ impl Default for LocalPrefs {
             theme_follow_device: false,
             theme_dark: String::new(),
             ui_theme: Default::default(),
+            app_icon: Default::default(),
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
             see_through_material: Default::default(),
@@ -1190,10 +1216,14 @@ pub struct AccountTheme {
 static PREFS_SEEN: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 
 pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
-    let prefs: LocalPrefs =
-        dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let saved = dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok());
+    let mut prefs: LocalPrefs = saved.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
     if let (Ok(mut seen), Ok(v)) = (PREFS_SEEN.lock(), serde_json::to_value(&prefs)) {
         *seen = Some(v);
+    }
+    // Nothing is new on a first install.
+    if saved.is_none() {
+        prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
     prefs
 }
@@ -1219,6 +1249,20 @@ pub fn window_transparency_on(dir: Option<&Path>) -> bool {
     dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .is_some_and(|v| v["window_transparency"].as_f64().is_some_and(|p| p > 0.0))
+}
+
+/// The saved App Icon, read before the window is made.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn saved_app_icon(dir: Option<&Path>) -> crate::ui::app_icon::AppIcon {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Saved {
+        app_icon: crate::ui::app_icon::AppIcon,
+    }
+    dir.and_then(|d| std::fs::read_to_string(d.join("prefs.json")).ok())
+        .and_then(|s| serde_json::from_str::<Saved>(&s).ok())
+        .map(|s| s.app_icon)
+        .unwrap_or_default()
 }
 
 pub fn save_prefs(dir: Option<&Path>, prefs: &LocalPrefs) {
@@ -1485,7 +1529,7 @@ impl RustCord {
         // as links: see `fake_nitro_emojis`. A forum's settings check theirs
         // below: the server's own, which need no Nitro there.)
         if let PickedEmoji::Custom { id, .. } = &picked {
-            let faked = matches!(picker.target, PickerTarget::Insert { .. }) && self.message_emoji_rules(None).fake;
+            let faked = matches!(picker.target, PickerTarget::Insert { .. } | PickerTarget::ForwardNote { .. }) && self.message_emoji_rules(None).fake;
             let settings = matches!(picker.target, PickerTarget::Settings { .. });
             if !faked && !settings && self.custom_emoji_access(*id, picker.target.channel(self.compose.poll.as_ref())) != EmojiAccess::Usable {
                 return;
@@ -1572,6 +1616,17 @@ impl RustCord {
                     PickedEmoji::Custom { id, name, animated } => ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated },
                 };
                 self.send_call_reaction(channel, emoji);
+            }
+            (PickerTarget::ForwardNote { .. }, _) => {
+                let text = match &picked {
+                    PickedEmoji::Unicode(e) => e.clone(),
+                    PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
+                };
+                let ctx = self.ctx.clone();
+                if let Some(f) = self.forward.as_mut() {
+                    crate::ui::insert_at_caret(&ctx, forward_note_id(), &mut f.note, &text, 2000);
+                    ctx.memory_mut(|m| m.request_focus(forward_note_id()));
+                }
             }
             (PickerTarget::Insert { channel }, _) => {
                 // The composer draws <:name:id> tokens as the emoji image, like Discord.
@@ -2442,7 +2497,7 @@ impl RustCord {
     /// web client's names.
     pub fn open_dm_from(&mut self, user: Id, text: String, opened: Option<&'static str>, sent: Option<&'static str>) {
         self.profile = None;
-        let existing = self.store.channels.values().find(|c| {
+        let existing = self.store.channels.private().find(|c| {
             c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)
         });
         match existing.map(|c| c.id) {
@@ -2602,6 +2657,20 @@ impl RustCord {
 mod tests {
     use super::merge_changed;
     use super::PendingUpload;
+
+    /// The change log is for an update: a first install has seen it, settings
+    /// from before there was one haven't.
+    #[test]
+    fn a_first_install_gets_no_change_log() {
+        let dir = std::env::temp_dir().join(format!("rustcord-first-install-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = super::load_prefs(Some(&dir));
+        std::fs::write(dir.join("prefs.json"), r#"{"skin_tone":3}"#).unwrap();
+        let updated = super::load_prefs(Some(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((first.whats_new_seen.as_str(), updated.whats_new_seen.as_str()), (crate::ui::whats_new::VERSION, ""));
+        assert!(updated.show_whats_new && updated.announce_updates && updated.skin_tone == 3);
+    }
 
     #[test]
     fn a_refused_status_change_brings_back_nothing_that_ran_out() {

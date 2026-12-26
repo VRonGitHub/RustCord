@@ -75,7 +75,7 @@ fn sources_in(config: &Path, flatpak: Option<&Path>) -> Vec<Source> {
                 continue;
             }
             let storage = if *own { Some(mods.join("sessionData").join(LEVELDB)).filter(|d| d.is_dir()) } else { discord(&config) };
-            let app = Some(mods.join("settings.json")).filter(|_| *own);
+            let app = own.then(|| mods.join("settings.json"));
             out.push(Source { name, mods: Some(mods), app, storage });
         }
     }

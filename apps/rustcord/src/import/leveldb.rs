@@ -198,7 +198,7 @@ fn text(value: &[u8]) -> Option<String> {
     let (kind, rest) = value.split_first()?;
     match kind {
         1 => Some(rest.iter().map(|b| *b as char).collect()),
-        0 => String::from_utf16(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok(),
+        0 => String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok(),
         _ => None,
     }
 }

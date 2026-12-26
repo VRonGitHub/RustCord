@@ -1,8 +1,8 @@
 # Builds RustCord for Linux on GitHub's machines. Every push gets a download
 # under the run's "Artifacts". A version tag (v1.2.3) also attaches the
-# .tar.gz to that version's draft release, next to the Windows installer; the
-# release is published once everything is attached (releases are immutable
-# from then on, with GitHub's release attestation).
+# .tar.gz and .AppImage to that version's draft release, next to the Windows
+# installer; the release is published once everything is attached (releases
+# are immutable from then on, with GitHub's release attestation).
 name: Linux build
 
 on:
@@ -57,8 +57,11 @@ jobs:
         include:
           - arch: x86_64
             runner: ubuntu-22.04
+            # (appimagetool 1.9.1's SHA-256: this version and no other makes the AppImage.)
+            appimagetool: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
           - arch: aarch64
             runner: ubuntu-22.04-arm
+            appimagetool: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
     runs-on: ${{ matrix.runner }}
     steps:
       - &checkout
@@ -111,6 +114,15 @@ jobs:
       - name: Package
         run: sh packaging/linux/package.sh
 
+      - name: Build the AppImage
+        run: |
+          tool="/tmp/appimagetool-${{ matrix.arch }}.AppImage"
+          curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ matrix.arch }}.AppImage"
+          echo "${{ matrix.appimagetool }}  $tool" | sha256sum -c -
+          chmod +x "$tool"
+          # The runner has no FUSE, so the tool unpacks itself first.
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="$tool" sh packaging/linux/appimage.sh
+
       - name: Memory check
         if: matrix.arch == 'x86_64'
         # How much RAM the build holds on Linux (the demo on a virtual screen,
@@ -127,6 +139,8 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+            dist/*.AppImage
+            dist/*.AppImage.sha256
 
   test:
     if: *once
@@ -177,4 +191,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/*-linux-{x86_64,aarch64}.tar.gz{,.sha256} --clobber
+        run: gh release upload "$TAG" dist/*-linux-{x86_64,aarch64}.{tar.gz,AppImage}{,.sha256} --clobber

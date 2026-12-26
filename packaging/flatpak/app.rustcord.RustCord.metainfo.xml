@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>app.rustcord.RustCord</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>PolyForm-Noncommercial-1.0.0</project_license>
+  <name>RustCord</name>
+  <summary>A lightweight, native Discord client</summary>
+  <developer id="app.rustcord">
+    <name>VRonGitHub</name>
+  </developer>
+  <description>
+    <p>
+      RustCord is a Discord client written in Rust. It draws its own interface
+      instead of running a web page, so it uses less memory and processor time
+      than the official app, with voice, video, Go Live and no telemetry.
+    </p>
+    <ul>
+      <li>Servers, channels, messages, threads and reactions</li>
+      <li>Voice calls, video calls and screen sharing with sound</li>
+      <li>Nitro colour themes, Streamer Mode and the Rencord plugin system</li>
+      <li>No telemetry, analytics or crash uploads</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">app.rustcord.RustCord.desktop</launchable>
+  <provides>
+    <binary>rustcord</binary>
+  </provides>
+  <url type="homepage">https://rustcord.app</url>
+  <url type="bugtracker">https://github.com/VRonGitHub/RustCord/issues</url>
+  <url type="vcs-browser">https://github.com/VRonGitHub/RustCord</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Chats, servers and channels</caption>
+      <image>https://raw.githubusercontent.com/VRonGitHub/RustCord/main/docs/screenshots/chat.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Nitro colour themes</caption>
+      <image>https://raw.githubusercontent.com/VRonGitHub/RustCord/main/docs/screenshots/themes.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <release version="0.4.53-beta.2" date="2026-12-22"/>
+  </releases>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+  </content_rating>
+</component>

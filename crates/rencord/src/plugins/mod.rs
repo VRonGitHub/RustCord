@@ -6,12 +6,14 @@ mod anonymise_file_names;
 pub mod chat_exporter;
 pub mod better_folders;
 pub mod better_gif_picker;
+pub mod better_sessions;
 mod better_nsfw_tag;
 pub mod better_upload_button;
 mod clear_urls;
 mod compress_to_fit;
 pub mod do_not_track;
 pub mod fake_nitro;
+pub mod fake_message;
 pub mod fix_images_quality;
 pub mod gif_cache;
 mod game_activity_toggle;
@@ -39,6 +41,7 @@ mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
 mod unindent;
+pub mod usrbg;
 pub mod view_profile_picture;
 pub mod vencord_ui;
 pub mod voice_chat_double_click;
@@ -50,12 +53,14 @@ pub use anonymise_file_names::AnonymiseFileNames;
 pub use chat_exporter::ChatExporter;
 pub use better_folders::BetterFolders;
 pub use better_gif_picker::BetterGifPicker;
+pub use better_sessions::BetterSessions;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use better_upload_button::BetterUploadButton;
 pub use clear_urls::ClearUrls;
 pub use compress_to_fit::CompressToFit;
 pub use do_not_track::DoNotTrack;
 pub use fake_nitro::FakeNitro;
+pub use fake_message::FakeMessage;
 pub use fix_images_quality::FixImagesQuality;
 pub use game_activity_toggle::GameActivityToggle;
 pub use gif_cache::GifCache;
@@ -83,6 +88,7 @@ pub use text_replace::TextReplace;
 pub use translate::Translate;
 pub use ui_plugins::{AccountPanelServerProfile, CallTimer, Dock, FixSpotifyEmbeds, FullSearchContext, NoProfileThemes, PermissionsViewer, Petpet, PictureInPicture, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
 pub use unindent::Unindent;
+pub use usrbg::Usrbg;
 pub use view_profile_picture::ViewProfilePicture;
 pub use vencord_ui::{
     CharacterCounter, CopyFileContents, FriendsSince, ImageFilename, RelationshipNotifier, ReplyTimestamp, ServerListIndicators, ShowTimeoutDuration,
@@ -92,6 +98,7 @@ pub use voice_messages::VoiceMessages;
 pub use volume_booster::VolumeBooster;
 
 pub mod copy_user_urls;
+pub mod custom_rpc;
 pub mod copy_emoji_markdown;
 pub mod voice_download;
 pub mod always_expand_roles;
@@ -110,6 +117,7 @@ pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
 pub mod auto_dnd_while_playing;
+pub mod music_rich_presence;
 pub mod one_ping_per_dm;
 pub mod streamer_mode_on_stream;
 
@@ -153,6 +161,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),
+        Box::new(FakeMessage::new()),
         Box::new(SpotifyControls),
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
@@ -161,6 +170,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(StaffTag),
         Box::new(ServerDetails),
         Box::new(ViewProfilePicture),
+        Box::new(Usrbg),
         Box::new(CharacterCounter),
         Box::new(CopyFileContents),
         Box::new(FriendsSince),
@@ -197,9 +207,12 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(copy_message_quote::CopyMessageQuote),
         Box::new(copy_attachment_links::CopyAttachmentLinks),
         Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
+        Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(custom_rpc::CustomRpc),
         Box::new(DoNotTrack),
+        Box::new(BetterSessions),
     ]
 }
 
@@ -210,7 +223,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());

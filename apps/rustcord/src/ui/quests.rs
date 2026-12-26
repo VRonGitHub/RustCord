@@ -217,7 +217,7 @@ impl RustCord {
         let mut keep = true;
         let mut redeem = None;
         let mut copy = None;
-        let closed = dialog(ctx, &t, &crate::i18n::tr(title), None, 440.0, |ui| {
+        let closed = dialog(ctx, &t, crate::i18n::tr(title), None, 440.0, |ui| {
             match &claim.stage {
                 Stage::Claiming(_) | Stage::FetchingCode => {
                     ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(32.0)));

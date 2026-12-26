@@ -4,7 +4,8 @@
     "homeDescription": "Lekki, natywny klient Discorda dla Windows, Linux i macOS, napisany w Rust. Jeden mały program zamiast przeglądarki, z głosem, wideo, Go Live i bez telemetrii.",
     "ogDescription": "Jeden mały program zamiast przeglądarki. Windows, Linux i macOS.",
     "downloadTitle": "Pobierz RustCord",
-    "downloadDescription": "Pobierz RustCord dla Windows, Linux lub macOS: najnowsze wydanie albo najnowszą betę, prosto z GitHuba."
+    "downloadDescription": "Pobierz RustCord dla Windows, Linux lub macOS: najnowsze wydanie albo najnowszą betę, prosto z GitHuba.",
+    "donateDescription": "Pomóż sfinansować rozwój RustCorda: dotychczasowe wpłaty, najwyższe wpłaty i wszyscy darczyńcy."
   },
   "nav": {
     "skip": "Przejdź do treści",
@@ -28,7 +29,7 @@
     "alsoFor": "Także dla {systems}",
     "shotAlt": "RustCord w motywie Discorda Ciemny: czat serwera z listą kanałów po lewej i listą członków po prawej",
     "lightTitle": "Jeden proces, a nie przeglądarka.",
-    "lightLede": "Oficjalna aplikacja i klienty oparte na Electronie uruchamiają pełną przeglądarkę Chromium w kilku procesach. RustCord to jeden natywny program, rysowany za pomocą OpenGL.",
+    "lightLede": "Oficjalna aplikacja i klienty oparte na Electronie uruchamiają pełną przeglądarkę Chromium w kilku procesach. RustCord to jeden natywny program, rysowany za pomocą Direct3D w systemie Windows oraz OpenGL w systemach Linux i macOS.",
     "statProcesses": "Procesy",
     "statProcessesNote": "plus WebView2, tylko podczas logowania",
     "statRam": "RAM, bezczynnie w tle",
@@ -118,6 +119,22 @@
     "allBuilds": "Wszystkie wydania, bety i sumy kontrolne są na [stronie wydań na GitHubie](releases).",
     "warnFake": "**Pobieraj RustCord tylko z tej strony lub z jego wydań na GitHubie.** Inne strony, które go oferują, takie jak rustcord.net, są fałszywe, a ta rozpowszechnia złośliwe oprogramowanie.",
     "warnTos": "RustCord jest nieoficjalny i nie jest tworzony ani zatwierdzany przez Discord. Klienty innych firm naruszają [Warunki korzystania z usługi](discordTerms) Discorda i mogą sprawić, że Twoje konto zostanie oznaczone. Używasz go na własne ryzyko."
+  },
+  "donate": {
+    "heading": "Wesprzyj RustCorda",
+    "lede": "RustCord jest darmowy, bez reklam i bez płatnej wersji. Jeśli dobrze Ci się go używa, możesz pomóc sfinansować jego rozwój.",
+    "button": "Wpłać przez Buy Me a Coffee",
+    "buttonNote": "Płatność obsługuje Buy Me a Coffee. Nie potrzebujesz tam konta.",
+    "goal": "z {goal}",
+    "barLabel": "Dotychczasowe wpłaty",
+    "topTitle": "Najwyższe wpłaty",
+    "everyoneTitle": "Wszyscy darczyńcy",
+    "unnamed": "Wpłaty bez publicznej nazwy: {count}",
+    "empty": "Na razie nie ma wpłat. Pierwsza rozpocznie listę.",
+    "names": "Nazwy pojawiają się tu tak, jak wpisano je na Buy Me a Coffee. Zostaw tam pustą nazwę albo ustaw swoją wiadomość jako prywatną, aby pozostać anonimowo. Nowe wpłaty pojawiają się w ciągu kilku minut.",
+    "help": "Inne sposoby pomocy: [daj RustCordowi gwiazdkę na GitHubie](repo), [zgłoś problem](issues) albo [popraw tłumaczenie](translations).",
+    "strip": "Darowizny finansują jego rozwój.",
+    "stripButton": "Wesprzyj"
   },
   "footer": {
     "label": "Stopka",

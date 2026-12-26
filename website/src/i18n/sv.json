@@ -4,7 +4,8 @@
     "homeDescription": "En lätt, nativ Discord-klient för Windows, Linux och macOS, skriven i Rust. Ett litet program i stället för en webbläsare, med röst, video, Go Live och ingen telemetri.",
     "ogDescription": "Ett litet program i stället för en webbläsare. Windows, Linux och macOS.",
     "downloadTitle": "Ladda ned RustCord",
-    "downloadDescription": "Ladda ned RustCord för Windows, Linux eller macOS: den senaste versionen eller den senaste betan, direkt från GitHub."
+    "downloadDescription": "Ladda ned RustCord för Windows, Linux eller macOS: den senaste versionen eller den senaste betan, direkt från GitHub.",
+    "donateDescription": "Hjälp till att finansiera utvecklingen av RustCord: donationerna hittills, de största donationerna och alla som har donerat."
   },
   "nav": {
     "skip": "Hoppa till innehållet",
@@ -28,7 +29,7 @@
     "alsoFor": "Finns även för {systems}",
     "shotAlt": "RustCord i Discords tema Mörkt: en servers chatt, med kanallistan till vänster och medlemslistan till höger",
     "lightTitle": "En process, inte en webbläsare.",
-    "lightLede": "Den officiella appen och Electron-baserade klienter kör en hel Chromium-webbläsare i flera processer. RustCord är ett enda nativt program som ritas med OpenGL.",
+    "lightLede": "Den officiella appen och Electron-baserade klienter kör en hel Chromium-webbläsare i flera processer. RustCord är ett enda nativt program som ritas med Direct3D i Windows och med OpenGL i Linux och macOS.",
     "statProcesses": "Processer",
     "statProcessesNote": "plus WebView2, bara medan du loggar in",
     "statRam": "RAM, inaktiv i bakgrunden",
@@ -118,6 +119,22 @@
     "allBuilds": "Alla versioner, betor och kontrollsummor finns på [GitHubs versionssida](releases).",
     "warnFake": "**Ladda bara ned RustCord från den här sidan eller dess versioner på GitHub.** Andra webbplatser som erbjuder det, till exempel rustcord.net, är förfalskningar, och den sprider skadlig kod.",
     "warnTos": "RustCord är inofficiellt och varken gjort eller godkänt av Discord. Tredjepartsklienter strider mot Discords [Användarvillkor](discordTerms) och kan leda till att ditt konto flaggas. Använd det på egen risk."
+  },
+  "donate": {
+    "heading": "Stöd RustCord",
+    "lede": "RustCord är gratis, utan reklam och utan betalversion. Om du gillar att använda det kan du hjälpa till att finansiera utvecklingen.",
+    "button": "Donera på Buy Me a Coffee",
+    "buttonNote": "Buy Me a Coffee sköter betalningen. Du behöver inget konto där.",
+    "goal": "av {goal}",
+    "barLabel": "Donationer hittills",
+    "topTitle": "Största donationerna",
+    "everyoneTitle": "Alla som har donerat",
+    "unnamed": "Donationer utan offentligt namn: {count}",
+    "empty": "Inga donationer ännu. Den första inleder listan.",
+    "names": "Namnen visas här som de skrevs in på Buy Me a Coffee. Lämna namnet tomt där eller gör ditt meddelande privat för att förbli anonym. Nya donationer syns inom några minuter.",
+    "help": "Andra sätt att hjälpa till: [ge RustCord en stjärna på GitHub](repo), [rapportera ett problem](issues) eller [förbättra en översättning](translations).",
+    "strip": "Donationer finansierar utvecklingen.",
+    "stripButton": "Donera"
   },
   "footer": {
     "label": "Sidfot",

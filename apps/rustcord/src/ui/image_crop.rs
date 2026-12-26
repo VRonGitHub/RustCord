@@ -131,7 +131,7 @@ impl Frame {
 
     /// All of the picture, the way it came.
     fn whole(&self, picture: (u32, u32)) -> bool {
-        self.turns % 4 == 0 && self.cut().0 == (0, 0, picture.0, picture.1)
+        self.turns.is_multiple_of(4) && self.cut().0 == (0, 0, picture.0, picture.1)
     }
 
     /// The cut-out, `smaller` (1.0: as large as Discord takes it).

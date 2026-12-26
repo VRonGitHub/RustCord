@@ -237,7 +237,7 @@ fn chip(ui: &mut Ui, t: &Theme, text: &str, on: bool, says: &str) -> egui::Respo
 /// The buttons over a cover while the pointer is on it: earlier, later, away.
 /// Which one was pressed.
 fn cover_buttons(ui: &mut Ui, cover: Rect, id: egui::Id, at: usize, of: usize) -> Option<i8> {
-    let shown = ui.rect_contains_pointer(cover) || (0..3).any(|n| ui.memory(|m| m.has_focus(id.with(n))));
+    let shown = eframe::pointer_over(ui, cover) || (0..3).any(|n| ui.memory(|m| m.has_focus(id.with(n))));
     let mut pressed = None;
     let row = Rect::from_min_size(cover.min + vec2(0.0, 6.0), vec2(cover.width(), 22.0));
     for (n, (glyph, says, step, there)) in [
@@ -580,7 +580,7 @@ impl RustCord {
         }
         for (id, name, image) in rows.into_iter().take(7) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-            a11y(&resp, WidgetType::Button, &trf("Add {game}", &[("game", &name)]));
+            a11y(&resp, WidgetType::Button, trf("Add {game}", &[("game", &name)]));
             if resp.hovered() || resp.has_focus() {
                 ui.painter().rect_filled(r, 6.0, overlay(0.16));
             }

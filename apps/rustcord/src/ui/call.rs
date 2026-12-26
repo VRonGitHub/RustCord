@@ -73,6 +73,8 @@ struct Tile {
     /// A stream you watch, playing in this tile: whether it's muted for you
     /// (its Options and Mute buttons).
     stream_muted: Option<bool>,
+    /// USRBG banner behind the person's tile, when the plugin supplies one.
+    background: Option<String>,
 }
 
 /// What a tile's own buttons asked for.
@@ -100,6 +102,7 @@ fn tiles_of(person: Tile, live: bool) -> impl Iterator<Item = Tile> {
         ringing: person.ringing,
         beside: false,
         stream_muted: None,
+        background: None,
     });
     std::iter::once(person).chain(stream)
 }
@@ -585,7 +588,8 @@ impl RustCord {
                 let speaking = !ringing && self.is_speaking(id);
                 let person = Rc::new(Person { user, guild: gid, look: look.cloned().map(Box::new), name, color, color2 });
                 let live = live && (!me_tile || self.voice_ui.prefs.show_own_stream);
-                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, stream_muted: None }, live)
+                let background = self.usrbg_voice_background(id);
+                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, stream_muted: None, background }, live)
             })
             .collect()
     }
@@ -632,7 +636,7 @@ impl RustCord {
         // without its picture looked like the streamer's own a second time).
         let on_stage = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let watched: Vec<(Id, Option<egui::TextureHandle>)> =
-            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.clone())).collect();
+            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.drawn(&ctx))).collect();
         let in_this_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         for tile in tiles.iter_mut() {
             if !tile.screen {
@@ -812,7 +816,7 @@ impl RustCord {
         if previews.channel != Some(channel) || previews.shown.is_empty() || self.voice_ui.prefs.message_previews_off.contains(&channel.0) {
             return false;
         }
-        let held = previews.drawn.is_some_and(|r| ui.rect_contains_pointer(r));
+        let held = previews.drawn.is_some_and(|r| eframe::pointer_over(ui, r));
         let left = previews.until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
         if left.is_none_or(|d| d.is_zero()) && !held {
             self.golive_ui.message_previews.clear();
@@ -1295,7 +1299,7 @@ fn watch_button_rects(rect: Rect, beside: bool) -> (Rect, Option<Rect>, bool) {
 /// while you watch it there, or "Start watching multiple streams" beside
 /// Watch Stream.
 fn tile_buttons(ui: &mut Ui, rect: Rect, tile: &Tile, active: bool) -> Option<TileAct> {
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = eframe::pointer_over(ui, rect);
     if !tile.screen {
         if !hovered || !active || tile.ringing {
             return None;
@@ -1383,6 +1387,9 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
             p.rect_filled(rect, r, person.color);
         }
     }
+    if let Some(url) = &tile.background {
+        paint_cover(ui, rect, &super::anim(url), Rounding::same(r));
+    }
     if let Some(url) = &tile.stream_preview {
         paint_cover(ui, rect, url, Rounding::same(r));
         p.rect_filled(rect, r, Color32::from_black_alpha(95));
@@ -1429,7 +1436,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         crate::golive::paint_live(&p, pos2(rect.left() + lx, rect.top() + ly), ls);
         // Someone else's stream: always show "Watch Stream" on full tiles, and on hover in compact strips
         // (the pointer may be on the button beside it).
-        if !tile.me && !watched && (rect.height() >= 130.0 || ui.rect_contains_pointer(rect)) {
+        if !tile.me && !watched && (rect.height() >= 130.0 || eframe::pointer_over(ui, rect)) {
             let (b, _, compact) = watch_button_rects(rect, tile.beside);
             p.rect_filled(b, 10.0, Color32::from_black_alpha(if resp.hovered() { 225 } else { 175 }));
             p.rect_stroke(b, 10.0, Stroke::new(1.0_f32, rgba(255, 255, 255, if resp.hovered() { 70 } else { 28 })));
@@ -1541,7 +1548,7 @@ mod tests {
     #[test]
     fn a_live_person_has_a_camera_tile_and_a_stream_tile() {
         let person = Rc::new(Person { user: None, guild: None, look: None, name: "a".into(), color: Color32::BLACK, color2: None });
-        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, stream_muted: None };
+        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, stream_muted: None, background: None };
         assert_eq!(tiles_of(tile(), false).count(), 1);
         let tiles: Vec<Tile> = tiles_of(tile(), true).collect();
         assert_eq!(tiles.iter().map(|t| t.screen).collect::<Vec<_>>(), [false, true]);

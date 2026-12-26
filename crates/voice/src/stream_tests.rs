@@ -439,7 +439,7 @@ async fn exchange() {
     assert!(audio_packets > 0 && video_packets > 0);
     let picture = sink.latest().unwrap();
     assert_eq!(
-        (picture.width, picture.height, picture.rgba.len()),
+        (picture.width, picture.height, picture.bytes.len()),
         (320, 240, 320 * 240 * 4)
     );
     // Another source and quality mid-stream: the same connection announces them again, with

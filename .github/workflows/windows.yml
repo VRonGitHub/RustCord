@@ -180,6 +180,7 @@ jobs:
           if "${{ matrix.arch }}"=="arm64" call packaging\windows-arm64.cmd
           cargo test --locked --workspace || exit /b 1
           cargo test --locked -p egui-winit || exit /b 1
+          cargo test --locked -p eframe --lib || exit /b 1
 
   release:
     needs: build

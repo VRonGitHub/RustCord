@@ -200,9 +200,7 @@ pub fn menu_word(text: &str, at: usize) -> Option<Range<usize>> {
     }
     let range = words(text).into_iter().find(|r| at >= r.start && at <= r.end)?;
     let word = &text[range.clone()];
-    if word.chars().nth(1).is_none() {
-        return None;
-    }
+    word.chars().nth(1)?;
     if !shared().cache.lock().unwrap().words.contains_key(word) {
         send(Job::Check(word.to_string()));
     }

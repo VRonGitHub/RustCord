@@ -636,7 +636,7 @@ impl RustCord {
                                     }
                                 }
                                 let sliders = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                                if ui.rect_contains_pointer(sliders) {
+                                if eframe::pointer_over(ui, sliders) {
                                     clear_sub = true;
                                 }
                                 separator(ui, &t);
@@ -798,7 +798,7 @@ impl RustCord {
                                         acts.push(Act::StreamAudio);
                                     }
                                 });
-                                if !on_quality && ui.rect_contains_pointer(ui.min_rect()) {
+                                if !on_quality && eframe::pointer_over(ui, ui.min_rect()) {
                                     clear_sub = true;
                                 }
                             }
@@ -936,7 +936,7 @@ impl RustCord {
                                 if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
                                     acts.push(Act::CopyId(uid));
                                 }
-                                if !on_move_to && ui.rect_contains_pointer(ui.min_rect()) {
+                                if !on_move_to && eframe::pointer_over(ui, ui.min_rect()) {
                                     clear_sub = true;
                                 }
                             }

@@ -223,7 +223,7 @@ impl RustCord {
             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
             painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
             let hit = crown.intersect(painter.clip_rect());
-            if hit.is_positive() && ui.rect_contains_pointer(hit) {
+            if hit.is_positive() && eframe::pointer_over(ui, hit) {
                 resp.clone().on_hover_text(label);
             }
             x = crown.right();
@@ -232,7 +232,7 @@ impl RustCord {
             let gem = Rect::from_min_size(pos2(x + 3.0, y - 6.0), vec2(14.0, 14.0));
             painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), BOOST_PINK);
             let hit = gem.intersect(painter.clip_rect());
-            if hit.is_positive() && ui.rect_contains_pointer(hit) {
+            if hit.is_positive() && eframe::pointer_over(ui, hit) {
                 let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
                 resp.clone().on_hover_text(crate::i18n::trf("Server boosting since {date}", &[("date", &date)]));
             }
@@ -564,7 +564,7 @@ impl RustCord {
                                             let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(card.center());
                                             open_result_menu(ui.ctx(), m, at);
                                         }
-                                        if !asking && ui.rect_contains_pointer(card) {
+                                        if !asking && eframe::pointer_over(ui, card) {
                                             let mut right = card.right() - 8.0;
                                             if can_unpin {
                                                 let r = Rect::from_min_size(pos2(right - 32.0, card.top() + 8.0), vec2(32.0, 32.0));
@@ -1412,7 +1412,7 @@ impl RustCord {
 /// Discord's "Jump" pill at the top-right of a message card (pins, search
 /// results), shown while the card is hovered. True when clicked.
 pub(super) fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
-    if !ui.rect_contains_pointer(card) {
+    if !eframe::pointer_over(ui, card) {
         return false;
     }
     let font = bold_font(12.0);

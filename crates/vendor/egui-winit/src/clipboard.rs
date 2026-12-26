@@ -72,11 +72,8 @@ impl Clipboard {
         if let Some(clipboard) = &mut self.arboard {
             return match clipboard.get_text() {
                 Ok(text) => Some(text),
-                Err(arboard::Error::ContentNotAvailable) => {
-                    // Normal when pasting images, files, or an empty clipboard.
-                    log::debug!("arboard paste: no text on clipboard");
-                    None
-                }
+                // RustCord: no text there (a picture, files): nothing went wrong.
+                Err(arboard::Error::ContentNotAvailable) => None,
                 Err(err) => {
                     log::error!("arboard paste error: {err}");
                     None

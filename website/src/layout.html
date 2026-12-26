@@ -37,11 +37,12 @@
       <nav class="nav-right" aria-label="{{a:nav.main}}">
         {{raw:languageMenu}}
         <a class="nav-link hide-sm" href="{{href:/#features}}">{{t:nav.features}}</a>
-        <a class="nav-link" href="{{href:/download}}">{{t:nav.download}}</a>
+        <a class="nav-link nav-download" href="{{href:/download}}">{{t:nav.download}}</a>
         <a class="nav-link nav-stars" href="https://github.com/VRonGitHub/RustCord" data-stars-label="{{a:nav.starsLabel}}">
           <svg class="star" width="14" height="14" aria-hidden="true"><use href="/icons.svg#star"/></svg>
           <span>{{t:nav.stars}}</span>
         </a>
+        <a class="btn btn-primary nav-donate" href="{{href:/donate}}">{{t:donate.stripButton}}</a>
       </nav>
     </div>
   </header>
@@ -65,7 +66,7 @@
         <a href="{{href:/download}}">{{t:nav.download}}</a>
         <a href="https://github.com/VRonGitHub/RustCord/releases">{{t:footer.releases}}</a>
         <a href="https://github.com/VRonGitHub/RustCord/issues">{{t:footer.issues}}</a>
-        <a href="https://buymeacoffee.com/vr_official">Buy Me a Coffee</a>
+        <a href="{{href:/donate}}">{{t:donate.stripButton}}</a>
         <a href="https://github.com/VRonGitHub/RustCord/blob/main/LICENSE">{{t:footer.license}}</a>
         <a href="/terms">{{t:footer.terms}}</a>
         <a href="/privacy">{{t:footer.privacy}}</a>

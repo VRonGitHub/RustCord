@@ -455,7 +455,7 @@ impl RustCord {
         let strip = Rect::from_min_size(pos2(area.left(), area.center().y - HEIGHT / 2.0), vec2(total.min(room), HEIGHT));
         let step = width + GAP;
         let ui_state = &mut self.tab_ui;
-        if ui.rect_contains_pointer(strip) {
+        if eframe::pointer_over(ui, strip) {
             ui_state.offset -= ctx.input(|i| i.smooth_scroll_delta.x + i.smooth_scroll_delta.y);
         }
         let active = views.iter().position(|v| v.active).unwrap_or(0);
@@ -475,7 +475,7 @@ impl RustCord {
                 continue;
             }
             let resp = ui.interact(visible, tab_id(v.id), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let hovered = ui.rect_contains_pointer(visible);
+            let hovered = eframe::pointer_over(ui, visible);
             // (Its middle click closes: no autoscroll from here.)
             if hovered {
                 super::autoscroll::leave_middle_button(&ctx, visible);

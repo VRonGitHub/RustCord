@@ -1034,7 +1034,7 @@ impl RawSettings {
         let mut out = Vec::new();
         for f in fields(body).into_iter().flatten().filter(|f| f.number == field) {
             match f.wire_type {
-                2 => out.extend(f.value.chunks_exact(8).filter_map(|b| Some(Id(u64::from_le_bytes(b.try_into().ok()?))))),
+                2 => out.extend(f.value.as_chunks::<8>().0.iter().map(|b| Id(u64::from_le_bytes(*b)))),
                 _ => out.extend(f.fixed64().ok().map(Id)),
             }
         }

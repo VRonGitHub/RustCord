@@ -22,12 +22,17 @@ fn project() -> Option<directories::ProjectDirs> {
 
 /// `%APPDATA%\RustCord\RustCord\config` on Windows, `~/.config/rustcord` on
 /// Linux, `~/Library/Application Support/dev.RustCord.RustCord` on macOS.
-/// A test window's is beside it, with `-test` added (see [`test_window_config`]).
+/// A test window's is beside it, with `-test` added (see [`test_window_config`]),
+/// or the folder `RUSTCORD_DEV_CONFIG` names, for measuring from the same
+/// settings every time.
 pub fn config_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
         let config = project()?.config_dir().to_path_buf();
-        Some(if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() { test_window_config(&config) } else { config })
+        if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none() {
+            return Some(config);
+        }
+        Some(crate::diagnostics::dev_var("RUSTCORD_DEV_CONFIG").map_or_else(|_| test_window_config(&config), PathBuf::from))
     })
     .clone()
 }

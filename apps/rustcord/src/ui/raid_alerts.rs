@@ -139,7 +139,7 @@ impl RustCord {
             let text = if i.dms.is_some() { "Unusual DM activity detected in {guildName}" } else { "Unusual join activity detected in {guildName}" };
             (trf(text, &[("guildName", &name)]), "Security Actions", Color32::from_rgb(210, 45, 57))
         };
-        let answer = super::voice_notice::nagbar(ctx, &t, "raid_bar", (color, Color32::WHITE), Color32::from_white_alpha(30), &text, tr(button));
+        let answer = super::voice_notice::nagbar(ctx, &t, "raid_bar", (color, Color32::WHITE), Color32::from_white_alpha(30), &text, Some(tr(button)));
         if answer.action {
             self.open_security_actions(guild);
         }

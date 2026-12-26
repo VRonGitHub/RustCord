@@ -56,7 +56,7 @@ impl RustCord {
     /// The button on a video in chat, in its top right corner (`left` px
     /// further in, for Download's place), while the pointer is on it.
     pub(super) fn video_pip_button(&self, ui: &mut egui::Ui, video: Rect, left: f32, url: &str, actions: &mut Vec<UiAction>) {
-        if !self.picture_in_picture() || self.popped_out(url) || video.width() < 120.0 || !ui.rect_contains_pointer(video) {
+        if !self.picture_in_picture() || self.popped_out(url) || video.width() < 120.0 || !eframe::pointer_over(ui, video) {
             return;
         }
         let t = &self.theme;
@@ -161,7 +161,7 @@ impl RustCord {
                 if resp.drag_started() {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
-                if ui.rect_contains_pointer(rect) {
+                if eframe::pointer_over(ui, rect) {
                     let b = Rect::from_min_size(pos2(rect.right() - 36.0, rect.top() + 4.0), vec2(32.0, 32.0));
                     let r = ui.interact(b, egui::Id::new("video_pip_close"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
                     super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr("Close"));

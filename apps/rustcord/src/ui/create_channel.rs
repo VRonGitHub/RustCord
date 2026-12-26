@@ -217,7 +217,7 @@ impl RustCord {
                 tr("Create Channel")
             };
             let sub = parent_name.filter(|_| !category).map(|p| trf("in {p}", &[("p", &p)]));
-            close |= heading(ui, t, &title, sub.as_deref());
+            close |= heading(ui, t, title, sub.as_deref());
 
             // (A duplicate keeps the original's type.)
             if !category && duplicate.is_none() {
@@ -295,10 +295,10 @@ impl RustCord {
             ui.add_space(20.0);
 
             if announcing {
-                note(ui, t, &tr("Users can Follow this channel in their own servers. Posts you \"Publish\" from this channel will appear in those servers."));
+                note(ui, t, tr("Users can Follow this channel in their own servers. Posts you \"Publish\" from this channel will appear in those servers."));
                 if profile_hidden {
                     ui.add_space(8.0);
-                    note(ui, t, &tr("By creating an announcement channel, your server profile will be visible to others outside your server members. You can control Profile privacy in Server Settings > Profile."));
+                    note(ui, t, tr("By creating an announcement channel, your server profile will be visible to others outside your server members. You can control Profile privacy in Server Settings > Profile."));
                 }
                 ui.add_space(20.0);
             }
@@ -322,7 +322,7 @@ impl RustCord {
                 } else {
                     "Only selected members and roles will be able to view this channel."
                 };
-                note(ui, t, &tr(desc));
+                note(ui, t, tr(desc));
                 ui.add_space(24.0);
             }
             if let Some(why) = refusal {
@@ -423,7 +423,7 @@ impl RustCord {
         dim(ctx, 170);
         card(ctx, t, |ui| {
             let title = if stage { tr("Add Stage moderators") } else { tr("Add members or roles") };
-            close |= heading(ui, t, &title, None);
+            close |= heading(ui, t, title, None);
             ui.horizontal(|ui| {
                 let (g, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                 paint_kind(ui, g, kind, *form.private, t.text_muted);
@@ -432,7 +432,7 @@ impl RustCord {
             });
             ui.add_space(12.0);
             if stage {
-                note(ui, t, &tr("Stage moderators are Speakers who can add and remove other Speakers. They can also start the Stage event. Stage moderators don't have to be mods of the server."));
+                note(ui, t, tr("Stage moderators are Speakers who can add and remove other Speakers. They can also start the Stage event. Stage moderators don't have to be mods of the server."));
                 ui.add_space(12.0);
             }
             Frame::none().fill(Color32::from_black_alpha(46)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(12.0, 9.0)).show(ui, |ui| {

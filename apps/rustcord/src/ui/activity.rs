@@ -921,13 +921,15 @@ impl RustCord {
         };
         let screen = ctx.screen_rect();
         let mut dropped = None;
-        if r.full {
+        // (Game Mode draws nothing, so its page stays out of sight too.)
+        let away = crate::hibernate::active();
+        if r.full && !away {
             egui::Area::new(egui::Id::new("activity_full")).order(Order::Middle).fixed_pos(screen.min).show(ctx, |ui| {
                 ui.expand_to_include_rect(screen);
                 ui.interact(screen, ui.id().with("ground"), Sense::click());
                 self.activity_stage(ui, screen, false);
             });
-        } else if self.activity.place.is_none_or(|p| p.pass != pass) && !self.settings_open && !self.server_settings_shown {
+        } else if !away && self.activity.place.is_none_or(|p| p.pass != pass) && !self.settings_open && !self.server_settings_shown {
             let t = self.theme.clone();
             let size = BIG.min(screen.size() * 0.5) + vec2(0.0, TOOLBAR);
             let corner = screen.right_bottom() - size - vec2(24.0, 96.0);

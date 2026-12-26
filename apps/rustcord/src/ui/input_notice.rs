@@ -105,7 +105,7 @@ impl RustCord {
             return;
         }
         let t = self.theme.clone();
-        let answer = super::voice_notice::nagbar(ctx, &t, "input_notice", (t.danger, egui::Color32::WHITE), egui::Color32::from_white_alpha(30), crate::i18n::tr(message), crate::i18n::tr("Visit Settings"));
+        let answer = super::voice_notice::nagbar(ctx, &t, "input_notice", (t.danger, egui::Color32::WHITE), egui::Color32::from_white_alpha(30), crate::i18n::tr(message), Some(crate::i18n::tr("Visit Settings")));
         if answer.action {
             self.settings_tab = SettingsTab::VoiceVideo;
             self.settings_open = true;

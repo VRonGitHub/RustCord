@@ -334,11 +334,11 @@ impl RustCord {
             }
         };
         let Some(me) = self.me_for_apps(g) else { return };
-        let all = commands(&list);
+        let all = commands(list);
         let command = s.command.and_then(|id| all.iter().find(|c| c.id == id));
         let id = command.map_or(application, |c| c.id);
         let original = match command {
-            Some(c) => overrides(&list, c.id),
+            Some(c) => overrides(list, c.id),
             None => app.clone(),
         };
         let current = s.edited.clone().unwrap_or_else(|| original.clone());
@@ -481,7 +481,7 @@ impl RustCord {
             super::super::input(ui, t, egui::Id::new("ss_app_command_search"), &mut s.search, "Search", 1, 100, w);
             ui.add_space(8.0);
             for c in all.iter().filter(|c| matches(c, &s.search)) {
-                let has = !overrides(&list, c.id).is_empty();
+                let has = !overrides(list, c.id).is_empty();
                 if command_row(ui, t, c, has) {
                     if s.edited.is_some() {
                         acts.push(Act::Run(Box::new(|app: &mut RustCord| crate::ui::server_settings::nag_save_bar(&app.ctx))));

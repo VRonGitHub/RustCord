@@ -21,10 +21,10 @@ pub struct ExportNames {
 impl ExportNames {
     pub fn from_store(store: &crate::store::Store, guild: Option<Id>) -> Self {
         let mut users = HashMap::new();
-        for (id, u) in &store.users {
+        for u in store.users.values() {
             let name = u.global_name.as_deref().filter(|s| !s.is_empty()).unwrap_or(&u.username);
             if !name.is_empty() {
-                users.insert(id.0, name.to_owned());
+                users.insert(u.id.0, name.to_owned());
             }
         }
         if let Some(me) = &store.me {
@@ -32,10 +32,10 @@ impl ExportNames {
             users.insert(me.id.0, name.to_owned());
         }
         let mut channels = HashMap::new();
-        for (id, c) in &store.channels {
+        for c in store.channels.values() {
             if guild.is_none() || c.guild_id == guild {
                 if let Some(name) = c.name.as_deref().filter(|s| !s.is_empty()) {
-                    channels.insert(id.0, name.to_owned());
+                    channels.insert(c.id.0, name.to_owned());
                 }
             }
         }
@@ -448,7 +448,7 @@ pub(super) fn render_message_html(msg: &Value, names: &ExportNames) -> String {
     let mut out = String::with_capacity(256);
     let _ = write!(out, "<div class=\"msg\" id=\"msg-{}\">", esc_html(id));
     if let Some(sys) = system_message_text(msg, names) {
-        let _ = write!(out, "<div class=\"body sys\">{} <span class=\"time\" title=\"{}\">{}</span></div></div>\n", esc_html(&sys), esc_html(ts_raw), esc_html(&ts));
+        let _ = writeln!(out, "<div class=\"body sys\">{} <span class=\"time\" title=\"{}\">{}</span></div></div>", esc_html(&sys), esc_html(ts_raw), esc_html(&ts));
         return out;
     }
     match avatar_url(msg) {
@@ -504,9 +504,9 @@ pub(super) fn render_forum_index_html(forum_name: &str, forum_id: u64, posts: &[
     let mut out = html_header(forum_name, &format!("Forum ID {forum_id} · {} posts exported", posts.len()), dark);
     for p in posts {
         let tag = if p.archived { " · Archived" } else { "" };
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "<a class=\"post-card\" href=\"{}\"><strong>{}</strong><div class=\"time\">{} messages{tag}</div></a>\n",
+            "<a class=\"post-card\" href=\"{}\"><strong>{}</strong><div class=\"time\">{} messages{tag}</div></a>",
             esc_html(&p.file),
             esc_html(&p.title),
             p.messages,

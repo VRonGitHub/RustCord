@@ -263,7 +263,7 @@ impl RustCord {
     /// that picture on screen, and `gif` says what it favourites (asked only
     /// once the pointer is on it).
     pub(super) fn gif_star(&self, ui: &Ui, media: Rect, id: egui::Id, gif: impl FnOnce() -> Option<StarGif>, actions: &mut Vec<UiAction>) {
-        let inside = ui.rect_contains_pointer(media);
+        let inside = eframe::pointer_over(ui, media);
         let now = ui.input(|i| i.time);
         let Some((fav, fade, drop, clicked)) = HOVERED.with_borrow_mut(|slot| {
             if inside && slot.as_ref().is_none_or(|h| h.media != id) {

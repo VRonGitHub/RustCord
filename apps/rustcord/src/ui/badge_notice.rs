@@ -33,7 +33,7 @@ impl RustCord {
             (t.accent, Color32::WHITE),
             Color32::from_white_alpha(30),
             crate::i18n::tr("Get the RustCord badge: show other RustCord users that you use RustCord, and see theirs."),
-            crate::i18n::tr("Turn On"),
+            Some(crate::i18n::tr("Turn On")),
         );
         if !answer.action && !answer.dismiss {
             return;

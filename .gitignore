@@ -20,6 +20,9 @@ node_modules/
 rustcord.exe.keep
 /apps/rustcord/fonts/discord-icons-src/fontenv/
 
+# Discord's own font files: they're Discord's, so they never go in the repository.
+/apps/rustcord/fonts/rrsans/
+
 # Left over from downloading a crate to vendor it.
 /crates/vendor/*/.cargo-ok
 /crates/vendor/*/.cargo_vcs_info.json
@@ -29,3 +32,6 @@ rustcord.exe.keep
 .claude/
 .vscode/
 .idea/
+
+# macOS.
+.DS_Store

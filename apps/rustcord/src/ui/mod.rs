@@ -88,6 +88,7 @@ pub mod stage;
 pub mod gate;
 pub mod super_reactions;
 pub mod switcher;
+mod game_mode;
 pub mod emoji_popout;
 pub mod expression_favorites;
 pub(crate) mod gif_star;
@@ -112,8 +113,10 @@ mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
 mod slash;
+mod typing_dots;
 mod typing_fx;
 pub mod ui_theme;
+pub mod app_icon;
 mod dock;
 pub mod layout;
 pub mod voice_menu;
@@ -147,6 +150,7 @@ pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
 pub mod scroll;
+pub mod selection;
 pub mod add_server;
 pub mod report;
 pub mod request_log;
@@ -171,11 +175,13 @@ pub mod discover;
 pub mod voice_notice;
 pub mod streamer_notice;
 pub mod updates;
+pub mod whats_new;
 pub mod typed_shortcuts;
 mod unread_pills;
 pub mod toast;
 mod translate_send;
 pub mod voice_message;
+pub mod fake_message_ui;
 pub(crate) mod verify;
 
 use crate::app::{RustCord, Screen};
@@ -235,6 +241,7 @@ impl RustCord {
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), crate::i18n::tr("Discover").into())),
+            Screen::Main if crate::hibernate::active() => Some((None, crate::i18n::tr("Game Mode").into())),
             Screen::Main => match self.current_guild {
                 Some(crate::app::FAVORITES) => Some((Some(format!("glyph:{}", icon::STAR)), crate::i18n::tr("Favourites").into())),
                 // A server without an icon gets its acronym tile, as in Discord.
@@ -286,7 +293,8 @@ impl RustCord {
                         }
                     }
                 }
-                let main = self.screen == Screen::Main;
+                // (Game Mode shows one chat: nothing to go to.)
+                let main = self.screen == Screen::Main && !crate::hibernate::active();
                 // Help and Inbox, left of the window buttons.
                 let mut open_inbox = None;
                 if main {
@@ -313,7 +321,7 @@ impl RustCord {
                     }
                 }
                 // Discord's update button, green, left of them: clickable once
-                // the update is installed, greyed while it downloads.
+                // an update is installed or out, greyed while it downloads.
                 let mut update = false;
                 if let Some(ready) = self.updater.as_ref().and_then(|u| u.title_bar_button()) {
                     let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
@@ -324,22 +332,15 @@ impl RustCord {
                     }
                     let green = updates::GREEN;
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::DOWNLOAD, icon_font(15.0), if ready { green } else { green.gamma_multiply(0.5) });
-                    // A copy that doesn't update itself: a new version is out,
-                    // on its release page.
-                    let out = self.updater.as_ref().filter(|u| !u.installs()).and_then(|u| if let crate::updater::Status::Available(v) = u.status() { Some(v) } else { None });
-                    let tip = match &out {
-                        Some(version) => crate::i18n::trf("RustCord {version} is out", &[("version", version)]),
-                        None => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
+                    use crate::updater::Status;
+                    let tip = match self.updater.as_ref().map(|u| u.status()) {
+                        Some(Status::Available(version) | Status::Found { version, .. }) => crate::i18n::trf("RustCord {version} is out", &[("version", &version)]),
+                        _ => crate::i18n::tr(if ready { updates::READY } else { updates::DOWNLOADING }).to_string(),
                     };
-                    let clicked = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    if let Some(version) = out.as_deref().filter(|_| clicked) {
-                        ctx.open_url(egui::OpenUrl::new_tab(crate::updater::release_page(version)));
-                    } else {
-                        update = clicked;
-                    }
+                    update = ready && b.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                 }
                 if update {
-                    self.install_update(ctx);
+                    self.update_now(ctx);
                 }
                 // Back / forward, far left (on macOS after the traffic lights,
                 // which full screen hides).
@@ -513,6 +514,7 @@ impl RustCord {
         let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
         let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
         let notice = notice || viewing_as || self.raid_bar(ctx);
+        let notice = (!notice && self.store.view_as.is_none() && self.update_notice_ui(ctx)) || notice;
         // One notice at a time: the badge's waits for the others.
         let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {
             self.badge_notice_ui(ctx);
@@ -747,6 +749,7 @@ impl RustCord {
         self.timestamp_dialog_ui(ctx);
         self.sound_file_tick(ctx);
         self.translate_modal_ui(ctx);
+        self.fake_modal_ui(ctx);
         self.expression_picker_ui(ctx);
         self.app_launcher_ui(ctx);
         self.mention_list_ui(ctx);
@@ -786,6 +789,7 @@ impl RustCord {
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
         self.christmas_ui(ctx);
+        self.whats_new_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
@@ -793,6 +797,7 @@ impl RustCord {
             self.camera_confirm_ui(ctx);
         }
         self.video_fullscreen_ui(ctx);
+        self.fake_incoming_ui(ctx);
         // (Over everything: any of the others may be what needs it.)
         self.security_ui(ctx);
         self.account_windows_ui(ctx);
@@ -1064,7 +1069,9 @@ pub fn set_animating(on: bool) {
 }
 
 pub fn animating() -> bool {
-    ANIMATE.load(std::sync::atomic::Ordering::Relaxed) && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+    ANIMATE.load(std::sync::atomic::Ordering::Relaxed)
+        && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+        && !crate::hibernate::active()
 }
 
 /// Whether a sticker that should move now does. With "Animate on
@@ -1072,7 +1079,7 @@ pub fn animating() -> bool {
 /// point at it, so Reduced Motion doesn't stop it.
 pub fn sticker_plays() -> bool {
     let relaxed = std::sync::atomic::Ordering::Relaxed;
-    ANIMATE.load(relaxed) && (!REDUCED_MOTION.load(relaxed) || sticker_animation() == 1)
+    ANIMATE.load(relaxed) && !crate::hibernate::active() && (!REDUCED_MOTION.load(relaxed) || sticker_animation() == 1)
 }
 
 /// Settings → Accessibility → Reduced motion: nothing animates.
@@ -1179,7 +1186,7 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
 pub fn chat_gif_plays(ui: &Ui, rect: Rect) -> bool {
     // (The pointer's place, not a response's hover: the star and the ALT tag
     // on a GIF take that from it.)
-    gif_should_play(ui.rect_contains_pointer(rect))
+    gif_should_play(eframe::pointer_over(ui, rect))
 }
 
 /// Whether a GIF plays right now, `pointed_at` or not.
@@ -1422,6 +1429,12 @@ fn theme_overlay_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, overlay:
     Some(vec![egui::Shape::mesh(mesh), egui::Shape::rect_filled(rect, rounding, overlay)])
 }
 
+/// A server's icon to draw: its animated GIF through the shared animation
+/// player while animations play, its still PNG otherwise.
+pub fn guild_icon_uri(guild: &discord::model::Guild, size: u32) -> Option<String> {
+    guild.icon_animated_url(size).map(|url| anim(&url))
+}
+
 /// A user's avatar to draw: an animated one plays while `playing` (Discord
 /// plays them on hover, and always in profiles), still otherwise.
 pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> String {
@@ -1532,7 +1545,7 @@ pub fn emoji_image(id: Option<discord::model::Id>, name: Option<&str>, animated:
 
 /// Custom emoji image, animated when it is.
 pub fn emoji_img(id: discord::model::Id, animated: bool, size: u32) -> String {
-    let animated = animated && ANIMATE_EMOJI.load(std::sync::atomic::Ordering::Relaxed);
+    let animated = animated && ANIMATE_EMOJI.load(std::sync::atomic::Ordering::Relaxed) && !crate::hibernate::active();
     anim(&discord::model::emoji_url(id, animated, size))
 }
 
@@ -2057,16 +2070,22 @@ fn elide_emoji_line<'a>(ui: &Ui, text: &'a str, font: &FontId, max_w: f32, custo
 /// picture ever scrolled past.
 const THUMBS_KEPT: usize = 256;
 
+/// Blurred preview textures, by placeholder, and the pass each was last drawn.
+type Thumbs = std::collections::HashMap<String, (Option<egui::TextureHandle>, u64)>;
+static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
+
+/// Let go of the blurred preview textures (Game Mode, or RustCord in the tray).
+pub(crate) fn forget_thumb_textures() {
+    *THUMBS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// Discord's blurred preview for a picture, as a small texture (cached per
 /// preview, see [`THUMBS_KEPT`]).
 fn thumb_texture(ctx: &egui::Context, placeholder: &str) -> Option<egui::TextureHandle> {
     use base64::Engine;
-    use std::collections::HashMap;
-    type Thumbs = HashMap<String, (Option<egui::TextureHandle>, u64)>;
-    static THUMBS: std::sync::Mutex<Option<Thumbs>> = std::sync::Mutex::new(None);
     let pass = ctx.cumulative_pass_nr();
     let mut thumbs = THUMBS.lock().unwrap_or_else(|e| e.into_inner());
-    let thumbs = thumbs.get_or_insert_with(HashMap::new);
+    let thumbs = thumbs.get_or_insert_with(Thumbs::new);
     if let Some((known, shown)) = thumbs.get_mut(placeholder) {
         *shown = pass;
         return known.clone();
@@ -2341,14 +2360,10 @@ pub fn fill_squircle(painter: &egui::Painter, r: Rect, color: Color32) {
 /// and the member list do, the messages, the message box and the account
 /// panel don't, and their text is visibly softer and free of colour fringes.
 pub fn gray_text(ui: &Ui, on: bool) {
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, OnceLock};
-    type Callback = Arc<eframe::egui_glow::CallbackFn>;
-    static CALLBACKS: OnceLock<(Callback, Callback)> = OnceLock::new();
-    let (start, end) = CALLBACKS.get_or_init(|| {
-        let switch = |on: bool| Arc::new(eframe::egui_glow::CallbackFn::new(move |_, _| eframe::egui_glow::painter::TEXT_GRAY.store(on, Ordering::Relaxed)));
-        (switch(true), switch(false))
-    });
+    use eframe::egui_glow::painter::TextGray;
+    use std::sync::{Arc, LazyLock};
+    static SWITCHES: LazyLock<[Arc<TextGray>; 2]> = LazyLock::new(|| [Arc::new(TextGray(true)), Arc::new(TextGray(false))]);
+    let [start, end] = &*SWITCHES;
     // Over the whole window, so the switch is never clipped away.
     let rect = ui.ctx().screen_rect();
     let callback = if on { start.clone() } else { end.clone() };
@@ -3345,7 +3360,7 @@ pub(crate) fn paint_platform_indicators(
         cx += SIZE + GAP;
     }
     let hit = strip.intersect(painter.clip_rect());
-    if hit.is_positive() && ui.rect_contains_pointer(hit) {
+    if hit.is_positive() && eframe::pointer_over(ui, hit) {
         let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
         resp.clone().on_hover_text(tip);
     }
@@ -3718,6 +3733,31 @@ mod server_avatar_tests {
         for (guild, look) in [(None, Some(&look)), (guild, None)] {
             assert_eq!(super::avatar_uri_in(guild, look, &user, 80, false), user.avatar_or_default(80));
         }
+    }
+}
+
+#[cfg(test)]
+mod animation_url_tests {
+    use super::anim_if;
+
+    #[test]
+    fn paused_gifs_fall_back_to_still_pngs() {
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/icons/42/a_icon.gif?size=128", false),
+            "https://cdn.discordapp.com/icons/42/a_icon.png?size=128"
+        );
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/banners/42/a_banner.gif?size=480", false),
+            "https://cdn.discordapp.com/banners/42/a_banner.png?size=480"
+        );
+        assert_eq!(
+            anim_if("https://cdn.discordapp.com/icons/42/icon.png?size=128", false),
+            "https://cdn.discordapp.com/icons/42/icon.png?size=128"
+        );
+        assert_eq!(
+            anim_if("https://example.com/a.gif", false),
+            "https://example.com/a.gif#still"
+        );
     }
 }
 

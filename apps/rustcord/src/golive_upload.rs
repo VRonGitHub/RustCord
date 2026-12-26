@@ -55,7 +55,7 @@ enum Step {
 /// The `thumbnail` Discord takes: a data address of the scaled-down JPEG.
 /// `None` for a picture that is all black (a capture that hasn't started).
 fn thumbnail(width: u32, height: u32, rgba: &[u8]) -> Option<String> {
-    if rgba.chunks_exact(4).all(|p| p[..3] == [0, 0, 0]) {
+    if rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]) {
         return None;
     }
     let picture = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)?;
@@ -90,7 +90,7 @@ impl RustCord {
         if step == Step::Ask {
             return;
         }
-        let Some(thumbnail) = frame.and_then(|f| thumbnail(f.width, f.height, &f.rgba)) else { return };
+        let Some(thumbnail) = frame.and_then(|f| thumbnail(f.width, f.height, &f.rgba()?)) else { return };
         let path = format!("/streams/{}/preview", g.key);
         g.upload.sent(now);
         self.api(TAG, reqwest::Method::POST, path, Some(serde_json::json!({ "thumbnail": thumbnail })));

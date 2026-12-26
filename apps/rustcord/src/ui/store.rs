@@ -394,7 +394,7 @@ impl RustCord {
             let mut quests: Vec<&Quest> = if claimed_tab {
                 self.commerce.quests.claimed.iter().flat_map(|r| r.iter().flatten()).collect()
             } else {
-                let current = |q: &&Quest| !q.claimed() && parse_time(&q.config.expires_at).map_or(true, |e| e > now) && parse_time(&q.config.starts_at).map_or(true, |s| s <= now);
+                let current = |q: &&Quest| !q.claimed() && parse_time(&q.config.expires_at).is_none_or(|e| e > now) && parse_time(&q.config.starts_at).is_none_or(|s| s <= now);
                 self.quests.iter().flat_map(|r| r.iter()).flat_map(|l| &l.quests).filter(current).collect()
             };
             // Ones you've started first, like Discord's "Suggested".

@@ -75,7 +75,7 @@ impl RustCord {
         let t = self.theme.clone();
         let busy = self.api_busy(&tag);
         let mut submit = false;
-        let open = super::compose_tools::modal(ctx, &t, "activate_device_window", &crate::i18n::tr("Connect Your Device"), 440.0, true, true, |ui| {
+        let open = super::compose_tools::modal(ctx, &t, "activate_device_window", crate::i18n::tr("Connect Your Device"), 440.0, true, true, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Enter the code displayed on your TV to link your device with your Discord account.")).size(16.0).color(t.text_normal));
             ui.add_space(16.0);
             let hint = crate::i18n::trf("{number} character code", &[("number", &CODE_LENGTH)]);

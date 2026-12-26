@@ -99,6 +99,8 @@ fn convert(id: &str, def: &SettingDef, value: &Value) -> Option<SettingValue> {
         SettingKind::Number { min, max, .. } => value.as_f64().filter(|n| n >= min && n <= max).map(SettingValue::Number),
         SettingKind::Text { .. } => text.map(|t| SettingValue::Text(t.to_string())),
         SettingKind::Select { options, .. } => text.filter(|t| options.iter().any(|(o, _)| o == t)).map(|t| SettingValue::Text(t.to_string())),
+        // (Clicked, not kept.)
+        SettingKind::Button => None,
     }
 }
 
@@ -162,7 +164,7 @@ pub fn read(json: &str) -> Result<Settings, String> {
 impl Settings {
     /// The plugins as RustCord's own file keeps them.
     pub fn config(&self) -> BTreeMap<String, PluginConfig> {
-        self.plugins.iter().map(|p| (p.id.to_string(), PluginConfig { enabled: p.enabled, settings: p.settings.clone() })).collect()
+        self.plugins.iter().map(|p| (p.id.to_string(), PluginConfig { enabled: p.enabled, settings: p.settings.clone(), state: None })).collect()
     }
 }
 

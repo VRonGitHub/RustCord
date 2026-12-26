@@ -1,0 +1,59 @@
+# Flatpak manifest for RustCord. Builds from this checkout and installs with the
+# GNOME runtime's WebKitGTK 4.1 and GStreamer. See README.md, "Linux
+# (experimental)", for the flatpak-builder command.
+app-id: app.rustcord.RustCord
+runtime: org.gnome.Platform
+runtime-version: "50"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # BoringSSL's bindgen and FIPS builds need clang and libclang.
+  - org.freedesktop.Sdk.Extension.llvm22
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm22/bin
+  env:
+    LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+command: rustcord
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --share=network
+  - --device=dri
+  # The camera (/dev/video*) for video calls.
+  - --device=all
+  - --talk-name=org.freedesktop.secrets
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.portal.Desktop
+  - --filesystem=xdg-download
+modules:
+  - name: rustcord
+    buildsystem: simple
+    build-options:
+      # Cargo downloads the crates Cargo.lock names. (Flathub builds offline: it would need
+      # them listed as sources, which flatpak-cargo-generator.py makes from Cargo.lock.)
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/rustcord/cargo
+    build-commands:
+      - cargo build --locked --release -p rustcord
+      - install -Dm755 target/release/rustcord /app/bin/rustcord
+      - install -Dm644 apps/rustcord/assets/icon-256.png /app/share/icons/hicolor/256x256/apps/app.rustcord.RustCord.png
+      - install -Dm644 apps/rustcord/assets/rustcord.svg /app/share/icons/hicolor/scalable/apps/app.rustcord.RustCord.svg
+      - sed 's/^Icon=.*/Icon=app.rustcord.RustCord/' packaging/linux/rustcord.desktop > app.rustcord.RustCord.desktop
+      - install -Dm644 app.rustcord.RustCord.desktop /app/share/applications/app.rustcord.RustCord.desktop
+      - install -Dm644 packaging/flatpak/app.rustcord.RustCord.metainfo.xml /app/share/metainfo/app.rustcord.RustCord.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/app.rustcord.RustCord/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md /app/share/licenses/app.rustcord.RustCord/THIRD_PARTY_NOTICES.md
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - target
+          - dist
+          - .git
+          - .flatpak-builder
+          - website/node_modules

@@ -172,10 +172,7 @@ async fn serve(mut change: UnboundedReceiver<()>) -> Result<(), String> {
     }
 }
 
-async fn next<S: Stream>(stream: &mut S) -> Option<S::Item>
-where
-    S: Unpin,
-{
+async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
     std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
 }
 

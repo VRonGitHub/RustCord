@@ -76,6 +76,13 @@ pub(super) fn choice() -> Option<Vec<String>> {
         .clone()
 }
 
+/// Which applications a capture mixes: the Go Live share's live choice, or one fixed
+/// application for the MicSoundboard plugin's live application audio.
+enum Selection {
+    Shared,
+    Fixed(Vec<String>),
+}
+
 /// The stream is one the share's sound includes.
 fn included(chosen: Option<&[String]>, input: &Input) -> bool {
     chosen.is_none_or(|apps| apps.contains(&input.name))
@@ -129,6 +136,11 @@ pub(super) struct Worker {
     quit: Arc<AtomicBool>,
 }
 
+/// Whether libpulse is installed (the sound server itself is connected per capture).
+pub(super) fn available() -> Result<(), &'static str> {
+    pulse::library().map(|_| ())
+}
+
 impl Worker {
     pub(super) fn start(
         send: tokio::sync::mpsc::Sender<AudioChunk>,
@@ -136,17 +148,37 @@ impl Worker {
         ready: Arc<AtomicBool>,
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
+        Self::spawn(send, stop, ready, epoch, Selection::Shared, "rustcord-screen-audio")
+    }
+    /// Capture just `apps` (by name) for the MicSoundboard plugin's live application audio.
+    pub(super) fn start_selected(
+        send: tokio::sync::mpsc::Sender<AudioChunk>,
+        stop: Arc<AtomicBool>,
+        ready: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        apps: Vec<String>,
+    ) -> Result<Self, &'static str> {
+        Self::spawn(send, stop, ready, epoch, Selection::Fixed(apps), "rustcord-mic-app")
+    }
+    fn spawn(
+        send: tokio::sync::mpsc::Sender<AudioChunk>,
+        stop: Arc<AtomicBool>,
+        ready: Arc<AtomicBool>,
+        epoch: Arc<AtomicU64>,
+        selection: Selection,
+        name: &str,
+    ) -> Result<Self, &'static str> {
         let quit = Arc::new(AtomicBool::new(false));
         let quitting = quit.clone();
         let thread = std::thread::Builder::new()
-            .name("rustcord-screen-audio".into())
+            .name(name.into())
             .spawn(move || {
                 let ended = || stop.load(Ordering::Acquire) || quitting.load(Ordering::Acquire);
                 // No device/server access for a cancelled share. All native work stays off video/UI.
                 if ended() || send.is_closed() {
                     return Ok(());
                 }
-                run(send, &ended, &ready, &epoch)
+                run(send, &ended, &ready, &epoch, selection)
             })
             .map_err(|_| UNAVAILABLE)?;
         Ok(Self {
@@ -950,6 +982,7 @@ fn run(
     ended: &dyn Fn() -> bool,
     ready: &AtomicBool,
     epoch: &AtomicU64,
+    selection: Selection,
 ) -> Result<(), &'static str> {
     let own = OwnApplication::current()?;
     // Dropped last: every Enumeration and Capture below is gone before the connection.
@@ -961,7 +994,10 @@ fn run(
     let mut active_epoch = epoch.load(Ordering::Acquire);
     let mut active_revision = native.events.revision.get();
     let mut choice_revision = CHOICE_REVISION.load(Ordering::Acquire);
-    let mut chosen = choice();
+    let mut chosen = match &selection {
+        Selection::Shared => choice(),
+        Selection::Fixed(apps) => Some(apps.clone()),
+    };
     let started = Instant::now();
     let mut next_listing = started;
     let mut listed_at = started;
@@ -1013,13 +1049,15 @@ fn run(
             next_listing = next_listing.min(listed_at + LISTING_SOON);
         }
         // Another choice of applications: those left out stop being captured now, and the
-        // next listing (at once) attaches those added.
-        let current_choice = CHOICE_REVISION.load(Ordering::Acquire);
-        if current_choice != choice_revision {
-            choice_revision = current_choice;
-            chosen = choice();
-            captures.retain(|capture| included(chosen.as_deref(), &capture.input));
-            next_listing = Instant::now();
+        // next listing (at once) attaches those added. A fixed selection never changes.
+        if matches!(&selection, Selection::Shared) {
+            let current_choice = CHOICE_REVISION.load(Ordering::Acquire);
+            if current_choice != choice_revision {
+                choice_revision = current_choice;
+                chosen = choice();
+                captures.retain(|capture| included(chosen.as_deref(), &capture.input));
+                next_listing = Instant::now();
+            }
         }
         // Coalesce events while one bounded request completes. Do not accumulate callbacks.
         if let Some(request) = listing.as_mut()

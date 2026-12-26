@@ -46,6 +46,7 @@ mod follow;
 #[path = "fullscreen_windows.rs"]
 mod fullscreen;
 
+pub(crate) use audio::{playing as playing_apps, OneApp};
 pub(crate) use follow::Followed;
 pub(crate) use fullscreen::Watch;
 

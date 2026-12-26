@@ -327,7 +327,7 @@ impl ThemeEditor {
         for (i, c) in self.draft.paints().into_iter().enumerate() {
             let at = pos2(strip.left() + 14.0 + (strip.width() - 28.0) * i as f32 / last as f32, strip.center().y);
             let handle = ui.interact(Rect::from_center_size(at, vec2(24.0, 24.0)), ui.id().with(("theme_stop", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-            a11y(&handle, egui::WidgetType::Button, &hex(c));
+            a11y(&handle, egui::WidgetType::Button, hex(c));
             ui.painter().circle(at, 9.0, c, Stroke::new(if i == self.selected { 3.0_f32 } else { 1.5 }, if i == self.selected { Color32::WHITE } else { t.border_subtle }));
             if handle.clicked() {
                 self.select(i);

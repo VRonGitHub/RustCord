@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use windows::core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, BOOL, ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM, WPARAM};
 use windows::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ};
 use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
@@ -152,9 +152,28 @@ pub fn desktop_link() -> Option<PathBuf> {
     known_folder(&FOLDERID_Desktop).map(|p| p.join("RustCord.lnk"))
 }
 
+/// Which of `target`'s icons the shortcut at `link` has: the app icon picked in
+/// RustCord's settings, which an update leaves alone. The first one when there
+/// is no such shortcut yet, or it shows another file's.
+fn shortcut_icon(link: &Path, target: &Path) -> i32 {
+    // SAFETY: plain COM calls with a NUL-terminated string and a buffer whose length is passed.
+    let read = || unsafe {
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        sl.cast::<IPersistFile>()?.Load(&HSTRING::from(link.as_os_str()), STGM_READ)?;
+        let (mut from, mut index) = ([0u16; 1024], 0);
+        sl.GetIconLocation(&mut from, &mut index)?;
+        windows::core::Result::Ok((String::from_utf16_lossy(&from[..from.iter().position(|&c| c == 0).unwrap_or(from.len())]), index))
+    };
+    match read() {
+        Ok((from, index)) if from.eq_ignore_ascii_case(&target.to_string_lossy()) => index,
+        _ => 0,
+    }
+}
+
 /// A shortcut (.lnk) at `link` to `target`, starting in the target's folder.
 pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
     let wide = |p: &Path| HSTRING::from(p.as_os_str());
+    let icon = shortcut_icon(link, target);
     // SAFETY: plain COM calls with valid, NUL-terminated strings.
     unsafe {
         let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
@@ -163,7 +182,7 @@ pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
             sl.SetWorkingDirectory(&wide(dir)).map_err(|e| e.to_string())?;
         }
         sl.SetDescription(&HSTRING::from("RustCord: a native Discord client")).map_err(|e| e.to_string())?;
-        sl.SetIconLocation(&wide(target), 0).map_err(|e| e.to_string())?;
+        sl.SetIconLocation(&wide(target), icon).map_err(|e| e.to_string())?;
         let file: IPersistFile = sl.cast().map_err(|e| e.to_string())?;
         file.Save(&wide(link), true).map_err(|e| e.to_string())
     }
@@ -606,6 +625,7 @@ pub fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::STGM_READWRITE;
 
     #[test]
     fn versions_and_pre_releases_are_ordered() {
@@ -633,6 +653,34 @@ mod tests {
         let other = started_program(r"D:\RustCord\rustcord.exe").unwrap();
         assert!(!same_path(&other, &dir.join(EXE)));
         assert_eq!(started_program(r#""C:\RustCord"#), None);
+    }
+
+    #[test]
+    fn an_update_keeps_the_app_icon_picked() {
+        let dir = std::env::temp_dir().join(format!("rustcord-setup-icon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (link, exe) = (dir.join("RustCord.lnk"), dir.join(EXE));
+        // SAFETY: COM on this test's own thread, a shortcut in its own folder.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        create_shortcut(&link, &exe).unwrap();
+        assert_eq!(shortcut_icon(&link, &exe), 0);
+        // As RustCord does when an icon is picked in its settings.
+        // SAFETY: as above.
+        unsafe {
+            let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let file: IPersistFile = sl.cast().unwrap();
+            file.Load(&HSTRING::from(link.as_os_str()), STGM_READWRITE).unwrap();
+            sl.SetIconLocation(&HSTRING::from(exe.as_os_str()), -102).unwrap();
+            file.Save(None, true).unwrap();
+        }
+        create_shortcut(&link, &exe).unwrap();
+        assert_eq!(shortcut_icon(&link, &exe), -102);
+        // Installed somewhere else, it is another program's icon.
+        create_shortcut(&link, &dir.join("elsewhere.exe")).unwrap();
+        assert_eq!(shortcut_icon(&link, &dir.join("elsewhere.exe")), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
