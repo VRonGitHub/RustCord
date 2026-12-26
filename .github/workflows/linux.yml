@@ -169,6 +169,9 @@ jobs:
       - name: Test the login page's script
         run: node apps/rustcord/src/login-handoff.test.mjs
 
+      - name: Test the website's check of team messages
+        run: node website/lib/team-message.test.mjs
+
   release:
     # The only job that may write to the repository: it attaches what `build`
     # made, and runs nothing from the repository itself.

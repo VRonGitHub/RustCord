@@ -1,0 +1,329 @@
+//! Short messages from the RustCord team (news of an outage, say), shown to everyone in an
+//! orange bar at the top (`ui::team_message`). Settings → About turns them off.
+//!
+//! A message comes in rustcord.app's `latest.json`, the small file RustCord reads every five
+//! minutes for new versions (see `updater.rs`), so nothing more is asked for and nothing is
+//! sent. This code is public, and that is fine:
+//! - **Only the team can write one.** It counts only with a signature made with the secret half
+//!   of [`KEY`], which is on the maintainer's PC and nowhere else. Taking over the website or
+//!   the GitHub account isn't enough. (Neither is the key alone: putting a message on the
+//!   website takes the GitHub account.)
+//! - **It can only be read.** A message is one short line of letters, digits and ordinary
+//!   punctuation, checked again here whoever signed it, and drawn as it is. Links and web
+//!   addresses, emoji, invisible characters and line breaks are refused; it has no button, and
+//!   nothing in it is ever opened, looked up or run.
+//! - **It ends.** Each one says until when, a week at most, and an older one never replaces a
+//!   newer one. A message without text takes the one before it back.
+
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+pub mod send;
+
+/// The public half of RustCord's message key (`rustcord-sign keygen message` in apps/setup).
+/// It isn't the update key: whoever had the secret half could sign messages, never an update.
+/// The website checks with the same one before it publishes (website/lib/team-message.js).
+const KEY: [u8; 32] = [
+    0x0b, 0xc7, 0xc9, 0xf6, 0x4a, 0x5a, 0x60, 0x88, 0x7c, 0xfe, 0x7c, 0x71, 0x46, 0x7a, 0x90, 0x62,
+    0x19, 0xb9, 0xe9, 0x23, 0x25, 0xe6, 0x07, 0x8a, 0xa2, 0x92, 0x6c, 0xac, 0x5a, 0xe9, 0xb2, 0xb9,
+];
+
+/// The longest message, in characters.
+pub const MAX_CHARS: usize = 280;
+/// The longest a message stays up, in seconds.
+pub const LONGEST: u64 = 7 * 24 * 3600;
+/// How far ahead of this PC's clock a message may be dated: clocks differ. (Not at all would
+/// hide messages where the clock is slow; without a limit, one dated far ahead would keep
+/// every later one out.)
+const AHEAD: u64 = 24 * 3600;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TeamMessage {
+    /// When it was sent and when it ends, in seconds since 1970. The newest one counts.
+    pub sent: u64,
+    pub until: u64,
+    /// Empty: the message before it was taken back.
+    pub text: String,
+}
+
+/// Why a text can't be a message.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    Empty,
+    TooLong,
+    /// The word that looks like a web address.
+    Address(String),
+    Character(char),
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Whether `text` may be shown: the same rules where it's written and where it's read.
+pub fn check(text: &str) -> Result<(), Refused> {
+    if text.trim().is_empty() {
+        return Err(Refused::Empty);
+    }
+    if text.chars().count() > MAX_CHARS {
+        return Err(Refused::TooLong);
+    }
+    if let Some(c) = text.chars().find(|c| !plain(*c)) {
+        return Err(Refused::Character(c));
+    }
+    match text.split(' ').find(|word| address(word)) {
+        Some(word) => Err(Refused::Address(word.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// Letters and digits of any language, the space, and ordinary punctuation. Everything else is
+/// refused: control and invisible characters, ones that turn the reading direction around,
+/// stacked accents, emoji and symbols.
+fn plain(c: char) -> bool {
+    // (Four Hangul fillers count as letters, and are blank.)
+    let blank = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+    c == ' ' || c.is_ascii_graphic() || (c.is_alphanumeric() && !blank) || "‘’“”–—…•·¡¿«»€£°×、。「」！？，：；（）".contains(c)
+}
+
+/// Whether `word` looks like a web address: "https://…", or a dot between a letter or digit and
+/// two or more letters ("rustcord.app", but not "0.4.61" or "e.g.").
+fn address(word: &str) -> bool {
+    let c: Vec<char> = word.chars().collect();
+    word.contains("://") || c.windows(4).any(|w| w[0].is_alphanumeric() && w[1] == '.' && w[2].is_alphabetic() && w[3].is_alphanumeric())
+}
+
+/// What the signature covers. The text comes last and can't have a line break, so no two
+/// messages sign as the same text. website/lib/team-message.js builds it too.
+fn signed_text(sent: u64, until: u64, text: &str) -> String {
+    format!("RustCord team message 1\n{sent}\n{until}\n{text}")
+}
+
+/// The message in `entry` (`latest.json`'s "message"), if it's genuine and can be shown at
+/// `now`; None for anything else.
+fn read(entry: &Value, key: &[u8; 32], now: u64) -> Option<TeamMessage> {
+    let (sent, until) = (entry["sent"].as_u64()?, entry["until"].as_u64()?);
+    let text = entry["text"].as_str().filter(|t| t.len() <= MAX_CHARS * 4)?;
+    if !crate::updater::verify(key, signed_text(sent, until, text).as_bytes(), entry["signature"].as_str()?) {
+        return None;
+    }
+    let in_time = sent <= now.saturating_add(AHEAD) && now < until && sent < until && until - sent <= LONGEST;
+    (in_time && (text.is_empty() || check(text).is_ok())).then(|| TeamMessage { sent, until, text: text.to_string() })
+}
+
+/// The newest message, between the thread that reads `latest.json` and the window.
+#[derive(Clone)]
+pub struct Mailbox {
+    newest: Arc<Mutex<Option<Arc<TeamMessage>>>>,
+    /// When the newest message ever read was sent, kept over restarts (`team_message_seen`), so
+    /// nobody can bring back one that was replaced or taken back.
+    seen: Arc<AtomicU64>,
+    /// "Show RustCord team messages".
+    wanted: Arc<AtomicBool>,
+}
+
+impl Mailbox {
+    pub fn new(wanted: bool, seen: u64) -> Self {
+        Self { newest: Default::default(), seen: Arc::new(seen.into()), wanted: Arc::new(wanted.into()) }
+    }
+
+    pub fn wanted(&self) -> bool {
+        self.wanted.load(Relaxed)
+    }
+
+    pub fn set_wanted(&self, on: bool) {
+        self.wanted.store(on, Relaxed);
+    }
+
+    /// The newest message (one that takes the last one back, too).
+    pub fn newest(&self) -> Option<Arc<TeamMessage>> {
+        self.newest.lock().ok()?.clone()
+    }
+
+    /// Take in what `latest.json` says. True when the window has something to change: a newer
+    /// message, or one that has ended.
+    pub fn receive(&self, file: &Value) -> bool {
+        self.receive_at(file, &KEY, now())
+    }
+
+    fn receive_at(&self, file: &Value, key: &[u8; 32], now: u64) -> bool {
+        let Ok(mut newest) = self.newest.lock() else { return false };
+        match read(&file["message"], key, now) {
+            Some(m) if m.sent >= self.seen.load(Relaxed) && newest.as_ref().is_none_or(|n| m.sent > n.sent) => {
+                self.seen.store(m.sent, Relaxed);
+                *newest = Some(Arc::new(m));
+                true
+            }
+            _ => newest.take_if(|m| now >= m.until).is_some(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
+
+    const NOW: u64 = 1_800_000_000;
+
+    fn key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn public() -> [u8; 32] {
+        key().verifying_key().to_bytes()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn signed(sent: u64, until: u64, text: &str) -> Value {
+        let signature = hex(&key().sign(signed_text(sent, until, text).as_bytes()).to_bytes());
+        json!({ "sent": sent, "until": until, "text": text, "signature": signature })
+    }
+
+    fn opens(entry: &Value) -> bool {
+        read(entry, &public(), NOW).is_some()
+    }
+
+    #[test]
+    fn a_signed_message_is_read() {
+        let entry = signed(NOW - 60, NOW + 3600, "Voice is down for some people. It's Discord, not you.");
+        assert_eq!(read(&entry, &public(), NOW).unwrap().text, "Voice is down for some people. It's Discord, not you.");
+    }
+
+    #[test]
+    fn anything_changed_or_signed_by_another_key_is_nothing() {
+        let good = signed(NOW - 60, NOW + 3600, "Hello");
+        assert!(opens(&good));
+        for (field, value) in [
+            ("text", json!("Hullo")),
+            ("text", json!("Hello ")),
+            ("text", json!("")),
+            ("text", json!(["Hello"])),
+            ("sent", json!(NOW - 59)),
+            ("sent", json!((NOW - 60) as f64)),
+            ("sent", json!((NOW - 60).to_string())),
+            ("sent", json!(-1)),
+            ("until", json!(NOW + 7200)),
+            ("signature", json!("")),
+            ("signature", json!("00".repeat(64))),
+            ("signature", json!("é".repeat(64))),
+            ("signature", Value::Null),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = value.clone();
+            assert!(!opens(&bad), "{field} = {value}");
+        }
+        for nothing in [Value::Null, json!({}), json!([]), json!("Hello"), json!(1)] {
+            assert!(!opens(&nothing));
+        }
+        // RustCord's own key didn't sign it.
+        assert!(read(&good, &KEY, NOW).is_none());
+        // Nor does a signature for an update count, whichever key made it.
+        let update = hex(&key().sign(b"RustCordSetup 0.4.61 ab01").to_bytes());
+        assert!(!opens(&json!({ "sent": NOW - 60, "until": NOW + 3600, "text": "Hello", "signature": update })));
+    }
+
+    #[test]
+    fn a_message_has_its_time() {
+        assert!(!opens(&signed(NOW - 7200, NOW - 1, "Over")));
+        assert!(!opens(&signed(NOW - 7200, NOW, "Over")));
+        assert!(opens(&signed(NOW - 60, NOW - 60 + LONGEST, "A week")));
+        assert!(!opens(&signed(NOW - 60, NOW - 59 + LONGEST, "Longer")));
+        assert!(!opens(&signed(NOW + 100, NOW + 50, "Ends before it starts")));
+        assert!(!opens(&signed(NOW + 50, NOW + 50, "Takes no time")));
+        assert!(!opens(&signed(0, u64::MAX, "For ever")));
+        // A slow clock still gets it; one from the far future would block every later one.
+        assert!(opens(&signed(NOW + AHEAD, NOW + AHEAD + 60, "Slow clock")));
+        assert!(!opens(&signed(NOW + AHEAD + 1, NOW + AHEAD + 60, "Tomorrow")));
+        assert!(!opens(&signed(u64::MAX - 1, u64::MAX, "The end of time")));
+    }
+
+    #[test]
+    fn even_a_signed_message_is_only_ever_plain_text() {
+        for text in [
+            "See https://example.com",
+            "Get it at rustcord.app now",
+            "Join discord.gg/abcdef",
+            "file://C:/Windows",
+            "mail someone@example.com",
+            "www.example.com",
+            "Two\nlines",
+            "A tab\there",
+            "A\u{7}bell",
+            "\u{1b}[31mred",
+            "Turned \u{202e}around",
+            "\u{2066}isolated",
+            "no\u{200b}thing between",
+            "\u{feff}mark",
+            "blank \u{3164} letter",
+            "e\u{301}\u{301}\u{301}\u{301}",
+            "Crab 🦀",
+            "own \u{e000} glyph",
+            "nul \0 byte",
+            "   ",
+        ] {
+            assert!(check(text).is_err(), "{text:?}");
+            assert!(!opens(&signed(NOW - 60, NOW + 3600, text)), "{text:?}");
+        }
+        assert!(!opens(&signed(NOW - 60, NOW + 3600, &"a".repeat(MAX_CHARS + 1))));
+        assert!(opens(&signed(NOW - 60, NOW + 3600, &"語".repeat(MAX_CHARS))));
+    }
+
+    #[test]
+    fn ordinary_sentences_pass() {
+        for text in [
+            "RustCord 0.4.61 is out: update when you can.",
+            "Voice is back (it took about 3.5 hours). Thanks for waiting!",
+            "Some servers, e.g. large ones, load slowly; we're on it...",
+            "Discord's down – “not RustCord” – since 9 a.m. #outage @everyone 50% & <b>counting</b>",
+            "Der Fehler ist behoben. Schöne Grüße!",
+            "修正しました。ありがとう！",
+        ] {
+            assert_eq!(check(text), Ok(()), "{text}");
+        }
+        assert_eq!(check("Look at LMS.exe please"), Err(Refused::Address("LMS.exe".into())));
+        assert_eq!(check("Crab 🦀"), Err(Refused::Character('🦀')));
+    }
+
+    #[test]
+    fn the_newest_message_counts() {
+        let mailbox = Mailbox::new(true, 0);
+        let file = |entry: Value| json!({ "stable": "0.4.60", "message": entry });
+        let text = || mailbox.newest().map(|m| m.text.clone());
+        let first = file(signed(NOW - 60, NOW + 3600, "First"));
+        assert!(mailbox.receive_at(&first, &public(), NOW));
+        assert!(!mailbox.receive_at(&first, &public(), NOW), "nothing new");
+        // Missing from the file, it stays: only a signed one takes it back.
+        assert!(!mailbox.receive_at(&json!({ "stable": "0.4.60" }), &public(), NOW));
+        assert_eq!(text().as_deref(), Some("First"));
+        let back = file(signed(NOW - 30, NOW + 3600, ""));
+        assert!(mailbox.receive_at(&back, &public(), NOW));
+        assert_eq!(text().as_deref(), Some(""));
+        // The one taken back doesn't return, nor after a restart.
+        assert!(!mailbox.receive_at(&first, &public(), NOW));
+        let restarted = Mailbox::new(true, NOW - 30);
+        assert!(!restarted.receive_at(&first, &public(), NOW));
+        assert!(restarted.receive_at(&back, &public(), NOW));
+        // Over: the bar goes at the next look.
+        assert!(mailbox.receive_at(&json!({}), &public(), NOW + 3600));
+        assert_eq!(mailbox.newest(), None);
+    }
+
+    /// The website signs off with the same key and over the same text.
+    #[test]
+    fn the_website_checks_the_same_way() {
+        let site = include_str!("../../../website/lib/team-message.js");
+        assert!(site.contains(&format!("\"{}\"", hex(&KEY))), "website/lib/team-message.js has another key");
+        assert!(site.contains("`RustCord team message 1\\n${sent}\\n${until}\\n${text}`"));
+        // The same example as its test (website/lib/team-message.test.mjs).
+        let example = signed(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!");
+        let test = include_str!("../../../website/lib/team-message.test.mjs");
+        assert!(test.contains(example["signature"].as_str().unwrap()), "{example}");
+        assert!(test.contains(&hex(&public())));
+    }
+}

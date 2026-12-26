@@ -10,6 +10,7 @@ src/i18n/*.json      the strings, one file per language, keyed like en.json
 static/              copied as is: styles, script, fonts, icons, screenshots, _headers
 lib/github.js        reads releases and stars from GitHub (used by the build and the Functions)
 lib/donations.js     reads the donations from Buy Me a Coffee (used by the build)
+lib/team-message.js  checks the RustCord team's message (used by the build)
 donations.json       the donation goal, and donations whose names stay off the site
 functions/           /download/<os>, /api/releases, /api/stars
 ```
@@ -36,9 +37,15 @@ redirects; with no answer at all, from `build.json`. The build bakes in the numb
 shows before its script has fetched fresh ones, and what it shows while the Functions are
 off, so each release redeploys the site (see Deploy).
 
-`latest.json` holds the two version numbers and nothing else. A running RustCord that looks for
-updates reads it every 5 minutes, so keep it a static file (those don't count towards the
-Functions' daily limit) and keep its two keys, `stable` and `beta`.
+`latest.json` holds the two version numbers and, while there is one, the RustCord team's
+message. A running RustCord that looks for updates reads it every 5 minutes, so keep it a static
+file (those don't count towards the Functions' daily limit), keep its two keys, `stable` and
+`beta`, and keep it under 4 KB, which is all RustCord reads.
+
+A message is written, signed and sent from the maintainer's RustCord, which starts the Website
+workflow with it. The build publishes it only if the signature is right (`lib/team-message.js`;
+`node lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from
+the live site, and drops it once it has ended.
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.

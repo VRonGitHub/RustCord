@@ -771,6 +771,11 @@ pub struct LocalPrefs {
     /// you closed.
     pub announce_updates: bool,
     pub update_dismissed: String,
+    /// "Show RustCord team messages" (Settings → About), and when the newest
+    /// one read and the last one you closed were sent (`team_message`).
+    pub team_messages: bool,
+    pub team_message_seen: u64,
+    pub team_message_closed: u64,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -1031,6 +1036,9 @@ impl Default for LocalPrefs {
             whats_new_seen: String::new(),
             announce_updates: true,
             update_dismissed: String::new(),
+            team_messages: true,
+            team_message_seen: 0,
+            team_message_closed: 0,
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,
@@ -2511,7 +2519,7 @@ mod tests {
         let updated = super::load_prefs(Some(&dir));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((first.whats_new_seen.as_str(), updated.whats_new_seen.as_str()), (crate::ui::whats_new::VERSION, ""));
-        assert!(updated.show_whats_new && updated.announce_updates && updated.skin_tone == 3);
+        assert!(updated.show_whats_new && updated.announce_updates && updated.team_messages && updated.skin_tone == 3);
     }
 
     #[test]

@@ -125,6 +125,7 @@ pub mod discover;
 pub mod voice_notice;
 pub mod streamer_notice;
 pub mod updates;
+mod team_message;
 pub mod whats_new;
 pub mod typed_shortcuts;
 pub mod toast;
@@ -486,6 +487,8 @@ impl RustCord {
         self.view_as_notice_ui(ctx);
         let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
         let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
+        let free = !notice && self.store.view_as.is_none();
+        let notice = self.team_message_ui(ctx, free) || notice;
         let notice = (!notice && self.store.view_as.is_none() && self.update_notice_ui(ctx)) || notice;
         // One notice at a time: the badge's waits for the others.
         let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {

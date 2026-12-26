@@ -704,6 +704,8 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::Plugins, "Rencord Plugins", icon::PLUGIN, &[]),
             page(SettingsTab::Themes, "Themes", "appearance", &[]),
             page(SettingsTab::ProcessViewer, "Process Viewer", "developer", &[]),
+            // (Listed only where they can be sent from.)
+            page(SettingsTab::TeamMessages, "Team Messages", icon::ANNOUNCEMENT, &[]),
             page(SettingsTab::Experimental, "Experimental", "experimental", &[]),
             page(SettingsTab::About, "About", icon::HELP, &[]),
         ],
@@ -891,7 +893,7 @@ impl RustCord {
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some());
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm;
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -991,6 +993,7 @@ impl RustCord {
                 for (group, pages) in NAV {
                     let hit = |p: &Page| {
                         (p.tab != SettingsTab::RegisteredGames || games_on)
+                            && (p.tab != SettingsTab::TeamMessages || crate::team_message::send::able())
                             && (p.tab != SettingsTab::GameOverlay || cfg!(any(windows, target_os = "linux", target_os = "macos")))
                             && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
                     };
@@ -1136,6 +1139,7 @@ impl RustCord {
                             SettingsTab::Connections => self.connections_tab(ui, &t),
                             SettingsTab::Developer => self.developer_tab(ui, &t),
                             SettingsTab::ProcessViewer => self.process_viewer_tab(ui, &t),
+                            SettingsTab::TeamMessages => self.team_messages_tab(ui, &t),
                             SettingsTab::Experimental => self.experimental_tab(ui, &t),
                             SettingsTab::Plugins => self.plugins_tab(ui, &t),
                             SettingsTab::Themes => self.themes_tab(ui, &t),
@@ -4630,6 +4634,14 @@ impl RustCord {
         if let Some(on) = toggle_row(ui, t, "Announce new versions", desc, self.prefs.announce_updates) {
             self.prefs.announce_updates = on;
             updater.set_announce(on);
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
+        }
+        // (They come with the look for new versions.)
+        let looks = updater.enabled() || self.prefs.announce_updates;
+        let desc = "Now and then the RustCord team may post a short note in an orange bar at the top, such as news of an outage. Plain text, never a link, and RustCord shows only what the team signed.";
+        if let Some(on) = looks.then(|| toggle_row(ui, t, "Show RustCord team messages", desc, self.prefs.team_messages)).flatten() {
+            self.prefs.team_messages = on;
+            self.team_messages.set_wanted(on);
             crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
         let status = updater.status();

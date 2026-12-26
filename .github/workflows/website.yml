@@ -13,7 +13,8 @@
 # with Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
 # BMC_TOKEN (from developers.buymeacoffee.com) is optional: without it the site
 # keeps the donations it already shows.
-# Run it by hand (Actions > Website > Run workflow) after a change to website/.
+# Run it by hand (Actions > Website > Run workflow) after a change to website/. The maintainer's
+# RustCord runs it to publish a message from the RustCord team (website/lib/team-message.js).
 name: Website
 
 on:
@@ -22,6 +23,10 @@ on:
   schedule:
     - cron: "41 * * * *"
   workflow_dispatch:
+    inputs:
+      message:
+        description: A signed message from the RustCord team (RustCord's own Team Messages page fills this in)
+        required: false
 
 permissions:
   contents: read
@@ -69,6 +74,8 @@ jobs:
         working-directory: website
         env:
           BMC_TOKEN: ${{ secrets.BMC_TOKEN }}
+          # The build checks its signature. (Only ever a variable, never part of a command.)
+          TEAM_MESSAGE: ${{ inputs.message }}
         run: node build.mjs
 
       - name: Is the live site out of date?

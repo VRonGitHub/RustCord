@@ -1,0 +1,154 @@
+//! Writing one: only on the maintainer's PC, which has the secret half of [`KEY`], sealed to
+//! their Windows account (`rustcord-sign keygen message`). RustCord signs the message and hands
+//! it to GitHub's own program, `gh`, which is logged in there: it starts the Website workflow,
+//! which checks the message and puts it on rustcord.app. RustCord sees no GitHub login, and
+//! there is no address that takes messages in.
+
+use super::{now, signed_text, Mailbox, KEY};
+use ed25519_dalek::{Signer, SigningKey};
+use eframe::egui;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// How long a message stays up.
+const FOR: u64 = 24 * 3600;
+/// How long `gh` gets, and then the website, before the page says something went wrong.
+const GH: Duration = Duration::from_secs(60);
+const SITE: Duration = Duration::from_secs(8 * 60);
+
+#[derive(Clone, Default, PartialEq)]
+pub enum Progress {
+    #[default]
+    Idle,
+    /// On its way to the website.
+    Sending,
+    /// On the website (true: a message; false: the last one was taken back).
+    Up(bool),
+    Failed(String),
+}
+
+/// Settings → Team Messages.
+#[derive(Default)]
+pub struct Desk {
+    pub draft: String,
+    /// "Send this to everyone?" is up.
+    pub confirm: bool,
+    progress: Arc<Mutex<Progress>>,
+}
+
+impl Desk {
+    pub fn progress(&self) -> Progress {
+        self.progress.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// Send `text` to everyone; without one, take the last message back.
+    pub fn send(&self, text: &str, mailbox: &Mailbox, ctx: &egui::Context) {
+        let last = mailbox.newest();
+        // (Later than the last one, whatever the clock says, or nobody would take it in.)
+        let sent = now().max(mailbox.seen.load(Relaxed) + 1);
+        // (A message taken back stays taken back until it would have ended.)
+        let until = if text.is_empty() { last.map_or(sent, |m| m.until) } else { sent + FOR };
+        let (text, mailbox, progress, ctx) = (text.to_string(), mailbox.clone(), self.progress.clone(), ctx.clone());
+        let set = move |to| {
+            if let Ok(mut p) = progress.lock() {
+                *p = to;
+            }
+            ctx.request_repaint();
+        };
+        set(Progress::Sending);
+        let done = set.clone();
+        let spawned = std::thread::Builder::new().name("team-message".into()).spawn(move || {
+            done(match deliver(sent, until, &text, &mailbox) {
+                Ok(()) => Progress::Up(!text.is_empty()),
+                Err(e) => Progress::Failed(e),
+            })
+        });
+        if let Err(e) = spawned {
+            set(Progress::Failed(e.to_string()));
+        }
+    }
+}
+
+/// Whether this PC has the key. (Looked up once.)
+pub fn able() -> bool {
+    static ABLE: OnceLock<bool> = OnceLock::new();
+    *ABLE.get_or_init(|| key().is_some())
+}
+
+/// The secret key, read from its file each time it's needed. None for one that isn't [`KEY`]'s.
+fn key() -> Option<SigningKey> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let file = PathBuf::from(std::env::var_os("USERPROFILE")?).join(".rustcord-release").join("message-key");
+    let secret: [u8; 32] = crate::cache::unseal_bare(&std::fs::read(file).ok()?)?.try_into().ok()?;
+    Some(SigningKey::from_bytes(&secret)).filter(|key| key.verifying_key().to_bytes() == KEY)
+}
+
+fn deliver(sent: u64, until: u64, text: &str, mailbox: &Mailbox) -> Result<(), String> {
+    let key = key().ok_or("The key isn't on this PC")?;
+    let signature: String = key.sign(signed_text(sent, until, text).as_bytes()).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    drop(key);
+    let message = serde_json::json!({ "sent": sent, "until": until, "text": text, "signature": signature });
+    // (What nobody would accept isn't sent.)
+    super::read(&message, &KEY, now()).ok_or("RustCord wouldn't accept this message itself")?;
+    publish(&serde_json::json!({ "message": message.to_string() }).to_string())?;
+    log::info!("team message: handed to GitHub");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent("RustCord").build().map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    while start.elapsed() < SITE {
+        if let Some(file) = runtime.block_on(crate::updater::newest_file(&client)) {
+            mailbox.receive(&file);
+            if mailbox.newest().is_some_and(|m| m.sent == sent && m.text == text) {
+                return Ok(());
+            }
+        }
+        std::thread::sleep(Duration::from_secs(10));
+    }
+    Err("It isn't on rustcord.app after 8 minutes. The Website workflow on GitHub (Actions) says why".into())
+}
+
+/// Start the Website workflow with `inputs` (JSON), through `gh`.
+fn publish(inputs: &str) -> Result<(), String> {
+    // Dev aid: write them to this file instead.
+    if let Ok(file) = crate::diagnostics::dev_var("RUSTCORD_DEV_PUBLISH") {
+        return std::fs::write(file, inputs).map_err(|e| e.to_string());
+    }
+    // (By its full path, not whatever PATH finds.)
+    let programs = std::env::var_os("ProgramFiles").unwrap_or_default();
+    let mut gh = Command::new(Path::new(&programs).join("GitHub CLI").join("gh.exe"));
+    gh.args(["workflow", "run", "website.yml", "--repo", "github.com/VRonGitHub/RustCord", "--ref", "main", "--json"]);
+    gh.env("GH_PROMPT_DISABLED", "1").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        gh.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = gh.spawn().map_err(|e| format!("Couldn't start GitHub's program, gh ({e})"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(inputs.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if start.elapsed() > GH => {
+                let _ = child.kill();
+                return Err("GitHub didn't answer".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let mut why = String::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(2000).read_to_string(&mut why);
+    }
+    Err(format!("GitHub said no: {}", why.lines().next().unwrap_or("no reason given")))
+}

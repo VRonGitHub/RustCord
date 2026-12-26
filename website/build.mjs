@@ -21,6 +21,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { donations } from "./lib/donations.js";
+import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -287,6 +288,29 @@ async function loadDonations(offline) {
   }
 }
 
+// The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),
+// or the one that is up already, until it ends. The build fails for one that isn't genuine.
+async function teamMessage(offline) {
+  const now = Math.floor(Date.now() / 1000);
+  const given = process.env.TEAM_MESSAGE ? JSON.parse(process.env.TEAM_MESSAGE) : null;
+  if (given && !newestMessage([given], now)) throw new Error("TEAM_MESSAGE isn't signed with RustCord's message key, or has ended");
+  const previous = join(DIST, "latest.json");
+  if (offline) return newestMessage([given, existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")).message : null], now);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(`${SITE}/latest.json`, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return newestMessage([given, (await response.json()).message], now);
+    } catch (error) {
+      if (attempt < 3) continue;
+      // (An hourly build can wait for the next one; a release's can't.)
+      if (!given && process.env.GITHUB_EVENT_NAME === "schedule") throw error;
+      console.log(`the message on the live site is left out: ${error.message}`);
+      return newestMessage([given], now);
+    }
+  }
+}
+
 // The Windows setup's checksum and the commit its tag points at, for the home page's
 // "gh release verify-asset" terminal. Null when GitHub can't say: the lines are left out.
 async function verifyDetails(stable) {
@@ -420,7 +444,7 @@ function donateNames(given, locale, messages) {
 
 async function main() {
   const offline = process.argv.includes("--offline");
-  const [data, given] = await Promise.all([loadData(offline), loadDonations(offline)]);
+  const [data, given, message] = await Promise.all([loadData(offline), loadDonations(offline), teamMessage(offline)]);
   const { all, problems } = loadMessages();
 
   rmSync(DIST, { recursive: true, force: true });
@@ -436,8 +460,9 @@ async function main() {
   writeFileSync(join(DIST, "build.json"), `${JSON.stringify(data, null, 2)}\n`);
   if (given) writeFileSync(join(DIST, "donations.json"), `${JSON.stringify(given)}\n`);
   // Every running RustCord reads this one every few minutes (apps/rustcord/src/updater.rs),
-  // so it is a static file, not a Function, and holds nothing but the version numbers.
-  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version };
+  // so it is a static file, not a Function, and holds nothing but the version numbers and the
+  // team's message, if there is one. (RustCord reads 4 KB at most.)
+  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version, ...(message && { message }) };
   writeFileSync(join(DIST, "latest.json"), `${JSON.stringify(newest)}\n`);
   mkdirSync(join(DIST, "download"), { recursive: true });
   for (const os of ["windows", "macos", "linux", "windows-arm64", "linux-arm64"]) {

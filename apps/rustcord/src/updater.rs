@@ -34,6 +34,9 @@
 //! RustCord still looks while the bar is on (Settings → About), and downloads
 //! a version only once you press the bar's "Update Now".
 //!
+//! `latest.json` can also hold a message from the RustCord team, which this
+//! thread hands on (see `team_message.rs`).
+//!
 //! Betas (GitHub pre-releases, such as 0.4.50-beta.1) aren't GitHub's latest
 //! release, so nobody gets one unless "Get beta updates" is switched on in
 //! Settings → About (the file `beta-updates` in the config folder, "1" = on):
@@ -53,6 +56,8 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use crate::team_message::Mailbox;
 
 /// The latest published (not draft, not pre-release) release.
 const LATEST: &str = "https://api.github.com/repos/VRonGitHub/RustCord/releases/latest";
@@ -79,7 +84,7 @@ const UPDATE_KEY: [u8; 32] = [
 ];
 /// The newest version numbers, `{"stable":"0.4.57","beta":"0.4.58-beta.1"}`: a
 /// static file on RustCord's website, written by its build (website/build.mjs)
-/// on every release.
+/// on every release. A message from the RustCord team may be beside them.
 const NEWEST: &str = "https://rustcord.app/latest.json";
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 /// Between two checks on GitHub, and between two looks at [`NEWEST`].
@@ -147,6 +152,8 @@ pub struct Updater {
     /// The bar that announces new versions is on: look for them with
     /// automatic updates off, too.
     announce: Arc<AtomicBool>,
+    /// The RustCord team's messages, read along the way.
+    messages: Mailbox,
     /// None for a copy that wasn't installed: it only says when a new
     /// version is out.
     install: Option<Install>,
@@ -158,7 +165,7 @@ impl Updater {
     /// Start checking in the background (see the module's notes). None for
     /// a development build that wasn't installed. `announce`: the bar that
     /// announces new versions is on.
-    pub fn start(ctx: &eframe::egui::Context, announce: bool) -> Option<Self> {
+    pub fn start(ctx: &eframe::egui::Context, announce: bool, messages: Mailbox) -> Option<Self> {
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
         // so an update can be tried from start to end. On Windows it goes to
@@ -179,6 +186,7 @@ impl Updater {
             beta: betas_on(),
             check_now,
             announce: Arc::new(AtomicBool::new(announce)),
+            messages,
             install,
             unstarted: Some((wake, ctx.clone(), version, first)),
         };
@@ -198,6 +206,7 @@ impl Updater {
             beta: false,
             check_now: std::sync::mpsc::channel().0,
             announce: Default::default(),
+            messages: Mailbox::new(false, 0),
             install: None,
             unstarted: None,
         }
@@ -206,8 +215,8 @@ impl Updater {
     /// Start the checking thread (once).
     fn spawn(&mut self) {
         let Some((wake, ctx, version, first)) = self.unstarted.take() else { return };
-        let (shared, place, announce) = (self.status.clone(), self.install.clone(), self.announce.clone());
-        if let Err(e) = std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, place.as_ref(), &announce, version, first)) {
+        let (shared, place, announce, messages) = (self.status.clone(), self.install.clone(), self.announce.clone(), self.messages.clone());
+        if let Err(e) = std::thread::Builder::new().name("updater".into()).spawn(move || run(&shared, &wake, &ctx, place.as_ref(), &announce, &messages, version, first)) {
             log::warn!("updater: couldn't start ({e})");
         }
     }
@@ -598,7 +607,8 @@ fn run_installer(file: &Path, dir: &Path, version: &str) -> Result<(), String> {
 
 /// The background thread: `installed` is the running version, and the first
 /// check comes after `first`.
-fn run(status: &Mutex<Status>, wake: &Receiver<Ask>, ctx: &eframe::egui::Context, install: Option<&Install>, announce: &AtomicBool, mut installed: String, first: Duration) {
+#[allow(clippy::too_many_arguments)]
+fn run(status: &Mutex<Status>, wake: &Receiver<Ask>, ctx: &eframe::egui::Context, install: Option<&Install>, announce: &AtomicBool, messages: &Mailbox, mut installed: String, first: Duration) {
     let set = |s: Status| {
         if let Ok(mut current) = status.lock() {
             *current = s;
@@ -636,9 +646,13 @@ fn run(status: &Mutex<Status>, wake: &Receiver<Ask>, ctx: &eframe::egui::Context
             let now = Instant::now();
             look = now + EVERY_LOOK;
             let looking = automatic || (install.is_some() && announce.load(Relaxed));
+            let newest = looking.then(|| runtime.block_on(newest_file(&client))).flatten();
+            if messages.wanted() && newest.as_ref().is_some_and(|file| messages.receive(file)) {
+                ctx.request_repaint();
+            }
             if now < check {
                 // Between checks: is a version out that isn't known yet?
-                match looking.then(|| runtime.block_on(newest_out(&client, betas))).flatten() {
+                match newest.and_then(|file| named_version(&file, betas)) {
                     // (Known from here on, so a failed update waits for its next try.)
                     Some(version) if newer(&version, &known) => known = version,
                     _ => continue,
@@ -704,21 +718,24 @@ fn run(status: &Mutex<Status>, wake: &Receiver<Ask>, ctx: &eframe::egui::Context
     }
 }
 
-/// The newest version named in [`NEWEST`] (with `betas`, a beta counts).
-/// None without an answer: the next check on GitHub finds it.
-async fn newest_out(client: &reqwest::Client, betas: bool) -> Option<String> {
-    let mut answer = client.get(NEWEST).timeout(Duration::from_secs(20)).send().await.and_then(|r| r.error_for_status()).ok()?;
+/// What [`NEWEST`] says. None without an answer: the next look, or the next
+/// check on GitHub, finds it.
+pub async fn newest_file(client: &reqwest::Client) -> Option<serde_json::Value> {
+    // (Dev aid: another address.)
+    let url = crate::diagnostics::dev_var("RUSTCORD_DEV_NEWEST").unwrap_or_else(|_| NEWEST.into());
+    let mut answer = client.get(url).timeout(Duration::from_secs(20)).send().await.and_then(|r| r.error_for_status()).ok()?;
     let mut body = Vec::new();
     while let Some(part) = answer.chunk().await.ok()? {
         body.extend_from_slice(&part);
-        // (It's some 50 bytes.)
+        // (It's some 50 bytes, and at most 1.5 KB with a message.)
         if body.len() > 4096 {
             return None;
         }
     }
-    named_version(&serde_json::from_slice(&body).ok()?, betas)
+    serde_json::from_slice(&body).ok()
 }
 
+/// The newest version `newest` ([`NEWEST`]) names; with `betas`, a beta counts.
 fn named_version(newest: &serde_json::Value, betas: bool) -> Option<String> {
     newest[if betas { "beta" } else { "stable" }].as_str().filter(|v| v.len() <= 40).map(str::to_string)
 }
@@ -754,6 +771,11 @@ fn update_message(version: &str, sha256: &str) -> String {
 /// Whether `signature` (a `.sig` file: 128 hex digits) is `key`'s signature
 /// of `version`'s installer with this SHA-256.
 fn signed_by(key: &[u8; 32], version: &str, sha256: &str, signature: &str) -> bool {
+    verify(key, update_message(version, sha256).as_bytes(), signature)
+}
+
+/// Whether `signature` (128 hex digits) is `key`'s Ed25519 signature of `message`.
+pub fn verify(key: &[u8; 32], message: &[u8], signature: &str) -> bool {
     use ed25519_dalek::{Signature, VerifyingKey};
     let signature = signature.trim();
     if signature.len() != 128 || !signature.is_ascii() {
@@ -765,7 +787,7 @@ fn signed_by(key: &[u8; 32], version: &str, sha256: &str, signature: &str) -> bo
         *byte = b;
     }
     let Ok(key) = VerifyingKey::from_bytes(key) else { return false };
-    key.verify_strict(update_message(version, sha256).as_bytes(), &Signature::from_bytes(&bytes)).is_ok()
+    key.verify_strict(message, &Signature::from_bytes(&bytes)).is_ok()
 }
 
 /// The latest release's version, and GitHub's description of it; with

@@ -73,6 +73,7 @@ mod streamer;
 mod style;
 mod svg;
 mod system_fonts;
+mod team_message;
 mod theme_files;
 mod time_query;
 mod translate;

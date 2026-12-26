@@ -16,6 +16,10 @@
 //! rustcord-sign import                  seal a secret key (hex, on standard input) as the key
 //! ```
 //!
+//! `keygen`, `public`, `export` and `import` followed by `message` do the same for the key that
+//! signs the RustCord team's messages (apps/rustcord/src/team_message.rs), which signs nothing
+//! else: `%USERPROFILE%\.rustcord-release\message-key`.
+//!
 //! The key file is `%USERPROFILE%\.rustcord-release\update-key` (not under
 //! AppData, which packaged apps see a copy of), or the file
 //! `RUSTCORD_UPDATE_KEY` names. build-installer.cmd signs the installer with
@@ -29,12 +33,18 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["keygen"] => keygen(),
         ["sign", file, version] => sign(file, version),
-        ["public"] => load().map(|key| println!("{}", hex(key.verifying_key().as_bytes()))),
-        ["export"] => load().map(|key| println!("{}", hex(&key.to_bytes()))),
-        ["import"] => import(),
-        _ => Err("usage: rustcord-sign keygen | sign <file> <version> | public | export | import".into()),
+        [command, rest @ ..] if matches!(rest, [] | ["message"]) => {
+            let which = if rest.is_empty() { Which::Update } else { Which::Message };
+            match *command {
+                "keygen" => keygen(which),
+                "public" => load(which).map(|key| println!("{}", hex(key.verifying_key().as_bytes()))),
+                "export" => load(which).map(|key| println!("{}", hex(&key.to_bytes()))),
+                "import" => import(which),
+                _ => Err(USAGE.into()),
+            }
+        }
+        _ => Err(USAGE.into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -45,32 +55,44 @@ fn main() -> ExitCode {
     }
 }
 
-fn key_file() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("RUSTCORD_UPDATE_KEY") {
+const USAGE: &str = "usage: rustcord-sign sign <file> <version> | keygen [message] | public [message] | export [message] | import [message]";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Which {
+    Update,
+    Message,
+}
+
+fn key_file(which: Which) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("RUSTCORD_UPDATE_KEY").filter(|_| which == Which::Update) {
         return Ok(PathBuf::from(path));
     }
     let home = std::env::var_os("USERPROFILE").ok_or("USERPROFILE isn't set")?;
-    Ok(PathBuf::from(home).join(".rustcord-release").join("update-key"))
+    Ok(PathBuf::from(home).join(".rustcord-release").join(if which == Which::Update { "update-key" } else { "message-key" }))
 }
 
-fn keygen() -> Result<(), String> {
-    let path = key_file()?;
+fn keygen(which: Which) -> Result<(), String> {
+    let path = key_file(which)?;
     if path.exists() {
-        return Err(format!("{} already exists: a new key would stop installed copies from updating", path.display()));
+        return Err(format!("{} already exists: installed copies wouldn't accept what a new key signs", path.display()));
     }
     let mut secret = [0u8; 32];
     getrandom::getrandom(&mut secret).map_err(|e| format!("no random numbers: {e}"))?;
     save(&path, &secret)?;
     let key = ed25519_dalek::SigningKey::from_bytes(&secret);
     println!("Key saved to {}", path.display());
-    println!("Public key (UPDATE_KEY in apps/rustcord/src/updater.rs):");
+    let (place, without) = match which {
+        Which::Update => ("UPDATE_KEY in apps/rustcord/src/updater.rs", "Back it up offline (`rustcord-sign export`): without it, installed copies can't be updated any more."),
+        Which::Message => ("KEY in apps/rustcord/src/team_message.rs and website/lib/team-message.js", "Lost, or in someone else's hands: make a new one and release a RustCord with it."),
+    };
+    println!("Public key ({place}):");
     println!("{}", hex(key.verifying_key().as_bytes()));
-    println!("Back it up offline (`rustcord-sign export`): without it, installed copies can't be updated any more.");
+    println!("{without}");
     Ok(())
 }
 
-fn import() -> Result<(), String> {
-    let path = key_file()?;
+fn import(which: Which) -> Result<(), String> {
+    let path = key_file(which)?;
     if path.exists() {
         return Err(format!("{} already exists", path.display()));
     }
@@ -90,8 +112,8 @@ fn save(path: &std::path::Path, secret: &[u8; 32]) -> Result<(), String> {
     std::fs::write(path, sealed).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn load() -> Result<ed25519_dalek::SigningKey, String> {
-    let path = key_file()?;
+fn load(which: Which) -> Result<ed25519_dalek::SigningKey, String> {
+    let path = key_file(which)?;
     let sealed = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let secret: [u8; 32] = dpapi::open(&sealed).and_then(|b| b.try_into().ok()).ok_or("the key file isn't one sealed by this Windows account")?;
     Ok(ed25519_dalek::SigningKey::from_bytes(&secret))
@@ -100,7 +122,7 @@ fn load() -> Result<ed25519_dalek::SigningKey, String> {
 fn sign(file: &str, version: &str) -> Result<(), String> {
     use ed25519_dalek::Signer;
     use sha2::Digest;
-    let key = load()?;
+    let key = load(Which::Update)?;
     let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
     let sha256 = hex(&sha2::Sha256::digest(&bytes));
     let signature = key.sign(update_message(version, &sha256).as_bytes());

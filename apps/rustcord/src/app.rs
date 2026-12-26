@@ -76,6 +76,8 @@ pub enum SettingsTab {
     Connections,
     Developer,
     ProcessViewer,
+    /// (Only on the PC that can send them.)
+    TeamMessages,
     Experimental,
     Plugins,
     Themes,
@@ -750,6 +752,11 @@ pub struct RustCord {
     pub christmas: bool,
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
+    /// The RustCord team's message (`team_message`), one being tried out here
+    /// only, and the page that sends one.
+    pub team_messages: crate::team_message::Mailbox,
+    pub team_test: Option<String>,
+    pub team_desk: crate::team_message::send::Desk,
     /// Your Nitro client theme's colours (from the account settings).
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
@@ -997,7 +1004,8 @@ impl RustCord {
         let frame_check = (check_frame || crate::diagnostics::dev_var_os("RUSTCORD_DEV_FRAME_SHIFT").is_some()).then(crate::window_frame::Check::soon);
 
         let invites = crate::invites::Invites::new(prefs.invite_lookup_failures.clone(), crate::ui::invite_card::wall_ms());
-        let updater = crate::updater::Updater::start(&cc.egui_ctx, prefs.announce_updates);
+        let team_messages = crate::team_message::Mailbox::new(prefs.team_messages, prefs.team_message_seen);
+        let updater = crate::updater::Updater::start(&cc.egui_ctx, prefs.announce_updates, team_messages.clone());
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             backend,
@@ -1279,6 +1287,9 @@ impl RustCord {
             badge_window: None,
             christmas: false,
             whats_new: false,
+            team_messages,
+            team_test: None,
+            team_desk: Default::default(),
             client_theme: Default::default(),
             account_proto: Default::default(),
             account_edit: Default::default(),
@@ -3802,6 +3813,7 @@ impl RustCord {
                     "settings-plugins" => SettingsTab::Plugins,
                     "settings-process" => SettingsTab::ProcessViewer,
                     "settings-experimental" => SettingsTab::Experimental,
+                    "settings-team" => SettingsTab::TeamMessages,
                     "settings-language" => SettingsTab::Language,
                     _ => SettingsTab::Account,
                 };
@@ -3837,6 +3849,10 @@ impl RustCord {
             }
             "whats-new" => {
                 self.whats_new = true;
+                return;
+            }
+            "team-message" => {
+                self.team_test = Some(crate::diagnostics::dev_var("RUSTCORD_DEV_TEXT").unwrap_or_else(|_| "Voice calls are failing for some people right now. It's on Discord's side, and it should be fixed soon.".into()));
                 return;
             }
             // The bar for a version that is ready, out (this copy can install
