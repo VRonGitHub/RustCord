@@ -197,6 +197,7 @@ fn settings_tab(seg: &[&str]) -> SettingsTab {
 /// Convert a `discord://` deep link (`discord://-/channels/...`, `discord:///...`,
 /// `discord://channels/...`, `discord://discord.com/invite/...`) into the
 /// equivalent `https://discord.com/...` URL if [`in_app`] recognises it.
+#[cfg(any(target_os = "linux", test))]
 pub fn discord_uri_to_web(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.len() > 2048 || raw.chars().any(|c| c.is_control()) {

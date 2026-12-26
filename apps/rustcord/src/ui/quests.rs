@@ -105,6 +105,7 @@ fn beat_after(quest: &Quest) -> Duration {
 
 /// A game's program as the desktop app names it in a heartbeat: the last two
 /// parts of its path, in lower case.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn executable_path(path: &str) -> String {
     let path = path.to_lowercase().replace('\\', "/");
     let mut parts: Vec<&str> = path.trim_end_matches('/').rsplit('/').take(2).collect();
