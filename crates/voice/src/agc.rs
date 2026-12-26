@@ -8,8 +8,9 @@
 //! pumped up in the pauses.
 use crate::Frame;
 
-/// The speech level (20 ms RMS, dBFS) the gain aims for: a typical Discord voice.
-const TARGET_DB: f32 = -20.0;
+/// The speech level (20 ms RMS, dBFS) the gain aims for. Speech ends up within
+/// a few dB of what WebRTC's own gain control (AGC2) makes of it.
+const TARGET_DB: f32 = -25.0;
 /// The most a quiet microphone is raised.
 const MAX_GAIN_DB: f32 = 30.0;
 /// Gain changes per 20 ms frame of speech: up 10 dB/s, down 30 dB/s; the first second
@@ -28,11 +29,17 @@ const VOICED_FRAMES: u8 = 3;
 const FLOOR_RISE_DB: f32 = 0.1;
 /// Limiter ceiling: -1 dBFS.
 const PEAK: f32 = 0.891;
+/// The limiter looks at 2.5 ms at a time and turns down over the 2.5 ms before a peak.
+const BLOCK: usize = 120;
+/// ... and lets go again at 40 dB/s (0.1 dB a block): faster is heard as a rattle.
+const RELEASE: f32 = 1.0116;
 
 pub(crate) struct Agc {
     gain_db: f32,
     /// The linear gain the last frame ended on, so gain changes ramp instead of stepping.
     applied: f32,
+    /// What the limiter takes off that at the end of the last frame (1.0: nothing).
+    limit: f32,
     speech_db: Option<f32>,
     floor_db: f32,
     speech_frames: u32,
@@ -45,6 +52,7 @@ impl Default for Agc {
         Self {
             gain_db: 0.0,
             applied: 1.0,
+            limit: 1.0,
             speech_db: None,
             floor_db: -60.0,
             speech_frames: 0,
@@ -68,21 +76,38 @@ impl Agc {
             let wanted = (TARGET_DB - speech).clamp(0.0, MAX_GAIN_DB);
             self.gain_db += (wanted - self.gain_db).clamp(-FALL_DB.max(step), step);
         }
-        let peak = frame
-            .iter()
-            .filter(|sample| sample.is_finite())
-            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
-        let ceiling = if peak > 0.0 { PEAK / peak } else { f32::MAX };
-        let end = 10f32.powf(self.gain_db / 20.0).min(ceiling);
-        let start = self.applied.min(ceiling);
+        let start = std::mem::replace(&mut self.applied, 10f32.powf(self.gain_db / 20.0));
+        let end = self.applied;
         if start != 1.0 || end != 1.0 {
             let step = (end - start) / frame.len() as f32;
             for (index, sample) in frame.iter_mut().enumerate() {
-                *sample = (*sample * (start + step * index as f32)).clamp(-1.0, 1.0);
+                *sample *= start + step * index as f32;
             }
         }
-        self.applied = end;
-        20.0 * end.log10()
+        self.limit(frame);
+        20.0 * (end * self.limit).log10()
+    }
+
+    /// Keeps peaks under [`PEAK`] without a step in the gain, which is heard as a crackle.
+    fn limit(&mut self, frame: &mut Frame) {
+        let mut most = [1.0f32; 960 / BLOCK];
+        for (most, block) in most.iter_mut().zip(frame.as_chunks::<BLOCK>().0) {
+            let peak = block.iter().filter(|sample| sample.is_finite()).fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+            *most = (PEAK / peak.max(PEAK)).min(1.0);
+        }
+        if self.limit == 1.0 && most.iter().all(|most| *most == 1.0) {
+            return;
+        }
+        for (index, block) in frame.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate() {
+            let next = most.get(index + 1).copied().unwrap_or(1.0);
+            let end = (self.limit * RELEASE).min(most[index]).min(next);
+            let step = (end - self.limit) / BLOCK as f32;
+            for (i, sample) in block.iter_mut().enumerate() {
+                // (Clamped: a peak in a frame's first 2.5 ms comes without warning.)
+                *sample = (*sample * (self.limit + step * i as f32)).clamp(-PEAK, PEAK);
+            }
+            self.limit = end;
+        }
     }
 }
 
@@ -115,7 +140,7 @@ mod tests {
             let mut frame = if n % 10 == 9 { tone(-70.0, n * 960) } else { tone(-40.0, n * 960) };
             gain = agc.apply(&mut frame);
         }
-        assert!((gain - 20.0).abs() < 1.0, "raised by about 20 dB: {gain}");
+        assert!((gain - 15.0).abs() < 1.0, "raised by about 15 dB: {gain}");
         let mut frame = tone(-40.0, 0);
         agc.apply(&mut frame);
         let level = crate::activity::level_db(&frame);
@@ -206,7 +231,7 @@ mod tests {
             }
             gain = agc.apply(&mut frame);
         }
-        assert!((15.0..25.0).contains(&gain), "raised by about 20 dB: {gain}");
+        assert!((10.0..20.0).contains(&gain), "raised by about 15 dB: {gain}");
     }
 
     #[test]
@@ -245,5 +270,31 @@ mod tests {
         let mut shout = tone(-6.0, 0);
         agc.apply(&mut shout);
         assert!(shout.iter().all(|sample| sample.abs() <= PEAK + 1e-4));
+    }
+
+    #[test]
+    fn the_limiter_never_steps_the_gain() {
+        let mut agc = Agc::default();
+        for n in 0..150 {
+            agc.apply(&mut tone(-40.0, n * 960));
+        }
+        // A shout, and the quiet voice again. The gain between two samples is output / input.
+        let mut last: Option<f32> = None;
+        for n in 150..170 {
+            let before = tone(if n < 155 { -14.0 } else { -40.0 }, n * 960);
+            let mut after = before;
+            agc.apply(&mut after);
+            for (before, after) in before.iter().zip(after) {
+                assert!(after.abs() <= PEAK);
+                // (Not where it is clamped, or too close to zero to tell.)
+                if before.abs() < 0.002 || after.abs() > PEAK * 0.98 {
+                    last = None;
+                    continue;
+                }
+                let gain = 20.0 * (after / before).log10();
+                assert!(last.is_none_or(|last| (gain - last).abs() < 0.3), "{last:?} -> {gain}");
+                last = Some(gain);
+            }
+        }
     }
 }
