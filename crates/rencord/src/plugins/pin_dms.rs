@@ -62,6 +62,26 @@ pub enum DmRow {
     Channel(Id),
 }
 
+/// The groups as the plugin's first version kept them, for an account whose
+/// list hasn't been saved since.
+fn first_version(settings: &PluginSettings, me: &str) -> Result<Vec<Category>, &'static str> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct Group {
+        name: String,
+        color: u32,
+        channels: Vec<Id>,
+        collapsed: bool,
+    }
+    let groups: Vec<Group> = match settings.values().get(&format!("groups:{me}")) {
+        None => return Ok(Vec::new()),
+        Some(SettingValue::Text(raw)) => serde_json::from_str(raw).map_err(|_| "PinDMs: invalid groups for this account")?,
+        _ => return Err("PinDMs: invalid groups for this account"),
+    };
+    let category = |(i, g): (usize, Group)| Category { id: format!("group-{i}"), name: g.name, color: g.color, channels: g.channels, collapsed: g.collapsed };
+    Ok(groups.into_iter().enumerate().map(category).collect())
+}
+
 impl Pins {
     /// Only decode the current account. Never replace an unreadable list with an empty one.
     pub fn load(settings: &PluginSettings, me: Id) -> Result<Self, &'static str> {
@@ -73,7 +93,7 @@ impl Pins {
         };
         let categories = match other.remove(&me) {
             Some(list) => serde_json::from_value(list).map_err(|_| "PinDMs: invalid categories for this account")?,
-            None => Vec::new(),
+            None => first_version(settings, &me)?,
         };
         Ok(Self {
             categories,
@@ -195,6 +215,24 @@ mod tests {
         let pins = Pins::load(&s, Id(1)).unwrap();
         assert_eq!(pins.rows(dms.clone(), &HashSet::new(), |_| false), [Category(0), Category(1), Direct]);
         assert_eq!(pins.rows(dms, &HashSet::new(), |id| id == Id(1)), [Category(0), Category(1), Direct, Channel(Id(1))]);
+    }
+
+    #[test]
+    fn groups_of_the_plugins_first_version_are_carried_over() {
+        let mut s = PluginSettings::default();
+        s.set("groups:1", SettingValue::Text(r#"[{"name":"Crabs","color":3447003,"channels":["7","5"],"collapsed":true},{"name":"Work","channels":["9"]}]"#.into()));
+        let mut pins = Pins::load(&s, Id(1)).unwrap();
+        let seen: Vec<_> = pins.categories.iter().map(|c| (c.name.as_str(), c.color, c.channels.clone(), c.collapsed)).collect();
+        assert_eq!(seen, [("Crabs", 3447003, vec![Id(7), Id(5)], true), ("Work", 0, vec![Id(9)], false)]);
+        assert_ne!(pins.categories[0].id, pins.categories[1].id);
+        assert!(Pins::load(&s, Id(2)).unwrap().categories.is_empty(), "another account's stay its own");
+        // Once saved, the new list counts, also when it has been emptied.
+        pins.categories.clear();
+        s.set(CATEGORIES, pins.encode().unwrap());
+        assert!(Pins::load(&s, Id(1)).unwrap().categories.is_empty());
+        // One that can't be read is said, not replaced.
+        s.set("groups:3", SettingValue::Text("{".into()));
+        assert!(Pins::load(&s, Id(3)).is_err());
     }
 
     #[test]
