@@ -520,15 +520,18 @@ fn worker(
             // Push to Talk sends what the key is held for (its i16::MIN and i16::MAX stay
             // as they are). Otherwise, with Voice Isolation, only speech opens the gate:
             // above the input sensitivity, or above the gate's floor (-80) with
-            // automatic sensitivity.
+            // automatic sensitivity. An open microphone (Studio) has no gate: everything
+            // goes out, in the mic test too.
             let ptt = !loopback && matches!(threshold, i16::MIN | i16::MAX);
             let speech = if ptt { None } else { processing.isolation_speech() };
             let threshold = if ptt {
-                threshold
+                Some(threshold)
+            } else if crate::settings::open_mic() {
+                None
             } else if speech.is_some() && crate::settings::automatic_sensitivity() {
-                -80
+                Some(-80)
             } else {
-                threshold.saturating_add(raised.round() as i16)
+                Some(threshold.saturating_add(raised.round() as i16))
             };
             // A soundboard sound for the call (MicSoundboard) is added here: after the
             // processing and the microphone volume, so noise suppression can't take it out;

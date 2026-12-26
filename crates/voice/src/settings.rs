@@ -36,7 +36,7 @@ pub struct AudioSettings {
     /// Play your own microphone (after processing, before the send gate) on the speakers
     /// while a call captures it: off while muted or deafened.
     pub listen_to_mic: bool,
-    /// Input sensitivity: the microphone level (dBFS, `-80.0..=0.0`) above which you are sent
+    /// Input sensitivity: the microphone level (dBFS, `-100.0..=0.0`) above which you are sent
     /// and shown as speaking. Quieter sound, such as headphone bleed, is dropped.
     pub input_sensitivity_db: f32,
     /// Discord's "Automatically determine input sensitivity": while Voice Isolation runs,
@@ -44,6 +44,9 @@ pub struct AudioSettings {
     /// `input_sensitivity_db`. Without Voice Isolation it does nothing (so it never runs
     /// RNNoise by itself).
     pub automatic_sensitivity: bool,
+    /// An open microphone ("Studio", or Custom without its gate). The send gate lets everything through, whatever the
+    /// input sensitivity; mute and Push to Talk still decide.
+    pub open_mic: bool,
     /// Discord's "Stream Attenuation": how much (`0.0..=1.0`) watched Go Live audio is
     /// lowered while someone else in the call talks; `0.0` leaves it alone.
     pub stream_attenuation: f32,
@@ -61,6 +64,7 @@ impl Default for AudioSettings {
             listen_to_mic: false,
             input_sensitivity_db: f32::from(crate::audio::SEND_THRESHOLD_DB),
             automatic_sensitivity: false,
+            open_mic: false,
             stream_attenuation: 0.0,
         }
     }
@@ -69,6 +73,7 @@ impl Default for AudioSettings {
 static SENSITIVITY: std::sync::atomic::AtomicI16 =
     std::sync::atomic::AtomicI16::new(crate::audio::SEND_THRESHOLD_DB);
 static AUTO_SENSITIVITY: AtomicBool = AtomicBool::new(false);
+static OPEN_MIC: AtomicBool = AtomicBool::new(false);
 static LISTEN: AtomicBool = AtomicBool::new(false);
 static DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 /// Bumped when a chosen device changes, so the worker only reopens on real changes.
@@ -103,12 +108,13 @@ pub fn set_audio_settings(settings: &AudioSettings) {
     GAIN_CONTROL.store(settings.automatic_gain_control, Ordering::Release);
     LISTEN.store(settings.listen_to_mic, Ordering::Release);
     let sensitivity = if settings.input_sensitivity_db.is_finite() {
-        settings.input_sensitivity_db.clamp(-80.0, 0.0).round() as i16
+        settings.input_sensitivity_db.clamp(-100.0, 0.0).round() as i16
     } else {
         crate::audio::SEND_THRESHOLD_DB
     };
     SENSITIVITY.store(sensitivity, Ordering::Release);
     AUTO_SENSITIVITY.store(settings.automatic_sensitivity, Ordering::Release);
+    OPEN_MIC.store(settings.open_mic, Ordering::Release);
     let attenuation = if settings.stream_attenuation.is_finite() {
         settings.stream_attenuation.clamp(0.0, 1.0)
     } else {
@@ -137,6 +143,7 @@ pub fn audio_settings() -> AudioSettings {
         listen_to_mic: listen_to_mic(),
         input_sensitivity_db: f32::from(send_threshold_db()),
         automatic_sensitivity: AUTO_SENSITIVITY.load(Ordering::Acquire),
+        open_mic: open_mic(),
         stream_attenuation: stream_attenuation(),
     }
 }
@@ -150,6 +157,12 @@ pub(crate) fn stream_attenuation() -> f32 {
 /// to detect speech.
 pub(crate) fn automatic_sensitivity() -> bool {
     AUTO_SENSITIVITY.load(Ordering::Acquire) && ISOLATION.load(Ordering::Acquire)
+}
+
+/// The microphone is sent as it is, without a send gate ("Studio", or Custom
+/// without its gate).
+pub(crate) fn open_mic() -> bool {
+    OPEN_MIC.load(Ordering::Acquire)
 }
 
 /// "Video Hardware Acceleration" (on unless turned off).
@@ -235,6 +248,21 @@ pub(crate) fn call_threshold_db() -> i16 {
         1 => i16::MAX,
         2 => i16::MIN,
         _ => send_threshold_db(),
+    }
+}
+
+/// The level your own speaking indicator lights up at. With automatic sensitivity whatever
+/// the gate let through counts; an open microphone sends all the time, so there it is the
+/// level others are shown as speaking at.
+pub(crate) fn speaking_threshold_db() -> i16 {
+    if push_to_talk_on() {
+        call_threshold_db()
+    } else if open_mic() {
+        crate::activity::SPEAKING_DB
+    } else if automatic_sensitivity() {
+        -80
+    } else {
+        call_threshold_db()
     }
 }
 
@@ -571,15 +599,17 @@ mod tests {
             listen_to_mic: true,
             input_sensitivity_db: -200.0,
             automatic_sensitivity: true,
+            open_mic: true,
             stream_attenuation: 7.0,
         });
         let now = audio_settings();
         assert!(now.listen_to_mic && now.echo_cancellation);
-        assert_eq!(now.input_sensitivity_db, -80.0);
+        assert_eq!(now.input_sensitivity_db, -100.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));
         assert_eq!((now.input_volume, now.output_volume), (1.0, 1.0));
         assert!(now.voice_isolation && now.automatic_gain_control && now.automatic_sensitivity);
         assert!(automatic_sensitivity(), "with Voice Isolation on");
+        assert!(now.open_mic);
         assert_eq!(now.stream_attenuation, 1.0);
         assert!(device_revision() > before);
         // Changing only volumes keeps the device revision (no device reopen).
@@ -590,6 +620,21 @@ mod tests {
         });
         assert_eq!(device_revision(), revision);
         assert_eq!(output_gain(), 1.5);
+        set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
+    fn an_open_mic_lights_up_like_others_and_yields_to_push_to_talk() {
+        let _serial = test_serial();
+        set_audio_settings(&AudioSettings { open_mic: true, input_sensitivity_db: -20.0, ..AudioSettings::default() });
+        assert_eq!(speaking_threshold_db(), -45, "not the input sensitivity, which it ignores");
+        set_push_to_talk(Some(false));
+        assert_eq!(speaking_threshold_db(), i16::MAX);
+        set_push_to_talk(Some(true));
+        assert_eq!(speaking_threshold_db(), i16::MIN);
+        set_push_to_talk(None);
+        set_audio_settings(&AudioSettings { input_sensitivity_db: -20.0, ..AudioSettings::default() });
+        assert_eq!(speaking_threshold_db(), -20);
         set_audio_settings(&AudioSettings::default());
     }
 

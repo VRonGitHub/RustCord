@@ -344,6 +344,14 @@ pub struct OverlayGame {
     pub name: String,
 }
 
+/// Voice & Video's Input Profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputProfile {
+    VoiceIsolation,
+    Studio,
+    Custom,
+}
+
 /// Voice & Video choices, saved in `<config>/voice.json` (per device, like Discord's).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -358,8 +366,12 @@ pub struct VoicePrefs {
     pub input_volume: f32,
     /// Speaker volume, 0–200 %.
     pub output_volume: f32,
-    /// Input profile: Voice Isolation (noise suppression) or Studio (none).
+    /// Noise suppression: the Voice Isolation profile, or Custom's switch. Without it, and
+    /// without `studio`, the call's Noise Suppression switch was turned off.
     pub voice_isolation: bool,
+    /// Input profile: Studio, an open microphone. Stored by itself, so only picking it opens
+    /// the microphone, not turning noise suppression off (now, or before Studio was open).
+    pub studio: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
     /// (on with Voice Isolation, off in Studio), as in Discord.
     pub automatic_gain_control: bool,
@@ -368,7 +380,7 @@ pub struct VoicePrefs {
     pub echo_cancellation: bool,
     /// "Listen to Microphone": hear your own microphone while a call captures it.
     pub listen_to_mic: bool,
-    /// Input sensitivity: the level (dBFS, -70 to 0) above which your microphone is sent.
+    /// Input sensitivity: the level (dBFS, -100 to 0) above which your microphone is sent.
     pub input_sensitivity: f32,
     /// "Automatically determine input sensitivity" as chosen; `None` (never chosen) is on
     /// only while `input_sensitivity` is still the default, so a level set by hand before
@@ -423,6 +435,8 @@ pub struct VoicePrefs {
     pub toggle_streamer_mode_mods: u32,
     /// Input Profile → Custom: the processing switches are yours to set.
     pub custom_profile: bool,
+    /// Custom's "Always Open": everything is sent, whatever the input sensitivity.
+    pub always_open: bool,
     /// Chosen camera (`voice::CameraDevice::id`) and its name; `None`: the first one.
     pub camera_device: Option<String>,
     pub camera_device_name: Option<String>,
@@ -487,6 +501,7 @@ impl Default for VoicePrefs {
             input_volume: 100.0,
             output_volume: 100.0,
             voice_isolation: true,
+            studio: false,
             automatic_gain_control: true,
             echo_cancellation: true,
             listen_to_mic: false,
@@ -518,6 +533,7 @@ impl Default for VoicePrefs {
             toggle_deafen_key: 0,
             toggle_deafen_mods: 0,
             custom_profile: false,
+            always_open: false,
             camera_device: None,
             camera_device_name: None,
             always_preview_video: false,
@@ -639,13 +655,56 @@ impl VoicePrefs {
         self.voice_isolation && self.auto_sensitivity()
     }
 
-    /// The level marked on the microphone meters: the input sensitivity, or nothing
-    /// (-100) while automatic sensitivity decides.
-    pub fn meter_mark(&self) -> f32 {
-        if self.auto_sensitivity_on() {
-            -100.0
+    /// An open microphone, without a send gate: the Studio profile, or Custom's Always Open.
+    /// (Never with Push to Talk: until it has a key, the input sensitivity still applies.)
+    pub fn open_mic(&self) -> bool {
+        !self.push_to_talk
+            && match self.input_profile() {
+                Some(InputProfile::Studio) => true,
+                Some(InputProfile::Custom) => self.always_open,
+                Some(InputProfile::VoiceIsolation) | None => false,
+            }
+    }
+
+    /// The chosen input profile; `None` while the call's Noise Suppression switch is off,
+    /// which keeps the input sensitivity.
+    pub fn input_profile(&self) -> Option<InputProfile> {
+        if self.custom_profile {
+            Some(InputProfile::Custom)
+        } else if self.voice_isolation {
+            Some(InputProfile::VoiceIsolation)
         } else {
+            self.studio.then_some(InputProfile::Studio)
+        }
+    }
+
+    /// Pick an input profile. Custom starts from the noise suppression there is.
+    pub fn set_input_profile(&mut self, profile: InputProfile) {
+        self.custom_profile = profile == InputProfile::Custom;
+        self.studio = profile == InputProfile::Studio;
+        if !self.custom_profile {
+            self.voice_isolation = profile == InputProfile::VoiceIsolation;
+        }
+    }
+
+    /// The Noise Suppression switch (in a call, or Custom's). It never leads to Studio.
+    fn set_noise_suppression(&mut self, on: bool) {
+        self.voice_isolation = on;
+        self.studio = false;
+    }
+
+    /// The input sensitivity slider is what decides now (not an open microphone, nor automatic).
+    pub fn manual_sensitivity(&self) -> bool {
+        !self.open_mic() && !self.auto_sensitivity_on()
+    }
+
+    /// The level marked on the microphone meters: the input sensitivity, or nothing
+    /// (-100) while it doesn't decide.
+    pub fn meter_mark(&self) -> f32 {
+        if self.manual_sensitivity() {
             self.input_sensitivity
+        } else {
+            -100.0
         }
     }
 
@@ -667,6 +726,7 @@ impl VoicePrefs {
             listen_to_mic: self.listen_to_mic,
             input_sensitivity_db: self.input_sensitivity,
             automatic_sensitivity: self.auto_sensitivity(),
+            open_mic: self.open_mic(),
             stream_attenuation: if self.stream_attenuation { self.stream_attenuation_strength.clamp(0.0, 100.0) / 100.0 } else { 0.0 },
         }
     }
@@ -883,7 +943,7 @@ impl VoiceUi {
 
     pub fn set_voice_isolation(&mut self, on: bool) {
         if self.prefs.voice_isolation != on {
-            self.prefs.voice_isolation = on;
+            self.prefs.set_noise_suppression(on);
             self.changed();
         }
     }
@@ -2421,10 +2481,24 @@ mod tests {
         // Echo Cancellation: on with Voice Isolation (the default), off in Studio, and
         // Custom's own switch.
         assert!(a.echo_cancellation);
-        let studio = VoicePrefs { voice_isolation: false, ..p.clone() };
+        let studio = VoicePrefs { voice_isolation: false, studio: true, ..p.clone() };
         assert!(!studio.audio().echo_cancellation);
+        // Only Studio is an open microphone: Custom keeps the input sensitivity, also with
+        // every switch off.
+        assert!(studio.audio().open_mic && !studio.manual_sensitivity() && studio.meter_mark() == -100.0);
+        assert!(!a.open_mic);
+        // Push to Talk without a key yet isn't an open microphone.
+        let keyless = VoicePrefs { push_to_talk: true, ptt_key: 0, ..studio.clone() };
+        assert!(!keyless.audio().open_mic && keyless.manual_sensitivity());
         let custom = VoicePrefs { custom_profile: true, voice_isolation: false, echo_cancellation: true, ..p };
         assert!(custom.audio().echo_cancellation);
+        // Always Open is Custom's: with noise suppression too, and left alone by the others.
+        let open = VoicePrefs { always_open: true, voice_isolation: true, ..custom.clone() };
+        assert!(open.audio().open_mic && open.audio().voice_isolation && !open.manual_sensitivity());
+        assert!(!VoicePrefs { custom_profile: false, ..open.clone() }.audio().open_mic);
+        assert!(!VoicePrefs { custom_profile: false, voice_isolation: false, ..open.clone() }.audio().open_mic);
+        assert!(!VoicePrefs { push_to_talk: true, ptt_key: 0, ..open }.audio().open_mic);
+        assert!(!custom.audio().open_mic && custom.manual_sensitivity() && custom.meter_mark() == custom.input_sensitivity);
     }
 
     #[test]
@@ -2442,6 +2516,34 @@ mod tests {
         // A chosen device is named as it is.
         ui.prefs.input_device = Some("mic".into());
         assert_eq!(ui.device_subtitle(true), "Микрофон (HK2)");
+    }
+
+    #[test]
+    fn only_picking_studio_opens_the_microphone() {
+        // Noise suppression turned off before Studio was stored: the input sensitivity stays.
+        let mut p: VoicePrefs = serde_json::from_str(r#"{"voice_isolation": false}"#).unwrap();
+        assert!(p.input_profile().is_none() && !p.audio().open_mic && p.manual_sensitivity());
+        // The switch in a call: off keeps the gate, on again is Voice Isolation as before.
+        p.set_input_profile(InputProfile::VoiceIsolation);
+        let before = p.clone();
+        p.set_noise_suppression(false);
+        assert!(!p.audio().open_mic && p.manual_sensitivity());
+        p.set_noise_suppression(true);
+        assert_eq!(p, before);
+        // Studio is picked, and survives a restart; the switch leaves it for good.
+        p.set_input_profile(InputProfile::Studio);
+        p = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
+        assert!(p.audio().open_mic);
+        p.set_noise_suppression(true);
+        p.set_noise_suppression(false);
+        assert!(!p.audio().open_mic);
+        // Custom stays Custom, with its other switches untouched.
+        p.set_input_profile(InputProfile::Custom);
+        (p.echo_cancellation, p.automatic_gain_control) = (true, false);
+        let before = p.clone();
+        p.set_noise_suppression(true);
+        p.set_noise_suppression(false);
+        assert!(p == before && p.input_profile() == Some(InputProfile::Custom) && !p.audio().open_mic);
     }
 
     #[test]
