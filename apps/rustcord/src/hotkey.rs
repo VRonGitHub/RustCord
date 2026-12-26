@@ -2,7 +2,8 @@
 //! Push-to-Talk's shortcut, the Toggle Mute / Toggle Deafen / Toggle
 //! Screen Share / Toggle Streamer Mode keybinds, and the game overlay's
 //! Toggle Overlay Lock while the overlay is over a game.
-//! Windows only; elsewhere nothing is ever pressed.
+//! On Linux the desktop has the keys and says when they are pressed
+//! (`desktop_shortcuts.rs`); on macOS nothing is ever pressed.
 //!
 //! One small thread looks at the keys (GetAsyncKeyState, which only reads
 //! them: every app still gets them, as with Discord's keybinds). While Push
@@ -16,6 +17,13 @@ use std::time::{Duration, Instant};
 
 /// The Push-to-Talk key (a Windows virtual-key code); 0 = voice activity.
 static PTT_KEY: AtomicU32 = AtomicU32::new(0);
+/// The Push-to-Mute key, looked at in the same way; 0 = none.
+static PTM_KEY: AtomicU32 = AtomicU32::new(0);
+/// The priority speaker's key, too.
+static PRIORITY_KEY: AtomicU32 = AtomicU32::new(0);
+/// Push to Talk's key while the desktop keeps it: none that can be looked at.
+#[cfg(target_os = "linux")]
+pub const DESKTOP_KEY: u32 = u32::MAX;
 /// Held while the input mode changes, and while the key thread tells the
 /// voice engine to send or not: so a send can't land after the switch back
 /// to voice activity.
@@ -23,38 +31,149 @@ static PTT_MODE: Mutex<()> = Mutex::new(());
 /// The key thread, once started (`None` if it couldn't start).
 static WATCHER: OnceLock<Option<std::thread::Thread>> = OnceLock::new();
 
-/// Custom Keybinds' toggles (Discord's TOGGLE_MUTE, TOGGLE_DEAFEN,
-/// TOGGLE_GO_LIVE_STREAMING and TOGGLE_STREAMER_MODE).
+/// Custom Keybinds' actions that happen on a press (Discord's TOGGLE_MUTE,
+/// DISCONNECT_FROM_VOICE_CHANNEL, NAVIGATE_BACK and the rest).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toggle {
     Mute,
     Deafen,
     ScreenShare,
     StreamerMode,
+    Camera,
+    VoiceMode,
+    VoiceChat,
+    Soundboard,
+    Disconnect,
+    SwitchVoice,
+    Back,
+    Forward,
+    QuickSwitcher,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    Clip,
 }
 
+/// How many [`Toggle`]s there are.
+const TOGGLES: usize = 18;
+
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Mute, Toggle::Deafen, Toggle::ScreenShare, Toggle::StreamerMode];
+    pub const ALL: [Toggle; TOGGLES] = [
+        Toggle::Mute,
+        Toggle::Deafen,
+        Toggle::ScreenShare,
+        Toggle::StreamerMode,
+        Toggle::Camera,
+        Toggle::VoiceMode,
+        Toggle::VoiceChat,
+        Toggle::Soundboard,
+        Toggle::Disconnect,
+        Toggle::SwitchVoice,
+        Toggle::Back,
+        Toggle::Forward,
+        Toggle::QuickSwitcher,
+        Toggle::NewTab,
+        Toggle::CloseTab,
+        Toggle::NextTab,
+        Toggle::PreviousTab,
+        Toggle::Clip,
+    ];
 
     fn index(self) -> usize {
         self as usize
     }
 
-    fn bit(self) -> u8 {
+    fn bit(self) -> u32 {
         1 << self.index()
+    }
+
+    /// The name its keys are filed under, here and by the desktop (never to change).
+    pub const fn name(self) -> &'static str {
+        match self {
+            Toggle::Mute => "toggle-mute",
+            Toggle::Deafen => "toggle-deafen",
+            Toggle::ScreenShare => "toggle-screen-share",
+            Toggle::StreamerMode => "toggle-streamer-mode",
+            Toggle::Camera => "toggle-camera",
+            Toggle::VoiceMode => "toggle-voice-mode",
+            Toggle::VoiceChat => "toggle-voice-channel-chat",
+            Toggle::Soundboard => "soundboard",
+            Toggle::Disconnect => "disconnect-from-voice-channel",
+            Toggle::SwitchVoice => "switch-to-voice-channel",
+            Toggle::Back => "navigate-back",
+            Toggle::Forward => "navigate-forward",
+            Toggle::QuickSwitcher => "toggle-quickswitcher",
+            Toggle::NewTab => "new-channel-tab",
+            Toggle::CloseTab => "close-channel-tab",
+            Toggle::NextTab => "next-channel-tab",
+            Toggle::PreviousTab => "previous-channel-tab",
+            Toggle::Clip => "save-clip",
+        }
+    }
+
+    /// Discord's name for the action.
+    pub const fn title(self) -> &'static str {
+        match self {
+            Toggle::Mute => "Toggle Mute",
+            Toggle::Deafen => "Toggle Deafen",
+            Toggle::ScreenShare => "Toggle Screen Share",
+            Toggle::StreamerMode => "Toggle Streamer Mode",
+            Toggle::Camera => "Toggle Camera",
+            Toggle::VoiceMode => "Toggle VAD",
+            Toggle::VoiceChat => "Toggle Voice Channel Chat",
+            Toggle::Soundboard => "Open Soundboard",
+            Toggle::Disconnect => "Disconnect From Voice Channel",
+            Toggle::SwitchVoice => "Switch To Voice Channel",
+            Toggle::Back => "Navigate Back",
+            Toggle::Forward => "Navigate Forward",
+            Toggle::QuickSwitcher => "Toggle Quick Switcher",
+            Toggle::NewTab => "New Tab",
+            Toggle::CloseTab => "Close Tab",
+            Toggle::NextTab => "Next Tab",
+            Toggle::PreviousTab => "Previous Tab",
+            Toggle::Clip => "Save Clip",
+        }
+    }
+
+    /// Only while RustCord is the focused window, as Discord's: they do
+    /// something in it, and in another app the keys are that app's.
+    pub const fn focused_only(self) -> bool {
+        matches!(self, Toggle::Back | Toggle::Forward | Toggle::QuickSwitcher | Toggle::NewTab | Toggle::CloseTab | Toggle::NextTab | Toggle::PreviousTab)
+    }
+
+    /// Discord's description under the keybind, where it has one.
+    pub fn about(self) -> Option<&'static str> {
+        Some(match self {
+            Toggle::Mute | Toggle::Deafen | Toggle::Disconnect | Toggle::SwitchVoice | Toggle::QuickSwitcher => return None,
+            Toggle::NewTab | Toggle::CloseTab | Toggle::NextTab | Toggle::PreviousTab => return None,
+            Toggle::ScreenShare => "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).",
+            Toggle::StreamerMode => "Toggle to enable/disable Streamer Mode.",
+            Toggle::Camera => "Toggle your camera's on while in a voice channel.",
+            Toggle::VoiceMode => "Toggle to switch between Push To Talk and Voice Activity mode.",
+            Toggle::VoiceChat => "Toggle the text chat panel for the voice channel you are connected to.",
+            Toggle::Soundboard => "Open the soundboard at your mouse's location while in app.",
+            Toggle::Back => "Navigate backward in page history",
+            Toggle::Forward => "Navigate forward in page history",
+            Toggle::Clip => "Saves the last moments of your stream. Turn Clips on in Settings → Clips first.",
+        })
     }
 }
 
 /// The toggle keybinds, in [`Toggle::ALL`]'s order: the virtual key with the
 /// modifier bits (`overlay::MOD_*`) shifted above it; 0 = not set.
-static TOGGLE_KEYS: [AtomicU32; 4] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static TOGGLE_KEYS: [AtomicU32; TOGGLES] = [const { AtomicU32::new(0) }; TOGGLES];
 /// The game overlay's lock shortcut, packed like the toggles; set only while
 /// the overlay is over a game (`overlay/win.rs`).
 static OVERLAY_LOCK_KEY: AtomicU32 = AtomicU32::new(0);
 /// The overlay's lock shortcut among a look's hits, past the [`Toggle::bit`]s.
-const OVERLAY_LOCK: u8 = 1 << Toggle::ALL.len();
+const OVERLAY_LOCK: u32 = 1 << TOGGLES;
+/// Whether Open Soundboard (Hold) was down at the last look.
+static BOARD_HELD: AtomicU8 = AtomicU8::new(0);
 /// Toggle keybinds pressed since RustCord's frame last looked ([`Toggle::bit`]s).
-static PRESSED: AtomicU8 = AtomicU8::new(0);
+static PRESSED: AtomicU32 = AtomicU32::new(0);
+/// Open Soundboard (Hold) went down (`true`) or up since RustCord's frame last looked.
+static BOARD_EDGES: Mutex<Vec<bool>> = Mutex::new(Vec::new());
 /// Push to Talk went on (`true`) or off since RustCord's frame last looked,
 /// in order and when, for Discord's PTT Activate / PTT Deactivate sounds.
 static PTT_EDGES: Mutex<Vec<(bool, Instant)>> = Mutex::new(Vec::new());
@@ -71,7 +190,7 @@ pub fn install(ctx: &eframe::egui::Context) {
 
 /// Toggle keybinds pressed since the last look.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Pressed(u8);
+pub struct Pressed(u32);
 
 impl Pressed {
     pub fn any(self) -> bool {
@@ -88,6 +207,12 @@ impl Pressed {
     }
 }
 
+/// Two invocations before the next frame cancel each other.
+#[cfg(target_os = "linux")]
+pub fn queue_shortcut(action: Toggle) {
+    PRESSED.fetch_xor(action.bit(), Ordering::AcqRel);
+}
+
 /// The toggle keybinds pressed since the last call.
 pub fn take_toggles() -> Pressed {
     Pressed(PRESSED.swap(0, Ordering::AcqRel))
@@ -98,6 +223,28 @@ pub fn take_toggles() -> Pressed {
 pub fn take_push_to_talk_changes() -> Vec<bool> {
     let edges = std::mem::take(&mut *PTT_EDGES.lock().unwrap_or_else(|e| e.into_inner()));
     edges.into_iter().filter(|(_, at)| at.elapsed() < EDGE_STALE).map(|(on, _)| on).collect()
+}
+
+/// Open Soundboard (Hold) went down or up (the desktop says which).
+#[cfg(target_os = "linux")]
+pub fn soundboard_key(down: bool) {
+    let mut edges = BOARD_EDGES.lock().unwrap_or_else(|e| e.into_inner());
+    // (A release nobody pressed for is nothing to tell.)
+    let held = edges.last().copied().unwrap_or_else(|| BOARD_HELD.load(Ordering::Acquire) != 0);
+    if held != down {
+        edges.push(down);
+        drop(edges);
+        wake_window();
+    }
+}
+
+/// Its changes since the last call, in order.
+pub fn take_soundboard_changes() -> Vec<bool> {
+    let edges = std::mem::take(&mut *BOARD_EDGES.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(&down) = edges.last() {
+        BOARD_HELD.store(down.into(), Ordering::Release);
+    }
+    edges
 }
 
 fn push_edge(on: bool) {
@@ -117,7 +264,7 @@ fn push_edge(on: bool) {
 /// order, as (virtual key, `overlay::MOD_*` modifier bits); `None` for one
 /// not set. Cheap when nothing changed (it's called with every settings change).
 #[cfg(windows)]
-pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
+pub fn set_toggle_keys(keys: [Option<(u32, u32)>; TOGGLES]) {
     let mut changed = false;
     for (slot, combo) in TOGGLE_KEYS.iter().zip(keys) {
         changed |= slot.swap(pack(combo), Ordering::AcqRel) != pack(combo);
@@ -128,7 +275,7 @@ pub fn set_toggle_keys(keys: [Option<(u32, u32)>; 4]) {
 }
 
 #[cfg(not(windows))]
-pub fn set_toggle_keys(_: [Option<(u32, u32)>; 4]) {}
+pub fn set_toggle_keys(_: [Option<(u32, u32)>; Toggle::ALL.len()]) {}
 
 /// The game overlay's Toggle Overlay Lock, as (virtual key, `overlay::MOD_*`
 /// bits), while the overlay is over a game; `None` stops watching it. A
@@ -151,13 +298,15 @@ fn pack(combo: Option<(u32, u32)>) -> u32 {
 
 /// The shortcuts watched, as (hit bit, (key, modifiers)) while set: the
 /// toggle keybinds in [`Toggle::ALL`]'s order, then the overlay's lock.
-fn watched_keys() -> [(u8, Option<(u32, u32)>); 5] {
+fn watched_keys() -> [(u32, Option<(u32, u32)>); TOGGLES + 1] {
     let unpack = |slot: &AtomicU32| {
         let v = slot.load(Ordering::Acquire);
         (v != 0).then_some((v & 0xffff, v >> 16))
     };
-    let [mute, deafen, share, streamer] = Toggle::ALL.map(|which| (which.bit(), unpack(&TOGGLE_KEYS[which.index()])));
-    [mute, deafen, share, streamer, (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY))]
+    std::array::from_fn(|i| match Toggle::ALL.get(i) {
+        Some(which) => (which.bit(), unpack(&TOGGLE_KEYS[which.index()])),
+        None => (OVERLAY_LOCK, unpack(&OVERLAY_LOCK_KEY)),
+    })
 }
 
 /// The modifiers held right now, as `overlay::MOD_*` bits (Alt, Ctrl, Shift).
@@ -172,8 +321,16 @@ fn held_modifiers() -> u32 {
     0
 }
 
-/// How long you keep sending after letting go (Discord's default release delay).
-const RELEASE_MS: u64 = 20;
+/// How long you keep sending after letting go, in ms ("Push to Talk Release Delay").
+static RELEASE_MS: AtomicU32 = AtomicU32::new(20);
+
+pub fn set_release_delay(ms: u32) {
+    RELEASE_MS.store(ms, Ordering::Release);
+}
+
+pub fn release_delay() -> Duration {
+    Duration::from_millis(RELEASE_MS.load(Ordering::Acquire).into())
+}
 /// How often the keys are looked at: with Push to Talk on, and with only a
 /// toggle keybind set (a key press lasts far longer).
 const PTT_POLL: Duration = Duration::from_millis(8);
@@ -195,8 +352,10 @@ pub fn pressed(_: u32) -> bool {
 /// a key Windows takes for held (a stuck one, or one a tool or an odd
 /// keyboard keeps down) is none you pressed for the shortcut.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub struct Before(Option<[u64; 4]>);
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 impl Before {
     /// Look again: `now` is what is down ([`others_down`]).
     fn look(&mut self, now: [u64; 4]) {
@@ -211,6 +370,7 @@ impl Before {
 /// A key or extra mouse button pressed since recording began (for recording
 /// a shortcut). The left and right mouse buttons don't count: they're how
 /// you click the button that records.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn any_pressed(before: &mut Before) -> Option<u32> {
     before.look(others_down(0));
     // 4 middle button, 5/6 side buttons, 8.. keyboard. The generic Shift /
@@ -363,13 +523,13 @@ pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
 #[derive(Default)]
 struct Held {
     /// Their keys that were down at the last look (hit bits).
-    down: u8,
+    down: u32,
     /// Shift, Ctrl or Alt shortcuts on their own held with no other key
     /// pressed since they went down (hit bits)...
-    alone: u8,
+    alone: u32,
     /// ...and, by watched shortcut, the other keys that were down already
     /// (keys held in a game, such as W, don't count as pressed with it).
-    before: [[u64; 4]; 5],
+    before: [[u64; 4]; TOGGLES + 1],
 }
 
 /// Whether `vk` is the Push-to-Talk key right now.
@@ -377,12 +537,12 @@ pub fn is_push_to_talk(vk: u32) -> bool {
     vk != 0 && PTT_KEY.load(Ordering::Acquire) == vk
 }
 
-/// Whether `vk` is the Push-to-Talk key or part of a toggle keybind (its key
+/// Whether `vk` is a key to hold (Push to Talk's, say) or part of a toggle keybind (its key
 /// with any modifiers, or a mouse button held with it), so RustCord leaves
 /// its own use of it alone.
 pub fn is_bound(vk: u32) -> bool {
     let part_of = |v: u32| v != 0 && combo_uses((v & 0xffff, v >> 16), vk);
-    is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
+    is_push_to_talk(vk) || (vk != 0 && [&PTM_KEY, &PRIORITY_KEY].iter().any(|key| key.load(Ordering::Acquire) == vk)) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
 }
 
 /// The side mouse buttons' codes: Mouse 4 (back) and Mouse 5 (forward).
@@ -458,7 +618,46 @@ pub fn set_push_to_talk(key: Option<u32>) {
     // held key must stay held, and the thread is already looking.)
     if before == 0 {
         voice::set_push_to_talk(Some(false));
+        if cfg!(windows) {
+            wake_watcher();
+        }
+    }
+}
+
+/// Custom Keybinds' Push to Mute: in Voice Activity mode nothing is sent while
+/// `key` is held.
+pub fn set_push_to_mute(key: Option<u32>) {
+    watch_held(&PTM_KEY, key);
+}
+
+/// Custom Keybinds' Priority Speaker: you speak with priority while `key` is held.
+pub fn set_priority_speaker(key: Option<u32>) {
+    watch_held(&PRIORITY_KEY, key);
+}
+
+fn watch_held(slot: &AtomicU32, key: Option<u32>) {
+    let key = key.unwrap_or(0);
+    if slot.swap(key, Ordering::AcqRel) != key && cfg!(windows) {
         wake_watcher();
+    }
+}
+
+/// The desktop says Push to Talk's keys went down or up.
+#[cfg(target_os = "linux")]
+pub fn talk_key(down: bool) {
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let _mode = PTT_MODE.lock().unwrap_or_else(|e| e.into_inner());
+    if HELD.swap(down, Ordering::AcqRel) != down && PTT_KEY.load(Ordering::Acquire) != 0 {
+        voice::set_push_to_talk(Some(down));
+        push_edge(down);
+    }
+}
+
+/// Draw a frame soon (a shortcut was pressed, or set).
+#[cfg(target_os = "linux")]
+pub fn wake_window() {
+    if let Some(ctx) = CTX.get() {
+        ctx.request_repaint();
     }
 }
 
@@ -476,18 +675,18 @@ fn wake_watcher() {
     }
 }
 
-/// The key thread: Push to Talk's key held or not, and toggle keybinds
+/// The key thread: Push to Talk's, Push to Mute's and Priority Speaker's keys held or not, and toggle keybinds
 /// pressed. A toggle counts once per press, when its key goes down while
 /// exactly its modifiers are held (holding it doesn't repeat).
 fn watch() {
     let mut released_at: Option<Instant> = None;
-    let mut sending = false;
+    let (mut sending, mut muting, mut priority) = (false, false, false);
     // The shortcuts' keys between looks, and the shortcuts they were looked
     // at with.
     let mut held = Held::default();
-    let mut seen = [None; 5];
+    let mut seen = [None; TOGGLES + 1];
     loop {
-        let ptt = PTT_KEY.load(Ordering::Acquire);
+        let [ptt, ptm, prio] = [&PTT_KEY, &PTM_KEY, &PRIORITY_KEY].map(|key| key.load(Ordering::Acquire));
         let keys = watched_keys();
         // A shortcut just set (or changed) counts only once its key has been
         // let go: recording it ends while the key is still held.
@@ -503,7 +702,15 @@ fn watch() {
             sending = false;
             push_edge(false);
         }
-        if ptt == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
+        if muting != pressed(ptm) {
+            muting = !muting;
+            voice::set_push_to_mute(muting);
+        }
+        if priority != pressed(prio) {
+            priority = !priority;
+            voice::set_priority_speaker(priority);
+        }
+        if ptt == 0 && ptm == 0 && prio == 0 && keys.iter().all(|(_, combo)| combo.is_none()) {
             (released_at, held) = (None, Held::default());
             // (Unparked by set_push_to_talk / set_toggle_keys /
             // set_overlay_lock_key; a wake-up with nothing set parks again.)
@@ -516,7 +723,7 @@ fn watch() {
                 true
             } else {
                 let since = *released_at.get_or_insert_with(Instant::now);
-                sending && since.elapsed() < Duration::from_millis(RELEASE_MS)
+                sending && since.elapsed() < release_delay()
             };
             if want != sending {
                 // (Checked again under the lock: the mode may have changed
@@ -541,7 +748,7 @@ fn watch() {
         if hit & OVERLAY_LOCK != 0 {
             crate::overlay::lock_key_pressed();
         }
-        std::thread::sleep(if ptt != 0 { PTT_POLL } else { TOGGLE_POLL });
+        std::thread::sleep(if ptt != 0 || ptm != 0 || prio != 0 { PTT_POLL } else { TOGGLE_POLL });
     }
 }
 
@@ -552,7 +759,7 @@ fn watch() {
 /// it's let go, if no other key or button went down meanwhile: so Alt+Tab,
 /// Ctrl+C or a capital letter doesn't toggle. `held` keeps the keys' state
 /// between looks; `others` gives the other keys down ([`others_down`]).
-fn toggle_hits(keys: &[(u8, Option<(u32, u32)>)], held: &mut Held, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32, others: impl Fn(u32) -> [u64; 4]) -> u8 {
+fn toggle_hits(keys: &[(u32, Option<(u32, u32)>)], held: &mut Held, key_down: impl Fn(u32) -> bool, modifiers: impl Fn() -> u32, others: impl Fn(u32) -> [u64; 4]) -> u32 {
     let mut hit = 0;
     for (i, &(bit, combo)) in keys.iter().enumerate() {
         match combo {
@@ -734,6 +941,15 @@ mod tests {
         assert!(!combo_uses(both, MIDDLE_BUTTON) && !combo_uses(both, 0x4d) && !combo_uses(both, 0));
         // Ctrl + M is M's, not a mouse button's.
         assert!(combo_uses((0x4d, crate::overlay::MOD_CONTROL), 0x4d) && !combo_uses((0x4d, crate::overlay::MOD_CONTROL), MOUSE_BACK));
+    }
+
+    #[test]
+    fn keybinds_about_the_window_wait_for_its_focus() {
+        let pressed = Pressed(Toggle::Mute.bit() | Toggle::NextTab.bit() | Toggle::Back.bit());
+        let elsewhere = pressed.without(Toggle::focused_only);
+        assert!(elsewhere.has(Toggle::Mute) && !elsewhere.has(Toggle::NextTab) && !elsewhere.has(Toggle::Back));
+        // (Every one has a bit of its own, in `ALL`'s order.)
+        assert!(Toggle::ALL.iter().enumerate().all(|(i, t)| t.bit() == 1 << i));
     }
 
     #[test]

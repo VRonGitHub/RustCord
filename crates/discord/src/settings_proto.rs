@@ -69,15 +69,14 @@ pub struct Favorites {
 
 #[derive(Clone, Debug, Default)]
 pub struct UserSettings {
-    /// Data version; PATCHes must send it as `required_data_version`.
-    pub version: u64,
     pub folders: Vec<Folder>,
     pub favorites: Favorites,
     /// "online" | "idle" | "dnd" | "invisible"
     pub status: String,
     pub custom_status: Option<CustomStatus>,
-    /// Raw field-11 body, so patches keep fields RustCord doesn't understand.
-    status_wire: Vec<u8>,
+    /// When a status set for a while turns back into "online" (Unix ms);
+    /// `None` for one without an end.
+    pub status_until: Option<u64>,
     /// Nitro client theme: a custom gradient's colours ("#0016ff", …), in order.
     pub client_theme_colors: Vec<String>,
     /// Its angle (CSS degrees) and base mix (0–100), when set.
@@ -105,7 +104,7 @@ impl UserSettings {
         let mut wire = Vec::new();
         message(14, &folders.iter().flat_map(encode_folder).collect::<Vec<u8>>(), &mut wire);
         let raw = RawSettings::from_wire(&wire).unwrap_or_default();
-        Self { version: 0, folders, favorites: Favorites::default(), status: status.to_string(), custom_status, status_wire: Vec::new(), raw, ..Default::default() }
+        Self { folders, favorites: Favorites::default(), status: status.to_string(), custom_status, raw, ..Default::default() }
     }
 }
 
@@ -357,19 +356,11 @@ pub fn decode_wire(wire: &[u8]) -> Result<UserSettings, DecodeError> {
     let mut out = UserSettings { status: "online".into(), raw: RawSettings::from_wire(wire)?, ..Default::default() };
     for f in fields(wire)? {
         match f.number {
-            1 => {
-                for v in fields(f.message()?)? {
-                    if v.number == 3 {
-                        out.version = v.integer()?;
-                    }
-                }
-            }
             11 => {
                 let body = f.message()?;
                 if body.len() > MAX_STATUS_BYTES {
                     return Err(DecodeError);
                 }
-                out.status_wire = body.to_vec();
                 for s in fields(body)? {
                     match s.number {
                         1 => {
@@ -385,6 +376,7 @@ pub fn decode_wire(wire: &[u8]) -> Result<UserSettings, DecodeError> {
                                 out.custom_status = Some(cs);
                             }
                         }
+                        4 => out.status_until = Some(s.fixed64()?).filter(|v| *v != 0),
                         _ => {}
                     }
                 }
@@ -462,39 +454,25 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Patch that replaces status and custom status, keeping other field-11
-/// subfields (game sharing etc). Send with `required_data_version`.
-pub fn encode_status_patch(current: &UserSettings, status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
-    let mut body = Vec::new();
-    for f in fields(&current.status_wire)? {
-        // 1 = status, 2 = custom status, 4 = status expiry: rewritten below.
-        if !matches!(f.number, 1 | 2 | 4) {
-            body.extend_from_slice(f.raw);
-        }
+fn encode_custom_status(cs: &CustomStatus, now_ms: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    if !cs.text.is_empty() {
+        message(1, cs.text.as_bytes(), &mut out);
     }
-    string_field(1, status, &mut body);
-    if let Some(cs) = custom.filter(|c| !c.text.is_empty() || c.emoji_name.is_some()) {
-        let mut inner = Vec::new();
-        if !cs.text.is_empty() {
-            message(1, cs.text.as_bytes(), &mut inner);
-        }
-        if let Some(id) = cs.emoji_id {
-            fixed64_field(2, id.0, &mut inner);
-        }
-        if let Some(name) = &cs.emoji_name {
-            message(3, name.as_bytes(), &mut inner);
-        }
-        if let Some(e) = cs.expires_at_ms {
-            fixed64_field(4, e, &mut inner);
-        }
-        message(2, &inner, &mut body);
+    if let Some(id) = cs.emoji_id {
+        fixed64_field(2, id.0, &mut out);
     }
-    if body.len() > MAX_STATUS_BYTES {
-        return Err(DecodeError);
+    if let Some(name) = &cs.emoji_name {
+        message(3, name.as_bytes(), &mut out);
     }
-    let mut patch = Vec::new();
-    message(11, &body, &mut patch);
-    Ok(STANDARD.encode(patch))
+    if let Some(at) = cs.expires_at_ms {
+        fixed64_field(4, at, &mut out);
+    }
+    fixed64_field(5, now_ms, &mut out);
+    if let Some(label) = &cs.label {
+        string_field(6, label, &mut out);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -536,7 +514,6 @@ mod tests {
     #[test]
     fn decodes_status_custom_and_folders() {
         let s = decode(&settings_with("dnd", ".gg/rust", &[(Some(5), "Games", &[1, 2]), (None, "", &[3])])).unwrap();
-        assert_eq!(s.version, 7);
         assert_eq!(s.status, "dnd");
         assert_eq!(s.custom_status.unwrap().text, ".gg/rust");
         assert_eq!(s.folders.len(), 2);
@@ -582,16 +559,44 @@ mod tests {
 
     #[test]
     fn status_patch_keeps_unknown_fields() {
-        let s = decode(&settings_with("online", "old", &[])).unwrap();
-        let cs = CustomStatus { text: "new".into(), ..Default::default() };
-        let patch = STANDARD.decode(encode_status_patch(&s, "idle", Some(&cs)).unwrap()).unwrap();
-        let top = fields(&patch).unwrap();
-        let body = top[0].message().unwrap();
-        let sub = fields(body).unwrap();
-        assert!(sub.iter().any(|f| f.number == 99));
-        let re = decode(&STANDARD.encode(&patch)).unwrap();
-        assert_eq!(re.status, "idle");
-        assert_eq!(re.custom_status.unwrap().text, "new");
+        let mut raw = decode(&settings_with("online", "old", &[])).unwrap().raw;
+        let cs = CustomStatus { text: "new".into(), label: Some("Eating".into()), ..Default::default() };
+        let patch = raw.set_status("idle", Some(&cs), None, 5000).unwrap();
+        let wire = STANDARD.decode(&patch).unwrap();
+        let top = fields(&wire).unwrap();
+        assert_eq!(top.iter().map(|f| f.number).collect::<Vec<_>>(), [11], "only the status section is sent");
+        assert!(fields(top[0].message().unwrap()).unwrap().iter().any(|f| f.number == 99));
+        let re = decode(&patch).unwrap();
+        assert_eq!((re.status.as_str(), re.custom_status), ("idle", Some(cs)));
+        assert_eq!(re.raw.uint(&[11, 5]), Some(5000), "since when, as web notes it");
+        assert_eq!(raw.string(&[11, 1]).as_deref(), Some("idle"), "and kept here too");
+    }
+
+    #[test]
+    fn a_status_for_a_while_keeps_its_end_until_another_is_picked() {
+        let mut raw = RawSettings::default();
+        let read = |patch: String| decode(&patch).unwrap().status_until;
+        assert_eq!(read(raw.set_status("dnd", None, Some(90_000), 1000).unwrap()), Some(90_000));
+        // A change of the custom status alone leaves it.
+        let cs = CustomStatus { text: "out".into(), ..Default::default() };
+        assert_eq!(read(raw.set_status("dnd", Some(&cs), None, 2000).unwrap()), Some(90_000));
+        // Picked again "forever", or another status: no end.
+        assert_eq!(read(raw.set_status("dnd", Some(&cs), Some(0), 3000).unwrap()), None);
+        raw.set_status("dnd", None, Some(90_000), 4000).unwrap();
+        assert_eq!(read(raw.set_status("idle", None, None, 5000).unwrap()), None);
+    }
+
+    #[test]
+    fn a_custom_status_changes_without_touching_the_status() {
+        let mut raw = decode(&settings_with("dnd", "same", &[])).unwrap().raw;
+        raw.set_status("dnd", Some(&CustomStatus { text: "same".into(), ..Default::default() }), None, 1000).unwrap();
+        let first = raw.clone();
+        // Nothing new: the very same section again, its times included.
+        raw.set_status("dnd", Some(&CustomStatus { text: "same".into(), ..Default::default() }), None, 9000).unwrap();
+        assert_eq!(raw, first);
+        // The custom status goes; the status is still the one from before.
+        let re = decode(&raw.set_status("dnd", None, None, 9000).unwrap()).unwrap();
+        assert_eq!((re.status.as_str(), re.custom_status, re.raw.uint(&[11, 5])), ("dnd", None, Some(1000)));
     }
 }
 
@@ -602,6 +607,17 @@ mod tests {
 // `text_and_images.render_spoilers`. Discord replaces a whole top-level section
 // when a patch carries it, so a patch is that section with one field changed
 // and every other byte of it copied.
+
+/// Settings the app follows outside its Settings window. Each is a
+/// `BoolValue` that is on while it was never set.
+pub mod follows {
+    pub const GIF_AUTO_PLAY: &[u64] = &[6, 11];
+    pub const RENDER_EMBEDS: &[u64] = &[6, 12];
+    pub const RENDER_REACTIONS: &[u64] = &[6, 13];
+    pub const ANIMATE_EMOJI: &[u64] = &[6, 14];
+    pub const CONVERT_EMOTICONS: &[u64] = &[6, 21];
+    pub const SHOW_CURRENT_GAME: &[u64] = &[11, 3];
+}
 
 /// A value to store, by how the schema types it.
 #[derive(Clone, Debug, PartialEq)]
@@ -618,6 +634,8 @@ pub enum Leaf {
     Float(f32),
     /// A plain `bytes` field (left out when empty).
     Bytes(Vec<u8>),
+    /// A list of servers (packed `repeated fixed64`, left out when empty).
+    Ids(Vec<Id>),
 }
 
 /// The account's settings, section by section, undecoded.
@@ -688,6 +706,11 @@ fn replaced(bytes: &[u8], path: &[u64], leaf: &Leaf) -> Result<Vec<u8>, DecodeEr
         Leaf::Bytes(b) => {
             if !b.is_empty() {
                 message(*first, b, &mut out);
+            }
+        }
+        Leaf::Ids(ids) => {
+            if !ids.is_empty() {
+                message(*first, &ids.iter().flat_map(|id| id.0.to_le_bytes()).collect::<Vec<u8>>(), &mut out);
             }
         }
     }
@@ -956,6 +979,13 @@ impl RawSettings {
         }
     }
 
+    /// One section on its own, as a partial update carries it.
+    pub fn section_wire(&self, number: u64) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        message(number, self.sections.get(&number)?, &mut out);
+        Some(out)
+    }
+
     /// All of it as protobuf bytes again.
     pub fn to_wire(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -997,6 +1027,20 @@ impl RawSettings {
         }
     }
 
+    /// A list of servers (`Leaf::Ids`), whichever of protobuf's two ways it
+    /// was written in.
+    pub fn ids(&self, section: u64, field: u64) -> Vec<Id> {
+        let body = self.sections.get(&section).map_or(&[][..], Vec::as_slice);
+        let mut out = Vec::new();
+        for f in fields(body).into_iter().flatten().filter(|f| f.number == field) {
+            match f.wire_type {
+                2 => out.extend(f.value.as_chunks::<8>().0.iter().map(|b| Id(u64::from_le_bytes(*b)))),
+                _ => out.extend(f.fixed64().ok().map(Id)),
+            }
+        }
+        out
+    }
+
     /// Change one setting here and return the patch for
     /// `PATCH /users/@me/settings-proto/1` (`{"settings": …}`).
     pub fn set(&mut self, path: &[u64], leaf: Leaf) -> Result<String, DecodeError> {
@@ -1008,6 +1052,90 @@ impl RawSettings {
         let mut patch = Vec::new();
         message(*section, &body, &mut patch);
         self.sections.insert(*section, body);
+        Ok(STANDARD.encode(patch))
+    }
+
+    /// Your own client theme (Nitro): the base theme's number and the gradient,
+    /// written whole as Discord does, so a preset picked before goes.
+    pub fn set_client_theme(&mut self, theme: u64, colors: &[String], angle: i32, base_mix: i32) -> Result<String, DecodeError> {
+        const APPEARANCE: u64 = 13;
+        let integer = |number: u64, value: i32, out: &mut Vec<u8>| {
+            if value != 0 {
+                write_varint(number << 3, out);
+                write_varint(value as i64 as u64, out);
+            }
+        };
+        let mut custom = Vec::new();
+        for c in colors {
+            // (Plain strings here, not the wrapped ones `string_field` writes.)
+            message(1, c.as_bytes(), &mut custom);
+        }
+        integer(3, angle, &mut custom);
+        integer(4, base_mix, &mut custom);
+        let mut client = Vec::new();
+        message(4, &custom, &mut client);
+        let mut body = Vec::new();
+        write_varint(1 << 3, &mut body);
+        write_varint(theme, &mut body);
+        message(3, &client, &mut body);
+        for f in fields(self.sections.get(&APPEARANCE).map_or(&[][..], Vec::as_slice))? {
+            if !matches!(f.number, 1 | 3) {
+                body.extend_from_slice(f.raw);
+            }
+        }
+        let mut patch = Vec::new();
+        message(APPEARANCE, &body, &mut patch);
+        self.sections.insert(APPEARANCE, body);
+        Ok(STANDARD.encode(patch))
+    }
+
+    /// Change your status and custom status, as web does: a status different
+    /// from before notes when it began, one that stays keeps its time.
+    /// `until`: when the status ends (Unix ms, 0 for never); `None` leaves an
+    /// unchanged status its end. The patch, as from [`set`](Self::set).
+    pub fn set_status(&mut self, status: &str, custom: Option<&CustomStatus>, until: Option<u64>, now_ms: u64) -> Result<String, DecodeError> {
+        const STATUS: u64 = 11;
+        let old = self.sections.get(&STATUS).cloned().unwrap_or_default();
+        if old.len() > MAX_STATUS_BYTES {
+            return Err(DecodeError);
+        }
+        let old = fields(&old)?;
+        let last = |number: u64| old.iter().rev().find(|f| f.number == number);
+        let mut body = Vec::new();
+        string_field(1, status, &mut body);
+        if let Some(cs) = custom.filter(|c| !c.text.is_empty() || c.emoji_name.is_some()) {
+            match last(2).map(Field::message).transpose()? {
+                Some(kept) if decode_custom_status(kept)? == *cs => message(2, kept, &mut body),
+                _ => message(2, &encode_custom_status(cs, now_ms), &mut body),
+            }
+        }
+        for f in old.iter().filter(|f| !matches!(f.number, 1 | 2 | 4 | 5)) {
+            body.extend_from_slice(f.raw);
+        }
+        let same = self.string(&[STATUS, 1]).as_deref() == Some(status);
+        match until {
+            Some(0) => {}
+            Some(end) => {
+                body.push(4 << 3 | 1);
+                body.extend_from_slice(&end.to_le_bytes());
+            }
+            None => {
+                if let Some(kept) = last(4).filter(|_| same) {
+                    body.extend_from_slice(kept.raw);
+                }
+            }
+        }
+        match last(5).filter(|_| same) {
+            Some(since) => body.extend_from_slice(since.raw),
+            None => {
+                let mut wrapped = vec![1 << 3];
+                write_varint(now_ms, &mut wrapped);
+                message(5, &wrapped, &mut body);
+            }
+        }
+        let mut patch = Vec::new();
+        message(STATUS, &body, &mut patch);
+        self.sections.insert(STATUS, body);
         Ok(STANDARD.encode(patch))
     }
 
@@ -1749,6 +1877,28 @@ mod move_tests {
 
 #[cfg(test)]
 mod raw_tests {
+    #[test]
+    fn server_lists_are_kept_the_way_discords_client_writes_them() {
+        use super::*;
+        let mut raw = RawSettings::default();
+        assert!(raw.ids(8, 13).is_empty());
+        let patch = raw.set(&[8, 13], Leaf::Ids(vec![Id(5), Id(7)])).unwrap();
+        // One packed field: 13 << 3 | 2, 16 bytes.
+        let wire = STANDARD.decode(&patch).unwrap();
+        assert_eq!(wire[..4], [8 << 3 | 2, 18, 13 << 3 | 2, 16]);
+        assert_eq!(raw.ids(8, 13), [Id(5), Id(7)]);
+        assert!(raw.ids(8, 3).is_empty(), "another list");
+        // One field for each server says the same.
+        let mut loose = Vec::new();
+        fixed64_field(13, 5, &mut loose);
+        fixed64_field(13, 7, &mut loose);
+        let mut section = Vec::new();
+        message(8, &loose, &mut section);
+        assert_eq!(RawSettings::from_wire(&section).unwrap().ids(8, 13), [Id(5), Id(7)]);
+        raw.set(&[8, 13], Leaf::Ids(Vec::new())).unwrap();
+        assert!(raw.ids(8, 13).is_empty());
+    }
+
     use super::*;
 
     #[test]
@@ -1903,9 +2053,24 @@ pub struct Frecency {
     gifs_wire: Vec<u8>,
     /// Every favourite GIF's key, so a GIF's star asks in constant time.
     gif_keys: std::collections::HashSet<String>,
+    /// All of it as Discord sent it, for the gateway's partial updates.
+    raw: RawSettings,
 }
 
 impl Frecency {
+    /// What the gateway's USER_SETTINGS_PROTO_UPDATE makes of this: a partial
+    /// one replaces the sections it carries.
+    pub fn updated(&self, settings_b64: &str, partial: bool) -> Result<Frecency, DecodeError> {
+        let newer = RawSettings::from_base64(settings_b64)?;
+        let mut raw = if partial { self.raw.clone() } else { RawSettings::default() };
+        raw.merge(&newer);
+        // (A whole update with nothing in it would empty every favourite.)
+        if raw.is_empty() {
+            return Err(DecodeError);
+        }
+        decode_frecency(&STANDARD.encode(raw.to_wire()))
+    }
+
     /// Whether `url` (a favourite's key, as stored) is a favourite GIF.
     pub fn is_favorite_gif(&self, url: &str) -> bool {
         self.gif_keys.contains(url)
@@ -2135,7 +2300,11 @@ pub fn decode_frecency(settings_b64: &str) -> Result<Frecency, DecodeError> {
         return Err(DecodeError);
     }
     let now = now_ms();
-    let mut out = Frecency::default();
+    let raw = RawSettings::from_wire(&wire)?;
+    if raw.is_empty() {
+        return Err(DecodeError);
+    }
+    let mut out = Frecency { raw, ..Default::default() };
     let mut stickers: Vec<(f64, Id)> = Vec::new();
     for f in fields(&wire)? {
         match f.number {
@@ -2367,8 +2536,59 @@ pub fn encode_favorite_gif_patch(current: &Frecency, gif: &FavoriteGif, add: boo
 }
 
 #[cfg(test)]
+mod frecency_update_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_response_cannot_be_the_basis_for_a_favourite_change() {
+        assert!(decode_frecency("").is_err());
+        assert!(decode_frecency("AA==").is_err());
+    }
+
+    #[test]
+    fn a_partial_update_replaces_only_its_sections() {
+        let proto = |fields: &[(u64, &[u8])]| {
+            let mut out = Vec::new();
+            for (n, body) in fields {
+                message(*n, body, &mut out);
+            }
+            STANDARD.encode(out)
+        };
+        // FavoriteEmojis (5) and FavoriteStickers (3).
+        let emoji = |name: &str| {
+            let mut out = Vec::new();
+            message(1, name.as_bytes(), &mut out);
+            out
+        };
+        let mut stickers = Vec::new();
+        message(1, &7u64.to_le_bytes(), &mut stickers);
+        let had = decode_frecency(&proto(&[(3, &stickers), (5, &emoji("a"))])).unwrap();
+        let newer = had.updated(&proto(&[(5, &emoji("b"))]), true).unwrap();
+        assert_eq!((newer.favorite_emoji, newer.favorite_stickers), (vec!["b".to_string()], vec![Id(7)]));
+        let whole = had.updated(&proto(&[(5, &emoji("b"))]), false).unwrap();
+        assert!(whole.favorite_stickers.is_empty());
+        // Nothing at all never empties what's there.
+        assert_eq!(had.updated("", true).unwrap().favorite_stickers, [Id(7)]);
+        assert!(had.updated("", false).is_err());
+    }
+}
+
+#[cfg(test)]
 mod frecency_tests {
     use super::*;
+
+    #[test]
+    fn a_custom_theme_replaces_a_preset_and_leaves_the_rest_of_appearance() {
+        let mut raw = RawSettings::default();
+        raw.set(&[13, 2], Leaf::Bool(true)).unwrap();
+        raw.set(&[13, 3, 2], Leaf::UInt32Value(7)).unwrap();
+        let sent = raw.set_client_theme(2, &["#5865F2".into(), "#00FF7F".into()], 135, 0).unwrap();
+        let read = decode(&sent).unwrap();
+        assert_eq!(read.client_theme_colors, ["#5865F2", "#00FF7F"]);
+        assert_eq!((read.client_theme_angle, read.client_theme_base_mix, read.client_theme_preset), (Some(135.0), None, None));
+        assert_eq!((read.raw.uint(&[13, 1]), read.raw.bool(&[13, 2])), (Some(2), Some(true)));
+        assert_eq!(read.raw, raw);
+    }
 
     #[test]
     fn favourite_emoji_and_stickers_round_trip() {

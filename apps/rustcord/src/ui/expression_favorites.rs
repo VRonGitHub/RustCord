@@ -1,6 +1,8 @@
 //! Favourite emoji and stickers, as Discord web keeps them: right-click one
 //! in the picker for "Favorite Emoji" / "Unfavorite Emoji" (or Sticker), and
 //! with Developer Mode on "Copy Emoji" / "Copy Emoji ID" / "Copy Sticker ID".
+//! A soundboard sound's menu (web module 923819) is here too: "Edit Sound",
+//! the entrance sounds, "Download Sound" and "Copy Sound ID".
 //! The lists live in Discord's frecency settings (settings-proto 2, fields 5
 //! and 3), at most 250 each; a change sends that list whole.
 
@@ -32,6 +34,17 @@ pub enum FavTarget {
     /// a server emoji's (id, name, animated).
     Emoji { key: String, unicode: Option<String>, custom: Option<(Id, String, bool)> },
     Sticker(Id),
+    /// `edit`: you may change it in its server. `entrance`: you may enter
+    /// calls with it.
+    Sound { id: Id, guild: Option<Id>, edit: bool, entrance: bool },
+}
+
+/// What the sound menu was asked for.
+enum SoundAct {
+    Edit,
+    /// Its server's entrance sound, or (0) everywhere's.
+    Entrance(Id),
+    Download,
 }
 
 #[derive(Clone)]
@@ -65,7 +78,7 @@ impl RustCord {
         let id = egui::Id::new((MENU, ctx.viewport_id()));
         let Some(menu) = ctx.data(|d| d.get_temp::<FavMenu>(id)) else { return };
         // (Gone with the picker.)
-        if self.compose.expression.is_none() && self.emoji_picker.is_none() {
+        if self.compose.expression.is_none() && self.emoji_picker.is_none() && !self.soundboard_open() {
             ctx.data_mut(|d| d.remove::<FavMenu>(id));
             return;
         }
@@ -74,11 +87,14 @@ impl RustCord {
         let favourite = match &menu.target {
             FavTarget::Emoji { key, .. } => frecency.map(|f| f.favorite_emoji.contains(key)),
             FavTarget::Sticker(id) => frecency.map(|f| f.favorite_stickers.contains(id)),
+            // (Sounds have a star on their tile.)
+            FavTarget::Sound { .. } => None,
         };
+        let call_guild = self.voice.as_ref().and_then(|v| v.guild);
         let dev = self.developer_mode();
         let copy_markdown = self.rencord.enabled(rencord::plugins::copy_emoji_markdown::ID).map(|p| p.settings.bool("copyUnicode"));
         let has_markdown = copy_markdown.is_some() && matches!(&menu.target, FavTarget::Emoji { custom: Some(_), .. } | FavTarget::Emoji { unicode: Some(_), .. });
-        let (mut toggle, mut copy) = (false, None);
+        let (mut toggle, mut copy, mut sound_act) = (false, None, None);
         let area = egui::Area::new(egui::Id::new(MENU)).order(Order::Tooltip).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
             super::ctx_menu_frame(&t).show(ui, |ui| {
                 ui.set_width(188.0);
@@ -104,6 +120,22 @@ impl RustCord {
                         };
                     }
                 }
+                if let FavTarget::Sound { guild, edit, entrance, .. } = &menu.target {
+                    if *edit && super::ctx_row(ui, &t, Some(icon::EDIT), "Edit Sound", None, false, true).clicked() {
+                        sound_act = Some(SoundAct::Edit);
+                    }
+                    if let Some(g) = call_guild.filter(|_| *entrance) {
+                        if super::ctx_row(ui, &t, None, "Set as Server Entrance Sound", None, false, true).clicked() {
+                            sound_act = Some(SoundAct::Entrance(g));
+                        }
+                        if super::ctx_row(ui, &t, None, "Set as Global Entrance Sound", None, false, true).clicked() {
+                            sound_act = Some(SoundAct::Entrance(Id(0)));
+                        }
+                    }
+                    if guild.is_some() && super::ctx_row(ui, &t, Some(icon::DOWNLOAD), "Download Sound", None, false, true).clicked() {
+                        sound_act = Some(SoundAct::Download);
+                    }
+                }
                 if dev {
                     let shift = ui.input(|i| i.modifiers.shift);
                     match &menu.target {
@@ -123,6 +155,11 @@ impl RustCord {
                                 copy = Some(id.to_string());
                             }
                         }
+                        FavTarget::Sound { id, .. } => {
+                            if super::ctx_row(ui, &t, Some(icon::ID), "Copy Sound ID", None, false, true).clicked() {
+                                copy = Some(id.to_string());
+                            }
+                        }
                         FavTarget::Emoji { .. } => {}
                     }
                 }
@@ -131,19 +168,30 @@ impl RustCord {
         let frame = ctx.cumulative_pass_nr();
         let away = frame > menu.opened + 1 && (area.response.clicked_elsewhere() || ctx.input(|i| i.pointer.secondary_clicked() && !area.response.rect.contains(i.pointer.interact_pos().unwrap_or_default())));
         // (Discord: an empty menu doesn't open.)
-        let empty = favourite.is_none() && !dev && !has_markdown;
+        let for_sound = matches!(&menu.target, FavTarget::Sound { guild, edit, entrance, .. } if guild.is_some() || *edit || *entrance && call_guild.is_some());
+        let empty = favourite.is_none() && !dev && !has_markdown && !for_sound;
         let copied = copy.is_some();
         if let Some(text) = copy {
             ctx.copy_text(text);
         }
-        if toggle {
-            let edit = match menu.target {
-                FavTarget::Emoji { key, .. } => FavEdit::Emoji(key, favourite != Some(true)),
-                FavTarget::Sticker(id) => FavEdit::Sticker(id, favourite != Some(true)),
-            };
-            self.edit_favorites(edit, false);
+        let acted = sound_act.is_some();
+        if let (Some(act), FavTarget::Sound { id, guild, .. }) = (sound_act, &menu.target) {
+            match (act, guild) {
+                (SoundAct::Edit, Some(g)) => self.edit_sound(*g, *id),
+                (SoundAct::Entrance(at), _) => self.set_entrance_sound(at, Some((*id, guild.unwrap_or(Id(0))))),
+                (SoundAct::Download, _) => crate::media_copy::request(&super::soundboard::Sound::url(*id), crate::media_copy::Kind::SaveSound),
+                (SoundAct::Edit, None) => {}
+            }
         }
-        let closed = toggle || copied || away || empty || ctx.input(|i| i.key_pressed(Key::Escape));
+        if toggle {
+            let on = favourite != Some(true);
+            match menu.target {
+                FavTarget::Emoji { key, .. } => self.edit_favorites(FavEdit::Emoji(key, on), false),
+                FavTarget::Sticker(id) => self.edit_favorites(FavEdit::Sticker(id, on), false),
+                FavTarget::Sound { .. } => {}
+            }
+        }
+        let closed = toggle || acted || copied || away || empty || ctx.input(|i| i.key_pressed(Key::Escape));
         // (A newer right-click replaced it: keep that one.)
         let replaced = ctx.data(|d| d.get_temp::<FavMenu>(id)).is_some_and(|m| m.opened != menu.opened);
         if closed && !replaced {
@@ -218,9 +266,8 @@ impl RustCord {
                 encode_favorite_sound_patch(&f.favorite_sounds, &f.favorite_sounds_ordered)
             }
         };
-        let version = f.version;
         self.compose.frecency_patch = Some((edit, retried));
-        self.api("expr:fav", reqwest::Method::PATCH, super::expression::FRECENCY_PATH, Some(json!({ "settings": patch, "required_data_version": version })));
+        self.api("expr:fav", reqwest::Method::PATCH, super::expression::FRECENCY_PATH, Some(json!({ "settings": patch })));
     }
 
     /// Every server emoji's ID as a key, when every server is loaded

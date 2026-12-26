@@ -18,6 +18,7 @@ use super::motion::{self, Spring};
 use super::nitro::{self, Gate, Interval, Sku};
 use super::settings_icons::{icon, shape};
 use crate::app::{RustCord, SettingsTab};
+use crate::checkout_view::Page;
 use crate::features::StorePage;
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, medium, Theme};
@@ -83,14 +84,6 @@ impl Tier {
         }
     }
 
-    /// Discord web's checkout for it.
-    fn checkout(self) -> &'static str {
-        match self {
-            Tier::Basic => "https://discord.com/store?checkout=nitro_basic",
-            Tier::Nitro => "https://discord.com/store?checkout=nitro",
-        }
-    }
-
     fn card(self) -> Card {
         match self {
             Tier::Basic => Card {
@@ -121,9 +114,6 @@ impl Tier {
         }
     }
 }
-
-/// Gift Nitro: Discord web's Nitro page, where its gift flow starts.
-const GIFT_URL: &str = "https://discord.com/store";
 
 /// The plans' white wordmarks (drawn at half their size).
 const LOGO_BASIC: &str = "https://discord.com/assets/8b472f9ec50bc47c.png";
@@ -202,7 +192,7 @@ fn shown_id() -> Id {
 
 /// What a click on the page asks for.
 enum Act {
-    Open(&'static str),
+    Checkout(Page),
     Subscriptions,
     NitroHome,
     Gate(nitro::GateAct),
@@ -241,7 +231,7 @@ impl RustCord {
         ui.spacing_mut().item_spacing.y = spacing;
 
         match act {
-            Some(Act::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+            Some(Act::Checkout(page)) => self.open_checkout(page),
             Some(Act::Subscriptions) => self.settings_tab = SettingsTab::Subscriptions,
             Some(Act::NitroHome) => {
                 self.close_settings(ui.ctx());
@@ -400,7 +390,7 @@ enum Look {
 /// icon (name, its box's width, its size) before it.
 #[allow(clippy::too_many_arguments)]
 fn nitro_button(ui: &mut Ui, rect: Rect, id: Id, look: Look, label: &str, font: FontId, lead: Option<(&str, f32, f32)>, r: f32) -> Response {
-    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Opens on discord.com"));
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let pressed = resp.is_pointer_button_down_on();
     let (fill, edge, fg) = match look {
         Look::White => (
@@ -495,10 +485,10 @@ fn hero(ui: &mut Ui, col: f32, cheapest: Option<&str>, act: &mut Option<Act>) ->
     let subscribe = Rect::from_min_size(pos2(rect.center().x - 8.0 - 160.0, y), vec2(160.0, 40.0));
     let gift = Rect::from_min_size(pos2(rect.center().x + 8.0, y), vec2(160.0, 40.0));
     if nitro_button(ui, subscribe, Id::new("settings_nitro_hero_subscribe"), Look::White, "Subscribe", medium(16.0), Some(("nitro", 24.0, 20.0)), 8.0).clicked() {
-        *act = Some(Act::Open(Tier::Nitro.checkout()));
+        *act = Some(Act::Checkout(Sku::Nitro.checkout(Interval::Year)));
     }
     if nitro_button(ui, gift, Id::new("settings_nitro_hero_gift"), Look::Outline, "Gift Nitro", medium(16.0), Some(("gift", 16.0, 16.0)), 8.0).clicked() {
-        *act = Some(Act::Open(GIFT_URL));
+        *act = Some(Act::Checkout(nitro::gift_checkout()));
     }
     rect
 }
@@ -536,7 +526,7 @@ fn plan_cards(ui: &mut Ui, left: f32, col: f32, prices: &[Option<String>; 2], ac
         let button = Rect::from_min_size(pos2(rect.left() + 24.0, rect.bottom() - 64.0), vec2(w - 48.0, 40.0));
         let look = if tier == Tier::Basic { Look::Outline } else { Look::White };
         if nitro_button(ui, button, Id::new(("settings_nitro_plan", i)), look, "Subscribe", medium(16.0), None, 8.0).clicked() {
-            *act = Some(Act::Open(tier.checkout()));
+            *act = Some(Act::Checkout(tier.sku().checkout(Interval::Month)));
         }
     }
     row
@@ -760,7 +750,7 @@ fn gift_card(ui: &mut Ui, t: &Theme, col: f32, act: &mut Option<Act>) {
     if nitro_button(ui, button, Id::new("settings_nitro_gift_card"), Look::Outline, "Gift Nitro", FontId::new(14.0, FontFamily::Name(crate::style::STRONG.into())), Some(("gift", 16.0, 16.0)), 8.0)
         .clicked()
     {
-        *act = Some(Act::Open(GIFT_URL));
+        *act = Some(Act::Checkout(nitro::gift_checkout()));
     }
 }
 
@@ -812,10 +802,10 @@ fn floating_bar(ui: &mut Ui, t: &Theme, col: f32, hero: Rect, plans: Rect, rest:
     let subscribe = Rect::from_min_size(bar.min + vec2(16.0, 16.0), vec2(bw, 40.0));
     let gift = Rect::from_min_size(pos2(subscribe.right() + 16.0, subscribe.top()), vec2(bw, 40.0));
     if nitro_button(&mut bui, subscribe, Id::new("settings_nitro_bar_subscribe"), Look::White, "Subscribe", medium(16.0), Some(("nitro", 24.0, 20.0)), 4.0).clicked() {
-        *act = Some(Act::Open(Tier::Nitro.checkout()));
+        *act = Some(Act::Checkout(Sku::Nitro.checkout(Interval::Year)));
     }
     if nitro_button(&mut bui, gift, Id::new("settings_nitro_bar_gift"), Look::Outline, "Gift Nitro", medium(16.0), Some(("gift", 16.0, 16.0)), 4.0).clicked() {
-        *act = Some(Act::Open(GIFT_URL));
+        *act = Some(Act::Checkout(nitro::gift_checkout()));
     }
 }
 

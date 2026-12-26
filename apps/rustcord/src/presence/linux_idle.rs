@@ -38,13 +38,16 @@ pub(super) fn watch() {
                 .ok()
                 .and_then(|b| b.method_timeout(Duration::from_secs(1)).build().ok());
         }
-        if let Some(ms) = bus.as_ref().and_then(session_idle_ms) {
-            record(ms);
-        } else {
-            bus = None;
-            if !wayland {
-                if let Some(ms) = x11_idle_ms() {
-                    record(ms);
+        match bus.as_ref().map(session_idle_ms) {
+            Some(Ok(Some(ms))) => record(ms),
+            other => {
+                if matches!(other, Some(Err(()))) {
+                    bus = None;
+                }
+                if !wayland {
+                    if let Some(ms) = x11_idle_ms() {
+                        record(ms);
+                    }
                 }
             }
         }
@@ -52,32 +55,39 @@ pub(super) fn watch() {
     }
 }
 
-fn session_idle_ms(bus: &blocking::Connection) -> Option<u64> {
+fn session_idle_ms(bus: &blocking::Connection) -> Result<Option<u64>, ()> {
+    let mut transport_err = false;
     let mutter = "org.gnome.Mutter.IdleMonitor";
-    if let Ok(reply) = bus.call_method(
+    match bus.call_method(
         Some(mutter),
         "/org/gnome/Mutter/IdleMonitor/Core",
         Some(mutter),
         "GetIdletime",
         &(),
     ) {
-        if let Ok(ms) = reply.body().deserialize::<u64>() {
-            return Some(ms);
+        Ok(reply) => {
+            if let Ok(ms) = reply.body().deserialize::<u64>() {
+                return Ok(Some(ms));
+            }
         }
+        Err(zbus::Error::MethodError(..)) => {}
+        Err(_) => transport_err = true,
     }
     // KDE forwards KIdleTime's milliseconds (uint32). The legacy method
     // has no unit tag, so a small value alone cannot identify seconds.
     let saver = "org.freedesktop.ScreenSaver";
     for path in ["/org/freedesktop/ScreenSaver", "/ScreenSaver"] {
-        if let Ok(reply) =
-            bus.call_method(Some(saver), path, Some(saver), "GetSessionIdleTime", &())
-        {
-            if let Ok(ms) = reply.body().deserialize::<u32>() {
-                return Some(u64::from(ms));
+        match bus.call_method(Some(saver), path, Some(saver), "GetSessionIdleTime", &()) {
+            Ok(reply) => {
+                if let Ok(ms) = reply.body().deserialize::<u32>() {
+                    return Ok(Some(u64::from(ms)));
+                }
             }
+            Err(zbus::Error::MethodError(..)) => {}
+            Err(_) => transport_err = true,
         }
     }
-    None
+    if transport_err { Err(()) } else { Ok(None) }
 }
 
 fn x11_idle_ms() -> Option<u64> {

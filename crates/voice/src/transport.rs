@@ -85,6 +85,10 @@ pub(crate) struct Controls {
     pub user_volumes: [(u64, u16); 64],
     /// Outgoing Opus bitrate (bit/s): the voice channel's.
     pub bitrate: i32,
+    /// Those speaking with priority who may; zeros are unused.
+    pub priority: [u64; 8],
+    /// You may speak with priority here.
+    pub may_prioritise: bool,
 }
 impl Default for Controls {
     fn default() -> Self {
@@ -93,6 +97,8 @@ impl Default for Controls {
             deafened: false,
             user_volumes: [(0, 100); 64],
             bitrate: OPUS_BITRATE,
+            priority: [0; 8],
+            may_prioritise: false,
         }
     }
 }
@@ -130,9 +136,38 @@ pub(crate) enum Status {
         user: u64,
         speaking: bool,
     },
+    /// They started or stopped asking to be heard over everyone else.
+    Priority {
+        user: u64,
+        on: bool,
+    },
     UserJoined(u64),
     UserLeft(u64),
+    /// What their app says about Clips (opcode 18).
+    Flags {
+        user: u64,
+        flags: u64,
+    },
     Ping(u32),
+    PrivacyCode(Option<[u32; 6]>),
+    Loss(u8),
+}
+
+/// The code everyone in the call compares, in its groups of five digits.
+fn privacy_code(dave: &Dave) -> Option<[u32; 6]> {
+    let digits = dave.session.voice_privacy_code().filter(|c| dave.ready && c.len() == 30)?;
+    let mut groups = [0; 6];
+    for (i, group) in groups.iter_mut().enumerate() {
+        *group = digits.get(i * 5..i * 5 + 5)?.parse().ok()?;
+    }
+    Some(groups)
+}
+
+/// Discord's report on the sound you send, if `packet` is one.
+fn sound_loss(packet: &[u8], ssrc: u32, crypto: &crate::crypto::Encryption, emit: &impl Fn(Status)) {
+    if let Some(loss) = crypto.feedback(packet, ssrc).and_then(|f| f.loss) {
+        emit(Status::Loss(loss));
+    }
 }
 
 pub(crate) fn negotiation_timeout(
@@ -395,10 +430,12 @@ fn select_protocol(address: IpAddr, port: u16) -> Value {
         "codecs":call_codecs(),
     }})
 }
-/// Opcode 5 Speaking; flag 1 is the microphone.
-fn speaking(on: bool, ssrc: u32) -> Value {
-    json!({"op":5,"d":{"speaking":u8::from(on),"delay":0,"ssrc":ssrc}})
+/// Opcode 5 Speaking: with the microphone, and as a priority speaker.
+fn speaking(flags: u8, ssrc: u32) -> Value {
+    json!({"op":5,"d":{"speaking":flags,"delay":0,"ssrc":ssrc}})
 }
+const MICROPHONE: u8 = 1;
+const PRIORITY: u8 = 1 << 2;
 /// Opcode 23 Ready For Transition.
 fn ready_for_transition(id: u16) -> Value {
     json!({"op":23,"d":{"transition_id":id}})
@@ -789,6 +826,7 @@ fn receive_audio(
     }
     let opus = dave.decrypt(user, davey::MediaType::AUDIO, &rtp.payload)?;
     crate::health::count(&crate::health::PACKETS);
+    crate::clips::sound(crate::clips::Source::User(user), &opus, std::time::Instant::now());
     mixer.push(rtp.ssrc, rtp.sequence, opus);
     None
 }
@@ -820,6 +858,7 @@ pub(crate) async fn run(
     allow_loopback: bool,
 ) -> Result<(), &'static str> {
     use std::sync::atomic::Ordering as Atomic;
+    crate::clips::new_call();
     // RustCord: other people's cameras, one decoder each.
     let mut receivers = crate::video_receive::Receivers::default();
     let mut decoders = CameraDecoders::new();
@@ -896,7 +935,9 @@ pub(crate) async fn run(
     let mut resuming = false;
     let mut resume_attempts = 0u8;
     let mut heard = false;
-    let mut speaking_now = false;
+    // The flags last sent.
+    let mut speaking_now = 0;
+    let mut priority_speakers: Vec<u64> = Vec::new();
     let mut silence = 0u8;
     let mut encoder = opus_encoder()?;
     let mut encoder_bitrate = OPUS_BITRATE;
@@ -914,6 +955,7 @@ pub(crate) async fn run(
     // played, a little late, instead of being skipped. Only a real stall starts over.
     tick.set_missed_tick_behavior(MissedTickBehavior::Burst);
     let mut health = crate::health::Reporter::default();
+    let mut code_said = None;
     let mut signal_window = Instant::now();
     let mut signal_count = 0u16;
     // Joining a Stage can announce its whole audience, several messages a person.
@@ -1059,6 +1101,7 @@ pub(crate) async fn run(
                             emit(Status::Ping(ms));
                             continue;
                         }
+                        sound_loss(&packet[..length], ssrc, crypto, &emit);
                         if video_announced
                             && length <= MAX_PACKET
                             && let Some(source) = &video
@@ -1074,6 +1117,11 @@ pub(crate) async fn run(
                     }
                 }
                 health.tick(now.into());
+                let code = privacy_code(&dave);
+                if code_said != Some(code) {
+                    code_said = Some(code);
+                    emit(Status::PrivacyCode(code));
+                }
                 if deadline.is_some_and(|d| now >= d) {
                     return Err(negotiation_timeout(heartbeat_ms.is_some(), udp.is_some(), encryption.is_some(), &dave, resuming));
                 }
@@ -1286,7 +1334,7 @@ pub(crate) async fn run(
                     // The speaking indicator follows the send gate's sensitivity; with the
                     // automatic one, or a soundboard sound through the mic, whatever the gate
                     // let through counts.
-                    let threshold = if (crate::settings::automatic_sensitivity() && !crate::settings::push_to_talk_on()) || crate::mic_sound::playing() {
+                    let threshold = if (crate::settings::automatic_sensitivity() && !crate::settings::key_decides()) || crate::mic_sound::playing() {
                         -80
                     } else {
                         crate::settings::call_threshold_db()
@@ -1296,11 +1344,12 @@ pub(crate) async fn run(
                     0
                 };
                 let active = enabled && !control.muted && !control.deafened && latest.is_some();
-                if active && !speaking_now {
-                    json_send(&mut ws, speaking(true, ssrc)).await?;
-                    speaking_now = true;
+                let flags = if control.may_prioritise && crate::settings::priority_held() { MICROPHONE | PRIORITY } else { MICROPHONE };
+                if active && speaking_now != flags {
+                    json_send(&mut ws, speaking(flags, ssrc)).await?;
+                    speaking_now = flags;
                 }
-                if !active && speaking_now && silence == 0 {
+                if !active && speaking_now != 0 && silence == 0 {
                     silence = TRAILING_SILENCE_FRAMES;
                 }
                 if enabled && (active || silence > 0) {
@@ -1313,6 +1362,7 @@ pub(crate) async fn run(
                             }
                             soft_clip.apply(&mut stereo);
                             let length = encoder.encode_float(&stereo, &mut encoded).map_err(|_| "Opus encoding failed")?;
+                            crate::clips::sound(crate::clips::Source::Me, &encoded[..length], now.into_std());
                             dave.encrypt_opus(&encoded[..length])?
                         }
                         _ => {
@@ -1331,8 +1381,8 @@ pub(crate) async fn run(
                     }
                     sequence = sequence.wrapping_add(1);
                     if !active && silence == 0 {
-                        json_send(&mut ws, speaking(false, ssrc)).await?;
-                        speaking_now = false;
+                        json_send(&mut ws, speaking(0, ssrc)).await?;
+                        speaking_now = 0;
                     }
                     if active {
                         silence = 0;
@@ -1353,7 +1403,7 @@ pub(crate) async fn run(
                     if stalled {
                         mixer.clear();
                     }
-                    let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes);
+                    let (frame, remote_audio) = mixer.pop_with_volumes(&control.user_volumes, &control.priority);
                     // Watched Go Live audio joins the participants' voices, lower while
                     // one of them is heard talking ("Stream Attenuation").
                     let talking = mixer.heard_speaking(&control.user_volumes);
@@ -1412,6 +1462,7 @@ pub(crate) async fn run(
                     emit(Status::Ping(ms));
                     continue;
                 }
+                sound_loss(&packet[..length], ssrc, crypto, &emit);
                 if video_announced
                     && let Some(source) = &video
                     && let Some(feedback) = crypto.feedback(&packet[..length], video_ssrc)
@@ -1545,7 +1596,7 @@ pub(crate) async fn run(
                                 encryption = Some(Encryption::new(&key));
                                 secured_at = Some(Instant::now());
                                 // Register the audio SSRC without sending media.
-                                json_send(&mut ws, speaking(false, ssrc)).await?;
+                                json_send(&mut ws, speaking(0, ssrc)).await?;
                                 if !dave.transport_only() {
                                     send(&mut ws, Message::Binary(dave.key_package()?.into())).await?;
                                 }
@@ -1557,6 +1608,16 @@ pub(crate) async fn run(
                                 if user != credentials.user && dave.contains(user) {
                                     let value = u32::try_from(number(data, "ssrc")?).map_err(|_| "Invalid voice SSRC")?;
                                     announce(&mut mixer, user, value, credentials.stage)?;
+                                    let both = u64::from(MICROPHONE | PRIORITY);
+                                    let on = data["speaking"].as_u64().is_some_and(|flags| flags & both == both);
+                                    if on != priority_speakers.contains(&user) {
+                                        if on {
+                                            priority_speakers.push(user);
+                                        } else {
+                                            priority_speakers.retain(|known| *known != user);
+                                        }
+                                        emit(Status::Priority { user, on });
+                                    }
                                 }
                             }
                             // Clients Connect
@@ -1586,10 +1647,15 @@ pub(crate) async fn run(
                             // Client Disconnect
                             13 => {
                                 let user = id(data, "user_id")?;
+                                crate::clips::left(user);
                                 mixer.remove(user);
                                 receivers.remove(user);
                                 decoders.remove(&user);
                                 feeds.remove(user);
+                                if let Some(index) = priority_speakers.iter().position(|known| *known == user) {
+                                    priority_speakers.swap_remove(index);
+                                    emit(Status::Priority { user, on: false });
+                                }
                                 if let Some(index) = roster.iter().position(|known| *known == user) {
                                     roster.swap_remove(index);
                                     emit(Status::UserLeft(user));
@@ -1666,8 +1732,8 @@ pub(crate) async fn run(
                                 if !resuming {
                                     return Err("Unexpected voice resumption");
                                 }
-                                json_send(&mut ws, speaking(false, ssrc)).await?;
-                                speaking_now = false;
+                                json_send(&mut ws, speaking(0, ssrc)).await?;
+                                speaking_now = 0;
                                 silence = 0;
                                 resuming = false;
                                 if let Some(socket) = &udp {
@@ -1715,7 +1781,16 @@ pub(crate) async fn run(
                                     }
                                 }
                             }
-                            // Media sink wants, codecs, backend version, client flags/platform and any
+                            // What someone's app says about Clips.
+                            18 => {
+                                let user = id(data, "user_id")?;
+                                let flags = data["flags"].as_u64().unwrap_or(0);
+                                if user != credentials.user {
+                                    crate::clips::flags(user, flags);
+                                    emit(Status::Flags { user, flags });
+                                }
+                            }
+                            // Media sink wants, codecs, backend version, client platform and any
                             // future informational opcode: nothing for an audio-only client to do.
                             _ => {}
                         }
@@ -1922,11 +1997,11 @@ mod tests {
             json!({"op":1,"d":{"protocol":"udp","data":{"address":"203.0.113.9","port":4000,"mode":"aead_xchacha20_poly1305_rtpsize"},"codecs":[{"name":"opus","type":"audio","priority":1000,"payload_type":120},{"name":"H264","type":"video","priority":1000,"payload_type":101,"rtx_payload_type":102,"encode":true,"decode":true}]}})
         );
         assert_eq!(
-            speaking(true, 42),
-            json!({"op":5,"d":{"speaking":1,"delay":0,"ssrc":42}})
+            speaking(MICROPHONE | PRIORITY, 42),
+            json!({"op":5,"d":{"speaking":5,"delay":0,"ssrc":42}})
         );
         assert_eq!(
-            speaking(false, 42),
+            speaking(0, 42),
             json!({"op":5,"d":{"speaking":0,"delay":0,"ssrc":42}})
         );
         assert_eq!(

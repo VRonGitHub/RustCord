@@ -44,7 +44,7 @@ pub(super) fn first_frame(ui: &Ui, page: &str, g: Id) -> bool {
     last.map_or(true, |l| pass > l + 1)
 }
 
-fn tag_guild_patch(g: Id) -> String {
+pub(super) fn tag_guild_patch(g: Id) -> String {
     format!("ss:guild-patch:{g}")
 }
 
@@ -206,14 +206,13 @@ impl RustCord {
         });
     }
 
-    /// A fresh server object from Discord: every page reads it from the
-    /// cache, and the store takes its features (the sidebar's Community
-    /// entry and Insights page go by them).
+    /// A fresh server object from Discord: the store takes it at once, and
+    /// the pages read the store's copy.
     pub(super) fn ss_guild_changed(&mut self, g: Id, v: Value) {
         if let Some(gs) = self.store.guilds.get_mut(&g) {
             gs.guild.apply_extras(&v);
         }
-        self.api_results.insert(tag_guild(g), Ok(v));
+        self.ss_snapshot(g);
     }
 
     /// "Sensitive content filters" (Safety Setup and AutoMod): saves on click.
@@ -238,8 +237,10 @@ impl RustCord {
     /// Activity Alerts and the Safety Notifications channel (Safety Setup and
     /// Community Overview). Discord: a non-Community server has alerts on
     /// with NON_COMMUNITY_RAID_ALERTS, a Community one unless RAID_ALERTS_DISABLED.
-    pub(super) fn ss_activity_alerts(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, v: &Value) {
-        let channel = vid(v, "safety_alerts_channel_id");
+    /// With `draft`, the channel picked waits there for the page's own save.
+    pub(super) fn ss_activity_alerts(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, v: &Value, draft: Option<&mut Option<Option<Id>>>) {
+        // (Without one of its own, they go where Community Updates do.)
+        let channel = vid(v, "safety_alerts_channel_id").or_else(|| vid(v, "public_updates_channel_id"));
         let on = alerts_on(v);
         let busy = self.guild_saving(g);
         ui.add_enabled_ui(!busy && (on || channel.is_some()), |ui| {
@@ -255,11 +256,13 @@ impl RustCord {
         }
         section(ui, t, tr("SAFETY NOTIFICATIONS CHANNEL"));
         let text = self.ss_guild_channels(g, |k| k == channel_kind::GUILD_TEXT);
-        let mut pick = channel;
+        let shown = draft.as_deref().copied().flatten().unwrap_or(channel);
+        let mut pick = shown;
         ui.add_enabled_ui(!busy, |ui| channel_combo(ui, t, "ss_safety_alerts_channel", &mut pick, &text, tr("Select a channel"), false));
-        if pick != channel {
-            // Picking a channel turns alerts on; clearing it turns them off.
-            patch_guild(acts, g, json!({ "safety_alerts_channel_id": super::opt_id(pick), "features": alerts_features(v, pick.is_some()) }));
+        match draft {
+            Some(draft) => *draft = (pick != channel).then_some(pick),
+            None if pick != shown => patch_guild(acts, g, json!({ "safety_alerts_channel_id": super::opt_id(pick) })),
+            None => {}
         }
         ui.add_space(8.0);
         help(ui, t, tr("Anyone with access to this text channel will be able to see the notifications."));
@@ -308,7 +311,6 @@ impl RustCord {
         self.poll_guild_patch(acts, g);
         self.on_answer(acts, tag_mfa(g), move |app, r| app.ss_mfa_done(g, r));
         let (tag, path) = (tag_guild(g), format!("/guilds/{g}"));
-        self.ss_want(acts, tag.clone(), path.clone());
         let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) else { return };
         let busy = self.guild_saving(g);
 
@@ -352,7 +354,7 @@ impl RustCord {
         self.ss_content_filter(ui, t, acts, g, v);
 
         super::divider(ui, t);
-        self.ss_activity_alerts(ui, t, acts, g, v);
+        self.ss_activity_alerts(ui, t, acts, g, v, None);
     }
 
     /// The answer to POST /guilds/{g}/mfa: Discord sends the new level.
@@ -360,19 +362,12 @@ impl RustCord {
         match r {
             Ok(v) => {
                 let level = v.as_u64().or_else(|| v["level"].as_u64());
-                if let (Some(level), Some(Ok(guild))) = (level, self.api_results.get_mut(&tag_guild(g))) {
-                    guild["mfa_level"] = json!(level);
+                if let (Some(level), Some(gs)) = (level, self.store.guilds.get_mut(&g)) {
+                    gs.guild.mfa_level = Some(level as u8);
                 }
             }
             Err(e) => {
-                let lower = e.to_lowercase();
-                // Discord asks the owner to confirm with their 2FA code (60003),
-                // which only its own client can prompt for.
-                let text = if lower.contains("two factor") || lower.contains("two-factor") || lower.contains("mfa") || e.contains("60003") {
-                    trf("Discord wants your two-factor code to change this, which RustCord can't ask for yet. Change it on discord.com. ({e})", &[("e", &e)])
-                } else {
-                    trf("Couldn't change the 2FA requirement: {e}", &[("e", &e)])
-                };
+                let text = trf("Couldn't change the 2FA requirement: {e}", &[("e", &e)]);
                 self.ctx.data_mut(|d| d.insert_temp(mfa_error_id(g), text.clone()));
                 self.toast(text, true);
             }
@@ -872,9 +867,28 @@ impl RustCord {
             150 => s.say(tr(" asked to turn on server subscriptions")),
             151 => s.say(tr(" accepted the server subscription terms")),
             163..=167 => s.say(tr(" updated onboarding")),
+            171 => s.say(match change(e, "entity_type").and_then(|c| c["new_value"].as_str()) {
+                Some("message") => tr(" featured a message on Home"),
+                Some("forum_post") => tr(" featured a forum post on Home"),
+                _ => tr(" featured something on Home"),
+            }),
+            172 => s.say(tr(" removed an item from Home")),
             190 | 191 => s.say(tr(" updated the server guide")),
             192 => s.say(tr(" set the status of ")).name(channel(target)),
             193 => s.say(tr(" cleared the status of ")).name(channel(target)),
+            200..=202 => {
+                let event = target.and_then(|t| find(log, "guild_scheduled_events", t)).map_or_else(|| tr("an event").to_string(), |v| vstr(v, "name").to_string());
+                let s = s.say(tr(if kind == 202 { " reset an event recurrence for " } else { " updated an event recurrence for " })).name(event);
+                // (Its options name the date as the exception's snowflake.)
+                match vid(o, "event_exception_id").and_then(|id| chrono::DateTime::from_timestamp_millis(id.timestamp_ms() as i64)) {
+                    Some(at) => s.say(tr(" at ")).name(crate::dates::format(&at.with_timezone(&chrono::Local), crate::dates::Format::LongDate)),
+                    None => s,
+                }
+            }
+            210 => s.say(tr(" updated member application settings")),
+            211 => s.say(tr(" updated server profile settings")),
+            212 => s.say(tr(" updated Pin Messages permission")),
+            213 => s.say(tr(" updated Bypass Slowmode permission")),
             _ => s.say(trf(" made a change (action {kind})", &[("kind", &kind)])),
         }
     }
@@ -1106,6 +1120,8 @@ struct RuleDraft {
     timeout_secs: u32,
     exempt_roles: Vec<Id>,
     exempt_channels: Vec<Id>,
+    /// The rule as Discord sent it (null for a new one): a save sends it whole.
+    raw: Value,
 }
 
 impl RuleDraft {
@@ -1130,6 +1146,7 @@ impl RuleDraft {
             timeout_secs: 60,
             exempt_roles: Vec::new(),
             exempt_channels: Vec::new(),
+            raw: Value::Null,
         }
     }
 
@@ -1140,6 +1157,7 @@ impl RuleDraft {
         let presets: Vec<u64> = m["presets"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
         let mut d = Self::new(vu64(v, "trigger_type") as u8, vstr(v, "name").to_string());
         d.id = vid(v, "id");
+        d.raw = v.clone();
         d.enabled = v["enabled"].as_bool().unwrap_or(true);
         if let Some(n) = m["mention_total_limit"].as_u64() {
             d.mention_limit = n.to_string();
@@ -1179,8 +1197,9 @@ impl RuleDraft {
         matches!(self.trigger, 1 | 5)
     }
 
-    /// The body Discord wants, or what's missing.
-    fn body(&self) -> Result<Value, &'static str> {
+    /// The body Discord wants, or what's missing: the whole rule, in web's order.
+    /// `me` makes a new one; `role_exists` drops exempt roles that are gone.
+    fn body(&self, guild: Id, me: Id, role_exists: impl Fn(Id) -> bool) -> Result<Value, &'static str> {
         let list = |s: &str| s.split(',').map(str::trim).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
         let meta = match self.trigger {
             1 | 6 => {
@@ -1219,23 +1238,36 @@ impl RuleDraft {
         if self.timeout && self.can_timeout() {
             actions.push(json!({ "type": 3, "metadata": { "duration_seconds": self.timeout_secs } }));
         }
+        // (Those the editor doesn't show stay.)
+        let shown = |a: &Value| matches!(a["type"].as_u64(), Some(1..=3)) || (self.trigger == 6 && a["type"] == 4);
+        actions.extend(self.raw["actions"].as_array().into_iter().flatten().filter(|a| !shown(a)).cloned());
         if actions.is_empty() {
             return Err("Pick at least one response.");
         }
         let ids = |v: &[Id]| v.iter().map(|i| i.to_string()).collect::<Vec<_>>();
+        // What the editor doesn't show stays as the rule has it.
+        let mut metadata = self.raw["trigger_metadata"].as_object().cloned().unwrap_or_default();
+        metadata.remove("keyword_lists");
+        if let Value::Object(edited) = meta {
+            metadata.extend(edited);
+        }
         let mut body = Map::new();
+        if let Some(id) = self.id {
+            body.insert("id".into(), json!(id.to_string()));
+        }
         body.insert("name".into(), json!(self.name.trim()));
+        body.insert("guild_id".into(), json!(guild.to_string()));
         // Member-profile rules run as members join or change their profile.
         body.insert("event_type".into(), json!(if self.trigger == 6 { 2 } else { 1 }));
-        body.insert("trigger_metadata".into(), meta);
+        body.insert("trigger_type".into(), json!(self.trigger));
+        body.insert("trigger_metadata".into(), Value::Object(metadata));
         body.insert("actions".into(), json!(actions));
         body.insert("enabled".into(), json!(self.enabled));
-        body.insert("exempt_roles".into(), json!(ids(&self.exempt_roles)));
+        body.insert("creator_id".into(), self.raw["creator_id"].as_str().map_or_else(|| json!(me.to_string()), |c| json!(c)));
+        body.insert("position".into(), self.raw["position"].as_u64().map_or_else(|| json!(0), |p| json!(p)));
         body.insert("exempt_channels".into(), json!(if self.trigger == 6 { Vec::new() } else { ids(&self.exempt_channels) }));
-        // The trigger can only be set when the rule is made.
-        if self.id.is_none() {
-            body.insert("trigger_type".into(), json!(self.trigger));
-        }
+        let roles: Vec<Id> = self.exempt_roles.iter().copied().filter(|&r| role_exists(r)).collect();
+        body.insert("exempt_roles".into(), json!(ids(&roles)));
         Ok(Value::Object(body))
     }
 }
@@ -1318,7 +1350,6 @@ impl RustCord {
 
         super::divider(ui, t);
         let (gtag, gpath) = (tag_guild(g), format!("/guilds/{g}"));
-        self.ss_want(acts, gtag.clone(), gpath.clone());
         if let Some(v) = self.ss_loaded(ui, t, &gtag, &gpath, acts) {
             self.ss_content_filter(ui, t, acts, g, v);
         }
@@ -1548,7 +1579,9 @@ impl RustCord {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if btn(ui, t, Btn::Primary, if saving { tr("Saving…") } else { tr("Save") }, !saving).clicked() {
-                    match d.body() {
+                    let Some(me) = self.store.me_id() else { return };
+                    let guild_roles = self.store.guilds.get(&g).map(|gs| gs.guild.roles.as_slice()).unwrap_or(&[]);
+                    match d.body(g, me, |id| guild_roles.iter().any(|r| r.id == id)) {
                         Ok(body) => {
                             let (method, path) = match d.id {
                                 Some(id) => (Method::PATCH, format!("/guilds/{g}/auto-moderation/rules/{id}")),
@@ -1604,6 +1637,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rule_save_sends_the_whole_rule() {
+        let rule = json!({ "id": "5", "name": "n", "guild_id": "1", "event_type": 1, "trigger_type": 1, "trigger_metadata": { "keyword_filter": ["bad"], "regex_patterns": [], "allow_list": [] }, "actions": [{ "type": 1, "metadata": {} }], "enabled": true, "creator_id": "7", "position": 3, "exempt_channels": [], "exempt_roles": ["8", "9"] });
+        assert_eq!(
+            RuleDraft::from_rule(&rule).body(Id(1), Id(2), |r| r == Id(8)).unwrap().to_string(),
+            r#"{"id":"5","name":"n","guild_id":"1","event_type":1,"trigger_type":1,"trigger_metadata":{"keyword_filter":["bad"],"regex_patterns":[],"allow_list":[]},"actions":[{"type":1,"metadata":{}}],"enabled":true,"creator_id":"7","position":3,"exempt_channels":[],"exempt_roles":["8"]}"#
+        );
+    }
+
+    #[test]
     fn features_swap_one_and_keep_the_rest() {
         let v = json!({ "features": ["NEWS", "COMMUNITY", "RAID_ALERTS_DISABLED"] });
         assert_eq!(alerts_features(&v, true), json!(["NEWS", "COMMUNITY"]));
@@ -1631,16 +1673,31 @@ mod tests {
     #[test]
     fn rule_bodies_check_what_discord_needs() {
         let mut d = RuleDraft::new(1, "Block Custom Words".into());
-        assert!(d.body().is_err());
+        assert!(d.body(Id(1), Id(2), |_| true).is_err());
         d.keywords = "spoiler, *bad* ,".into();
-        let body = d.body().unwrap();
+        let body = d.body(Id(1), Id(2), |_| true).unwrap();
         assert_eq!(body["trigger_metadata"]["keyword_filter"], json!(["spoiler", "*bad*"]));
         assert_eq!(body["trigger_type"], json!(1));
         d.id = Some(Id(5));
         d.block = false;
-        assert!(d.body().is_err());
+        assert!(d.body(Id(1), Id(2), |_| true).is_err());
         d.timeout = true;
-        assert!(d.body().unwrap().get("trigger_type").is_none());
+        assert_eq!(d.body(Id(1), Id(2), |_| true).unwrap()["id"], "5");
+    }
+
+    #[test]
+    fn a_save_keeps_actions_the_editor_does_not_show() {
+        let quarantine = json!({ "type": 4, "metadata": {} });
+        let unknown = json!({ "type": 9, "metadata": { "level": 2 } });
+        let rule = json!({ "id": "5", "name": "n", "trigger_type": 1, "trigger_metadata": { "keyword_filter": ["bad"] }, "actions": [{ "type": 1, "metadata": {} }, quarantine, unknown] });
+        let mut d = RuleDraft::from_rule(&rule);
+        d.timeout = true;
+        d.timeout_secs = 60;
+        let saved = d.body(Id(1), Id(2), |_| true).unwrap();
+        assert_eq!(saved["actions"], json!([{ "type": 1, "metadata": {} }, { "type": 3, "metadata": { "duration_seconds": 60 } }, quarantine, unknown]));
+        // A member-profile rule has its own "Block member interactions" once.
+        let rule = json!({ "id": "5", "name": "n", "trigger_type": 6, "trigger_metadata": { "keyword_filter": ["bad"] }, "actions": [quarantine] });
+        assert_eq!(RuleDraft::from_rule(&rule).body(Id(1), Id(2), |_| true).unwrap()["actions"], json!([quarantine]));
     }
 
     /// A member-profile rule: words like Custom Words, run on join or
@@ -1649,10 +1706,10 @@ mod tests {
     fn a_member_profile_rule_quarantines_on_join_or_update() {
         let mut d = RuleDraft::new(6, "Block Words in Member Profile Names".into());
         assert!(!d.block);
-        assert!(d.body().is_err());
+        assert!(d.body(Id(1), Id(2), |_| true).is_err());
         d.keywords = "bad, *worse*".into();
         d.exempt_channels = vec![Id(9)];
-        let body = d.body().unwrap();
+        let body = d.body(Id(1), Id(2), |_| true).unwrap();
         assert_eq!(body["event_type"], json!(2));
         assert_eq!(body["trigger_type"], json!(6));
         assert_eq!(body["actions"], json!([{ "type": 4, "metadata": {} }]));

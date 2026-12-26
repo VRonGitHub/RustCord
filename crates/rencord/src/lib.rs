@@ -11,6 +11,7 @@
 pub mod plugins;
 pub mod settings;
 pub mod theme;
+pub mod vencord;
 pub mod wasm;
 
 pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
@@ -368,6 +369,14 @@ impl Rencord {
         }
     }
 
+    /// Back to the default, as if it had never been set.
+    pub fn unset_setting(&mut self, index: usize, key: &str) {
+        if let Some(e) = self.entries.get_mut(index) {
+            e.settings.unset(key);
+            self.save();
+        }
+    }
+
     /// The enabled plugin with this id, if it's of type `T`.
     pub fn plugin_mut<T: Plugin + 'static>(&mut self, id: &str) -> Option<&mut T> {
         let e = self.entries.iter_mut().find(|e| e.enabled && e.meta.id == id)?;
@@ -411,6 +420,15 @@ impl Rencord {
         if allowed && msg.voice.is_none() {
             self.external.filter(false, &mut msg.content);
         }
+        allowed
+    }
+
+    /// [`before_send`](Self::before_send) for words that don't go out as a
+    /// message of their own (a forum post's).
+    pub fn before_post(&mut self, channel: Id, content: &mut String) -> bool {
+        let mut msg = OutgoingMessage { channel_id: channel, content: std::mem::take(content), ..Default::default() };
+        let allowed = self.before_send(&mut msg);
+        *content = msg.content;
         allowed
     }
 
@@ -491,5 +509,21 @@ impl Rencord {
             Some(e) if e.enabled => e.guarded(me, ActionOutcome::Nothing, |p, cx| p.run_message_action(cx, action, msg)),
             _ => ActionOutcome::Nothing,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A forum post's words go through the same plugins as a message's.
+    #[test]
+    fn a_post_goes_through_the_send_plugins() {
+        let mut r = Rencord::load(None);
+        let i = r.entries().iter().position(|e| e.meta.id == "ClearURLs").unwrap();
+        r.set_enabled(i, true);
+        let mut words = "see https://example.com/page?id=42&utm_source=newsletter".to_string();
+        assert!(r.before_post(Id(5), &mut words));
+        assert_eq!(words, "see https://example.com/page?id=42");
     }
 }

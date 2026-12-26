@@ -532,6 +532,8 @@ mod ready_lite {
             "member_count",
             // Active threads in this guild (the channel list shows the ones you joined).
             "threads",
+            // Activities running in its channels.
+            "activity_instances",
         ],
         nested: &[("guild_scheduled_events", &EVENT)],
         // Nine tenths of READY: thousands of small objects, each a map of
@@ -556,6 +558,8 @@ mod ready_lite {
             "user", "private_channels", "users", "relationships", "read_state", "user_guild_settings", "user_settings",
             "user_settings_proto", "merged_members", "merged_presences", "presences", "sessions", "session_id",
             "resume_gateway_url", "auth_token",
+            // What Discord wants done before anything else (a verification, new terms).
+            "required_action",
             // The account's experiment variants (what the Nitro Home shows).
             "apex_experiments",
         ],

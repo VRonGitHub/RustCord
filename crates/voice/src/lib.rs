@@ -42,6 +42,7 @@ mod audio;
 mod ogg_opus;
 mod ogg_writer;
 mod capture;
+pub mod clips;
 mod crypto;
 mod echo;
 mod health;
@@ -50,6 +51,7 @@ mod mic;
 mod mic_app;
 mod mic_sound;
 mod mixer;
+mod mp4;
 mod presentation;
 mod regions;
 mod screen;
@@ -89,7 +91,7 @@ use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
-pub use audio::call_input_level_db;
+pub use audio::{call_input_frames, call_input_level_db};
 pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
@@ -97,7 +99,7 @@ pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMess
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
     AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
-    set_audio_settings, set_fullscreen_fix, set_macos_cameras, set_push_to_talk,
+    set_audio_settings, set_fullscreen_fix, set_macos_cameras, set_priority_speaker, set_push_to_mute, set_push_to_talk,
     set_takes_nv12, set_video_hardware_acceleration, video_hardware_acceleration,
 };
 
@@ -166,13 +168,24 @@ pub enum VoiceEvent {
     Connected { encrypted: bool },
     /// Someone (including you) started or stopped producing audible sound.
     Speaking { user_id: u64, speaking: bool },
+    /// They speak with priority, or stopped: heard over everyone else once
+    /// [`VoiceHandle::set_priority_speaker`] says they may be.
+    Priority { user_id: u64, on: bool },
     /// A user connected to the voice server (opcode 11), including those already present
     /// when you join. Never your own ID.
     UserJoined(u64),
     /// A previously announced user disconnected (opcode 13).
     UserLeft(u64),
+    /// What someone's app says about Clips (opcode 18): [`clips::CLIPS_ENABLED`],
+    /// [`clips::ALLOW_VOICE_RECORDING`].
+    Flags { user_id: u64, flags: u64 },
     /// Voice gateway heartbeat round trip in milliseconds.
     Ping(u32),
+    /// The call's privacy code, six groups of five digits, the same for everyone in it. It
+    /// changes with the people; `None` while there is none.
+    PrivacyCode(Option<[u32; 6]>),
+    /// How much of your sound Discord missed lately, in 256ths.
+    Loss(u8),
     /// Where connecting stands, for the log and the status line: "connecting" (opening the
     /// voice WebSocket), "discovering" (UDP address discovery), "securing" (transport key
     /// received, DAVE group negotiation), "waiting for a peer" (secured, alone in the
@@ -352,14 +365,24 @@ impl VoiceHandle {
         self.shared.update(|controls| controls.deafened = deaf);
     }
 
-    /// Per-user playback volume, `0.0..=2.0` (1.0 is unchanged). Non-finite values are ignored.
+    /// Per-user playback volume, `0.0..=`[`MAX_GAIN`] (1.0 is unchanged). Non-finite values are ignored.
     pub fn set_user_volume(&self, user_id: u64, volume: f32) {
         if user_id == 0 || !volume.is_finite() {
             return;
         }
-        let percent = (volume.clamp(0.0, 2.0) * 100.0).round() as u16;
+        let percent = (volume.clamp(0.0, MAX_GAIN) * 100.0).round() as u16;
         self.shared
             .update(|controls| set_volume(&mut controls.user_volumes, user_id, percent));
+    }
+
+    /// Everyone but the priority speakers is quieter while there are any.
+    pub fn set_priority_speaker(&self, user_id: u64, on: bool) {
+        self.shared.update(|controls| set_priority(&mut controls.priority, user_id, on));
+    }
+
+    /// Whether you may speak with priority ([`set_priority_speaker`]) in this channel.
+    pub fn set_may_prioritise(&self, may: bool) {
+        self.shared.update(|controls| controls.may_prioritise = may);
     }
 
     /// Outgoing voice bitrate in bit/s: the voice channel's `bitrate`, which Discord clients
@@ -532,14 +555,23 @@ fn forward(
                 speaking: on,
             });
         }
+        Status::Priority { user, on } => events.emit(VoiceEvent::Priority { user_id: user, on }),
         Status::UserJoined(user) => events.emit(VoiceEvent::UserJoined(user)),
         Status::UserLeft(user) => events.emit(VoiceEvent::UserLeft(user)),
+        Status::Flags { user, flags } => events.emit(VoiceEvent::Flags { user_id: user, flags }),
         Status::Ping(ms) => events.emit(VoiceEvent::Ping(ms)),
+        Status::PrivacyCode(code) => events.emit(VoiceEvent::PrivacyCode(code)),
+        Status::Loss(loss) => events.emit(VoiceEvent::Loss(loss)),
         Status::RemoteAudio => {}
     }
 }
 
 /// Store a playback percentage; 100% frees the slot. At most 64 users are tracked.
+/// The loudest anyone can be played: Discord stops at twice as loud, Rencord's VolumeBooster
+/// goes on to ten times.
+pub const MAX_GAIN: f32 = 10.0;
+const MAX_PERCENT: u16 = 1000;
+
 fn set_volume(volumes: &mut [(u64, u16); 64], user: u64, percent: u16) {
     if let Some(slot) = volumes.iter_mut().find(|(id, _)| *id == user) {
         *slot = if percent == 100 {
@@ -551,6 +583,15 @@ fn set_volume(volumes: &mut [(u64, u16); 64], user: u64, percent: u16) {
         && let Some(slot) = volumes.iter_mut().find(|(id, _)| *id == 0)
     {
         *slot = (user, percent);
+    }
+}
+
+fn set_priority(priority: &mut [u64; 8], user: u64, on: bool) {
+    for slot in priority.iter_mut().filter(|slot| **slot == user) {
+        *slot = 0;
+    }
+    if on && let Some(slot) = priority.iter_mut().find(|slot| **slot == 0) {
+        *slot = user;
     }
 }
 
@@ -898,6 +939,23 @@ pub struct VideoFrame {
     /// Increases with every new frame.
     pub seq: u64,
 }
+impl VideoFrame {
+    /// The picture as [`PixelLayout::Rgba`], whichever way its bytes are. `None` if they
+    /// don't make a picture of its size.
+    pub fn rgba(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        if self.layout == PixelLayout::Rgba {
+            return Some(self.bytes.as_slice().into());
+        }
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (y, uv) = self.bytes.split_at_checked(width.checked_mul(height)?)?;
+        let chroma = video_rgba::Chroma::Interleaved { uv, stride: width };
+        let planes = video_rgba::Planes { width, height, y, y_stride: width, chroma };
+        planes.validate().ok()?;
+        let mut out = vec![0; width * height * 4];
+        video_rgba::to_rgba(&planes, width, height, &mut Vec::new(), &mut out).ok()?;
+        Some(out.into())
+    }
+}
 impl fmt::Debug for VideoFrame {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VideoFrame")
@@ -1169,10 +1227,10 @@ impl WatchHandle {
     pub fn stats(&self) -> StreamStats {
         self.inner.output.stats.snapshot()
     }
-    /// Stream audio volume, `0.0..=2.0` (1.0 is unchanged). Non-finite values are ignored.
+    /// Stream audio volume, `0.0..=`[`MAX_GAIN`] (1.0 is unchanged). Non-finite values are ignored.
     pub fn set_volume(&self, volume: f32) {
         if volume.is_finite() {
-            let percent = (volume.clamp(0.0, 2.0) * 100.0).round() as u16;
+            let percent = (volume.clamp(0.0, MAX_GAIN) * 100.0).round() as u16;
             self.inner.volume.store(percent, Ordering::Relaxed);
         }
     }
@@ -1563,6 +1621,18 @@ mod tests {
     }
 
     #[test]
+    fn priority_speakers_are_counted_once() {
+        let mut priority = [0; 8];
+        set_priority(&mut priority, 7, true);
+        set_priority(&mut priority, 7, true);
+        set_priority(&mut priority, 9, true);
+        assert_eq!(priority[..3], [7, 9, 0]);
+        set_priority(&mut priority, 7, false);
+        set_priority(&mut priority, 5, false);
+        assert_eq!(priority[..3], [0, 9, 0]);
+    }
+
+    #[test]
     fn user_volumes_are_clamped_and_slots_reused() {
         let mut volumes = [(0, 100); 64];
         set_volume(&mut volumes, 7, 50);
@@ -1575,15 +1645,17 @@ mod tests {
             set_volume(&mut volumes, user, 10);
         }
         assert_eq!(volumes.iter().filter(|(id, _)| *id != 0).count(), 64);
-        // The handle converts 0.0..=2.0 to percentages, clamping out-of-range values.
+        // The handle converts gains to percentages, clamping out-of-range values.
         let (handle, receiver) = idle_handle();
-        handle.set_user_volume(9, 3.5);
+        handle.set_user_volume(9, 35.0);
+        handle.set_user_volume(8, 5.0);
         handle.set_user_volume(10, -1.0);
         handle.set_user_volume(11, 0.256);
         handle.set_user_volume(12, f32::NAN);
         handle.set_self_mute(true);
         let controls = *receiver.borrow();
-        assert!(controls.user_volumes.contains(&(9, 200)));
+        assert!(controls.user_volumes.contains(&(9, MAX_PERCENT)));
+        assert!(controls.user_volumes.contains(&(8, 500)), "VolumeBooster's 500 %");
         assert!(controls.user_volumes.contains(&(10, 0)));
         assert!(controls.user_volumes.contains(&(11, 26)));
         assert!(!controls.user_volumes.iter().any(|(id, _)| *id == 12));

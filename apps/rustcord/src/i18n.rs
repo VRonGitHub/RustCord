@@ -74,6 +74,33 @@ pub fn trf(template: &str, args: &[(&str, &dyn Display)]) -> String {
     trf_in(CURRENT.load(Ordering::Relaxed), template, args)
 }
 
+/// A run of a translated sentence, or the place of a value in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    Value(&'a str),
+}
+
+/// `template` translated and cut at its `{name}` placeholders, for sentences
+/// whose values are drawn their own way (a name to click, something bold):
+/// each language keeps its own word order.
+pub fn pieces(template: &str) -> Vec<Piece<'_>> {
+    let mut rest = tr(template);
+    let mut out = Vec::new();
+    while let Some(open) = rest.find('{') {
+        let Some(len) = rest[open..].find('}') else { break };
+        if open > 0 {
+            out.push(Piece::Text(&rest[..open]));
+        }
+        out.push(Piece::Value(&rest[open + 1..open + len]));
+        rest = &rest[open + len + 1..];
+    }
+    if !rest.is_empty() {
+        out.push(Piece::Text(rest));
+    }
+    out
+}
+
 /// The pack for a Discord locale; [`ENGLISH`] for one with none. A bare
 /// language ("es", "pt", "zh") gets the variant Discord shows by default.
 fn lang_index(locale: &str) -> usize {

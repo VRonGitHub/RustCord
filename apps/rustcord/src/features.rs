@@ -3,6 +3,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
+use discord::http::ProfileView;
 use discord::model::{ForwardOnly, Id, MessageReference, OutgoingMessage, ReactionEmoji, User};
 use eframe::egui::{self, Pos2};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub enum PickerTarget {
     /// Into the name in the Create Channel dialog, at the caret (Unicode
     /// emoji only: a channel's name takes no others).
     NewChannelName,
+    /// A reaction to the call you're in.
+    CallReaction { channel: Id },
     /// Into the optional message on the Forward dialog, at the caret.
     ForwardNote { channel: Option<Id> },
 }
@@ -54,12 +57,16 @@ pub enum EmojiSlot {
     RoleIcon,
     /// Into the channel's name, at the caret. Unicode emoji only.
     ChannelName,
+    /// Server Settings → Onboarding: an answer's emoji.
+    Onboarding,
+    /// Server Settings → Server Web Page: a reason to join. Unicode emoji only.
+    WebPage,
 }
 
 impl EmojiSlot {
     /// Whether only Unicode emoji go there.
     pub fn unicode_only(self) -> bool {
-        matches!(self, Self::Trait(_) | Self::ChannelName)
+        matches!(self, Self::Trait(_) | Self::ChannelName | Self::WebPage)
     }
 }
 
@@ -74,7 +81,7 @@ impl PickerTarget {
     /// The channel the emoji goes to (a poll's: the poll draft's).
     pub fn channel(&self, poll: Option<&PollDraft>) -> Option<Id> {
         match self {
-            Self::React { channel, .. } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
+            Self::React { channel, .. } | Self::CallReaction { channel } | Self::Insert { channel } | Self::Settings { channel, .. } => Some(*channel),
             Self::PollAnswer(_) => poll.map(|p| p.channel),
             Self::ForwardNote { channel } => *channel,
             Self::StatusReact { .. } | Self::ProfileBio | Self::NewChannelName => None,
@@ -148,6 +155,9 @@ pub struct ComposeTools {
     /// The misspelled word that menu was opened on: its byte range in the
     /// draft and the word (suggestions go at the top of the menu).
     pub text_menu_word: Option<(std::ops::Range<usize>, String)>,
+    /// Ctrl + B and the like went down this frame: the text box, and what it
+    /// puts on the selection.
+    pub format: Option<(egui::Id, crate::ui::format_bar::Fmt)>,
     /// The composer whose input method is composing a word (preedit text
     /// showing): its Enter confirms the word instead of sending (#383).
     pub ime_channel: Option<Id>,
@@ -165,7 +175,15 @@ pub struct ComposeTools {
     /// The composer's next message goes out at this time instead of now.
     pub schedule: Option<(Id, chrono::DateTime<chrono::Local>)>,
     pub schedule_dialog: Option<ScheduleDraft>,
+    /// "Insert timestamp" / "Edit timestamp".
+    pub stamp_edit: Option<crate::ui::timestamp_editor::StampDraft>,
+    /// Messages handed to Discord's scheduler and not answered yet.
+    pub scheduling: Vec<crate::ui::compose_tools::Scheduling>,
+    /// The message box's text as Enter gave it to the scheduler.
+    pub box_scheduled: Option<String>,
     pub command: Option<CommandDraft>,
+    /// The App Launcher, while it is open.
+    pub launcher: Option<crate::ui::compose_tools::Launcher>,
     /// The suggestion list of a slash command being filled in.
     pub command_pick: CommandPick,
     /// What apps suggested for options that ask them (autocomplete).
@@ -206,8 +224,6 @@ pub struct ComposeTools {
     pub mention_follow: bool,
     /// Escape closed the list for the "@" at this (channel, position).
     pub mention_dismissed: Option<(Id, usize)>,
-    /// The last (server, text) Discord was asked to find members for.
-    pub mention_searched: Option<(Id, String)>,
     /// "@game": Discord's game search, and the games picked.
     pub games: crate::ui::game_mentions::GameSearch,
     /// What was picked from the "@" and "#" lists this session, as it went in
@@ -245,6 +261,38 @@ pub struct ComposeTools {
     pub emoji_sent: usize,
     /// Stickers sent from RustCord, newest first (None until read from disk).
     pub recent_stickers: Option<Vec<Id>>,
+}
+
+impl ComposeTools {
+    /// Whether the message box of `ch` was clicked away from and nothing else
+    /// has the keyboard, a dialog over the chat included.
+    pub fn back_in(&self, ctx: &egui::Context, ch: Id) -> bool {
+        self.blurred == Some(ch) && self.upload_edit.is_none() && !crate::ui::covered(ctx) && ctx.memory(|m| m.focused().is_none())
+    }
+}
+
+#[cfg(test)]
+mod back_in_tests {
+    use super::*;
+
+    #[test]
+    fn a_paste_goes_back_into_the_box_but_not_behind_a_dialog() {
+        let compose = ComposeTools { blurred: Some(Id(1)), ..Default::default() };
+        let back_in = |ch: u64, under: &dyn Fn(&egui::Context)| {
+            let (ctx, mut back) = (egui::Context::default(), false);
+            for _ in 0..3 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+                let _ = ctx.run(egui::RawInput { screen_rect, ..Default::default() }, |ctx| {
+                    back = compose.back_in(ctx, Id(ch));
+                    under(ctx);
+                });
+            }
+            back
+        };
+        assert!(back_in(1, &|_| {}));
+        assert!(!back_in(2, &|_| {}), "another channel's box");
+        assert!(!back_in(1, &|ctx| drop(crate::style::backdrop(ctx, "dim", egui::Order::Foreground, 170))), "a dialog covers it");
+    }
 }
 
 /// An "@word" being typed in a message box: where it is (in characters,
@@ -450,6 +498,12 @@ pub struct ForwardState {
     /// Text to send instead of forwarding a message ("Share Profile": the
     /// profile's link).
     pub share: Option<String>,
+    /// Sharing a custom theme.
+    pub theme: Option<discord::model::SharedTheme>,
+    /// Sharing a Checkpoint card of this kind.
+    pub card: Option<u8>,
+    /// Sharing a clip.
+    pub clip: Option<crate::ui::clips::Clip>,
     pub channel: Id,
     pub msg: Id,
     /// Only this attachment (Forward in the media viewer).
@@ -515,6 +569,8 @@ pub struct ProfilePopout {
 pub struct FullProfile {
     pub user: User,
     pub guild: Option<Id>,
+    /// The server it was opened in (`guild` is `None` while their main profile shows).
+    pub server: Option<Id>,
     /// 0 Activity, 1 Mutual Friends, 2 Mutual Servers.
     pub tab: u8,
     pub opened_frame: u64,
@@ -571,6 +627,8 @@ pub enum ServerDialog {
 pub enum AddServerRequest {
     /// `POST /guilds` with this body.
     Create(serde_json::Value),
+    /// `POST /guilds/templates/{code}` with a name and icon.
+    FromTemplate { code: String, body: serde_json::Value },
     /// Accept invite `code`; `input` is what was typed.
     Join { code: String, input: String, session: Option<String> },
     /// Join from an invite card or the invite window (`key` as
@@ -639,6 +697,8 @@ pub struct GifPicker {
     pub results: Option<Result<Vec<discord::model::Gif>, String>>,
     /// When the search box last changed (searches are debounced).
     pub edited: Option<std::time::Instant>,
+    /// The search whose suggestions were asked for (`gifs:suggest`).
+    pub suggested: Option<String>,
     /// Every clip and still the picker has shown: let go when it closes.
     pub shown: std::collections::HashSet<String>,
 }
@@ -684,21 +744,30 @@ pub struct AccountEdit {
     pub device_name: String,
     /// Which request the answer in flight belongs to.
     pub step: u8,
-    /// Discord asked to verify it's you: (ticket, the ways it accepts).
-    pub mfa: Option<(String, Vec<String>)>,
-    pub mfa_kind: String,
-    pub mfa_data: String,
     pub error: Option<String>,
-    /// The request to send again once verified.
-    pub pending: Option<(reqwest::Method, String, Option<serde_json::Value>)>,
+}
+
+/// The Checkpoint step and character you closed it on (Discord's web client
+/// keeps the same on the device).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CheckpointLeft {
+    pub user: u64,
+    pub stage: String,
+    pub character: Option<crate::ui::checkpoint::Character>,
 }
 
 /// RustCord-only preferences (Discord keeps these per device too).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LocalPrefs {
+    /// Where an unsaved Checkpoint character was left.
+    pub checkpoint: Option<CheckpointLeft>,
     /// Call window's outer position and inner size in egui points.
     pub call_window: Option<[f32; 4]>,
+    /// Where Rencord's Picture in Picture window was last: x, y, width, height.
+    #[serde(default)]
+    pub pip_window: Option<[f32; 4]>,
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
@@ -724,9 +793,15 @@ pub struct LocalPrefs {
     /// Server list + channel list width (Discord: 375 by default, dragged
     /// between 264 and 432).
     pub sidebar_width: f32,
+    /// The GIF, sticker and emoji picker's size, once an edge of it has been
+    /// dragged; None: Discord's. A width of [`PICKER_AS_CHAT`] is the chat's,
+    /// however wide that gets.
+    pub picker_size: Option<[f32; 2]>,
     /// The DM call area's height, once its bottom edge has been dragged
     /// (#382); None: as tall as it starts.
     pub dm_call_height: Option<f32>,
+    /// Apps that aren't Discord's whose Activity you agreed to try.
+    pub tried_activities: Vec<u64>,
     /// How wide a call's text chat is, dragged by its edge (Discord: 480 by
     /// default).
     pub call_chat_width: f32,
@@ -739,6 +814,8 @@ pub struct LocalPrefs {
     /// Discord's gradient presets, "rgb" = plain colours with an accent that
     /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
+    /// Your own gradient, shown while `theme_color` is "custom".
+    pub custom_theme: Option<CustomTheme>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
     /// Self mute / deafen, kept across restarts like Discord's client.
@@ -751,6 +828,8 @@ pub struct LocalPrefs {
     pub show_members: bool,
     pub show_group_members: bool,
     pub show_dm_profile: bool,
+    /// Age-restricted servers and spoiler channels you've said to open.
+    pub agreed: crate::ui::channel_gate::Agreed,
     /// Which side of the chat the member list is on (see `ui::layout`).
     pub member_list_side: crate::ui::layout::Side,
     /// Tell the RustCord registry you use RustCord (the RustCord badge on
@@ -761,6 +840,9 @@ pub struct LocalPrefs {
     pub badge_offered: bool,
     /// The Christmas 2026 greeting was closed (`ui::christmas`).
     pub christmas_2026_seen: bool,
+    /// Somebody has logged in here, or RustCord has asked the browser for its
+    /// account by itself: like Discord's app, it does that only the first time.
+    pub browser_login_tried: bool,
     /// "Show what's new after an update" (Settings → About), and the version
     /// whose "What's New" window was last due here.
     pub show_whats_new: bool,
@@ -785,6 +867,8 @@ pub struct LocalPrefs {
     /// None until chosen: shown, unless a tiling window manager arranges the
     /// window (see window_buttons.rs).
     pub window_buttons: Option<bool>,
+    /// The tab bar shows with a single tab too, as in Discord.
+    pub channel_tabs_always: bool,
     /// Capture method and graphics driver last seen drawing the frameless
     /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
@@ -820,6 +904,8 @@ pub struct LocalPrefs {
     pub media_muted: bool,
     /// Call sounds switched off one by one (Discord's names: "mute", "user_join"…).
     pub muted_cues: Vec<String>,
+    /// "Enable Winter Sound Pack", which counts during Discord's Winter event.
+    pub winter_sounds: bool,
     // ---- Appearance ----
     /// Follow Windows' light / dark mode.
     pub theme_follow_device: bool,
@@ -845,6 +931,8 @@ pub struct LocalPrefs {
     pub window_blur: bool,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
+    /// Settings → Clips.
+    pub clips: crate::ui::clips::ClipPrefs,
     /// A send button in the message box.
     pub send_button: bool,
     /// Ctrl + Enter (Cmd + Enter on a Mac) sends and Enter is a new line, so
@@ -980,6 +1068,13 @@ impl Default for Experiments {
 }
 
 impl LocalPrefs {
+    /// What prefs.json never holds, taken over from `old` by settings that
+    /// went through JSON.
+    pub fn keep_unsaved(&mut self, old: &Self) {
+        self.streamer_mode_for_stream = old.streamer_mode_for_stream;
+        self.hour24 = old.hour24;
+    }
+
     /// The clock Time format picks (a 24-hour switch turned on before Auto
     /// existed still counts).
     pub fn clock(&self) -> crate::dates::Clock {
@@ -1011,20 +1106,27 @@ impl LocalPrefs {
     }
 }
 
+/// `LocalPrefs::picker_size`'s width for a picker as wide as the chat
+/// (Discord's `expressionPickerWidth: "max"`).
+pub const PICKER_AS_CHAT: f32 = 100_000.0;
+
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
+        Self { call_window: None, pip_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, picker_size: None, call_chat_width: 480.0, tried_activities: Vec::new(), dm_call_height: None, theme_color: None, custom_theme: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
             show_members: true,
             show_group_members: true,
             show_dm_profile: true,
+            agreed: Default::default(),
             member_list_side: Default::default(),
             // Off until switched on: it contacts RustCord's own server.
             share_rustcord: false,
             badge_offered: false,
+            checkpoint: None,
             christmas_2026_seen: false,
+            browser_login_tried: false,
             show_whats_new: true,
             whats_new_seen: String::new(),
             announce_updates: true,
@@ -1033,6 +1135,7 @@ impl Default for LocalPrefs {
             minimize_to_tray: true,
             windows_title_bar: None,
             window_buttons: None,
+            channel_tabs_always: true,
             frame_checked: String::new(),
             start_minimized: false,
             desktop_font: false,
@@ -1047,6 +1150,7 @@ impl Default for LocalPrefs {
             media_volume: 1.0,
             media_muted: false,
             muted_cues: Vec::new(),
+            winter_sounds: true,
             theme_follow_device: false,
             theme_dark: String::new(),
             ui_theme: Default::default(),
@@ -1057,6 +1161,7 @@ impl Default for LocalPrefs {
             window_transparency: 0.0,
             window_blur: true,
             sync_theme: true,
+            clips: Default::default(),
             send_button: false,
             ctrl_enter_send: false,
             streamer_mode: false,
@@ -1104,6 +1209,25 @@ impl Default for LocalPrefs {
             voice_warnings: Default::default(),
             keybinds: Default::default(),
         }
+    }
+}
+
+/// A gradient theme of your own (`ui/theme_editor.rs`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CustomTheme {
+    /// "#5865F2", in order.
+    pub colors: Vec<String>,
+    /// CSS degrees.
+    pub angle: f32,
+    /// How strongly it colours the surfaces, 0 to 100.
+    pub base_mix: f32,
+    pub light: bool,
+}
+
+impl Default for CustomTheme {
+    fn default() -> Self {
+        Self { colors: Vec::new(), angle: 0.0, base_mix: 74.0, light: false }
     }
 }
 
@@ -1231,6 +1355,8 @@ pub struct NavState {
     /// What was typed in each channel's message box and not sent (Discord
     /// web's DraftStore, kept per account across restarts too).
     pub drafts: Vec<(Id, String)>,
+    /// Channel tabs (Discord's ChannelTabsStore, per account).
+    pub tabs: crate::tabs::Tabs,
 }
 
 /// The file an account's place is kept in: `nav.json` in its config folder,
@@ -1340,10 +1466,17 @@ fn is_image_name(name: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| n.ends_with(e))
 }
 
+/// The ends and custom status that haven't run out: presence saves a change
+/// for one that has, and a refused save must not be tried again and again.
+fn still_running(until: Option<u64>, custom: Option<discord::settings_proto::CustomStatus>, now: u64) -> (Option<u64>, Option<discord::settings_proto::CustomStatus>) {
+    (until.filter(|e| *e > now), custom.filter(|c| c.expires_at_ms.is_none_or(|e| e > now)))
+}
+
 /// Your status as it was before changes still on their way to Discord.
 pub struct StatusUndo {
     status: String,
     chosen: String,
+    until: Option<u64>,
     custom: Option<discord::settings_proto::CustomStatus>,
     /// Changes sent and not answered yet.
     on_way: u32,
@@ -1408,13 +1541,14 @@ impl RustCord {
     }
 
     pub fn open_emoji_picker(&mut self, target: PickerTarget, pos: Pos2) {
+        let burst = matches!(target, PickerTarget::React { .. }) && self.has_nitro() && self.super_react_by_default();
         self.emoji_picker = Some(EmojiPicker {
             target,
             pos,
             search: String::new(),
             opened_frame: self.frame(),
             hovered: None,
-            burst: false,
+            burst,
         });
     }
 
@@ -1488,9 +1622,10 @@ impl RustCord {
                 };
                 let (ctx, id) = (self.ctx.clone(), crate::ui::profile_editor::bio_id());
                 let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                let limit = crate::ui::profile_editor::bio_limit(&self.store.apex);
                 let bio = &mut self.profile_editor.draft.bio;
                 let len = bio.chars().count();
-                if len + text.chars().count() <= crate::ui::profile_editor::BIO_LIMIT {
+                if len + text.chars().count() <= limit {
                     let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
                     let byte = bio.char_indices().nth(at).map_or(bio.len(), |(b, _)| b);
                     bio.insert_str(byte, &text);
@@ -1506,6 +1641,14 @@ impl RustCord {
                 }
             }
             (PickerTarget::NewChannelName, PickedEmoji::Custom { .. }) => return,
+            (PickerTarget::CallReaction { channel }, _) => {
+                let channel = *channel;
+                let emoji = match &picked {
+                    PickedEmoji::Unicode(e) => ReactionEmoji::unicode(e),
+                    PickedEmoji::Custom { id, name, animated } => ReactionEmoji { id: Some(*id), name: Some(name.clone()), animated: *animated },
+                };
+                self.send_call_reaction(channel, emoji);
+            }
             (PickerTarget::ForwardNote { .. }, _) => {
                 let text = match &picked {
                     PickedEmoji::Unicode(e) => e.clone(),
@@ -1523,30 +1666,8 @@ impl RustCord {
                     PickedEmoji::Unicode(e) => e.clone(),
                     PickedEmoji::Custom { id, name, animated } => format!("<{}:{name}:{id}>", if *animated { "a" } else { "" }),
                 };
-                // While a command is filled in: into the pill the caret is in
-                // (or after the pills).
-                if let Some(d) = self.compose.command.as_mut().filter(|d| d.channel == *channel) {
-                    match d.at.and_then(|i| d.options.get_mut(i)) {
-                        Some(opt) => {
-                            opt.text.push_str(&text);
-                            opt.pick = None;
-                        }
-                        None => d.tail.push_str(&text),
-                    }
-                    d.focus = Some(d.at);
-                } else {
-                    // At the message box's caret, which moves past it, as in Discord
-                    // (at the end when the box has no caret yet).
-                    let (ctx, id) = (self.ctx.clone(), egui::Id::new(("composer", channel.0)));
-                    let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
-                    let draft = self.drafts.entry(*channel).or_default();
-                    let len = draft.chars().count();
-                    let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
-                    let byte = draft.char_indices().nth(at).map_or(draft.len(), |(b, _)| b);
-                    draft.insert_str(byte, &text);
-                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
-                    st.store(&ctx, id);
-                }
+                let channel = *channel;
+                self.insert_into_composer(channel, &text);
             }
         }
         if let PickedEmoji::Unicode(e) = &picked {
@@ -1554,6 +1675,35 @@ impl RustCord {
         }
         if !keep_open {
             self.emoji_picker = None;
+        }
+    }
+
+    /// Writes `text` where the channel's message box (or the command being
+    /// filled in) has its caret.
+    pub(crate) fn insert_into_composer(&mut self, channel: Id, text: &str) {
+        // While a command is filled in: into the pill the caret is in
+        // (or after the pills).
+        if let Some(d) = self.compose.command.as_mut().filter(|d| d.channel == channel) {
+            match d.at.and_then(|i| d.options.get_mut(i)) {
+                Some(opt) => {
+                    opt.text.push_str(text);
+                    opt.pick = None;
+                }
+                None => d.tail.push_str(text),
+            }
+            d.focus = Some(d.at);
+        } else {
+            // At the message box's caret, which moves past it, as in Discord
+            // (at the end when the box has no caret yet).
+            let (ctx, id) = (self.ctx.clone(), egui::Id::new(("composer", channel.0)));
+            let mut st = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+            let draft = self.drafts.entry(channel).or_default();
+            let len = draft.chars().count();
+            let at = st.cursor.char_range().map_or(len, |r| r.primary.index.min(len));
+            let byte = draft.char_indices().nth(at).map_or(draft.len(), |(b, _)| b);
+            draft.insert_str(byte, text);
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at + text.chars().count()))));
+            st.store(&ctx, id);
         }
     }
 
@@ -1786,23 +1936,43 @@ impl RustCord {
     // ---- message actions --------------------------------------------------
 
     pub fn start_forward(&mut self, channel: Id, msg: Id) {
-        self.forward = Some(ForwardState { share: None, channel, msg, only: None, search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { clip: None, share: None, theme: None, card: None, channel, msg, only: None, search: String::new(), note: String::new(), target: None });
     }
 
     /// The media viewer's Forward: one picture of a message (Discord's
     /// `forward_only.attachment_ids`).
     pub fn start_forward_attachment(&mut self, channel: Id, msg: Id, attachment: Id) {
-        self.forward = Some(ForwardState { share: None, channel, msg, only: Some(attachment), search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { clip: None, share: None, theme: None, card: None, channel, msg, only: Some(attachment), search: String::new(), note: String::new(), target: None });
     }
 
     /// "Share Profile": pick where their profile link goes.
     pub fn start_share(&mut self, link: String) {
-        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { clip: None, share: Some(link), theme: None, card: None, channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
+    }
+
+    /// "Share custom theme": pick where it goes.
+    pub(crate) fn start_theme_share(&mut self, theme: discord::model::SharedTheme) {
+        self.forward = Some(ForwardState { clip: None, share: None, theme: Some(theme), card: None, channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
+    }
+
+    /// "Share Clip": pick where it goes.
+    pub(crate) fn start_clip_share(&mut self, clip: crate::ui::clips::Clip) {
+        self.forward = Some(ForwardState { clip: Some(clip), share: None, theme: None, card: None, channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
+    }
+
+    /// Share a Checkpoint card: pick where it goes.
+    pub(crate) fn start_checkpoint_share(&mut self, kind: u8) {
+        self.forward = Some(ForwardState { clip: None, share: None, theme: None, card: Some(kind), channel: Id(0), msg: Id(0), only: None, search: String::new(), note: String::new(), target: None });
     }
 
     pub fn send_forward(&mut self) {
         let Some(f) = self.forward.take() else { return };
         let Some(target) = f.target else { return };
+        if let Some(kind) = f.card {
+            // (The toast waits for Discord's answer.)
+            self.share_checkpoint(target, kind, &f.note);
+            return;
+        }
         let guild_id = self.store.channels.get(&f.channel).and_then(|c| c.guild_id);
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 11);
         let nonce = || {
@@ -1813,18 +1983,47 @@ impl RustCord {
                 .unwrap_or(0);
             Id(Id::from_timestamp_ms(ms).0 | n).to_string()
         };
+        if let Some(clip) = f.clip {
+            let limit = self.upload_limit(target);
+            match std::fs::metadata(&clip.file).map(|m| m.len()) {
+                Err(_) => return self.toast(crate::i18n::tr("We couldn't open this clip. The file may have been moved or deleted."), true),
+                Ok(size) if size > limit => {
+                    let mb = limit / (1024 * 1024);
+                    return self.toast(crate::i18n::trf("This clip is too big to share here: the limit is {mb} MB. Trim it first.", &[("mb", &mb)]), true);
+                }
+                Ok(_) => {}
+            }
+            let (file, details) = clip.upload();
+            let mut message = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), uploads: vec![file], clip: Some(Box::new(details)), location: Some("chat_input"), ..Default::default() };
+            if self.rencord.before_send(&mut message) {
+                self.backend.send(Command::Send(message));
+                self.toast_message(crate::i18n::tr("Uploading your clip…"));
+            }
+            self.notify_plugin_failure();
+            return;
+        }
+        if let Some(theme) = f.theme {
+            // (The note is the theme's own message, not one after it.)
+            let mut message = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), shared_client_theme: Some(theme), location: Some("share_modal"), ..Default::default() };
+            if self.rencord.before_send(&mut message) {
+                self.backend.send(Command::Send(message));
+            }
+            self.notify_plugin_failure();
+            return;
+        }
         let message = match &f.share {
-            Some(text) => OutgoingMessage { channel_id: target, content: text.clone(), nonce: nonce(), ..Default::default() },
+            Some(text) => OutgoingMessage { channel_id: target, content: text.clone(), nonce: nonce(), location: Some("share_modal"), ..Default::default() },
             None => OutgoingMessage {
                 channel_id: target,
                 nonce: nonce(),
                 message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id, forward_only: f.only.map(|a| ForwardOnly { attachment_ids: vec![a] }) }),
+                location: Some("forwarding"),
                 ..Default::default()
             },
         };
         self.backend.send(Command::Send(message));
         if !f.note.trim().is_empty() {
-            let mut note = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), ..Default::default() };
+            let mut note = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), location: Some("forwarding"), ..Default::default() };
             if self.rencord.before_send(&mut note) {
                 self.backend.send(Command::Send(note));
             }
@@ -1884,6 +2083,10 @@ impl RustCord {
     /// Pin / unpin now. Shown at once (undone by `Event::PinFailed`); no
     /// toast, as on Discord.
     pub fn set_pinned(&mut self, channel: Id, msg: Id, pinned: bool) {
+        self.after_reopening(channel, move |app| app.send_pinned(channel, msg, pinned));
+    }
+
+    fn send_pinned(&mut self, channel: Id, msg: Id, pinned: bool) {
         if let Some(m) = self.store.message_mut(channel, msg) {
             m.pinned = pinned;
         }
@@ -1899,15 +2102,12 @@ impl RustCord {
 
     pub fn mark_unread(&mut self, channel: Id, msg: Id) {
         self.unread_marker.insert(channel, msg);
-        self.store.mark_unread_from(channel, msg);
-        // Discord's "Mark Unread" acks the message *before* the chosen one.
-        let previous = self
-            .store
-            .messages
-            .get(&channel)
-            .and_then(|cm| cm.list.iter().rev().find(|m| m.id < msg).map(|m| m.id))
-            .unwrap_or(Id(msg.0.saturating_sub(1)));
-        self.backend.send(Command::AckManual { channel, msg: previous, mentions: 0 });
+        self.read_markers.forget(channel);
+        // (Discord's "Mark Unread" acks the message *before* the chosen one.)
+        let (previous, mentions) = self.store.mark_unread(channel, msg);
+        self.after_reopening(channel, move |app| {
+            app.after_joining(channel, "Mark Unread", move |app| app.backend.send(Command::AckManual { channel, msg: previous, mentions }));
+        });
     }
 
     // ---- status -------------------------------------------------------------
@@ -1915,18 +2115,35 @@ impl RustCord {
     /// Set your status ("online" | "idle" | "dnd" | "invisible") and custom
     /// status: shown at once, put back if Discord refuses.
     pub fn set_status(&mut self, status: &str, custom: Option<discord::settings_proto::CustomStatus>) {
+        self.set_status_until(status, custom, None);
+    }
+
+    /// [`Self::set_status`] with when the status ends (Unix ms, 0 for never);
+    /// `None` leaves an unchanged status its end.
+    pub fn set_status_until(&mut self, status: &str, custom: Option<discord::settings_proto::CustomStatus>, until: Option<u64>) {
+        let ends = match until {
+            Some(end) => Some(end).filter(|e| *e != 0),
+            None => self.store.chosen_status_until.filter(|_| self.store.chosen_status == status),
+        };
         let undo = self.status_undo.get_or_insert_with(|| StatusUndo {
             status: self.store.my_status.clone(),
             chosen: self.store.chosen_status.clone(),
+            until: self.store.chosen_status_until,
             custom: self.store.my_custom.clone(),
             on_way: 0,
         });
         undo.on_way += 1;
         self.store.my_status = status.to_string();
         self.store.chosen_status = status.to_string();
+        self.store.chosen_status_until = ends;
         self.store.my_custom = custom.clone();
         let emoji = self.status_emoji(custom.as_ref());
-        self.backend.send(Command::SetStatus { status: status.to_string(), custom, emoji });
+        // (Settings that never arrived are read first: see `Http::save_status`.)
+        let patch = if !self.account_proto_loaded { Ok(None) } else { self.account_proto.set_status(status, custom.as_ref(), until, crate::app::now_ms()).map(Some) };
+        match patch {
+            Ok(patch) => self.backend.send(Command::SetStatus { status: status.to_string(), custom, until: ends, emoji, patch }),
+            Err(e) => self.status_saved(Some(e.to_string())),
+        }
     }
 
     /// Discord's answer to a status change: on a refusal, and with no other
@@ -1942,9 +2159,14 @@ impl RustCord {
         if let Some(b) = before {
             self.store.my_status = b.status.clone();
             self.store.chosen_status = b.chosen;
+            self.store.chosen_status_until = b.until;
             self.store.my_custom = b.custom.clone();
-            let emoji = self.status_emoji(b.custom.as_ref());
-            self.backend.send(Command::PresenceSettings(crate::presence::Settings { status: b.status, custom: b.custom, emoji, afk_timeout: None }));
+            let (until, custom) = still_running(b.until, b.custom, crate::app::now_ms());
+            let emoji = self.status_emoji(custom.as_ref());
+            self.backend.send(Command::PresenceSettings(crate::presence::Settings { status: b.status, until, custom, emoji, afk_timeout: None }));
+            // (The copy the next saved setting is made from holds the refused
+            // status, and would send it along: Discord's own again.)
+            self.api("us:proto-get", reqwest::Method::GET, "/users/@me/settings-proto/1", None);
         }
     }
 
@@ -1954,44 +2176,14 @@ impl RustCord {
         crate::presence::status_emoji(cs, |id| self.store.guilds.values().flat_map(|g| &g.guild.emojis).find(|e| e.id == Some(id)).cloned())
     }
 
-    /// Resting the pointer on a channel / DM for a moment starts loading its
-    /// messages, so they're usually there by the time you click.
-    pub fn hover_prefetch(&mut self, channel: Id) {
+    /// Pressing the mouse on a channel or DM starts loading its messages, a
+    /// moment before the click that opens it, as Discord web does. (Never
+    /// for only pointing at it: running down the list asked Discord for one
+    /// chat after another that you never opened.)
+    pub fn press_prefetch(&mut self, channel: Id) {
         let is_text = self.store.channels.get(&channel).is_some_and(|c| discord::model::channel_kind::is_text(c.kind));
-        if !is_text {
-            return;
-        }
-        match self.hover_prefetch {
-            Some((c, since)) if c == channel => {
-                if since.elapsed() >= std::time::Duration::from_millis(150) {
-                    self.ensure_loaded(channel);
-                } else {
-                    self.ctx.request_repaint_after(std::time::Duration::from_millis(160));
-                }
-            }
-            _ => {
-                self.hover_prefetch = Some((channel, std::time::Instant::now()));
-                self.ctx.request_repaint_after(std::time::Duration::from_millis(160));
-            }
-        }
-    }
-
-    /// Accept or ignore a message request (shown at once; Discord confirms).
-    pub fn answer_request(&mut self, channel: Id, accept: bool) {
-        self.backend.send(Command::AnswerRequest { channel, accept });
-        if accept {
-            if let Some(c) = self.store.channels.get_mut(&channel) {
-                c.is_message_request = false;
-            }
-            self.requests_open = false;
-            self.select_channel(Some(channel));
-        } else {
-            self.store.channels.remove(&channel);
-            if self.current_channel == Some(channel) {
-                self.current_channel = None;
-                self.friends_open = true;
-                self.requests_open = true;
-            }
+        if is_text && self.ctx.input(|i| i.pointer.primary_pressed()) {
+            self.ensure_loaded(channel);
         }
     }
 
@@ -2007,10 +2199,6 @@ impl RustCord {
             StorePage::Shop if !matches!(self.shop, Some(Ok(_))) => {
                 self.shop = None;
                 self.backend.send(Command::FetchShop);
-                if self.orbs.is_none() {
-                    // The Orbs balance comes with the quests.
-                    self.backend.send(Command::FetchQuests);
-                }
             }
             StorePage::Nitro => self.load_nitro(),
             _ => {}
@@ -2062,9 +2250,7 @@ impl RustCord {
         self.profile = None;
         self.account_menu = Some(AccountMenu { pos: anchor, opened_frame: self.frame(), status_open: false, switch_open: false, orbs_open: false });
         if let Some(me) = self.store.me.clone() {
-            if !self.profiles.contains_key(&(me.id, None)) {
-                self.backend.send(Command::FetchProfile { user: me.id, guild: None });
-            }
+            self.want_profile(me.id, None, ProfileView::Account);
         }
     }
 
@@ -2082,8 +2268,10 @@ impl RustCord {
         if !add {
             self.social_own(user);
         }
+        // (Read before the change is shown, which turns their request into a friend.)
+        let accept = add && self.store.relationships.get(&user).is_some_and(|r| r.kind == 3);
         self.show_relationship(user, add);
-        self.backend.send(Command::Relationship { user, add, location });
+        self.backend.send(Command::Relationship { user, add, accept, location });
     }
 
     /// Friends → Suggestions' Accept: a friend request to them, queued like
@@ -2219,9 +2407,11 @@ impl RustCord {
     // ---- profiles ---------------------------------------------------------
 
     pub fn open_profile(&mut self, user: User, guild: Option<Id>, pos: Pos2) {
-        if !self.profiles.contains_key(&(user.id, guild)) || self.profiles.get(&(user.id, guild)).is_some_and(|r| r.is_err()) {
-            self.backend.send(Command::FetchProfile { user: user.id, guild });
+        if self.profiles.get(&(user.id, guild)).is_some_and(Result::is_err) {
+            self.profiles.remove(&(user.id, guild));
+            self.profile_requested.remove(&(user.id, guild));
         }
+        self.want_profile(user.id, guild, ProfileView::Card);
         // (A reply to their status left unfinished last time is forgotten.)
         self.ctx.data_mut(|d| d.remove::<String>(egui::Id::new(("status_reply", user.id.0))));
         self.profile = Some(ProfilePopout { user, guild, pos, opened_frame: self.frame(), dm_draft: String::new() });
@@ -2249,6 +2439,7 @@ impl RustCord {
             query: None,
             results: cached.map(Ok),
             edited: None,
+            suggested: None,
             shown: Default::default(),
         });
         // (Back from another tab to the Trending page.)
@@ -2263,10 +2454,6 @@ impl RustCord {
     pub fn warm_up(&mut self) {
         // Favourite GIFs and sticker use, for the expression picker.
         self.want_frecency();
-        // Your Discord settings (embeds, reactions, animated emoji…).
-        if !self.demo {
-            self.api_get_once("us:settings", "/users/@me/settings");
-        }
     }
 
     /// Run the debounced search once typing pauses (250 ms, Discord web's
@@ -2313,6 +2500,8 @@ impl RustCord {
         // (Closes the GIF picker too, letting its clips go.)
         self.close_expression();
         self.close_gif_picker();
+        // (A GIF leaves the message box's words alone.)
+        self.compose.box_scheduled = None;
         self.send_message(channel, url);
     }
 
@@ -2332,6 +2521,13 @@ impl RustCord {
 
     /// Open the DM with `user` and, if `text` isn't empty, send it there.
     pub fn open_dm_with(&mut self, user: Id, text: String) {
+        self.open_dm_from(user, text, None, None);
+    }
+
+    /// [`open_dm_with`](Self::open_dm_with), telling Discord which part of
+    /// the app the DM (`opened`) and the message (`sent`) came from, by its
+    /// web client's names.
+    pub fn open_dm_from(&mut self, user: Id, text: String, opened: Option<&'static str>, sent: Option<&'static str>) {
         self.profile = None;
         let existing = self.store.channels.private().find(|c| {
             c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)
@@ -2342,12 +2538,12 @@ impl RustCord {
                 self.select_channel(Some(id));
                 if !text.is_empty() {
                     self.ensure_loaded(id);
-                    self.send_message(id, text);
+                    self.send_message_from(id, text, sent);
                 }
             }
             None => {
-                self.pending_dm = (!text.is_empty()).then_some((user, text));
-                self.backend.send(Command::OpenDm(user));
+                self.pending_dm = (!text.is_empty()).then_some((user, text, sent));
+                self.backend.send(Command::OpenDm { user, location: opened });
             }
         }
     }
@@ -2506,6 +2702,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!((first.whats_new_seen.as_str(), updated.whats_new_seen.as_str()), (crate::ui::whats_new::VERSION, ""));
         assert!(updated.show_whats_new && updated.announce_updates && updated.skin_tone == 3);
+    }
+
+    #[test]
+    fn a_refused_status_change_brings_back_nothing_that_ran_out() {
+        let custom = |end| Some(discord::settings_proto::CustomStatus { text: "out".into(), expires_at_ms: end, ..Default::default() });
+        assert_eq!(super::still_running(Some(5), custom(Some(5)), 5), (None, None));
+        assert_eq!(super::still_running(Some(6), custom(None), 5), (Some(6), custom(None)));
     }
 
     #[test]

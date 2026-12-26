@@ -15,9 +15,10 @@
 
 use super::gradient;
 use super::motion::{self, Spring};
-use super::nitro::{Interval, Sku};
+use super::nitro::{gift_checkout, Interval, Sku};
 use super::settings_icons::icon;
 use crate::app::{RustCord, SettingsTab};
+use crate::checkout_view::Page;
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, medium};
 use eframe::egui::{
@@ -65,16 +66,6 @@ const SECTION_GAP: f32 = 80.0;
 const SECTIONS: [&str; 5] = ["Home", "What's New", "Best of Nitro", "Plans", "Compare"];
 const HOME: usize = 0;
 const PLANS: usize = 3;
-
-/// Gift Nitro: Discord web's Nitro page, where its gift flow starts.
-const GIFT_URL: &str = "https://discord.com/store";
-
-fn checkout(sku: Sku) -> &'static str {
-    match sku {
-        Sku::Basic => "https://discord.com/store?checkout=nitro_basic",
-        _ => "https://discord.com/store?checkout=nitro",
-    }
-}
 
 /// The hero's backdrop (the still of Discord's clip, 2000 × 500).
 const BACKDROP: &str = "https://cdn.discordapp.com/assets/content/acbc696c59f02098ff0014edaf0ded799884a3fefed7f20bcdb6cf038bba0542.png";
@@ -262,7 +253,7 @@ const BAR_SPRING: Spring = Spring::new(120.0, 12.0);
 
 /// What a click on the page asks for.
 enum Act {
-    Open(&'static str),
+    Checkout(Page),
     Settings(SettingsTab),
 }
 
@@ -383,7 +374,7 @@ impl RustCord {
         floating_bar(ui, view, hero, plans, rest, &mut act);
 
         match act {
-            Some(Act::Open(url)) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            Some(Act::Checkout(page)) => self.open_checkout(page),
             Some(Act::Settings(tab)) => {
                 self.settings_tab = tab;
                 self.settings_open = true;
@@ -511,12 +502,11 @@ fn paint_button(ui: &Ui, rect: Rect, resp: &Response, look: Look, label: &str, l
 fn subscribe_and_gift(ui: &mut Ui, x: f32, y: f32, key: &str, act: &mut Option<Act>) {
     let subscribe = Rect::from_min_size(pos2(x, y), vec2(125.0, 40.0));
     let gift = Rect::from_min_size(pos2(subscribe.right() + 16.0, y), vec2(121.0, 40.0));
-    let tip = tr("Opens on discord.com");
-    if button(ui, subscribe, Id::new((key, "subscribe")), Look::White, "Subscribe", Some(("nitro", 20.0)), medium(16.0)).on_hover_text(tip).clicked() {
-        *act = Some(Act::Open(checkout(Sku::Nitro)));
+    if button(ui, subscribe, Id::new((key, "subscribe")), Look::White, "Subscribe", Some(("nitro", 20.0)), medium(16.0)).clicked() {
+        *act = Some(Act::Checkout(Sku::Nitro.checkout(Interval::Year)));
     }
-    if button(ui, gift, Id::new((key, "gift")), Look::Glass, "Gift Nitro", Some(("gift", 16.0)), medium(16.0)).on_hover_text(tip).clicked() {
-        *act = Some(Act::Open(GIFT_URL));
+    if button(ui, gift, Id::new((key, "gift")), Look::Glass, "Gift Nitro", Some(("gift", 16.0)), medium(16.0)).clicked() {
+        *act = Some(Act::Checkout(gift_checkout()));
     }
 }
 
@@ -711,9 +701,9 @@ fn plan_cards(ui: &mut Ui, cx: f32, w: f32, prices: &Prices, act: &mut Option<Ac
         // (Like Discord's, a card's Subscribe waits for a plan to be picked.)
         let b = Rect::from_min_size(pos2(rect.left() + 21.0, rect.top() + 559.0), vec2(card_w - 42.0, 40.0));
         let id = Id::new(("nitro_home_plan", i));
-        if picked.is_some() {
-            if button(ui, b, id, Look::White, "Subscribe", Some(("nitro", 20.0)), medium(16.0)).on_hover_text(tr("Opens on discord.com")).clicked() {
-                *act = Some(Act::Open(checkout(plan.sku)));
+        if let Some(every) = picked {
+            if button(ui, b, id, Look::White, "Subscribe", Some(("nitro", 20.0)), medium(16.0)).clicked() {
+                *act = Some(Act::Checkout(plan.sku.checkout(every)));
             }
         } else {
             let resp = ui.interact(b, id, Sense::hover());
@@ -860,8 +850,8 @@ fn nav_bar(ui: &mut Ui, view: Rect, offset: f32, active: usize, act: &mut Option
         x = r.right() + 20.0;
     }
     let gift = Rect::from_min_size(pos2(bar.right() - 16.0 - 101.0, bar.top() + 8.0), vec2(101.0, 32.0));
-    if button(ui, gift, Id::new("nitro_home_bar_gift"), Look::Dark, "Gift Nitro", Some(("gift", 16.0)), medium(14.0)).on_hover_text(tr("Opens on discord.com")).clicked() {
-        *act = Some(Act::Open(GIFT_URL));
+    if button(ui, gift, Id::new("nitro_home_bar_gift"), Look::Dark, "Gift Nitro", Some(("gift", 16.0)), medium(14.0)).clicked() {
+        *act = Some(Act::Checkout(gift_checkout()));
     }
     clicked
 }

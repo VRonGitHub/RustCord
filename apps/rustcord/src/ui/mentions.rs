@@ -15,7 +15,6 @@ use super::game_mentions::{self, Hit};
 use super::paint_avatar;
 use crate::app::RustCord;
 use crate::features::{MentionQuery, PickedMention};
-use crate::store::ListItem;
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, Sense, Stroke};
 use std::collections::HashSet;
@@ -217,6 +216,8 @@ enum Entry {
     TimeSearch,
     /// A time in one `<t:…>` style (`group`: its block in the list).
     Stamp { unix: i64, style: char, note: Option<&'static str>, group: u8 },
+    /// "Insert timestamp": the dialog, from the first time in the list.
+    StampDialog { unix: i64, group: u8 },
     Game(Hit),
 }
 
@@ -248,7 +249,7 @@ impl Entry {
             Entry::Stamp { unix, style, .. } => format!("<t:{unix}:{style}> "),
             Entry::Game(g) => format!("@{} ", g.name),
             // (The ":query" goes; the sticker is sent.)
-            Entry::Sticker(_) => String::new(),
+            Entry::Sticker(_) | Entry::StampDialog { .. } => String::new(),
         }
     }
 }
@@ -388,11 +389,9 @@ impl RustCord {
             }
         }
         if let Some(list) = self.store.list_id_for(ch).and_then(|key| self.store.member_lists.get(&key)) {
-            for item in list.items.iter().flatten() {
-                if let ListItem::Member { user, nick, .. } = item {
-                    if seen.insert(user.id) {
-                        out.push((user.clone(), nick.clone()));
-                    }
+            for m in list.sent() {
+                if seen.insert(m.user.id) {
+                    out.push((m.user.clone(), m.nick.clone()));
                 }
             }
         }
@@ -552,7 +551,7 @@ impl RustCord {
         if sigil == 'T' {
             let mut group = 0;
             let rows = crate::time_query::suggestions(query, chrono::Local::now(), sunday_first());
-            return rows
+            let mut out: Vec<Entry> = rows
                 .into_iter()
                 .filter_map(|r| match r {
                     crate::time_query::Row::Stamp { unix, style, note } => Some(Entry::Stamp { unix, style, note, group }),
@@ -562,6 +561,12 @@ impl RustCord {
                     }
                 })
                 .collect();
+            let first = out.iter().find_map(|e| if let Entry::Stamp { unix, .. } = e { Some(*unix) } else { None });
+            // (Not for words that say no time: those may be a message's own.)
+            if first.is_some() || query.trim().is_empty() {
+                out.push(Entry::StampDialog { unix: first.unwrap_or_else(|| chrono::Utc::now().timestamp()), group: group + 1 });
+            }
+            return out;
         }
         if sigil == 'G' {
             return self.compose.games.shown(query).into_iter().map(Entry::Game).collect();
@@ -848,11 +853,7 @@ impl RustCord {
         // Members RustCord hasn't met yet: ask Discord for ones matching the text
         // (they arrive as a member chunk and show up on a later frame).
         if let Some(g) = guild.filter(|_| m.sigil == '@' && !m.query.is_empty()) {
-            let key = (g, m.query.clone());
-            if self.compose.mention_searched.as_ref() != Some(&key) {
-                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: m.query.clone() });
-                self.compose.mention_searched = Some(key);
-            }
+            self.member_search.borrow_mut().want(g, &m.query, crate::member_search::USUAL, std::time::Instant::now());
         }
         // "@game": Discord's search, asked as its web app asks.
         if m.sigil == 'G' {
@@ -899,7 +900,7 @@ impl RustCord {
             Entry::Role { .. } => 2,
             Entry::Channel { .. } | Entry::Emoji { .. } | Entry::Game(_) => 3,
             Entry::Sticker(_) => 4,
-            Entry::Stamp { group, .. } => 3 + *group,
+            Entry::Stamp { group, .. } | Entry::StampDialog { group, .. } => 3 + *group,
         };
         let title = match (m.sigil, m.query.is_empty()) {
             ('#', true) => Some(crate::i18n::tr("Text Channels").to_string()),
@@ -1066,7 +1067,7 @@ impl RustCord {
                             let av = Rect::from_min_size(pos2(row.left() + 8.0, mid - 12.0), vec2(24.0, 24.0));
                             // (Streamer Mode: Discord's getName, and the tag cut short.)
                             let shown = nick.as_deref().filter(|n| !n.is_empty()).map_or_else(|| crate::streamer::name(user), std::borrow::Cow::Borrowed);
-                            paint_avatar(ui, av, user.avatar_url(64), &shown);
+                            paint_avatar(ui, av, Some(self.avatar_in(guild, user, 64, false)), &shown);
                             (av.right() + 8.0, shown.into_owned(), t.header_primary, crate::streamer::tag(user, crate::streamer::Identifiable::Auto))
                         }
                         Entry::Role { name, color, .. } => {
@@ -1077,6 +1078,7 @@ impl RustCord {
                         Entry::Here => (row.left() + 8.0, "@here".to_string(), t.header_primary, crate::i18n::tr("Notify everyone online who has permission to view this channel.").to_string()),
                         Entry::GameSearch => (row.left() + 8.0, "@game".to_string(), t.header_primary, crate::i18n::tr("Mention a game").to_string()),
                         Entry::TimeSearch => (row.left() + 8.0, "@time".to_string(), t.header_primary, crate::i18n::tr("Refer to a time dynamically in the viewer's time zone").to_string()),
+                        Entry::StampDialog { .. } => (row.left() + 8.0, crate::i18n::tr("Insert timestamp").to_string(), t.header_primary, String::new()),
                         // (Drawn above.)
                         Entry::Stamp { .. } | Entry::Game(_) | Entry::Sticker(_) => continue,
                         Entry::Channel { name, kind, category } => {
@@ -1122,6 +1124,20 @@ impl RustCord {
             if !self.typed_shortcut(ch, &typed) {
                 self.send_message(ch, typed);
             }
+            ctx.request_repaint();
+            return;
+        }
+        if let Entry::StampDialog { unix, .. } = entry {
+            let text = match (edit, self.editing.as_ref()) {
+                (Some(_), Some(e)) => &e.text,
+                (Some(_), None) => return,
+                (None, _) => self.drafts.entry(ch).or_default(),
+            };
+            let was: String = text.chars().skip(m.start).take(m.end.saturating_sub(m.start)).collect();
+            self.compose.stamp_edit = super::timestamp_editor::StampDraft::insert(ch, edit, m.start, was, *unix);
+            self.compose.mention = None;
+            self.compose.mention_rows = 0;
+            self.compose.mention_sel = 0;
             ctx.request_repaint();
             return;
         }

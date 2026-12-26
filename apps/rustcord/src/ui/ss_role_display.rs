@@ -149,24 +149,26 @@ impl Perks {
     }
 }
 
-/// What Save Changes sends for a role: the fields changed since the editor
-/// opened (a colour with its style colours, an icon with its emoji). A field
-/// sent back as it was then would undo what someone else changed meanwhile,
-/// such as a permission taken away.
-pub(super) fn save_body(orig: &RoleDraft, d: &RoleDraft) -> Value {
+/// What Save Changes sends for a role: all of it, as web does. What wasn't
+/// edited here comes from `current`, so nobody else's change is undone.
+pub(super) fn save_body(current: &RoleDraft, orig: &RoleDraft, d: &RoleDraft) -> Value {
     let (now, before) = (fields(d), fields(orig));
+    let mut b = fields(current);
     let groups: [&[&str]; 7] = [&["name"], &["description"], &["permissions"], &["color", "colors"], &["hoist"], &["mentionable"], &["icon", "unicode_emoji"]];
-    let mut b = Map::new();
+    let mut edited: Vec<&str> = Vec::new();
     for group in groups {
         if group.iter().any(|k| now.get(*k) != before.get(*k)) {
-            for k in group {
-                if let Some(v) = now.get(*k) {
-                    b.insert((*k).to_string(), v.clone());
-                }
-            }
+            edited.extend(group);
         }
     }
-    Value::Object(b)
+    let mut out = Map::new();
+    for key in ["name", "description", "permissions", "color", "colors", "hoist", "mentionable", "icon", "unicode_emoji"] {
+        let value = if edited.contains(&key) { now.get(key).cloned() } else { b.get_mut(key).map(Value::take) };
+        if let Some(v) = value {
+            out.insert(key.to_string(), v);
+        }
+    }
+    Value::Object(out)
 }
 
 /// A role's fields as Discord's `updateRole` sends them: `colors` when the
@@ -712,27 +714,21 @@ mod tests {
     }
 
     #[test]
-    fn saving_sends_only_what_changed() {
-        let orig = draft(json!({
-            "id": "5", "name": "Mods", "color": 0xaa3b3b, "permissions": "8", "hoist": true,
-            "colors": { "primary_color": 0xaa3b3b, "secondary_color": 0xff4848, "tertiary_color": null }, "icon": "abc",
-        }));
-        let mut d = draft(json!({
-            "id": "5", "name": "Mods", "color": 0xaa3b3b, "permissions": "8", "hoist": true,
-            "colors": { "primary_color": 0xaa3b3b, "secondary_color": 0xff4848, "tertiary_color": null }, "icon": "abc",
-        }));
-        assert_eq!(save_body(&orig, &d), json!({}));
-        // A new style: the colour and the style colours, not the permissions.
-        let mut memory = StyleMemory::of(&d, true);
-        pick_style(&mut d, &memory, RoleStyle::Solid);
-        pick_solid(&mut d, &mut memory, 0x3498db);
-        assert_eq!(save_body(&orig, &d), json!({ "color": 0x3498db, "colors": { "primary_color": 0x3498db, "secondary_color": null, "tertiary_color": null } }));
+    fn saving_sends_the_whole_role_over_what_discord_has_now() {
+        let orig = draft(json!({ "id": "5", "name": "Mods", "color": 1, "permissions": "8", "hoist": true, "icon": "abc" }));
+        let mut d = orig.clone();
+        d.hoist = false;
+        // Someone else took the permission away while the editor was open.
+        let current = draft(json!({ "id": "5", "name": "Mods", "color": 1, "permissions": "0", "hoist": true, "icon": "abc" }));
+        assert_eq!(
+            save_body(&current, &orig, &d).to_string(),
+            r#"{"name":"Mods","permissions":"0","color":1,"hoist":false,"mentionable":false,"unicode_emoji":null}"#
+        );
         // An emoji in place of the icon: both.
-        d = draft(json!({ "id": "5", "name": "Mods", "color": 0xaa3b3b, "permissions": "8", "hoist": true, "icon": "abc" }));
-        let orig = d.clone();
         d.icon = RoleIcon::None;
         d.unicode_emoji = Some("\u{1F980}".into());
-        assert_eq!(save_body(&orig, &d), json!({ "icon": null, "unicode_emoji": "\u{1F980}" }));
+        let body = save_body(&current, &orig, &d);
+        assert_eq!((&body["icon"], &body["unicode_emoji"]), (&Value::Null, &json!("\u{1F980}")));
     }
 
     #[test]

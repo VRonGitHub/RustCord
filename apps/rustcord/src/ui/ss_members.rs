@@ -25,9 +25,8 @@ const TYPING_PAUSE: f64 = 0.35;
 #[derive(Clone, Default)]
 struct MembersUi {
     query: String,
-    /// The (query, limit) of the search on screen or on its way.
-    sent: Option<(String, usize)>,
-    limit: usize,
+    /// The query of the search on screen or on its way.
+    sent: Option<String>,
     /// When the query last changed.
     edited_at: f64,
     /// The frame the page was last drawn (coming back to it searches again).
@@ -77,10 +76,6 @@ impl RustCord {
         let now = ui.input(|i| i.time);
         let returning = st.drawn + 1 < frame;
         st.drawn = frame;
-        if st.limit == 0 {
-            st.limit = PAGE;
-        }
-
         title(ui, t, "Server Members");
         self.ss_members_in_channel_list(ui, t, acts, g);
         // "Recent Members", Prune on the right (Discord: Kick Members and Manage Server).
@@ -99,18 +94,31 @@ impl RustCord {
         let w = ui.available_width();
         if input(ui, t, egui::Id::new(("ss_members_search", g.0)), &mut st.query, "Search by username", 1, 100, w).changed() {
             st.edited_at = now;
-            st.limit = PAGE;
         }
         ui.add_space(16.0);
 
-        // Search when the page shows, when typing pauses and for "Load more".
+        // Search when the page shows and when typing pauses; "Load more" asks for what follows.
         let tag = member_search_tag(g);
-        let want = (st.query.trim().to_string(), st.limit);
+        let want = crate::ui::guild_pages::member_query(&st.query).to_string();
         let changed = st.sent.as_ref() != Some(&want);
         let settled = now - st.edited_at >= TYPING_PAUSE;
         let mut search = !self.api_busy(&tag) && (returning || self.api_result(&tag).is_none() || (changed && settled));
         if changed && !settled {
             ui.ctx().request_repaint_after(Duration::from_secs_f64(TYPING_PAUSE));
+        }
+
+        let more = format!("{tag}:more");
+        match self.api_result(&more) {
+            Some(Ok(_)) => acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_more_members(g)))),
+            Some(Err(e)) => {
+                let text = trf("Couldn't load the members: {e}", &[("e", &e)]);
+                let more = more.clone();
+                acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
+                    app.api_take(&more);
+                    app.toast(text, true);
+                })));
+            }
+            None => {}
         }
 
         match self.api_result(&tag) {
@@ -135,10 +143,15 @@ impl RustCord {
                     let n = list.len();
                     help(ui, t, &trf(if n == 1 { "Showing 1 member" } else { "Showing {n} members" }, &[("n", &n)]));
                     let total = v["total_result_count"].as_u64().unwrap_or(0) as usize;
-                    if total > n && st.limit < MAX {
+                    if total > n && n < MAX && !self.api_busy(&more) && !search {
                         ui.add_space(4.0);
                         if link(ui, "Load more", t.text_link).clicked() {
-                            st.limit = (st.limit + PAGE).min(MAX);
+                            if let (Some(query), Some(body)) = (&st.sent, list.last()) {
+                                if let Some(body) = next_page(query, body) {
+                                    let (tag, path) = (more.clone(), format!("/guilds/{g}/members-search"));
+                                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&tag, Method::POST, path, Some(body)))));
+                                }
+                            }
                         }
                     }
                 }
@@ -146,9 +159,9 @@ impl RustCord {
         }
 
         if search {
-            let (query, limit) = (st.query.trim().to_string(), st.limit);
-            st.sent = Some((query.clone(), limit));
-            acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_member_search(g, &query, limit))));
+            let query = want;
+            st.sent = Some(query.clone());
+            acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_member_search(g, &query))));
         }
         ui.data_mut(|d| d.insert_temp(id, st));
     }
@@ -192,7 +205,8 @@ impl RustCord {
             let shown = crate::streamer::name(&user);
             let name = if nick.is_empty() { &*shown } else { nick };
             let av = Rect::from_center_size(pos2(row.left() + 24.0, y), vec2(32.0, 32.0));
-            crate::ui::paint_avatar(ui, av, Some(user.avatar_or_default(64)), name);
+            let look = discord::model::ServerLook::new(m["avatar"].as_str(), None);
+            crate::ui::paint_avatar(ui, av, Some(crate::ui::avatar_uri_in(Some(g), look.as_deref(), &user, 64, false)), name);
             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(cols[0] - 8.0, row.bottom())));
             p.text(pos2(av.right() + 12.0, y - 9.0), Align2::LEFT_CENTER, name, bold_font(14.0), t.header_primary);
             let under = p.text(pos2(av.right() + 12.0, y + 9.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(12.0), t.text_muted);
@@ -289,10 +303,42 @@ impl RustCord {
         ui.add_space(20.0);
     }
 
+    /// Add the page "Load more" asked for under the rows on screen.
+    fn ss_more_members(&mut self, g: Id) {
+        let tag = member_search_tag(g);
+        let Some(Ok(page)) = self.api_take(&format!("{tag}:more")) else { return };
+        let Some(Ok(all)) = self.api_results.get_mut(&tag) else { return };
+        if let (Some(all), Some(new)) = (all["members"].as_array_mut(), page["members"].as_array()) {
+            all.extend(new.iter().cloned());
+        }
+    }
+
     /// Discord's member search, newest first; `query` matches usernames.
-    fn ss_member_search(&mut self, g: Id, query: &str, limit: usize) {
-        let and_query = if query.is_empty() { json!({}) } else { json!({ "usernames": { "or_query": [query] } }) };
-        let body = json!({ "limit": limit, "sort": 1, "or_query": {}, "and_query": and_query });
+    fn ss_member_search(&mut self, g: Id, query: &str) {
+        // A page still on its way belongs to the search this one replaces.
+        self.api_take(&format!("{}:more", member_search_tag(g)));
+        let body = crate::ui::guild_pages::members_search_body(query, 0, PAGE as u32, None);
         self.api(&member_search_tag(g), Method::POST, format!("/guilds/{g}/members-search"), Some(body));
+    }
+}
+
+/// The search for what follows `last`, the lowest row held. None when the row lacks what marks the place.
+fn next_page(query: &str, last: &Value) -> Option<Value> {
+    let id = last["member"]["user"]["id"].as_str()?;
+    let joined = chrono::DateTime::parse_from_rfc3339(last["member"]["joined_at"].as_str()?).ok()?;
+    let mut body = crate::ui::guild_pages::members_search_body(query, 0, PAGE as u32, None);
+    body["after"] = serde_json::json!({ "guild_joined_at": joined.timestamp_millis(), "user_id": id });
+    Some(body)
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+
+    #[test]
+    fn the_next_page_starts_after_the_last_row() {
+        let row = serde_json::json!({ "member": { "user": { "id": "7" }, "joined_at": "1970-01-01T00:00:01+00:00" } });
+        assert_eq!(next_page("", &row).unwrap().to_string(), r#"{"or_query":{},"and_query":{},"limit":250,"after":{"guild_joined_at":1000,"user_id":"7"}}"#);
+        assert_eq!(next_page("", &serde_json::json!({})), None);
     }
 }

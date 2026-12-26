@@ -519,6 +519,9 @@ pub(crate) async fn run_stream(
     let _ready = video
         .as_ref()
         .map(|video| StreamReady::new(video.ready.clone()));
+    let clipping = video.as_ref().map(|_| crate::clips::Stream::new());
+    // Nobody watches, but Clips wants the picture and the sound: kept, not sent.
+    let mut kept_only = false;
     let tls = tls_connector()?;
     emit(StreamStatus::Connecting);
     let mut ws = timeout(Duration::from_secs(15), open_socket(&url, &tls, false))
@@ -733,6 +736,15 @@ pub(crate) async fn run_stream(
                 if secure && let Some(video) = &video && let Some(target) = rate.tick_stream(now) {
                     video.bitrate.store(target, Ordering::Release);
                 }
+                // (Before the stream is announced, which makes the source ready for good.)
+                let keep = waiting && !announced && video.is_some() && crate::clips::on();
+                if keep != kept_only {
+                    kept_only = keep;
+                    invalidate_stream(&mut video, &mut share_audio);
+                    if let Some(video) = video.as_ref().filter(|_| keep) {
+                        video.ready.store(true, Ordering::Release);
+                    }
+                }
                 if secure && !announced {
                     invalidate_stream(&mut video, &mut share_audio);
                     if let Some(video) = &video {
@@ -851,23 +863,28 @@ pub(crate) async fn run_stream(
                 if let Some(shared) = &mut share_audio
                     && let Some(video) = video.as_mut()
                     && let Some(source) = video.audio.as_mut()
-                    && let Some(frame) = shared.next(source, video.audio_epoch.load(Ordering::Acquire), secure && video.ready.load(Ordering::Acquire), Instant::now())
+                    && let Some(frame) = shared.next(source, video.audio_epoch.load(Ordering::Acquire), (secure || kept_only) && video.ready.load(Ordering::Acquire), Instant::now())
                 {
-                    if !shared.speaking {
+                    if secure && !shared.speaking {
                         shared.encoder.reset_state().map_err(|_| "Stream audio encoder reset failed")?;
                         json_send(&mut ws, json!({"op":5,"d":{"speaking":2,"delay":0,"ssrc":audio_ssrc}})).await?;
                         shared.speaking = true;
                     }
                     let length = shared.encoder.encode_float(&frame, &mut audio_encoded).map_err(|_| "Stream audio encoding failed")?;
-                    let data = dave.session.encrypt_opus(&audio_encoded[..length]).map_err(|_| "DAVE stream audio encryption failed")?.into_owned();
-                    let header = crate::crypto::rtp_header(audio_sequence, audio_timestamp, audio_ssrc);
-                    let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
-                    let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
-                    if udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")? {
-                        sent_audio.captured((now - shared.age).into_std(), audio_timestamp);
-                        sent_audio.sent(data.len());
+                    if let Some(clipping) = &clipping {
+                        clipping.sound(&audio_encoded[..length], (now - shared.age).into_std());
                     }
-                    audio_sequence = audio_sequence.wrapping_add(1);
+                    if secure {
+                        let data = dave.session.encrypt_opus(&audio_encoded[..length]).map_err(|_| "DAVE stream audio encryption failed")?.into_owned();
+                        let header = crate::crypto::rtp_header(audio_sequence, audio_timestamp, audio_ssrc);
+                        let crypto = encryption.as_mut().ok_or("Missing stream transport key")?;
+                        let socket = udp.as_ref().ok_or("Missing stream UDP socket")?;
+                        if udp_failures.send(socket, &crypto.seal_soundshare(&header, &data)?, "Stream audio UDP send failed")? {
+                            sent_audio.captured((now - shared.age).into_std(), audio_timestamp);
+                            sent_audio.sent(data.len());
+                        }
+                        audio_sequence = audio_sequence.wrapping_add(1);
+                    }
                 }
                 if secure && announced && video.is_some() && now >= next_clock_report
                     && let Some(crypto) = encryption.as_mut() && let Some(socket) = &udp
@@ -894,6 +911,17 @@ pub(crate) async fn run_stream(
                 };
                 if frame.data.len() > 2 * 1024 * 1024 {
                     return Err("Encoded stream frame exceeds the sharing limit");
+                }
+                if let (Some(video), Some(clipping)) = (&video, &clipping) {
+                    let size = (video.settings.width, video.settings.height);
+                    let now = Instant::now();
+                    if clipping.picture(&frame.data, frame.keyframe, frame.captured, size) && now >= next_keyframe {
+                        video.keyframe.store(true, Ordering::Release);
+                        next_keyframe = now + Duration::from_millis(500);
+                    }
+                }
+                if kept_only {
+                    continue;
                 }
                 let secure = announced && dave.ready && dave.session.is_ready() && !dave.transitioning() && encryption.is_some() && !discovering && video.as_ref().is_some_and(|video| video.ready.load(Ordering::Acquire));
                 if !secure {

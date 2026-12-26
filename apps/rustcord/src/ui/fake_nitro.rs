@@ -221,6 +221,7 @@ impl RustCord {
     /// "Hold on!" while it asks, and an animated sticker's GIF while it's made.
     pub fn fake_nitro_ui(&mut self, ctx: &egui::Context) {
         self.fake_nitro_gif_step(ctx);
+        self.petting_step();
         if self.fake_nitro_ask.is_none() {
             return;
         }

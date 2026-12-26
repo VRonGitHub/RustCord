@@ -1854,4 +1854,23 @@ mod tests {
         assert_eq!(shown((7, 4), 0, true), ((7, 4), PixelLayout::Rgba, 112));
         assert_eq!(shown((3840, 2160), 0, true), ((2560, 1440), PixelLayout::Rgba, 2560 * 1440 * 4));
     }
+
+    #[test]
+    fn a_picture_is_the_same_as_rgba_either_way() {
+        let sink = Output::new(|| {});
+        let mut presenter = Presenter::new(sink.clone());
+        let y: Vec<u8> = (0..32).map(|i| 40 + i * 5).collect();
+        let uv: Vec<u8> = (0..16).map(|i| 90 + i * 4).collect();
+        let mut shown = |nv12| {
+            let planes = Planes { width: 8, height: 4, y: &y, y_stride: 8, chroma: Chroma::Interleaved { uv: &uv, stride: 8 } };
+            presenter.show(&planes, 0, nv12).unwrap();
+            sink.latest().unwrap()
+        };
+        let (rgba, nv12) = (shown(false), shown(true));
+        assert_eq!((rgba.layout, nv12.layout), (PixelLayout::Rgba, PixelLayout::Nv12));
+        assert_eq!(nv12.rgba().unwrap(), rgba.rgba().unwrap());
+        assert_eq!(rgba.rgba().unwrap(), rgba.bytes.as_slice());
+        let cut = crate::VideoFrame { height: 400, ..nv12 };
+        assert!(cut.rgba().is_none(), "too few bytes for its size");
+    }
 }

@@ -32,6 +32,8 @@ pub enum VoiceMenuKind {
     Output,
     /// Call view mic chevron.
     CallMic,
+    /// Call view camera chevron: Discord's "Camera" menu.
+    CallCamera,
     /// Call view "More Options" (…).
     CallMore,
     /// Right-click on someone in voice: (user, the voice channel they were
@@ -51,7 +53,7 @@ pub enum VoiceMenuKind {
 impl VoiceMenuKind {
     /// Menus that belong to the call view's control bar.
     fn in_call_view(self) -> bool {
-        matches!(self, VoiceMenuKind::CallMic | VoiceMenuKind::CallMore)
+        matches!(self, VoiceMenuKind::CallMic | VoiceMenuKind::CallCamera | VoiceMenuKind::CallMore)
     }
 }
 
@@ -66,6 +68,8 @@ pub enum Sub {
     MoveTo,
     /// Your stream's frame rate and resolution.
     StreamQuality,
+    /// A DM call's voice region.
+    CallRegion,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,10 +94,18 @@ enum Act {
     ListenToMic,
     Sensitivity(f32, bool),
     Settings,
+    /// (Device id, name.)
+    PickCamera(String, String),
+    PreviewCamera,
+    /// Someone's stream (or your own) in the call's own window.
+    PopOutStream(Id),
     Invite,
     ShowNonVideo,
     ShowOwnCamera,
+    ShowOwnStream,
     MessagePreviews(Id),
+    /// Move the DM call to a voice region.
+    CallRegion(Id, String),
     StreamSettings,
     UserVolume(Id, f32, bool),
     StreamVolume(Id, f32, bool),
@@ -102,6 +114,7 @@ enum Act {
     AttenuationStrength(f32, bool),
     ShareScreen,
     StopStreaming,
+    SaveClip,
     StreamQuality(voice::StreamQuality),
     StreamAudio,
     StreamFullscreen(Id),
@@ -121,6 +134,8 @@ enum Act {
     ServerMute(Id, bool),
     ServerDeaf(Id, bool),
     Disconnect(Id),
+    /// Ring someone to the DM or group call, or stop ringing them.
+    Ring(Id, bool),
     CopyId(Id),
     CopyUrl(Id),
     /// Mute a channel for this many seconds (-1: until unmuted), or unmute (None).
@@ -156,6 +171,13 @@ fn row_bg(ui: &Ui, t: &Theme, row: Rect, hovered: bool) -> Color32 {
     } else {
         t.text_normal
     }
+}
+
+/// The voice regions in use, by id and name.
+fn region_names(answer: Option<&Result<serde_json::Value, String>>) -> Vec<(String, String)> {
+    let Some(Ok(serde_json::Value::Array(list))) = answer else { return Vec::new() };
+    let used = list.iter().filter(|r| r["deprecated"].as_bool() != Some(true));
+    used.filter_map(|r| Some((r["id"].as_str()?.to_owned(), r["name"].as_str()?.to_owned()))).collect()
 }
 
 /// "Input Device / Default ›": a two-line row that opens a submenu.
@@ -198,7 +220,7 @@ fn item_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, danger: bo
 }
 
 /// A row with Discord's checkbox on the right.
-fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Response {
+pub(super) fn check_row(ui: &mut Ui, t: &Theme, label: &str, checked: bool) -> egui::Response {
     let label = crate::i18n::tr(label);
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let fg = row_bg(ui, t, row, resp.hovered());
@@ -238,7 +260,7 @@ fn check_row_sub(ui: &mut Ui, t: &Theme, label: &str, sub: &str, checked: bool) 
 }
 
 /// A row with Discord's radio on the right.
-fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
+pub(super) fn radio_row(ui: &mut Ui, t: &Theme, label: &str, selected: bool) -> egui::Response {
     radio_row_sub(ui, t, label, "", selected)
 }
 
@@ -429,7 +451,8 @@ impl RustCord {
         let mut in_vol = self.voice_ui.prefs.input_volume;
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
-        let show_non_video = self.voice_ui.prefs.show_non_video;
+        let copy_urls = self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some();
+        let (show_non_video, show_own_stream) = (self.voice_ui.prefs.show_non_video, self.voice_ui.prefs.show_own_stream);
         let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
         let can_invite = call_channel
@@ -458,6 +481,10 @@ impl RustCord {
         let (soundboard_mute, video_disabled) = match kind {
             VoiceMenuKind::User(uid, _) => (self.voice_ui.soundboard_muted(uid), self.voice_ui.video_disabled(uid)),
             _ => (false, false),
+        };
+        let ringing = match kind {
+            VoiceMenuKind::User(uid, channel) => self.ringing_state(channel, uid),
+            _ => None,
         };
         // "Disable Video" is for someone in the call with you.
         let with_you = matches!(kind, VoiceMenuKind::User(uid, channel) if in_call && call_channel == Some(channel) && self.store.voice.get(&channel).is_some_and(|users| users.contains(&uid)));
@@ -493,11 +520,24 @@ impl RustCord {
             _ => Vec::new(),
         };
         let live = self.go_live.is_some();
+        // The call's own window: a server's voice channels only, and not twice.
+        let can_pop_out = self.call_popout.is_none() && self.voice.as_ref().is_some_and(|v| v.guild.is_some());
+        // The camera menu's list: names, and which one is chosen.
+        // (A DM's call has a region of its own; a server's voice channel has it
+        // in its settings.)
+        let dm_call = call_channel.filter(|c| kind == VoiceMenuKind::CallMore && self.calls.contains_key(c));
+        if dm_call.is_some() {
+            self.api_get_once("voice-regions", "/voice/regions");
+        }
+        let call_regions = dm_call.map(|c| (c, self.calls.get(&c).and_then(|d| d.region.clone()), region_names(self.api_result("voice-regions"))));
+        let cameras = if kind == VoiceMenuKind::CallCamera { self.camera_devices(ctx) } else { Vec::new() };
+        let chosen_camera = self.voice_ui.prefs.camera_device.as_ref().filter(|id| cameras.iter().any(|c| &c.id == *id)).or(cameras.first().map(|c| &c.id)).cloned();
+        let (cameras_listing, camera_off) = (self.camera_listing(), self.camera.on.is_none() && !self.camera.pending);
         let own_stream = self.own_stream().filter(|_| kind == VoiceMenuKind::OwnStream);
 
         let (pivot, pos) = match kind {
             VoiceMenuKind::Input | VoiceMenuKind::Output => (Align2::LEFT_BOTTOM, pos2(menu.anchor.left(), menu.anchor.top() - 4.0)),
-            VoiceMenuKind::CallMic => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
+            VoiceMenuKind::CallMic | VoiceMenuKind::CallCamera => (Align2::CENTER_BOTTOM, pos2(menu.anchor.center().x, menu.anchor.top() - 8.0)),
             VoiceMenuKind::CallMore => (Align2::RIGHT_BOTTOM, pos2(menu.anchor.right(), menu.anchor.top() - 8.0)),
             VoiceMenuKind::User(..) | VoiceMenuKind::Stream(_) | VoiceMenuKind::OwnStream => (Align2::LEFT_TOP, menu.anchor.min),
             VoiceMenuKind::Notify(_) => (Align2::RIGHT_TOP, pos2(menu.anchor.right(), menu.anchor.bottom() + 8.0)),
@@ -530,330 +570,378 @@ impl RustCord {
                     let width = if kind == VoiceMenuKind::CallMore { 256.0 } else { MENU_W };
                     ui.set_width(width - 2.0 * PAD);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    let mut sub = |ui: &mut Ui, which: Sub, label: &str, subtitle: &str| {
-                        let r = sub_row(ui, &t, label, subtitle, open_sub == Some(which));
-                        if r.hovered() || r.clicked() {
-                            new_sub = Some((which, r.rect.top()));
-                        }
-                    };
-                    let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
-                    match kind {
-                        VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
-                            sub(ui, Sub::InputDevice, "Input Device", &in_sub);
-                            sub(ui, Sub::InputProfile, "Input Profile", profile);
-                            if kind == VoiceMenuKind::CallMic {
-                                sub(ui, Sub::OutputDevice, "Output Device", &out_sub);
+                    super::menu_scroll(ui, egui::Id::new(("voice_menu_rows", menu.opened)), |ui| {
+                        let mut sub = |ui: &mut Ui, which: Sub, label: &str, subtitle: &str| {
+                            let r = sub_row(ui, &t, label, subtitle, open_sub == Some(which));
+                            if r.hovered() || r.clicked() {
+                                new_sub = Some((which, r.rect.top()));
                             }
+                        };
+                        let profile = crate::i18n::tr(if custom { "Custom" } else if iso { "Voice Isolation" } else { "Studio" });
+                        match kind {
+                            VoiceMenuKind::Input | VoiceMenuKind::CallMic => {
+                                sub(ui, Sub::InputDevice, "Input Device", &in_sub);
+                                sub(ui, Sub::InputProfile, "Input Profile", profile);
+                                if kind == VoiceMenuKind::CallMic {
+                                    sub(ui, Sub::OutputDevice, "Output Device", &out_sub);
+                                }
+                            }
+                            VoiceMenuKind::Output => sub(ui, Sub::OutputDevice, "Output Device", &out_sub),
+                            VoiceMenuKind::Notify(_) => {
+                                if let Some((ch, muted, _)) = notify_state {
+                                    if muted {
+                                        let label = if self.is_post(ch) { "Unmute Post" } else if self.is_thread(ch) { "Unmute Thread" } else { "Unmute Channel" };
+                                        let r = item_row(ui, &t, None, label, false);
+                                        if r.hovered() {
+                                            clear_sub = true;
+                                        }
+                                        if r.clicked() {
+                                            acts.push(Act::MuteChannel(ch, None));
+                                        }
+                                    } else {
+                                        let label = if self.is_post(ch) { "Mute Post" } else if self.is_thread(ch) { "Mute Thread" } else { "Mute Channel" };
+                                        sub(ui, Sub::MuteFor, label, "Stop notifications and unreads");
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
-                        VoiceMenuKind::Output => sub(ui, Sub::OutputDevice, "Output Device", &out_sub),
-                        VoiceMenuKind::Notify(_) => {
-                            if let Some((ch, muted, _)) = notify_state {
-                                if muted {
-                                    let label = if self.is_post(ch) { "Unmute Post" } else if self.is_thread(ch) { "Unmute Thread" } else { "Unmute Channel" };
-                                    let r = item_row(ui, &t, None, label, false);
+                        match kind {
+                            VoiceMenuKind::Input | VoiceMenuKind::Output | VoiceMenuKind::CallMic => {
+                                separator(ui, &t);
+                                let top = ui.cursor().top();
+                                if kind != VoiceMenuKind::Output {
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_in_vol"), "Input Volume", &mut in_vol, 100.0);
+                                    if changed || done {
+                                        acts.push(Act::InputVolume(in_vol, done));
+                                    }
+                                    if in_call {
+                                        level_row(ui, &t, level, meter_mark);
+                                    }
+                                    // Same scale as the meter above: -70 dB at the left, 0 at the
+                                    // right. (Hidden while automatic sensitivity decides.)
+                                    if !auto_sens {
+                                        let mut v = sens + 70.0;
+                                        let (changed, done) =
+                                            slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
+                                        if changed || done {
+                                            acts.push(Act::Sensitivity(v - 70.0, done));
+                                        }
+                                    }
+                                }
+                                if kind != VoiceMenuKind::Input {
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_out_vol"), "Output Volume", &mut out_vol, 200.0);
+                                    if changed || done {
+                                        acts.push(Act::OutputVolume(out_vol, done));
+                                    }
+                                }
+                                let sliders = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+                                if eframe::pointer_over(ui, sliders) {
+                                    clear_sub = true;
+                                }
+                                separator(ui, &t);
+                                if kind == VoiceMenuKind::CallMic {
+                                    let r = check_row(ui, &t, "Deafen", deaf);
                                     if r.hovered() {
                                         clear_sub = true;
                                     }
                                     if r.clicked() {
-                                        acts.push(Act::MuteChannel(ch, None));
-                                    }
-                                } else {
-                                    let label = if self.is_post(ch) { "Mute Post" } else if self.is_thread(ch) { "Mute Thread" } else { "Mute Channel" };
-                                    sub(ui, Sub::MuteFor, label, "Stop notifications and unreads");
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    match kind {
-                        VoiceMenuKind::Input | VoiceMenuKind::Output | VoiceMenuKind::CallMic => {
-                            separator(ui, &t);
-                            let top = ui.cursor().top();
-                            if kind != VoiceMenuKind::Output {
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_in_vol"), "Input Volume", &mut in_vol, 100.0);
-                                if changed || done {
-                                    acts.push(Act::InputVolume(in_vol, done));
-                                }
-                                if in_call {
-                                    level_row(ui, &t, level, meter_mark);
-                                }
-                                // Same scale as the meter above: -70 dB at the left, 0 at the
-                                // right. (Hidden while automatic sensitivity decides.)
-                                if !auto_sens {
-                                    let mut v = sens + 70.0;
-                                    let (changed, done) =
-                                        slider_row_fmt(ui, &t, egui::Id::new("vm_in_sens"), "Input Sensitivity", &mut v, 70.0, |v| format!("{:.0} dB", v - 70.0));
-                                    if changed || done {
-                                        acts.push(Act::Sensitivity(v - 70.0, done));
+                                        acts.push(Act::ToggleDeafen);
                                     }
                                 }
-                            }
-                            if kind != VoiceMenuKind::Input {
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_out_vol"), "Output Volume", &mut out_vol, 200.0);
-                                if changed || done {
-                                    acts.push(Act::OutputVolume(out_vol, done));
+                                if kind != VoiceMenuKind::Output {
+                                    let r = check_row(ui, &t, "Listen to Microphone", listen)
+                                        .on_hover_text(crate::i18n::tr("Hear your own microphone while you're in a call."));
+                                    if r.hovered() {
+                                        clear_sub = true;
+                                    }
+                                    if r.clicked() {
+                                        acts.push(Act::ListenToMic);
+                                    }
                                 }
-                            }
-                            let sliders = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                            if eframe::pointer_over(ui, sliders) {
-                                clear_sub = true;
-                            }
-                            separator(ui, &t);
-                            if kind == VoiceMenuKind::CallMic {
-                                let r = check_row(ui, &t, "Deafen", deaf);
+                                let r = item_row(ui, &t, Some(icon::SETTINGS), "Voice Settings", false);
                                 if r.hovered() {
-                                    clear_sub = true;
-                                }
+                                        clear_sub = true;
+                                    }
                                 if r.clicked() {
-                                    acts.push(Act::ToggleDeafen);
+                                    acts.push(Act::Settings);
                                 }
                             }
-                            if kind != VoiceMenuKind::Output {
-                                let r = check_row(ui, &t, "Listen to Microphone", listen)
-                                    .on_hover_text(crate::i18n::tr("Hear your own microphone while you're in a call."));
-                                if r.hovered() {
-                                    clear_sub = true;
+                            VoiceMenuKind::CallCamera => {
+                                crate::golive::menu_heading(ui, &t, crate::i18n::tr("Camera"));
+                                if cameras.is_empty() {
+                                    ui.label(egui::RichText::new(crate::i18n::tr(if cameras_listing { "Looking for cameras…" } else { "No camera found" })).size(14.0).color(t.text_muted));
                                 }
-                                if r.clicked() {
-                                    acts.push(Act::ListenToMic);
-                                }
-                            }
-                            let r = item_row(ui, &t, Some(icon::SETTINGS), "Voice Settings", false);
-                            if r.hovered() {
-                                    clear_sub = true;
-                                }
-                            if r.clicked() {
-                                acts.push(Act::Settings);
-                            }
-                        }
-                        VoiceMenuKind::CallMore => {
-                            if can_invite {
-                                if item_row(ui, &t, Some(ADD_PERSON), "Invite to Voice", false).clicked() {
-                                    acts.push(Act::Invite);
-                                }
-                                separator(ui, &t);
-                            }
-                            if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
-                                acts.push(Act::StreamSettings);
-                            }
-                            if check_row(ui, &t, "Show My Own Camera", own_camera_shown).clicked() {
-                                acts.push(Act::ShowOwnCamera);
-                            }
-                            if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
-                                acts.push(Act::ShowNonVideo);
-                            }
-                            if let Some((channel, on)) = previews {
-                                if check_row(ui, &t, "Show New Message Previews", on).clicked() {
-                                    acts.push(Act::MessagePreviews(channel));
-                                }
-                            }
-                            separator(ui, &t);
-                            if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
-                                acts.push(Act::Settings);
-                            }
-                        }
-                        VoiceMenuKind::Stream(streamer) => {
-                            // Discord's order: Stop Watching and Mute; Stream Volume; Stream
-                            // Attenuation (its strength while on); Full Screen.
-                            if item_row(ui, &t, None, "Stop Watching", false).clicked() {
-                                acts.push(Act::StopWatching(streamer));
-                            }
-                            if check_row(ui, &t, "Mute", stream_muted).clicked() {
-                                acts.push(Act::StreamMute(streamer));
-                            }
-                            separator(ui, &t);
-                            let mut v = stream_volume.unwrap_or(100.0);
-                            let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, 200.0);
-                            if changed || done {
-                                acts.push(Act::StreamVolume(streamer, v, done));
-                            }
-                            separator(ui, &t);
-                            if check_row_sub(ui, &t, "Stream Attenuation", "Automatically reduce stream volume when people are talking.", attenuate).clicked() {
-                                acts.push(Act::StreamAttenuation);
-                            }
-                            if attenuate {
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_stream_attenuation"), "Stream Attenuation Strength", &mut strength, 100.0);
-                                if changed || done {
-                                    acts.push(Act::AttenuationStrength(strength, done));
-                                }
-                            }
-                            separator(ui, &t);
-                            if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
-                                acts.push(Act::StreamFullscreen(streamer));
-                            }
-                            // Discord's Stream Zoom (100-300 %) and Fit stream to container.
-                            if let Some((zoom, cover)) = view {
-                                separator(ui, &t);
-                                let mut v = (zoom - 1.0) * 100.0;
-                                let (changed, _) = slider_row_fmt(ui, &t, egui::Id::new(("vm_stream_zoom", streamer.0)), "Stream Zoom", &mut v, 200.0, |v| format!("{:.0}%", v + 100.0));
-                                if changed {
-                                    acts.push(Act::StreamView(streamer, 1.0 + v / 100.0, cover));
-                                }
-                                if check_row(ui, &t, "Fit stream to container", cover).clicked() {
-                                    acts.push(Act::StreamView(streamer, zoom, !cover));
-                                }
-                            }
-                        }
-                        VoiceMenuKind::OwnStream => {
-                            // Discord's order. Its Pop Out Stream, More Options and View
-                            // Stream Preview have nothing to open here.
-                            let Some(own) = &own_stream else { return };
-                            if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
-                                acts.push(Act::StopStreaming);
-                            }
-                            // (Nothing to change until it has started.)
-                            let mut on_quality = false;
-                            ui.add_enabled_ui(own.up, |ui| {
-                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Change Stream", false).clicked() {
-                                    acts.push(Act::StreamSettings);
-                                }
-                                let r = item_row(ui, &t, None, "Stream Quality", false);
-                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
-                                on_quality = r.hovered() || r.clicked();
-                                if on_quality {
-                                    new_sub = Some((Sub::StreamQuality, r.rect.top()));
-                                }
-                                if check_row(ui, &t, "Share Stream Audio", own.audio).clicked() {
-                                    acts.push(Act::StreamAudio);
-                                }
-                            });
-                            if !on_quality && eframe::pointer_over(ui, ui.min_rect()) {
-                                clear_sub = true;
-                            }
-                        }
-                        VoiceMenuKind::ManageStreams => {
-                            for (streamer, name) in &manage_rows {
-                                let label = crate::i18n::trf("Stop Watching — {username}", &[("username", name)]);
-                                if item_row(ui, &t, Some(crate::golive::SCREEN), &label, false).clicked() {
-                                    acts.push(Act::StopWatching(*streamer));
-                                }
-                            }
-                            separator(ui, &t);
-                            if live {
-                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
-                                    acts.push(Act::StopStreaming);
-                                }
-                            } else if item_row(ui, &t, Some(crate::golive::SCREEN), "Share Your Screen", false).clicked() {
-                                acts.push(Act::ShareScreen);
-                            }
-                        }
-                        VoiceMenuKind::Notify(_) => {
-                            let Some((ch, _, level)) = notify_state else { return };
-                            separator(ui, &t);
-                            for (n, label) in [(3u8, "Use Category Default"), (0, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
-                                if n == 3 && self.is_thread(ch) {
-                                    continue;
-                                }
-                                let r = radio_row(ui, &t, label, level == n);
-                                if r.hovered() {
-                                    clear_sub = true;
-                                }
-                                if r.clicked() && level != n {
-                                    acts.push(Act::ChannelNotify(ch, n));
-                                }
-                            }
-                        }
-                        VoiceMenuKind::User(..) => {
-                            let Some((uid, is_me, vol, local_mute, flags)) = user_ctx else { return };
-                            if item_row(ui, &t, None, "Profile", false).clicked() {
-                                acts.push(Act::Profile(uid));
-                            }
-                            if item_row(ui, &t, None, "Mention", false).clicked() {
-                                acts.push(Act::Mention(uid));
-                            }
-                            if !is_me && item_row(ui, &t, None, "Message", false).clicked() {
-                                acts.push(Act::Message(uid));
-                            }
-                            if !is_me {
-                                if flags.streaming {
-                                    let watching_them = self.watching.iter().any(|w| w.streamer == uid);
-                                    let label = if watching_them { "Stop Watching" } else { "Watch Stream" };
-                                    if item_row(ui, &t, Some(crate::golive::SCREEN), label, false).clicked() {
-                                        acts.push(if watching_them { Act::StopWatching(uid) } else { Act::WatchStream(uid) });
+                                for camera in &cameras {
+                                    if radio_row(ui, &t, &camera.name, chosen_camera.as_ref() == Some(&camera.id)).clicked() {
+                                        acts.push(Act::PickCamera(camera.id.clone(), camera.name.clone()));
                                     }
                                 }
                                 separator(ui, &t);
-                                let mut v = vol;
-                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, 200.0);
-                                if changed || done {
-                                    acts.push(Act::UserVolume(uid, v, done));
+                                if camera_off && item_row(ui, &t, None, "Preview Camera", false).clicked() {
+                                    acts.push(Act::PreviewCamera);
                                 }
-                                if let Some(mut v) = stream_volume {
-                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, 200.0);
-                                    if changed || done {
-                                        acts.push(Act::StreamVolume(uid, v, done));
+                                if item_row(ui, &t, Some(icon::SETTINGS), "Video Settings", false).clicked() {
+                                    acts.push(Act::Settings);
+                                }
+                            }
+                            VoiceMenuKind::CallMore => {
+                                if can_invite {
+                                    if item_row(ui, &t, Some(ADD_PERSON), "Invite to Voice", false).clicked() {
+                                        acts.push(Act::Invite);
                                     }
+                                    separator(ui, &t);
                                 }
-                                if check_row(ui, &t, "Mute", local_mute).clicked() {
-                                    acts.push(Act::LocalMute(uid));
-                                }
-                                if check_row(ui, &t, "Mute Soundboard", soundboard_mute).clicked() {
-                                    acts.push(Act::SoundboardMute(uid));
-                                }
-                                if with_you && check_row(ui, &t, "Disable Video", video_disabled).clicked() {
-                                    acts.push(Act::DisableVideo(uid));
-                                }
-                                if let Some(focused) = focus {
-                                    if item_row(ui, &t, None, if focused { "Unfocus This Person" } else { "Focus This Person" }, false).clicked() {
-                                        acts.push(Act::Focus(uid));
-                                    }
-                                }
-                            } else {
-                                separator(ui, &t);
                                 if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
                                     acts.push(Act::StreamSettings);
                                 }
-                                if check_row(ui, &t, "Deafen", deaf).clicked() {
-                                    acts.push(Act::ToggleDeafen);
+                                if check_row(ui, &t, "Show My Own Camera", own_camera_shown).clicked() {
+                                    acts.push(Act::ShowOwnCamera);
                                 }
-                                if let Some(focused) = focus {
-                                    if item_row(ui, &t, None, if focused { "Unfocus This Person" } else { "Focus This Person" }, false).clicked() {
-                                        acts.push(Act::Focus(uid));
+                                if live && check_row(ui, &t, "Show My Screen Share", show_own_stream).clicked() {
+                                    acts.push(Act::ShowOwnStream);
+                                }
+                                if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
+                                    acts.push(Act::ShowNonVideo);
+                                }
+                                if let Some((_, now, list)) = call_regions.as_ref().filter(|r| !r.2.is_empty()) {
+                                    let name = list.iter().find(|(id, _)| Some(id) == now.as_ref()).map(|(_, n)| n.as_str()).or(now.as_deref()).unwrap_or_default();
+                                    let r = sub_row(ui, &t, "Region", name, matches!(menu.sub, Some((Sub::CallRegion, _))));
+                                    if r.hovered() || r.clicked() {
+                                        new_sub = Some((Sub::CallRegion, r.rect.top()));
+                                    }
+                                }
+                                if let Some((channel, on)) = previews {
+                                    if check_row(ui, &t, "Show New Message Previews", on).clicked() {
+                                        acts.push(Act::MessagePreviews(channel));
+                                    }
+                                }
+                                separator(ui, &t);
+                                if item_row(ui, &t, Some(icon::SETTINGS), "Voice & Video Settings", false).clicked() {
+                                    acts.push(Act::Settings);
+                                }
+                            }
+                            VoiceMenuKind::Stream(streamer) => {
+                                // Discord's order: Stop Watching and Mute; Stream Volume; Stream
+                                // Attenuation (its strength while on); Full Screen.
+                                if item_row(ui, &t, None, "Stop Watching", false).clicked() {
+                                    acts.push(Act::StopWatching(streamer));
+                                }
+                                if check_row(ui, &t, "Mute", stream_muted).clicked() {
+                                    acts.push(Act::StreamMute(streamer));
+                                }
+                                separator(ui, &t);
+                                let max_vol = self.volume_booster_max();
+                                let mut v = stream_volume.unwrap_or(100.0);
+                                let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", streamer.0)), "Stream Volume", &mut v, max_vol);
+                                if changed || done {
+                                    acts.push(Act::StreamVolume(streamer, v, done));
+                                }
+                                separator(ui, &t);
+                                if check_row_sub(ui, &t, "Stream Attenuation", "Automatically reduce stream volume when people are talking.", attenuate).clicked() {
+                                    acts.push(Act::StreamAttenuation);
+                                }
+                                if attenuate {
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new("vm_stream_attenuation"), "Stream Attenuation Strength", &mut strength, 100.0);
+                                    if changed || done {
+                                        acts.push(Act::AttenuationStrength(strength, done));
+                                    }
+                                }
+                                separator(ui, &t);
+                                if can_pop_out && item_row(ui, &t, None, "Pop Out Stream", false).clicked() {
+                                    acts.push(Act::PopOutStream(streamer));
+                                }
+                                if item_row(ui, &t, None, if fullscreen { "Exit Full Screen" } else { "Full Screen" }, false).clicked() {
+                                    acts.push(Act::StreamFullscreen(streamer));
+                                }
+                                // Discord's Stream Zoom (100-300 %) and Fit stream to container.
+                                if let Some((zoom, cover)) = view {
+                                    separator(ui, &t);
+                                    let mut v = (zoom - 1.0) * 100.0;
+                                    let (changed, _) = slider_row_fmt(ui, &t, egui::Id::new(("vm_stream_zoom", streamer.0)), "Stream Zoom", &mut v, 200.0, |v| format!("{:.0}%", v + 100.0));
+                                    if changed {
+                                        acts.push(Act::StreamView(streamer, 1.0 + v / 100.0, cover));
+                                    }
+                                    if check_row(ui, &t, "Fit stream to container", cover).clicked() {
+                                        acts.push(Act::StreamView(streamer, zoom, !cover));
                                     }
                                 }
                             }
-                            if !stage_rows.is_empty() {
+                            VoiceMenuKind::OwnStream => {
+                                // Discord's order. Its More Options and View Stream Preview
+                                // have nothing to open here.
+                                let Some(own) = &own_stream else { return };
+                                if let Some(me) = self.store.me_id().filter(|_| can_pop_out && own.up) {
+                                    if item_row(ui, &t, None, "Pop Out Stream", false).clicked() {
+                                        acts.push(Act::PopOutStream(me));
+                                    }
+                                }
+                                if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
+                                    acts.push(Act::StopStreaming);
+                                }
+                                if own.up && self.prefs.clips.on && item_row(ui, &t, Some(icon::CLIPS), "Save Clip", false).clicked() {
+                                    acts.push(Act::SaveClip);
+                                }
+                                // (Nothing to change until it has started.)
+                                let mut on_quality = false;
+                                ui.add_enabled_ui(own.up, |ui| {
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), "Change Stream", false).clicked() {
+                                        acts.push(Act::StreamSettings);
+                                    }
+                                    let r = item_row(ui, &t, None, "Stream Quality", false);
+                                    ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                    on_quality = r.hovered() || r.clicked();
+                                    if on_quality {
+                                        new_sub = Some((Sub::StreamQuality, r.rect.top()));
+                                    }
+                                    if check_row(ui, &t, "Share Stream Audio", own.audio).clicked() {
+                                        acts.push(Act::StreamAudio);
+                                    }
+                                });
+                                if !on_quality && eframe::pointer_over(ui, ui.min_rect()) {
+                                    clear_sub = true;
+                                }
+                            }
+                            VoiceMenuKind::ManageStreams => {
+                                for (streamer, name) in &manage_rows {
+                                    let label = crate::i18n::trf("Stop Watching — {username}", &[("username", name)]);
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), &label, false).clicked() {
+                                        acts.push(Act::StopWatching(*streamer));
+                                    }
+                                }
                                 separator(ui, &t);
-                                for (label, act) in &stage_rows {
-                                    if item_row(ui, &t, None, label, false).clicked() {
-                                        acts.push(Act::Stage(*act));
+                                if live {
+                                    if item_row(ui, &t, Some(crate::golive::SCREEN), "Stop Streaming", true).clicked() {
+                                        acts.push(Act::StopStreaming);
+                                    }
+                                } else if item_row(ui, &t, Some(crate::golive::SCREEN), "Share Your Screen", false).clicked() {
+                                    acts.push(Act::ShareScreen);
+                                }
+                            }
+                            VoiceMenuKind::Notify(_) => {
+                                let Some((ch, _, level)) = notify_state else { return };
+                                separator(ui, &t);
+                                for (n, label) in [(3u8, "Use Category Default"), (0, "All Messages"), (1, "Only @mentions"), (2, "Nothing")] {
+                                    if n == 3 && self.is_thread(ch) {
+                                        continue;
+                                    }
+                                    let r = radio_row(ui, &t, label, level == n);
+                                    if r.hovered() {
+                                        clear_sub = true;
+                                    }
+                                    if r.clicked() && level != n {
+                                        acts.push(Act::ChannelNotify(ch, n));
                                     }
                                 }
                             }
-                            let (can_mute, can_deafen, can_move) = mod_perms;
-                            if can_mute || can_deafen || can_move || is_me {
-                                separator(ui, &t);
-                            }
-                            if can_mute && check_row(ui, &t, "Server Mute", flags.server_mute).clicked() {
-                                acts.push(Act::ServerMute(uid, !flags.server_mute));
-                            }
-                            if can_deafen && check_row(ui, &t, "Server Deafen", flags.server_deaf).clicked() {
-                                acts.push(Act::ServerDeaf(uid, !flags.server_deaf));
-                            }
-                            let mut on_move_to = false;
-                            if !move_rows.is_empty() {
-                                let r = item_row(ui, &t, None, "Move To", false);
-                                ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
-                                on_move_to = r.hovered() || r.clicked();
-                                if on_move_to {
-                                    new_sub = Some((Sub::MoveTo, r.rect.top()));
+                            VoiceMenuKind::User(..) => {
+                                let Some((uid, is_me, vol, local_mute, flags)) = user_ctx else { return };
+                                if item_row(ui, &t, None, "Profile", false).clicked() {
+                                    acts.push(Act::Profile(uid));
                                 }
-                            }
-                            if (can_move || is_me) && item_row(ui, &t, None, "Disconnect", true).clicked() {
-                                acts.push(Act::Disconnect(uid));
-                            }
-                            separator(ui, &t);
-                            if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
-                                acts.push(Act::CopyId(uid));
-                            }
-                            if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() && item_row(ui, &t, Some(icon::LINK), "Copy User URL", false).clicked() {
-                                acts.push(Act::CopyUrl(uid));
-                            }
-                            if !on_move_to && eframe::pointer_over(ui, ui.min_rect()) {
-                                clear_sub = true;
+                                if item_row(ui, &t, None, "Mention", false).clicked() {
+                                    acts.push(Act::Mention(uid));
+                                }
+                                if !is_me && item_row(ui, &t, None, "Message", false).clicked() {
+                                    acts.push(Act::Message(uid));
+                                }
+                                if let Some(rung) = ringing {
+                                    if item_row(ui, &t, None, if rung { "Stop Ringing" } else { "Ring to Call" }, false).clicked() {
+                                        acts.push(Act::Ring(uid, !rung));
+                                    }
+                                }
+                                if !is_me {
+                                    if flags.streaming {
+                                        let watching_them = self.watching.iter().any(|w| w.streamer == uid);
+                                        let label = if watching_them { "Stop Watching" } else { "Watch Stream" };
+                                        if item_row(ui, &t, Some(crate::golive::SCREEN), label, false).clicked() {
+                                            acts.push(if watching_them { Act::StopWatching(uid) } else { Act::WatchStream(uid) });
+                                        }
+                                    }
+                                    separator(ui, &t);
+                                    let max_vol = self.volume_booster_max();
+                                    let mut v = vol;
+                                    let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_user_vol", uid.0)), "User Volume", &mut v, max_vol);
+                                    if changed || done {
+                                        acts.push(Act::UserVolume(uid, v, done));
+                                    }
+                                    if let Some(mut v) = stream_volume {
+                                        let (changed, done) = slider_row(ui, &t, egui::Id::new(("vm_stream_vol", uid.0)), "Stream Volume", &mut v, max_vol);
+                                        if changed || done {
+                                            acts.push(Act::StreamVolume(uid, v, done));
+                                        }
+                                    }
+                                    if check_row(ui, &t, "Mute", local_mute).clicked() {
+                                        acts.push(Act::LocalMute(uid));
+                                    }
+                                    if check_row(ui, &t, "Mute Soundboard", soundboard_mute).clicked() {
+                                        acts.push(Act::SoundboardMute(uid));
+                                    }
+                                    if with_you && check_row(ui, &t, "Disable Video", video_disabled).clicked() {
+                                        acts.push(Act::DisableVideo(uid));
+                                    }
+                                    if let Some(focused) = focus {
+                                        if item_row(ui, &t, None, if focused { "Unfocus This Person" } else { "Focus This Person" }, false).clicked() {
+                                            acts.push(Act::Focus(uid));
+                                        }
+                                    }
+                                } else {
+                                    separator(ui, &t);
+                                    if can_change_stream && item_row(ui, &t, Some(crate::golive::SCREEN), "Stream Settings", false).clicked() {
+                                        acts.push(Act::StreamSettings);
+                                    }
+                                    if check_row(ui, &t, "Deafen", deaf).clicked() {
+                                        acts.push(Act::ToggleDeafen);
+                                    }
+                                    if let Some(focused) = focus {
+                                        if item_row(ui, &t, None, if focused { "Unfocus This Person" } else { "Focus This Person" }, false).clicked() {
+                                            acts.push(Act::Focus(uid));
+                                        }
+                                    }
+                                }
+                                if !stage_rows.is_empty() {
+                                    separator(ui, &t);
+                                    for (label, act) in &stage_rows {
+                                        if item_row(ui, &t, None, label, false).clicked() {
+                                            acts.push(Act::Stage(*act));
+                                        }
+                                    }
+                                }
+                                let (can_mute, can_deafen, can_move) = mod_perms;
+                                if can_mute || can_deafen || can_move || is_me {
+                                    separator(ui, &t);
+                                }
+                                if can_mute && check_row(ui, &t, "Server Mute", flags.server_mute).clicked() {
+                                    acts.push(Act::ServerMute(uid, !flags.server_mute));
+                                }
+                                if can_deafen && check_row(ui, &t, "Server Deafen", flags.server_deaf).clicked() {
+                                    acts.push(Act::ServerDeaf(uid, !flags.server_deaf));
+                                }
+                                let mut on_move_to = false;
+                                if !move_rows.is_empty() {
+                                    let r = item_row(ui, &t, None, "Move To", false);
+                                    ui.painter().text(pos2(r.rect.right() - 14.0, r.rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), t.text_muted);
+                                    on_move_to = r.hovered() || r.clicked();
+                                    if on_move_to {
+                                        new_sub = Some((Sub::MoveTo, r.rect.top()));
+                                    }
+                                }
+                                if (can_move || is_me) && item_row(ui, &t, None, "Disconnect", true).clicked() {
+                                    acts.push(Act::Disconnect(uid));
+                                }
+                                separator(ui, &t);
+                                if copy_urls && item_row(ui, &t, Some(icon::LINK), "Copy User URL", false).clicked() {
+                                    acts.push(Act::CopyUrl(uid));
+                                }
+                                if item_row(ui, &t, Some(icon::ID), "Copy User ID", false).clicked() {
+                                    acts.push(Act::CopyId(uid));
+                                }
+                                if !on_move_to && eframe::pointer_over(ui, ui.min_rect()) {
+                                    clear_sub = true;
+                                }
                             }
                         }
-                    }
+                    });
                 });
             });
         let main_rect = area.response.rect;
@@ -873,7 +961,7 @@ impl RustCord {
             let choices = match which {
                 Sub::InputDevice => Some(self.voice_ui.device_choices(true)),
                 Sub::OutputDevice => Some(self.voice_ui.device_choices(false)),
-                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo | Sub::StreamQuality => None,
+                Sub::InputProfile | Sub::MuteFor | Sub::MoveTo | Sub::StreamQuality | Sub::CallRegion => None,
             };
             let loading = self.voice_ui.devices.is_none();
             // The default device's row as Discord's: "Windows Default" over the device's name.
@@ -919,6 +1007,14 @@ impl RustCord {
                                     if crate::ui::moderation::channel_pick_row(ui, &t, name).clicked() {
                                         acts.push(Act::MoveTo(uid, *id));
                                     }
+                                }
+                            }
+                        }
+                        None if which == Sub::CallRegion => {
+                            let Some((channel, now, list)) = &call_regions else { return };
+                            for (id, name) in list {
+                                if radio_row(ui, &t, name, now.as_deref() == Some(id)).clicked() {
+                                    acts.push(Act::CallRegion(*channel, id.clone()));
                                 }
                             }
                         }
@@ -1026,6 +1122,22 @@ impl RustCord {
                     self.settings_open = true;
                     close = true;
                 }
+                Act::PickCamera(id, name) => {
+                    self.choose_camera(id, name);
+                    close = true;
+                }
+                Act::PreviewCamera => {
+                    self.camera.confirm = true;
+                    self.start_camera_test();
+                    close = true;
+                }
+                Act::PopOutStream(streamer) => {
+                    if let Some(channel) = self.voice.as_ref().map(|v| v.channel) {
+                        self.watch_stream(streamer);
+                        self.open_call_popout(channel);
+                    }
+                    close = true;
+                }
                 Act::Invite => {
                     if let Some(c) = call_channel {
                         self.open_invite(c);
@@ -1040,6 +1152,10 @@ impl RustCord {
                     self.voice_ui.prefs.show_non_video = !self.voice_ui.prefs.show_non_video;
                     self.voice_ui.changed();
                 }
+                Act::ShowOwnStream => {
+                    self.voice_ui.prefs.show_own_stream = !show_own_stream;
+                    self.voice_ui.changed();
+                }
                 Act::ShowOwnCamera => {
                     // Hiding it asks first, as Discord does, unless told not to.
                     if own_camera_shown && !self.voice_ui.prefs.skip_hide_own_video_alert {
@@ -1048,6 +1164,10 @@ impl RustCord {
                     } else if let Some(me) = self.store.me_id() {
                         self.toggle_user_video(me);
                     }
+                }
+                Act::CallRegion(channel, region) => {
+                    self.api("call-region", reqwest::Method::PATCH, format!("/channels/{channel}/call"), Some(serde_json::json!({ "region": region })));
+                    close = true;
                 }
                 Act::MessagePreviews(channel) => {
                     let off = &mut self.voice_ui.prefs.message_previews_off;
@@ -1073,6 +1193,7 @@ impl RustCord {
                     self.open_share_picker();
                     close = true;
                 }
+                Act::SaveClip => self.save_clip(),
                 Act::StopStreaming => {
                     self.stop_go_live();
                     close = true;
@@ -1116,14 +1237,7 @@ impl RustCord {
                 }
                 Act::Mention(uid) => {
                     // Into the chat you're looking at (the call's own chat in the call view).
-                    if let Some(ch) = self.viewport_channel() {
-                        let draft = self.drafts.entry(ch).or_default();
-                        if !draft.is_empty() && !draft.ends_with(' ') {
-                            draft.push(' ');
-                        }
-                        draft.push_str(&format!("<@{uid}> "));
-                        self.compose.focus_composer = true;
-                    }
+                    self.mention_in_chat(uid);
                     close = true;
                 }
                 Act::Message(uid) => {
@@ -1145,6 +1259,12 @@ impl RustCord {
                         self.leave_voice();
                     } else if let Some(g) = place_guild {
                         self.api("voice-mod", reqwest::Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(serde_json::json!({ "channel_id": null })));
+                    }
+                    close = true;
+                }
+                Act::Ring(uid, on) => {
+                    if let Some((_, channel)) = place {
+                        self.ring_person(channel, uid, on);
                     }
                     close = true;
                 }

@@ -33,6 +33,12 @@ impl Plugin for PlatformIndicators {
                 true,
             ),
             SettingDef::bool(
+                "badges",
+                "Show in profiles",
+                "Show platform icons beside badges in user profiles.",
+                true,
+            ),
+            SettingDef::bool(
                 "colorMobileIndicator",
                 "Color icons by status",
                 "Tint device icons by their status (online, idle, dnd).",
@@ -55,6 +61,7 @@ mod tests {
         let settings = PluginSettings::new(PlatformIndicators.settings(), Default::default());
         assert!(settings.bool("list"));
         assert!(settings.bool("messages"));
+        assert!(settings.bool("badges"));
         assert!(settings.bool("colorMobileIndicator"));
     }
 }

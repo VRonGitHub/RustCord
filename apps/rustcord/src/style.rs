@@ -1887,6 +1887,14 @@ pub fn backdrop(ctx: &egui::Context, id: impl std::hash::Hash, order: egui::Orde
     .inner
 }
 
+/// [`backdrop`] for a window on the same layer order that a click beside it
+/// doesn't close: egui raises what was pressed, and the window stays above.
+pub fn backdrop_under(ctx: &egui::Context, id: impl std::hash::Hash, order: egui::Order, alpha: u8, window: &str) {
+    if backdrop(ctx, id, order, alpha).is_pointer_button_down_on() {
+        ctx.move_to_top(egui::LayerId::new(order, egui::Id::new(window)));
+    }
+}
+
 /// gg sans Semibold at `size` (Discord's font-weight 600).
 pub fn bold_font(size: f32) -> egui::FontId {
     egui::FontId::new(size, FontFamily::Name(BOLD.into()))
@@ -2031,6 +2039,7 @@ pub mod icon {
     pub const EDIT: &str = "\u{E70F}";
     pub const REPLY: &str = "\u{E7A7}";
     pub const FORWARD: &str = "\u{E7A6}";
+    pub const CLIPS: &str = crate::camera::CAMERA;
     pub const COPY: &str = "\u{E8C8}";
     pub const PIN: &str = "\u{E718}";
     pub const UNPIN: &str = "\u{E77A}";
@@ -2237,6 +2246,41 @@ mod tests {
         let hinted = Hinted::new(include_bytes!("../fonts/dns/dns16-Journal.ttf"), 0, 16.0, None).expect("Journal carries hinting");
         let x = hinted.raster(hinted.glyph_id('x').unwrap(), 1.0).unwrap();
         assert_eq!((x.min_y, x.height), (-9, 9));
+    }
+
+    /// Off Windows there is no Segoe: an icon neither font has is an empty box.
+    #[test]
+    #[cfg(not(windows))]
+    fn every_icon_in_the_code_can_be_drawn_off_windows() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, out);
+                // (The overlay's macOS half has key codes there.)
+                } else if path.extension().is_some_and(|e| e == "rs") && !path.ends_with("overlay/mac.rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut defs = FontDefinitions::default();
+        defs.font_data.insert("icons".into(), FontData::from_static(super::DISCORD_ICONS));
+        defs.font_data.insert("fallback".into(), FontData::from_static(super::DISCORD_ICONS_FALLBACK));
+        defs.families.insert(FontFamily::Name("icons".into()), vec!["icons".into(), "fallback".into()]);
+        let fonts = Fonts::new(1.0, 2048, defs);
+        let mut files = Vec::new();
+        sources(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut files);
+        let mut missing = std::collections::BTreeMap::<u32, Vec<String>>::new();
+        for file in files {
+            for literal in std::fs::read_to_string(&file).unwrap().split("\\u{").skip(1) {
+                let Some(code) = literal.split_once('}').and_then(|(hex, _)| u32::from_str_radix(hex, 16).ok()) else { continue };
+                let icon = (0xE700..0xF8FF).contains(&code) || (0xF1001..0xF1100).contains(&code);
+                if icon && !fonts.has_glyph(&FontId::new(16.0, FontFamily::Name("icons".into())), char::from_u32(code).unwrap()) {
+                    missing.entry(code).or_default().push(file.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no icon for {missing:x?}");
     }
 
     /// A glyph drawn a quarter, half or three quarters of a pixel to the

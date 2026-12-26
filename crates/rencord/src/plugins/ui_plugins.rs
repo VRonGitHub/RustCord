@@ -10,6 +10,13 @@ pub const TYPING_INDICATOR_ID: &str = "TypingIndicator";
 pub const TYPING_TWEAKS_ID: &str = "TypingTweaks";
 pub const CALL_TIMER_ID: &str = "CallTimer";
 pub const DOCK_ID: &str = "Dock";
+pub const ACCOUNT_PANEL_ID: &str = "AccountPanelServerProfile";
+pub const FULL_SEARCH_CONTEXT_ID: &str = "FullSearchContext";
+pub const PERMISSIONS_VIEWER_ID: &str = "PermissionsViewer";
+pub const PICTURE_IN_PICTURE_ID: &str = "PictureInPicture";
+pub const PETPET_ID: &str = "petpet";
+pub const FIX_SPOTIFY_ID: &str = "FixSpotifyEmbeds";
+pub const NO_PROFILE_THEMES_ID: &str = "NoProfileThemes";
 
 fn meta(id: &'static str, category: Category, description: &'static str) -> PluginMeta {
     PluginMeta { id, name: id, description, authors: &["RustCord", "MidnightKingg"], vencord_equivalent: Some(id), default_enabled: false, category }
@@ -34,13 +41,22 @@ impl Plugin for ShowMeYourName {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef::select(
-            "mode",
-            "Show",
-            "Which names a message's author shows.",
-            "user-nick",
-            &[("user-nick", "Username (Nickname)"), ("nick-user", "Nickname (Username)"), ("user", "Username only")],
-        )]
+        vec![
+            SettingDef::select(
+                "mode",
+                "Show",
+                "Which names a message's author shows.",
+                "user-nick",
+                &[("user-nick", "Username (Nickname)"), ("nick-user", "Nickname (Username)"), ("user", "Username only")],
+            ),
+            SettingDef::select(
+                "friendNicknames",
+                "Friend nicknames",
+                "Where to show friend nicknames.",
+                "dms",
+                &[("off", "Off"), ("dms", "DMs only"), ("always", "Everywhere")],
+            ),
+        ]
     }
 }
 
@@ -70,7 +86,89 @@ impl Plugin for TypingIndicator {
         vec![
             SettingDef::bool("includeMutedChannels", "Muted channels too", "Show the dots on channels you've muted.", false),
             SettingDef::bool("includeCurrentChannel", "The open channel too", "Show the dots on the channel you're looking at.", true),
+            SettingDef::bool("includeBlockedUsers", "Blocked people too", "Show it when people you've blocked type.", false),
+            SettingDef::bool("includeIgnoredUsers", "Ignored people too", "Show it when people you ignore type.", false),
+            SettingDef::select("indicatorMode", "Show", "How a channel shows that someone is typing in it.", "dots", &[("dots", "Dots"), ("avatars", "Avatars"), ("both", "Avatars and dots")]),
         ]
+    }
+}
+
+/// Vencord's AccountPanelServerProfile: your profile in the open server,
+/// from your account panel.
+pub struct AccountPanelServerProfile;
+
+impl Plugin for AccountPanelServerProfile {
+    fn meta(&self) -> PluginMeta {
+        meta(ACCOUNT_PANEL_ID, Category::FriendsAndProfiles, "Right-click your account panel at the bottom left to see your profile in the open server.")
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![SettingDef::bool("prioritizeServerProfile", "Server profile first", "A click opens your profile in the server, a right-click your account.", false)]
+    }
+}
+
+/// Vencord's PictureInPicture: a chat video in a small window that stays on
+/// top.
+pub struct PictureInPicture;
+
+impl Plugin for PictureInPicture {
+    fn meta(&self) -> PluginMeta {
+        meta(PICTURE_IN_PICTURE_ID, Category::Media, "Adds a Picture in Picture button to videos, beside Download: the video plays on in a small window that stays on top while you read other channels.")
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![SettingDef::bool("loop", "Loop", "Start the video over when it ends.", true)]
+    }
+}
+
+/// Vencord's petpet: `/petpet` makes a GIF of a hand patting a picture.
+pub struct Petpet;
+
+impl Plugin for Petpet {
+    fn meta(&self) -> PluginMeta {
+        meta(PETPET_ID, Category::Chat, "Adds /petpet: a GIF of a hand patting someone's avatar or any picture. It waits in the message box for you to send.")
+    }
+}
+
+/// Vencord's FixSpotifyEmbeds: Spotify's previews play at full volume.
+pub struct FixSpotifyEmbeds;
+
+impl Plugin for FixSpotifyEmbeds {
+    fn meta(&self) -> PluginMeta {
+        meta(FIX_SPOTIFY_ID, Category::Media, "Spotify's players in chat are very loud and have no volume control: this sets their volume.")
+    }
+
+    fn settings(&self) -> Vec<SettingDef> {
+        vec![SettingDef::number("volume", "Volume", "How loud Spotify's players are, in percent.", 10.0, 0.0, 100.0)]
+    }
+}
+
+/// Vencord's NoProfileThemes.
+pub struct NoProfileThemes;
+
+impl Plugin for NoProfileThemes {
+    fn meta(&self) -> PluginMeta {
+        meta(NO_PROFILE_THEMES_ID, Category::Appearance, "Draws everyone's profile but your own in your theme's colours instead of their Nitro ones.")
+    }
+}
+
+/// Vencord's PermissionsViewer: who may do what, from the menus of servers,
+/// channels and members.
+pub struct PermissionsViewer;
+
+impl Plugin for PermissionsViewer {
+    fn meta(&self) -> PluginMeta {
+        meta(PERMISSIONS_VIEWER_ID, Category::ServersAndChannels, "Adds \"Permissions\" to the menus of servers, channels and members: every permission each role, person or channel gives, and what a member's roles add up to.")
+    }
+}
+
+/// Vencord's FullSearchContext: a search result's menu is a message's whole
+/// menu.
+pub struct FullSearchContext;
+
+impl Plugin for FullSearchContext {
+    fn meta(&self) -> PluginMeta {
+        meta(FULL_SEARCH_CONTEXT_ID, Category::Chat, "Right-clicking a search result or a pinned message opens the same menu as in chat: react, reply, forward, your plugins' actions and the rest.")
     }
 }
 

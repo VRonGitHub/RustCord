@@ -763,8 +763,8 @@ pub fn install(ctx: &egui::Context) {
             }
             let file = key.clone();
             let result = crate::net_images::survive_panic("animation", || {
-                if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-                    // Lottie (Discord's own stickers): JSON drawn frame by frame.
+                if key.contains("#lottie=") || bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+                    // Lottie (Discord's own stickers and gift boxes): JSON drawn frame by frame.
                     decode_lottie(&bytes, &key)
                 } else if bytes.starts_with(b"GIF8") {
                     decode_gif(&bytes, decode_limits(&key))
@@ -2620,7 +2620,7 @@ fn decode_lottie(bytes: &[u8], key: &str) -> Result<Clip, String> {
         None => (opts, false),
     };
     let size: u32 = size.parse().unwrap_or(160).clamp(16, 512);
-    let anim = crate::lottie::Animation::parse(bytes)?;
+    let anim = crate::lottie::Animation::parse(&crate::lottie::json_of(bytes)?)?;
     let to_image = |px: tiny_skia::Pixmap| ColorImage::from_rgba_premultiplied([px.width() as usize, px.height() as usize], px.data());
     if still {
         let px = anim.render(anim.ip, size).ok_or("could not draw the sticker")?;

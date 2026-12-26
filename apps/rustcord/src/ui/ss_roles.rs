@@ -13,8 +13,6 @@ use serde_json::Value;
 
 /// Discord adds at most this many members to a role at once.
 const MAX_ADD: usize = 30;
-/// A member search waits for typing to pause this long (seconds).
-const TYPING_PAUSE: f64 = 0.35;
 
 /// The "Add members" dialog.
 #[derive(Clone)]
@@ -22,9 +20,6 @@ pub(super) struct AddMembers {
     pub guild: Id,
     pub role: Id,
     pub query: String,
-    /// The query last asked of Discord, and when the text last changed.
-    sent: String,
-    edited_at: f64,
     pub picked: Vec<Id>,
 }
 
@@ -132,22 +127,49 @@ enum RoleAct {
     Delete,
 }
 
-/// Only writable role fields. A custom icon hash isn't an upload.
-pub(super) fn duplicate_role(role: &Value) -> Value {
-    let name = role["name"].as_str().unwrap_or_default();
-    let mut body = serde_json::json!({
-        "name": trf("{name} copy", &[("name", &name)]).chars().take(100).collect::<String>(),
-        "permissions": role["permissions"],
-        "color": role["color"],
-        "hoist": role["hoist"],
-        "mentionable": role["mentionable"],
-    });
-    for key in ["colors", "unicode_emoji"] {
-        if !role[key].is_null() {
-            body[key] = role[key].clone();
+/// The POST that makes a role, as web writes it: a new one and the first step of a copy.
+pub(super) fn new_role(name: &str, color: &Value, colors: Option<&Value>) -> Value {
+    let colors = colors.filter(|c| !c.is_null()).cloned().unwrap_or_else(|| serde_json::json!({ "primary_color": color, "secondary_color": null, "tertiary_color": null }));
+    serde_json::json!({ "name": name, "color": color, "colors": colors, "permissions": "0" })
+}
+
+/// "Mods copy", with "copy" added again while a role has that name.
+pub(super) fn copy_name(name: &str, roles: &[Value]) -> String {
+    let mut copy = name.to_string();
+    loop {
+        copy = trf("{name} copy", &[("name", &copy)]);
+        let short: String = copy.chars().take(100).collect();
+        if short != copy || !roles.iter().any(|r| r["name"].as_str() == Some(short.as_str())) {
+            return short;
         }
     }
-    body
+}
+
+/// The PATCH that fills the copy in with everything `source` has. A saved icon
+/// is left out, as web can't send a picture it only knows by its hash.
+pub(super) fn duplicate_role(source: &Value, name: &str) -> Value {
+    let mut b = serde_json::Map::new();
+    b.insert("name".into(), name.into());
+    for key in ["description", "permissions", "color", "colors", "hoist", "mentionable"] {
+        if let Some(v) = source.get(key).filter(|v| !v.is_null()) {
+            b.insert(key.into(), v.clone());
+        }
+    }
+    if source["icon"].is_null() {
+        b.insert("icon".into(), Value::Null);
+    }
+    b.insert("unicode_emoji".into(), source["unicode_emoji"].clone());
+    Value::Object(b)
+}
+
+/// The roles' new positions once `copy` sits just under `source` (`everyone` stays at 0 and isn't sent).
+pub(super) fn order_with_copy(mut roles: Vec<(Id, i32)>, everyone: Id, source: Id, copy: Id) -> Value {
+    roles.sort_by_key(|&(id, position)| (std::cmp::Reverse(position), id));
+    let mut ids: Vec<Id> = roles.iter().map(|r| r.0).filter(|&id| id != copy && id != everyone).collect();
+    let at = ids.iter().position(|&id| id == source).map_or(ids.len(), |i| i + 1);
+    ids.insert(at, copy);
+    let top = ids.len();
+    Value::Array(ids.iter().enumerate().map(|(i, id)| serde_json::json!({ "id": id.to_string(), "position": top - i })).collect())
 }
 
 /// The open role menu: (role, where, the frame it opened on).
@@ -292,7 +314,7 @@ impl RustCord {
             }
             let (name, username) = self.role_member_names(g, user);
             let av = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(32.0, 32.0));
-            crate::ui::paint_avatar(ui, av, self.store.users.get(&user).map(|u| u.avatar_or_default(64)), &name);
+            crate::ui::paint_avatar(ui, av, self.store.users.get(&user).map(|u| self.avatar_in(Some(g), u, 64, false)), &name);
             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(row.right() - 40.0, row.bottom())));
             let after = p.text(pos2(av.right() + 12.0, row.center().y), Align2::LEFT_CENTER, &name, bold_font(14.0), t.header_primary);
             p.text(pos2(after.right() + 8.0, row.center().y), Align2::LEFT_CENTER, username, FontId::proportional(13.0), t.text_muted);
@@ -338,7 +360,7 @@ impl RustCord {
             input(ui, t, egui::Id::new("ss_role_member_search"), search, "Search Members", 1, 100, w);
             ui.add_space(8.0);
             if btn(ui, t, Btn::Primary, "Add Members", editable).clicked() {
-                *modal = Some(Modal::AddRoleMembers(AddMembers { guild: g, role, query: String::new(), sent: String::new(), edited_at: 0.0, picked: Vec::new() }));
+                *modal = Some(Modal::AddRoleMembers(AddMembers { guild: g, role, query: String::new(), picked: Vec::new() }));
             }
         });
         ui.add_space(12.0);
@@ -369,22 +391,10 @@ impl RustCord {
     /// The "Add members" dialog's search box and list of people to pick.
     pub(super) fn ss_add_members_body(&self, ui: &mut Ui, t: &Theme, f: &mut AddMembers) {
         let w = ui.available_width();
-        let before = f.query.clone();
         input(ui, t, egui::Id::new("ss_add_members_search"), &mut f.query, "Search Members", 1, 100, w);
-        let now = ui.input(|i| i.time);
-        if f.query != before {
-            f.edited_at = now;
-        }
         let q = f.query.trim().to_lowercase();
         // Discord's gateway search finds people RustCord doesn't know yet.
-        if !q.is_empty() && q != f.sent {
-            if now - f.edited_at >= TYPING_PAUSE {
-                self.backend.send(Command::SearchMembers { guild: f.guild, query: q.clone() });
-                f.sent = q.clone();
-            } else {
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TYPING_PAUSE));
-            }
-        }
+        self.member_search.borrow_mut().want(f.guild, &q, 20, std::time::Instant::now());
         let have: Vec<Id> = match self.api_result(&tag_role_members(f.guild, f.role)) {
             Some(Ok(Value::Array(a))) => a.iter().filter_map(Id::from_value).collect(),
             _ => Vec::new(),
@@ -461,16 +471,26 @@ mod tests {
     }
 
     #[test]
-    fn copy_preserves_permissions_and_colours_but_leaves_identity_to_discord() {
+    fn a_copy_is_made_filled_in_and_placed_as_web_does_it() {
         let role = serde_json::json!({
             "name": "Mods", "id": "42", "managed": false, "position": 7, "icon": "hash",
-            "permissions": "9007199254740993", "color": 23, "hoist": true, "mentionable": false,
+            "permissions": "9007199254740993", "color": 23, "hoist": true, "mentionable": false, "unicode_emoji": null,
             "colors": { "primary_color": 23, "secondary_color": 13, "tertiary_color": null }
         });
-        assert_eq!(duplicate_role(&role), serde_json::json!({
-            "name": "Mods copy", "permissions": "9007199254740993", "color": 23,
-            "hoist": true, "mentionable": false, "colors": role["colors"]
-        }));
+        let name = copy_name("Mods", &[serde_json::json!({ "name": "Mods copy" })]);
+        assert_eq!(name, "Mods copy copy");
+        assert_eq!(
+            new_role("new role", &serde_json::json!(0), None).to_string(),
+            r#"{"name":"new role","color":0,"colors":{"primary_color":0,"secondary_color":null,"tertiary_color":null},"permissions":"0"}"#
+        );
+        assert_eq!(
+            duplicate_role(&role, "Mods copy").to_string(),
+            r#"{"name":"Mods copy","permissions":"9007199254740993","color":23,"colors":{"primary_color":23,"secondary_color":13,"tertiary_color":null},"hoist":true,"mentionable":false,"unicode_emoji":null}"#
+        );
+        assert_eq!(
+            order_with_copy(vec![(Id(1), 0), (Id(5), 1), (Id(42), 2), (Id(50), 1)], Id(1), Id(42), Id(50)).to_string(),
+            r#"[{"id":"42","position":3},{"id":"50","position":2},{"id":"5","position":1}]"#
+        );
     }
 
     #[test]

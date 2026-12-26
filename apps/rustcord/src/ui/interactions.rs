@@ -236,7 +236,7 @@ impl RustCord {
         body["data"] = data;
         self.interaction_failed = None;
         self.interaction = Some(PendingInteraction { nonce: nonce.clone(), msg: Some(msg), custom_id, at: Instant::now() });
-        self.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        self.after_reopening(channel, move |app| app.api(&format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body)));
     }
 
     /// The app answered (`ok`) or failed to. True when `nonce` was one of

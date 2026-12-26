@@ -160,6 +160,11 @@ impl RustCord {
     pub(crate) fn send_favorites(&mut self, patch: Result<Option<String>, discord::settings_proto::DecodeError>) -> bool {
         match patch {
             Ok(Some(patch)) => {
+                if !self.demo && !self.account_proto_loaded {
+                    // (This would replace the Favorites Discord has with these alone.)
+                    self.toast(crate::i18n::trf("Couldn't save that setting: {e}", &[("e", &"your Discord settings haven't loaded")]), true);
+                    return false;
+                }
                 self.store.favorites = self.account_proto.favorites();
                 if !self.demo {
                     self.api("favorites:save", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch })));
@@ -293,7 +298,7 @@ impl RustCord {
                         Some(g) => resp.on_hover_text(g.guild.name.clone()),
                         None => resp,
                     };
-                    if resp.clicked() {
+                    if !super::tab_bar::tab_click(&resp, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(id)) && resp.clicked() {
                         select = Some(id);
                     }
                     if resp.secondary_clicked() {
@@ -314,8 +319,15 @@ impl RustCord {
             self.favorites_drag(ui, t, dragged, &targets);
         }
         if let Some((cat, collapsed)) = toggle {
-            let patch = self.account_proto.set_favorite_collapsed(Some(cat), collapsed);
-            self.send_favorites(patch);
+            // Saved with the other folds, some seconds later.
+            match self.account_proto.set_favorite_collapsed(Some(cat), collapsed) {
+                Ok(Some(_)) => {
+                    self.store.favorites = self.account_proto.favorites();
+                    self.proto_folds.category(cat, collapsed, std::time::Instant::now());
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("favorites: couldn't fold the category: {e}"),
+            }
         }
         match menu {
             Some((Line::Category(cat), p)) => self.open_favorites_menu(FavMenu::Category(cat), p),
@@ -500,7 +512,7 @@ impl RustCord {
         }
         if dismiss {
             match self.account_proto.set_content_dismissed(SUGGESTIONS_DISMISSED, true) {
-                Ok(patch) if !self.demo => self.api("us:proto", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
+                Ok(patch) if !self.demo && self.account_proto_loaded => self.api("us:proto", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
                 Ok(_) => {}
                 Err(e) => log::warn!("favorites: couldn't dismiss the suggestions: {e}"),
             }
@@ -648,7 +660,7 @@ impl RustCord {
                 let patch = self.account_proto.reset_favorites();
                 self.send_favorites(patch);
                 match self.account_proto.set_content_dismissed(SUGGESTIONS_DISMISSED, false) {
-                    Ok(patch) if !self.demo => self.api("us:proto", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
+                    Ok(patch) if !self.demo && self.account_proto_loaded => self.api("us:proto", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
                     _ => {}
                 }
             }
@@ -969,7 +981,7 @@ impl RustCord {
         for p in picked.iter() {
             if let Pick::User(u) = p {
                 self.pending_favorite_dms.push((*u, parent));
-                self.api(&format!("favorites:dm:{u}"), Method::POST, "/users/@me/channels", Some(json!({ "recipients": [u.to_string()] })));
+                self.api_context(&format!("favorites:dm:{u}"), Method::POST, "/users/@me/channels", Some(json!({ "recipients": [u.to_string()] })), json!({}));
             }
         }
         self.add_to_favorites(&channels, target);

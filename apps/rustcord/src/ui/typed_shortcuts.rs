@@ -2,6 +2,7 @@
 //! "+:name:" reacts to the channel's last message with that emoji, and
 //! "s/old/new/" (with "g" on the end: every time) changes your last message,
 //! or deletes it when nothing would be left. Neither is sent as a message.
+//! "@silent" in front of one sends it without a notification.
 
 use crate::app::{EditState, RustCord};
 use discord::model::{Id, ReactionEmoji};
@@ -11,6 +12,15 @@ use discord::model::{Id, ReactionEmoji};
 pub fn reaction_name(text: &str) -> Option<&str> {
     let name = text.strip_prefix("+:")?.trim_end_matches(' ').strip_suffix(':')?;
     (!name.is_empty() && !name.contains(['\n', '\r'])).then_some(name)
+}
+
+/// The message flag "@silent" sets (Discord's SUPPRESS_NOTIFICATIONS).
+pub const SILENT: u64 = 1 << 12;
+
+/// The message after "@silent" (Discord's `/^@silent(\s|$)/`).
+pub fn silent_text(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix("@silent")?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 /// What "s/old/new/" asks for: the text to find, what goes in its place,
@@ -151,7 +161,16 @@ impl RustCord {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply, reaction_name, replace_parts, Replace};
+    use super::{apply, reaction_name, replace_parts, silent_text, Replace};
+
+    #[test]
+    fn at_silent_is_a_word_in_front() {
+        assert_eq!(silent_text("@silent hello there "), Some("hello there"));
+        assert_eq!(silent_text("@silent\nline"), Some("line"));
+        assert_eq!(silent_text("@silent"), Some(""));
+        assert_eq!(silent_text("@silently"), None);
+        assert_eq!(silent_text("hi @silent"), None);
+    }
 
     #[test]
     fn a_plus_and_an_emoji_name_is_a_reaction() {

@@ -77,8 +77,16 @@ pub struct QuestTask {
     pub kind: String,
     /// Seconds to play / watch.
     pub target: u64,
+    /// Play and stream quests: the games that count.
+    pub applications: Vec<QuestApplication>,
     /// Video quests: the clip to watch.
     pub assets: Option<QuestTaskAssets>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct QuestApplication {
+    pub id: Id,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -102,6 +110,9 @@ pub struct QuestVideoAsset {
 pub struct QuestRewards {
     pub rewards: Vec<QuestReward>,
     pub rewards_expire_at: Option<String>,
+    /// Where the reward can be had: 0 cross-platform, 1 Xbox, 2 PlayStation,
+    /// 3 Switch, 4 PC.
+    pub platforms: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -115,6 +126,8 @@ pub struct QuestReward {
     pub messages: QuestRewardMessages,
     pub orb_quantity: Option<u64>,
     pub premium_orb_quantity: Option<u64>,
+    /// Reward codes: where one is redeemed.
+    pub redemption_link: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -122,6 +135,8 @@ pub struct QuestReward {
 pub struct QuestRewardMessages {
     pub name: String,
     pub name_with_article: String,
+    /// What to do with a reward code, by platform number.
+    pub redemption_instructions_by_platform: HashMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -137,6 +152,8 @@ pub struct QuestUserStatus {
     pub enrolled_at: Option<String>,
     pub completed_at: Option<String>,
     pub claimed_at: Option<String>,
+    /// How many Orbs the claim gave.
+    pub orb_quantity_claimed: Option<u64>,
     pub progress: HashMap<String, QuestProgress>,
 }
 

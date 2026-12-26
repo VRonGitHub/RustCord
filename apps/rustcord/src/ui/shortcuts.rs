@@ -4,6 +4,7 @@
 
 use crate::app::{RustCord, Screen, FAVORITES};
 use crate::style::{bold_font, overlay, Theme};
+use crate::ui::format_bar::Fmt;
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
     self, load::Bytes, pos2, vec2, Align2, Color32, CursorIcon, FontId, ImageSource, Key, Modifiers, Order, Rect, Rounding, Sense, Stroke, Ui,
@@ -100,7 +101,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
     (
         "Navigation",
         &[
-            edit(not_mac("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]), &["server_up", "server_down"]),
+            edit(all("Navigate between servers", &[&[K::Mod, K::Alt, K::Up], &[K::Mod, K::Alt, K::Down]]), &["server_up", "server_down"]),
             edit(not_mac("Navigate between channels", &[&[K::Alt, K::Up], &[K::Alt, K::Down]]), &["channel_up", "channel_down"]),
             edit(not_mac("Navigate forward and backward in page history", &[&[K::Alt, K::Left], &[K::Alt, K::Right]]), &["back", "forward"]),
             edit(mac("Navigate forward and backward in page history", &[&[K::Mod, K::Text("[")], &[K::Mod, K::Text("]")]]), &["back", "forward"]),
@@ -110,9 +111,28 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
                 &["mention_up", "mention_down"],
             ),
             edit(all("Navigate to current call", &[&[K::Mod, K::Shift, K::Alt, K::Text("V")]]), &["current_call"]),
+            edit(all("Return to connected audio channel", &[&[K::Mod, K::Alt, K::Left]]), &["return_to_audio"]),
+            edit(all("Move between the servers, channels, chat and members", &[&[K::Text("F6")], &[K::Shift, K::Text("F6")]]), &["next_section", "previous_section"]),
             edit(all("Toggle between last server and DMs", &[&[K::Mod, K::Alt, K::Right]]), &["last_server"]),
             edit(all("Toggle QuickSwitcher", &[&[K::Mod, K::Text("K")]]), &["quick_switcher"]),
+            edit(all("Create a private group", &[&[K::Mod, K::Shift, K::Text("T")]]), &["create_dm"]),
             edit(all("Create or join a server", &[&[K::Mod, K::Shift, K::Text("N")]]), &["create_server"]),
+            edit(all("Collapse or expand all categories", &[&[K::Mod, K::Shift, K::Text("A")]]), &["fold_categories"]),
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            edit(all("Open a new tab", &[&[K::Mod, K::Text("T")]]), &["new_tab"]),
+            edit(all("Close tab", &[&[K::Mod, K::Text("W")]]), &["close_tab"]),
+            edit(all("Reopen closed tab", &[&[K::Mod, K::Shift, K::Text("T")]]), &["reopen_tab"]),
+            edit(all("Pin or unpin tab", &[&[K::Mod, K::Shift, K::Text("P")]]), &["pin_tab"]),
+            edit(not_mac("Navigate between tabs", &[&[K::Mod, K::Shift, K::Tab], &[K::Mod, K::Tab]]), &["previous_tab", "next_tab"]),
+            edit(all("Move tab earlier or later", &[&[K::Mod, K::Shift, K::Up], &[K::Mod, K::Shift, K::Down]]), &["move_tab_earlier", "move_tab_later"]),
+            edit(
+                all("Go to tab 1–9", &[&[K::Mod, K::Shift, K::Text("1")], &[K::Mod, K::Shift, K::Text("9")]]),
+                &["tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9"],
+            ),
         ],
     ),
     (
@@ -122,6 +142,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             edit(all("Toggle deafen", &[&[K::Mod, K::Shift, K::Text("D")]]), &["deafen"]),
             edit(all("Answer incoming call", &[&[K::Mod, K::Enter]]), &["answer_call"]),
             all("Decline incoming call", &[&[K::Esc]]),
+            edit(all("Start call in private message or group", &[&[K::Mod, K::Text("'")]]), &["start_call"]),
+            edit(all("Start video call in private message or group", &[&[K::Mod, K::Shift, K::Text("'")]]), &["start_video_call"]),
             edit(all("Toggle soundboard", &[&[K::Mod, K::Shift, K::Text("B")]]), &["soundboard"]),
         ],
     ),
@@ -130,7 +152,7 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             all("Send message", &[&[K::Enter]]),
             all("New line", &[&[K::Shift, K::Enter]]),
-            all("Mark channel as read or cancel a reply", &[&[K::Esc]]),
+            all("Mark channel as read or cancel a reply", &[&[K::Esc], &[K::Shift, K::Text("PAGE DOWN")]]),
             edit(all("Mark server read", &[&[K::Shift, K::Esc]]), &["mark_server_read"]),
             edit(all("Toggle pins popout", &[&[K::Mod, K::Text("P")]]), &["pins"]),
             all("Toggle inbox popout", &[&[K::Mod, K::Text("I")]]),
@@ -141,8 +163,14 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
             edit(all("Toggle sticker picker", &[&[K::Mod, K::Text("S")]]), &["stickers"]),
             edit(all("Scroll chat up or down", &[&[K::Text("PAGE UP")], &[K::Text("PAGE DOWN")]]), &["page_up", "page_down"]),
             edit(all("Jump to oldest unread message", &[&[K::Shift, K::Text("PAGE UP")]]), &["oldest_unread"]),
+            edit(all("Create a thread", &[&[K::Mod, K::Shift, K::Alt, K::Text("N")]]), &["create_thread"]),
+            edit(not_mac("Record a voice message", &[&[K::Alt, K::Text("R")]]), &["record_voice"]),
             edit(all("Upload a file", &[&[K::Mod, K::Shift, K::Text("U")]]), &["upload"]),
             edit(all("Copy channel link", &[&[K::Mod, K::Shift, K::Text("L")]]), &["copy_channel_link"]),
+            all("Bold the text", &[&[K::Mod, K::Text("B")]]),
+            all("Italicise the text", &[&[K::Mod, K::Text("I")]]),
+            all("Underline the text", &[&[K::Mod, K::Text("U")]]),
+            all("Strike through the text", &[&[K::Mod, K::Shift, K::Text("S")]]),
             all("Pick from a mention, emoji or command list", &[&[K::Tab]]),
             all("Move in a mention, emoji or command list", &[&[K::Up], &[K::Down]]),
             all("Edit your last message (empty box)", &[&[K::Up]]),
@@ -157,6 +185,8 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         &[
             edit(all("Get help", &[&[K::Mod, K::Shift, K::Text("H")], &[K::Text("F1")]]), &["help"]),
             edit(all("Search", &[&[K::Mod, K::Text("F")]]), &["search"]),
+            edit(all("Search the whole server", &[&[K::Mod, K::Shift, K::Text("F")]]), &["search_everywhere"]),
+            edit(all("Open context menu", &[&[K::Shift, K::Text("F10")]]), &["context_menu"]),
             edit(all("Open User Settings", &[&[K::Mod, K::Text(",")]]), &["settings"]),
             edit(all("Zoom in or out", &[&[K::Mod, K::Text("+")], &[K::Mod, K::Text("-")]]), &["zoom_in", "zoom_out"]),
             edit(all("Reset zoom", &[&[K::Mod, K::Text("0")]]), &["zoom_reset"]),
@@ -277,10 +307,49 @@ pub(crate) enum Action {
     AnswerCall,
     /// Ctrl + Shift + Alt + V: the call you're in.
     CurrentCall,
+    /// Ctrl + Shift + T: Discord's Create DM.
+    CreateDm,
+    /// Ctrl + T: the quick switcher, its pick in a new tab.
+    NewTab,
+    /// Ctrl + W (with more than one tab).
+    CloseTab,
+    /// Ctrl + Shift + T; with no tab to bring back, `CreateDm`.
+    ReopenTab,
+    /// Ctrl + Shift + P.
+    PinTab,
+    /// Ctrl + Shift + 1 to 9: that tab, 9 the last.
+    Tab(u8),
+    /// Ctrl + 1 to 9: Home, then the servers in the rail's order.
+    Jump(u8),
     /// Ctrl + Alt + →: the last server you were in, or Home from a server.
     LastServer,
     /// Ctrl + Shift + H or F1: Discord's help center.
     Help,
+    /// Ctrl + ' (`true`: with Shift, a video call): calls the open DM or group.
+    StartCall(bool),
+    /// Ctrl + Alt + ←: the server you're connected in, its channel list at
+    /// the voice channel.
+    ReturnToAudio,
+    /// Ctrl + Shift + A: every category of the server folded, or all open again.
+    FoldCategories,
+    /// Ctrl + Shift + Alt + N: a new thread in the open channel.
+    CreateThread,
+    /// Alt + R: a voice message; again (or Enter) sends it.
+    RecordVoice,
+    /// Ctrl + Shift + F: the search box without "in: this channel".
+    SearchEverywhere,
+    /// Shift + Page Down: Discord's other Escape.
+    Leave,
+    /// Shift + F10: the menu of what has the keyboard.
+    ContextMenu,
+    /// Ctrl + Tab, Ctrl + Shift + Tab: the tab after / before (`true`: after);
+    /// with one tab, the server below / above.
+    CycleTab(bool),
+    /// Ctrl + Shift + ↑ / ↓: the tab one place earlier / later (`true`: later).
+    MoveTab(bool),
+    /// F6, Shift + F6: the keyboard to the next / previous part of the window
+    /// (`true`: next).
+    Section(bool),
 }
 
 impl Action {
@@ -299,7 +368,17 @@ impl Action {
     const fn chat_only(self) -> bool {
         matches!(
             self,
-            Self::Page(_) | Self::MarkServerRead | Self::Pins | Self::Members | Self::Expression(_) | Self::OldestUnread | Self::Upload | Self::CopyChannelLink
+            Self::Page(_)
+                | Self::MarkServerRead
+                | Self::Pins
+                | Self::Members
+                | Self::Expression(_)
+                | Self::OldestUnread
+                | Self::Upload
+                | Self::CopyChannelLink
+                | Self::StartCall(_)
+                | Self::CreateThread
+                | Self::RecordVoice
         )
     }
 }
@@ -359,6 +438,11 @@ struct KeybindSpec {
 const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "reload", action: Action::Reload, defaults: &[Def::modified(Key::R, false, false).any_shift()] },
     KeybindSpec { id: "quick_switcher", action: Action::QuickSwitcher, defaults: &[Def::modified(Key::K, false, false)] },
+    KeybindSpec { id: "new_tab", action: Action::NewTab, defaults: &[Def::modified(Key::T, false, false)] },
+    // (Before `close_window` and `create_dm`, which share their keys.)
+    KeybindSpec { id: "close_tab", action: Action::CloseTab, defaults: &[Def::modified(Key::W, false, false)] },
+    KeybindSpec { id: "reopen_tab", action: Action::ReopenTab, defaults: &[Def::modified(Key::T, false, true)] },
+    KeybindSpec { id: "pin_tab", action: Action::PinTab, defaults: &[Def::modified(Key::P, false, true)] },
     KeybindSpec { id: "settings", action: Action::Settings, defaults: &[Def::modified(Key::Comma, false, false)] },
     KeybindSpec {
         id: "combos",
@@ -366,6 +450,7 @@ const SPECS: &[KeybindSpec] = &[
         defaults: &[Def::modified(Key::Slash, false, false).any_shift(), Def::modified(Key::Questionmark, false, false).any_shift()],
     },
     KeybindSpec { id: "search", action: Action::Search, defaults: &[Def::modified(Key::F, false, false)] },
+    KeybindSpec { id: "search_everywhere", action: Action::SearchEverywhere, defaults: &[Def::modified(Key::F, false, true)] },
     KeybindSpec {
         id: "back",
         action: Action::Back,
@@ -386,8 +471,10 @@ const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "mute", action: Action::Mute, defaults: &[Def::modified(Key::M, false, true)] },
     KeybindSpec { id: "deafen", action: Action::Deafen, defaults: &[Def::modified(Key::D, false, true)] },
     KeybindSpec { id: "close_window", action: Action::CloseWindow, defaults: &[Def::modified(Key::W, false, false).on(Platforms::Mac)] },
-    KeybindSpec { id: "server_up", action: Action::Server(false), defaults: &[Def::modified(Key::ArrowUp, true, false).on(Platforms::NotMac)] },
-    KeybindSpec { id: "server_down", action: Action::Server(true), defaults: &[Def::modified(Key::ArrowDown, true, false).on(Platforms::NotMac)] },
+    KeybindSpec { id: "server_up", action: Action::Server(false), defaults: &[Def::modified(Key::ArrowUp, true, false).on(Platforms::NotMac), Def::modified(Key::OpenBracket, false, true)] },
+    KeybindSpec { id: "server_down", action: Action::Server(true), defaults: &[Def::modified(Key::ArrowDown, true, false).on(Platforms::NotMac), Def::modified(Key::CloseBracket, false, true)] },
+    KeybindSpec { id: "previous_tab", action: Action::CycleTab(false), defaults: &[Def::modified(Key::Tab, false, true).on(Platforms::NotMac)] },
+    KeybindSpec { id: "next_tab", action: Action::CycleTab(true), defaults: &[Def::modified(Key::Tab, false, false).on(Platforms::NotMac)] },
     KeybindSpec { id: "channel_up", action: Action::Channel(false), defaults: &[Def::alt(Key::ArrowUp, false).on(Platforms::NotMac)] },
     KeybindSpec { id: "channel_down", action: Action::Channel(true), defaults: &[Def::alt(Key::ArrowDown, false).on(Platforms::NotMac)] },
     KeybindSpec { id: "unread_up", action: Action::Unread(false), defaults: &[Def::alt(Key::ArrowUp, true).on(Platforms::NotMac)] },
@@ -396,6 +483,25 @@ const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "mention_down", action: Action::Mention(true), defaults: &[Def::modified(Key::ArrowDown, true, true).on(Platforms::NotMac)] },
     KeybindSpec { id: "current_call", action: Action::CurrentCall, defaults: &[Def::modified(Key::V, true, true)] },
     KeybindSpec { id: "last_server", action: Action::LastServer, defaults: &[Def::modified(Key::ArrowRight, true, false)] },
+    KeybindSpec { id: "create_dm", action: Action::CreateDm, defaults: &[Def::modified(Key::T, false, true)] },
+    KeybindSpec { id: "jump_1", action: Action::Jump(1), defaults: &[Def::modified(Key::Num1, false, false)] },
+    KeybindSpec { id: "jump_2", action: Action::Jump(2), defaults: &[Def::modified(Key::Num2, false, false)] },
+    KeybindSpec { id: "jump_3", action: Action::Jump(3), defaults: &[Def::modified(Key::Num3, false, false)] },
+    KeybindSpec { id: "jump_4", action: Action::Jump(4), defaults: &[Def::modified(Key::Num4, false, false)] },
+    KeybindSpec { id: "jump_5", action: Action::Jump(5), defaults: &[Def::modified(Key::Num5, false, false)] },
+    KeybindSpec { id: "jump_6", action: Action::Jump(6), defaults: &[Def::modified(Key::Num6, false, false)] },
+    KeybindSpec { id: "jump_7", action: Action::Jump(7), defaults: &[Def::modified(Key::Num7, false, false)] },
+    KeybindSpec { id: "jump_8", action: Action::Jump(8), defaults: &[Def::modified(Key::Num8, false, false)] },
+    KeybindSpec { id: "jump_9", action: Action::Jump(9), defaults: &[Def::modified(Key::Num9, false, false)] },
+    KeybindSpec { id: "tab_1", action: Action::Tab(1), defaults: &[Def::modified(Key::Num1, false, true)] },
+    KeybindSpec { id: "tab_2", action: Action::Tab(2), defaults: &[Def::modified(Key::Num2, false, true)] },
+    KeybindSpec { id: "tab_3", action: Action::Tab(3), defaults: &[Def::modified(Key::Num3, false, true)] },
+    KeybindSpec { id: "tab_4", action: Action::Tab(4), defaults: &[Def::modified(Key::Num4, false, true)] },
+    KeybindSpec { id: "tab_5", action: Action::Tab(5), defaults: &[Def::modified(Key::Num5, false, true)] },
+    KeybindSpec { id: "tab_6", action: Action::Tab(6), defaults: &[Def::modified(Key::Num6, false, true)] },
+    KeybindSpec { id: "tab_7", action: Action::Tab(7), defaults: &[Def::modified(Key::Num7, false, true)] },
+    KeybindSpec { id: "tab_8", action: Action::Tab(8), defaults: &[Def::modified(Key::Num8, false, true)] },
+    KeybindSpec { id: "tab_9", action: Action::Tab(9), defaults: &[Def::modified(Key::Num9, false, true)] },
     KeybindSpec { id: "create_server", action: Action::CreateServer, defaults: &[Def::modified(Key::N, false, true)] },
     KeybindSpec { id: "answer_call", action: Action::AnswerCall, defaults: &[Def::modified(Key::Enter, false, false)] },
     KeybindSpec { id: "soundboard", action: Action::Soundboard, defaults: &[Def::modified(Key::B, false, true)] },
@@ -410,6 +516,19 @@ const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "oldest_unread", action: Action::OldestUnread, defaults: &[Def::plain(Key::PageUp, true)] },
     KeybindSpec { id: "upload", action: Action::Upload, defaults: &[Def::modified(Key::U, false, true)] },
     KeybindSpec { id: "copy_channel_link", action: Action::CopyChannelLink, defaults: &[Def::modified(Key::L, false, true)] },
+    KeybindSpec { id: "start_call", action: Action::StartCall(false), defaults: &[Def::modified(Key::Quote, false, false)] },
+    KeybindSpec { id: "start_video_call", action: Action::StartCall(true), defaults: &[Def::modified(Key::Quote, false, true)] },
+    KeybindSpec { id: "return_to_audio", action: Action::ReturnToAudio, defaults: &[Def::modified(Key::ArrowLeft, true, false)] },
+    KeybindSpec { id: "fold_categories", action: Action::FoldCategories, defaults: &[Def::modified(Key::A, false, true)] },
+    KeybindSpec { id: "create_thread", action: Action::CreateThread, defaults: &[Def::modified(Key::N, true, true)] },
+    // (Discord's on macOS is Ctrl + Shift + D, which RustCord can't tell from ⌘'s.)
+    KeybindSpec { id: "record_voice", action: Action::RecordVoice, defaults: &[Def::alt(Key::R, false).on(Platforms::NotMac)] },
+    KeybindSpec { id: "leave", action: Action::Leave, defaults: &[Def::plain(Key::PageDown, true)] },
+    KeybindSpec { id: "context_menu", action: Action::ContextMenu, defaults: &[Def::plain(Key::F10, true)] },
+    KeybindSpec { id: "move_tab_earlier", action: Action::MoveTab(false), defaults: &[Def::modified(Key::ArrowUp, false, true)] },
+    KeybindSpec { id: "move_tab_later", action: Action::MoveTab(true), defaults: &[Def::modified(Key::ArrowDown, false, true)] },
+    KeybindSpec { id: "next_section", action: Action::Section(true), defaults: &[Def::plain(Key::F6, false)] },
+    KeybindSpec { id: "previous_section", action: Action::Section(false), defaults: &[Def::plain(Key::F6, true)] },
     KeybindSpec { id: "help", action: Action::Help, defaults: &[Def::modified(Key::H, false, true), Def::plain(Key::F1, false)] },
 ];
 
@@ -495,6 +614,8 @@ fn key_token(key: Key) -> KeyToken {
         Key::End => K::Text("END"),
         Key::Insert => K::Text("INSERT"),
         Key::Delete => K::Text("DELETE"),
+        // (egui has no symbol for this one.)
+        Key::Quote => K::Text("'"),
         other => K::Text(other.symbol_or_name()),
     }
 }
@@ -542,6 +663,38 @@ pub(crate) fn action_with(key: Key, m: Modifiers, mac: bool, overrides: &crate::
 #[cfg(test)]
 pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     action_with(key, m, mac, &crate::keybinds::KeybindOverrides::new())
+}
+
+/// What a tab key means with nothing for it to do: Ctrl + W with one tab is
+/// the window's (macOS) or the text box's, Ctrl + Shift + T is Create DM.
+fn tab_fallback(act: Action, tabs: usize, has_closed: bool, mac: bool) -> Option<Action> {
+    match act {
+        Action::CloseTab if tabs <= 1 => mac.then_some(Action::CloseWindow),
+        Action::ReopenTab if !has_closed => Some(Action::CreateDm),
+        Action::CycleTab(next) if tabs <= 1 => Some(Action::Server(next)),
+        _ => Some(act),
+    }
+}
+
+/// The formatting a key puts on the text being written, as Discord's message
+/// box has it.
+fn format_key(key: Key, m: Modifiers) -> Option<Fmt> {
+    if !m.command || m.alt {
+        return None;
+    }
+    match (key, m.shift) {
+        (Key::B, false) => Some(Fmt::Bold),
+        (Key::I, false) => Some(Fmt::Italic),
+        (Key::U, false) => Some(Fmt::Underline),
+        (Key::S, true) => Some(Fmt::Strike),
+        _ => None,
+    }
+}
+
+/// Discord's Ctrl + Shift + A: `true` folds every category (one is still
+/// open), `false` opens them all; `None` with no categories.
+fn fold_all(categories: &[Id], folded: impl Fn(&Id) -> bool) -> Option<bool> {
+    (!categories.is_empty()).then(|| !categories.iter().all(folded))
 }
 
 /// The next of Discord's zoom levels up or down from `current` (the sign of
@@ -772,7 +925,9 @@ impl RustCord {
         }
     }
 
-    fn focus_search(&self, ctx: &egui::Context) {
+    /// The search box of what's on screen. In a chat it starts with "in:" and
+    /// the open channel, as Discord's Ctrl + F does, unless `everywhere`.
+    fn focus_search(&mut self, ctx: &egui::Context, everywhere: bool) {
         if self.settings_open {
             if !super::connections::dialog_open(ctx) {
                 // (The Plugins page has a search of its own.)
@@ -789,8 +944,16 @@ impl RustCord {
             if !self.requests_open && self.store_page.is_none() && self.friends_tab != crate::features::FriendsTab::AddFriend {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("friends_search_edit")));
             }
-        } else if self.current_channel.is_some() && !self.guild_page_active() && !self.showing_call_view() {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::new("chat_search_input")));
+        } else if let Some(ch) = self.current_channel.filter(|_| !self.guild_page_active() && !self.showing_call_view()) {
+            let id = egui::Id::new("chat_search_input");
+            if let Some(here) = self.search_here(ch).filter(|_| !everywhere) {
+                let end = egui::text::CCursor::new(here.chars().count());
+                self.search_input = here;
+                let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ctx, id);
+            }
+            ctx.memory_mut(|m| m.request_focus(id));
         }
     }
 
@@ -813,8 +976,6 @@ impl RustCord {
         }
     }
 
-    /// The app-wide keys, taken before any widget sees them. While Keyboard
-    /// Combos is up it also takes Esc and the arrow keys (its dance arrows).
     /// The channel whose message box was drawn last frame (it takes
     /// expressions and uploads).
     fn composer_on_screen(&self, ctx: &egui::Context) -> Option<Id> {
@@ -830,13 +991,59 @@ impl RustCord {
             self.nav_to(None, dm);
             return;
         }
-        let last = self.nav_back.iter().rev().filter_map(|e| e.guild).find(|g| *g != FAVORITES && self.store.guilds.contains_key(g));
+        let last = self.tabs.past().filter_map(|e| e.guild).find(|g| *g != FAVORITES && self.store.guilds.contains_key(g));
         if let Some(g) = last {
             let channel = self.last_channel.get(&Some(g)).copied().filter(|c| self.store.channels.contains_key(c));
             self.nav_to(Some(g), channel);
         }
     }
 
+    /// Discord's Ctrl + Shift + A: the open server's categories all folded, or
+    /// all open when they are.
+    fn fold_categories(&mut self) {
+        let Some(g) = self.current_guild.filter(|g| *g != FAVORITES) else { return };
+        let categories = self.guild_categories(g);
+        if let Some(fold) = fold_all(&categories, |c| self.collapsed.contains(c)) {
+            for c in categories {
+                self.set_category_collapsed(c, fold);
+            }
+        }
+    }
+
+    /// Discord's Ctrl + Alt + ←: the server of the call you're in, on the
+    /// channel you had open there, its channel list at the voice channel.
+    fn return_to_audio(&mut self) {
+        let Some((guild, channel)) = self.voice.as_ref().map(|v| (v.guild, v.channel)) else { return };
+        self.guild_pages.open = None;
+        self.select_guild(guild);
+        self.reveal_channel = Some(channel);
+    }
+
+    /// Discord's Ctrl + Shift + ↑ / ↓: the tab with the keyboard one place
+    /// along, or the open one while no text is being written.
+    fn move_tab_key(&mut self, ctx: &egui::Context, later: bool) {
+        let focused = ctx.memory(|m| m.focused());
+        let tabs = self.tabs.all();
+        let Some(at) = tabs.iter().position(|t| Some(super::tab_bar::tab_id(t.id)) == focused).or_else(|| tabs.iter().position(|t| t.id == self.tabs.active_id())) else { return };
+        let id = tabs[at].id;
+        if let Some(to) = if later { Some(at + 1) } else { at.checked_sub(1) } {
+            if self.tabs.move_to(id, to) {
+                self.tabs_changed();
+            }
+        }
+    }
+
+    /// The text box being written in, when it holds something: a message box
+    /// or a message being edited.
+    fn writing_in(&self, ctx: &egui::Context) -> Option<egui::Id> {
+        let focused = ctx.memory(|m| m.focused())?;
+        let draft = |(ch, d): (&Id, &String)| focused == super::translate_send::composer_id(*ch) && !d.trim().is_empty();
+        let edit = self.editing.as_ref().is_some_and(|e| focused == super::mentions::edit_id(e.msg) && !e.text.trim().is_empty());
+        (edit || self.drafts.iter().any(draft)).then_some(focused)
+    }
+
+    /// The app-wide keys, taken before any widget sees them. While Keyboard
+    /// Combos is up it also takes Esc and the arrow keys (its dance arrows).
     pub fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if let Some(since) = self.zoom_unsaved {
             let left = ZOOM_SAVE_DELAY.saturating_sub(since.elapsed());
@@ -883,22 +1090,49 @@ impl RustCord {
             && !ctx.memory(|m| m.any_popup_open())
             && !other_dialog_up(ctx);
         let mut close_combos = false;
+        let (tab_count, has_closed) = (self.tabs.len(), self.tabs.has_closed());
+        let writing_in = self.writing_in(ctx);
+        let mut format = None;
         let mut actions = Vec::new();
+        // An Alt shortcut's letter comes as text too: it isn't typed.
+        let mut drop_text = false;
+        let mut escape = false;
         ctx.input_mut(|i| {
-            i.events.retain(|e| {
-                let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else {
-                    return true;
+            i.events.retain_mut(|e| {
+                let egui::Event::Key { key, physical_key, pressed, repeat, modifiers } = e else {
+                    let typed = matches!(e, egui::Event::Text(_));
+                    return !(typed && std::mem::take(&mut drop_text));
                 };
                 if combos && (*key == Key::Escape || (ARROW_KEYS.contains(key) && modifiers.is_none())) {
                     close_combos |= *pressed && *key == Key::Escape;
                     return false;
                 }
-                let Some(act) = action_with(*key, *modifiers, MAC, keybinds)
+                // (Shift turns a digit into its symbol: the key itself counts.)
+                let digit = physical_key.filter(|k| modifiers.command && modifiers.shift && (Key::Num1..=Key::Num9).contains(k));
+                // (A shortcut of yours on the same keys goes first.)
+                if let Some(f) = writing_in.and(format_key(*key, *modifiers)).filter(|_| !keybinds.values().flatten().any(|b| b.matches(*key, *modifiers))) {
+                    if *pressed {
+                        format = writing_in.map(|id| (id, f));
+                    }
+                    return false;
+                }
+                let Some(act) = action_with(digit.unwrap_or(*key), *modifiers, MAC, keybinds)
+                    .and_then(|a| tab_fallback(a, tab_count, has_closed, MAC))
                     .filter(|_| !global(*key, *modifiers))
                     .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (*a != Action::AnswerCall || (ringing && !(writing && *key == Key::Enter))))
+                    // (Moving a tab is a text box's selecting while you write.)
+                    .filter(|a| !matches!(a, Action::MoveTab(_)) || writing_in.is_none())
                 else {
+                    escape |= *pressed && *key == Key::Escape && modifiers.is_none();
                     return true;
                 };
+                // Escape by another name: whatever Escape closes takes it.
+                if act == Action::Leave {
+                    escape |= *pressed;
+                    (*key, *physical_key, *modifiers) = (Key::Escape, None, Modifiers::NONE);
+                    return true;
+                }
+                drop_text = *pressed && modifiers.alt && !modifiers.command;
                 if *pressed && (!*repeat || act.repeats()) {
                     actions.push(act);
                 }
@@ -916,8 +1150,13 @@ impl RustCord {
                 }
             });
         }
+        if format.is_some() {
+            self.compose.format = format;
+        }
         if close_combos {
             self.shortcuts_open = false;
+        } else if escape && signed_in && self.escape_chat(ctx) {
+            ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         }
         for act in actions {
             match act {
@@ -946,7 +1185,7 @@ impl RustCord {
                         self.open_keyboard_combos(ctx);
                     }
                 }
-                Action::Search => self.focus_search(ctx),
+                Action::Search | Action::SearchEverywhere => self.focus_search(ctx, act == Action::SearchEverywhere),
                 Action::Back | Action::Forward => {
                     if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
                         self.navigate_history(act == Action::Forward);
@@ -1007,6 +1246,50 @@ impl RustCord {
                         ctx.copy_text(format!("https://discord.com/channels/{g}/{}", c.id));
                     }
                 }
+                Action::CreateDm => {
+                    if !other_dialog_up(ctx) && self.switcher.is_none() {
+                        self.shortcuts_open = false;
+                        self.select_guild(None);
+                        self.open_create_dm();
+                    }
+                }
+                Action::NewTab => {
+                    if self.switcher.is_some() {
+                        self.close_switcher(ctx);
+                    } else if !other_dialog_up(ctx) {
+                        self.shortcuts_open = false;
+                        self.open_new_tab_picker(ctx);
+                    }
+                }
+                Action::CloseTab | Action::ReopenTab | Action::PinTab | Action::Tab(_) | Action::CycleTab(_) | Action::MoveTab(_) => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                        let front = self.tabs.active_id();
+                        match act {
+                            Action::CloseTab => self.close_tab(front),
+                            Action::ReopenTab => self.reopen_tab(),
+                            Action::PinTab => self.toggle_tab_pin(front),
+                            Action::MoveTab(later) => self.move_tab_key(ctx, later),
+                            Action::CycleTab(next) => {
+                                if let Some(id) = self.tabs.beside(next) {
+                                    self.switch_tab(id);
+                                }
+                            }
+                            Action::Tab(n) => {
+                                if let Some(id) = self.tabs.nth(n) {
+                                    self.switch_tab(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Action::Jump(n) => {
+                    let place = self.rail_places().get(n as usize - 1).copied();
+                    if let Some(place) = place.filter(|p| *p != self.current_guild && !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx)) {
+                        self.guild_pages.open = None;
+                        self.select_guild(place);
+                    }
+                }
                 Action::CreateServer => {
                     if !other_dialog_up(ctx) && self.switcher.is_none() {
                         self.shortcuts_open = false;
@@ -1035,6 +1318,39 @@ impl RustCord {
                     }
                 }
                 Action::Help => ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com")),
+                Action::StartCall(video) => {
+                    if let Some(ch) = self.current_channel.filter(|&ch| self.can_call(ch)) {
+                        // (The camera is Windows-only so far, as its button.)
+                        if video && cfg!(windows) {
+                            self.start_dm_video_call(ch);
+                        } else {
+                            self.start_dm_call(ch);
+                        }
+                    }
+                }
+                Action::ReturnToAudio | Action::FoldCategories => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !self.settings_open && !other_dialog_up(ctx) {
+                        if act == Action::FoldCategories {
+                            self.fold_categories();
+                        } else {
+                            self.return_to_audio();
+                        }
+                    }
+                }
+                Action::CreateThread => self.create_thread_here("Keyboard Shortcut"),
+                Action::RecordVoice => {
+                    if let Some(ch) = self.composer_on_screen(ctx) {
+                        self.voice_message_key(ctx, ch);
+                    }
+                }
+                // (Turned into Escape above.)
+                Action::Leave => {}
+                Action::ContextMenu => self.open_menu_with_keyboard(ctx),
+                Action::Section(next) => {
+                    if !self.shortcuts_open && self.switcher.is_none() && !self.settings_open && !other_dialog_up(ctx) {
+                        self.step_section(ctx, next);
+                    }
+                }
             }
         }
         if self.zoom_unsaved.is_some() {
@@ -1379,6 +1695,7 @@ mod tests {
 
     #[test]
     fn keys_are_written_the_platform_way() {
+        assert_eq!(key_text(key_token(Key::Quote), false), "'");
         assert_eq!(key_text(K::Mod, false), "CTRL");
         assert_eq!(key_text(K::Mod, true), "⌘");
         assert_eq!(key_text(K::Enter, false), "ENTER");
@@ -1497,15 +1814,19 @@ mod tests {
         assert_eq!(action(Key::ArrowLeft, alt, true), None);
         assert_eq!(action(Key::OpenBracket, cmd_mac, true), Some(Action::Back));
         assert_eq!(action(Key::OpenBracket, ctrl_win, false), None);
-        // ⌘W closes the window on macOS only.
-        assert_eq!(action(Key::W, cmd_mac, true), Some(Action::CloseWindow));
-        assert_eq!(action(Key::W, ctrl_win, false), None);
+        // Ctrl / ⌘ W closes a tab; with one tab only ⌘W does anything (the window).
+        assert_eq!(action(Key::W, cmd_mac, true), Some(Action::CloseTab));
+        assert_eq!(action(Key::W, ctrl_win, false), Some(Action::CloseTab));
+        assert_eq!(tab_fallback(Action::CloseTab, 2, false, true), Some(Action::CloseTab));
+        assert_eq!(tab_fallback(Action::CloseTab, 1, false, true), Some(Action::CloseWindow));
+        assert_eq!(tab_fallback(Action::CloseTab, 1, false, false), None);
         // macOS's Ctrl text-editing keys and AltGr (Ctrl + Alt) never count.
         let ctrl_mac = Modifiers { ctrl: true, ..Default::default() };
         let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };
         assert_eq!(action(Key::K, ctrl_mac, true), None);
         assert_eq!(action(Key::K, altgr, false), None);
-        assert_eq!(action(Key::ArrowLeft, altgr, false), None);
+        // (Not Back: Discord's way to the call you're in.)
+        assert_eq!(action(Key::ArrowLeft, altgr, false), Some(Action::ReturnToAudio));
         // Discord's channel and server keys (off macOS, where Alt + arrows edit text).
         assert_eq!(action(Key::ArrowUp, alt, false), Some(Action::Channel(false)));
         assert_eq!(action(Key::ArrowDown, alt, false), Some(Action::Channel(true)));
@@ -1513,6 +1834,31 @@ mod tests {
         assert_eq!(action(Key::ArrowUp, altgr, false), Some(Action::Server(false)));
         assert_eq!(action(Key::ArrowDown, Modifiers { shift: true, ..altgr }, false), Some(Action::Mention(true)));
         assert_eq!(action(Key::ArrowDown, alt, true), None);
+    }
+
+    #[test]
+    fn servers_by_tab_and_number_as_in_discords_desktop_app() {
+        for mac in [false, true] {
+            let ctrl = Modifiers { ctrl: !mac, mac_cmd: mac, command: true, ..Default::default() };
+            let shift = Modifiers { shift: true, ..ctrl };
+            assert_eq!(action(Key::T, ctrl, mac), Some(Action::NewTab));
+            assert_eq!(action(Key::T, shift, mac), Some(Action::ReopenTab));
+            assert_eq!(tab_fallback(Action::ReopenTab, 2, false, mac), Some(Action::CreateDm));
+            assert_eq!(tab_fallback(Action::ReopenTab, 2, true, mac), Some(Action::ReopenTab));
+            assert_eq!(action(Key::Num1, shift, mac), Some(Action::Tab(1)));
+            assert_eq!(action(Key::Num1, ctrl, mac), Some(Action::Jump(1)));
+            assert_eq!(action(Key::Num9, ctrl, mac), Some(Action::Jump(9)));
+            // (Zoom keeps Ctrl + 0; a plain number is typing.)
+            assert_eq!(action(Key::Num0, ctrl, mac), Some(Action::ZoomReset));
+            assert_eq!(action(Key::Num1, Modifiers::default(), mac), None);
+        }
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        // Ctrl + Tab goes through the tabs, or with one tab the servers.
+        assert_eq!(action(Key::Tab, ctrl, false), Some(Action::CycleTab(true)));
+        assert_eq!(action(Key::Tab, Modifiers { shift: true, ..ctrl }, false), Some(Action::CycleTab(false)));
+        assert_eq!(tab_fallback(Action::CycleTab(true), 2, false, false), Some(Action::CycleTab(true)));
+        assert_eq!(tab_fallback(Action::CycleTab(false), 1, false, false), Some(Action::Server(false)));
+        assert_eq!(action(Key::Tab, Modifiers::default(), false), None);
     }
 
     #[test]
@@ -1528,6 +1874,66 @@ mod tests {
             assert_eq!(action(Key::Escape, Modifiers { shift: true, command: true, ctrl: !mac, mac_cmd: mac, ..Default::default() }, mac), None);
         }
         assert!(Action::Page(true).chat_only() && Action::MarkServerRead.chat_only() && !Action::Search.chat_only());
+    }
+
+    #[test]
+    fn the_rest_of_discords_own_keys() {
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..ctrl };
+        let alt = Modifiers { alt: true, ..ctrl };
+        let all = Modifiers { alt: true, ..shift };
+        let press = |key, m| action(key, m, false);
+        assert_eq!(press(Key::Quote, ctrl), Some(Action::StartCall(false)));
+        assert_eq!(press(Key::Quote, shift), Some(Action::StartCall(true)));
+        assert_eq!(press(Key::ArrowLeft, alt), Some(Action::ReturnToAudio));
+        assert_eq!(press(Key::A, shift), Some(Action::FoldCategories));
+        assert_eq!(press(Key::A, ctrl), None);
+        assert_eq!(press(Key::N, all), Some(Action::CreateThread));
+        assert_eq!(press(Key::R, Modifiers::ALT), Some(Action::RecordVoice));
+        assert_eq!(press(Key::F, shift), Some(Action::SearchEverywhere));
+        assert_eq!(press(Key::PageDown, Modifiers::SHIFT), Some(Action::Leave));
+        assert_eq!(press(Key::F10, Modifiers::SHIFT), Some(Action::ContextMenu));
+        assert_eq!((press(Key::ArrowUp, shift), press(Key::ArrowDown, shift)), (Some(Action::MoveTab(false)), Some(Action::MoveTab(true))));
+        assert_eq!((press(Key::OpenBracket, shift), press(Key::CloseBracket, shift)), (Some(Action::Server(false)), Some(Action::Server(true))));
+        assert_eq!((press(Key::F6, Modifiers::NONE), press(Key::F6, Modifiers::SHIFT)), (Some(Action::Section(true)), Some(Action::Section(false))));
+        for (_, list) in groups(false) {
+            for s in list.iter().filter(|s| !s.binds.is_empty()) {
+                assert!(s.binds.iter().all(|id| spec(id).is_some()), "{}: a row without its keybind", s.label);
+            }
+        }
+    }
+
+    #[test]
+    fn no_two_built_in_shortcuts_share_their_keys() {
+        // (Ctrl + W and Ctrl + Shift + T do one thing or the other, see `tab_fallback`.)
+        let shared = ["close_window", "create_dm"];
+        for mac in [false, true] {
+            let list: Vec<_> = SPECS.iter().filter(|s| !shared.contains(&s.id)).flat_map(|s| s.defaults.iter().filter(move |d| d.on.matches(mac)).map(move |d| (s.id, d))).collect();
+            for (i, (id, a)) in list.iter().enumerate() {
+                for (other, b) in &list[i + 1..] {
+                    let same = a.key == b.key && a.modifier == b.modifier && a.alt == b.alt && (a.shift == b.shift || a.shift.is_none() || b.shift.is_none());
+                    assert!(!same, "{id} and {other} (mac: {mac})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn formatting_keys_are_the_message_boxs() {
+        let ctrl = Modifiers { ctrl: true, command: true, ..Default::default() };
+        let shift = Modifiers { shift: true, ..ctrl };
+        assert_eq!([Key::B, Key::I, Key::U].map(|k| format_key(k, ctrl)), [Some(Fmt::Bold), Some(Fmt::Italic), Some(Fmt::Underline)]);
+        assert_eq!(format_key(Key::S, shift), Some(Fmt::Strike));
+        // Ctrl + S stays the sticker picker, Ctrl + Shift + B the soundboard.
+        assert_eq!((format_key(Key::S, ctrl), format_key(Key::B, shift), format_key(Key::B, Modifiers::NONE)), (None, None, None));
+    }
+
+    #[test]
+    fn all_categories_fold_until_none_is_open() {
+        let list = [Id(1), Id(2)];
+        assert_eq!(fold_all(&list, |c| *c == Id(1)), Some(true));
+        assert_eq!(fold_all(&list, |_| true), Some(false));
+        assert_eq!(fold_all(&[], |_| true), None);
     }
 
     #[test]

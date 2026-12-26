@@ -48,6 +48,22 @@ pub fn call_input_level_db() -> f32 {
     f32::from_bits(CALL_INPUT_LEVEL.load(Ordering::Relaxed))
 }
 
+/// Frames the running calls' microphones have delivered since RustCord started: (with
+/// anything in them, pure silence).
+static CALL_INPUT_HEARD: AtomicU32 = AtomicU32::new(0);
+static CALL_INPUT_SILENT: AtomicU32 = AtomicU32::new(0);
+
+/// See [`CALL_INPUT_HEARD`]: a muted or dead microphone only counts silence.
+pub fn call_input_frames() -> (u32, u32) {
+    (CALL_INPUT_HEARD.load(Ordering::Relaxed), CALL_INPUT_SILENT.load(Ordering::Relaxed))
+}
+
+/// Exact or all but exact silence (two steps of 16-bit audio): any working microphone's
+/// own noise is louder.
+fn is_silence(frame: &[f32]) -> bool {
+    frame.iter().all(|s| s.abs() <= 2.0 / 32768.0)
+}
+
 /// Six seconds of reopen attempts before the person is told that a call has no sound (the
 /// mic test ends there). A missing device never ends a call: a headset can sleep or switch
 /// Bluetooth profiles for minutes, and the person stays in the channel.
@@ -499,6 +515,10 @@ fn worker(
             if !gate.capture() {
                 active.send_gate.forget();
                 continue;
+            }
+            if !loopback {
+                let count = if is_silence(&frame) { &CALL_INPUT_SILENT } else { &CALL_INPUT_HEARD };
+                count.fetch_add(1, Ordering::Relaxed);
             }
             // The sensitivity and meters judge the microphone's own level, not the gain
             // control's: raised room noise must not open the gate.

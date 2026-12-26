@@ -1,6 +1,6 @@
 //! Home → Nitro Home, Shop and Quests, drawn natively from Discord's own
-//! endpoints (see `discord::commerce`). Buying and claiming still happen on
-//! discord.com (payments and captchas), everything else is in-app.
+//! endpoints (see `discord::commerce`). Payments stay on Discord's pages,
+//! everything else is in-app.
 
 use super::button::{icon_button, Button, Look, Size};
 use super::nitro::{self, Gate};
@@ -15,10 +15,32 @@ use eframe::egui::{
     TopBottomPanel, Ui,
 };
 
+/// Your Orbs, under the tag the account menu reads too.
+const ORBS_TAG: &str = "orbs-balance";
+
 const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 
 pub(super) fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Local>> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&chrono::Local))
+}
+
+/// When Discord web next tells Discord how much of a quest video was watched:
+/// at the first frame, then 6 to 8 seconds on. `jitter` is 0..1.
+fn video_report_due(position: f64, next: &mut f64, jitter: f64) -> bool {
+    if position < *next {
+        return false;
+    }
+    *next = position + 6.0 + 2.0 * jitter;
+    true
+}
+
+/// The body of a progress report; a whole second is written without ".0", as JavaScript does.
+fn video_progress_body(seconds: f64) -> serde_json::Value {
+    if seconds.fract() == 0.0 {
+        serde_json::json!({ "timestamp": seconds as i64 })
+    } else {
+        serde_json::json!({ "timestamp": seconds })
+    }
 }
 
 /// A rounded rect filled with a left → right gradient.
@@ -95,14 +117,51 @@ enum StoreAction {
     Retry(StorePage),
     /// Play a video quest in RustCord.
     Watch(discord::Id),
+    /// Claim a finished quest's reward, or show its code again.
+    Claim(discord::Id),
+    /// Open a Shop product's window.
+    Product(discord::Id),
 }
 
 impl RustCord {
+    /// Asked once a session, as Discord web does; the gateway keeps it from then on.
+    pub(crate) fn want_orbs(&mut self) {
+        if self.orbs.is_none() {
+            self.api_get_once(ORBS_TAG, "/users/@me/virtual-currency/balance");
+        }
+    }
+
+    /// Orbs were spent or earned: the balance is asked for again.
+    pub(super) fn refresh_orbs(&mut self) {
+        self.orbs = None;
+        self.api(ORBS_TAG, reqwest::Method::GET, "/users/@me/virtual-currency/balance", None);
+    }
+
+    pub(crate) fn orbs_balance(&self) -> Option<u64> {
+        self.orbs.or_else(|| self.api_result(ORBS_TAG)?.as_ref().ok()?["balance"].as_u64())
+    }
+
+    /// A quest's standing, from accepting it or from QUESTS_USER_STATUS_UPDATE.
+    pub(crate) fn quest_user_status(&mut self, status: &serde_json::Value) {
+        let Some(id) = discord::Id::from_value(&status["quest_id"]) else {
+            log::warn!("quests: a status without a quest id");
+            return;
+        };
+        let Some(Ok(list)) = &mut self.quests else { return };
+        let Some(quest) = list.quests.iter_mut().find(|q| q.id == id) else { return };
+        match serde_json::from_value(status.clone()) {
+            Ok(s) => quest.user_status = Some(s),
+            Err(e) => log::warn!("quests: status of {id}: {e}"),
+        }
+    }
+
     fn apply_store_action(&mut self, action: Option<StoreAction>) {
         match action {
             Some(StoreAction::Open(url)) => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
             Some(StoreAction::Enroll(quest, sealed)) => self.backend.send(Command::EnrollQuest { quest, sealed }),
             Some(StoreAction::Watch(id)) => self.watch_quest(id),
+            Some(StoreAction::Claim(id)) => self.claim_quest(id),
+            Some(StoreAction::Product(sku)) => self.open_shop_product(sku),
             Some(StoreAction::Page(p)) => self.open_store_page(p),
             Some(StoreAction::ClaimedTab(on)) => self.quests_claimed_tab = on,
             Some(StoreAction::Retry(StorePage::Nitro)) => self.retry_nitro(),
@@ -125,13 +184,18 @@ impl RustCord {
         let Some((task, url)) = q.video() else { return };
         let size = task.assets.as_ref().and_then(|a| a.video_low_res.as_ref().or(a.video.as_ref())).map(|v| (v.width, v.height)).unwrap_or((1280, 720));
         let (target, done, enrolled, sealed) = (task.target as f64, q.progress_seconds(), q.enrolled(), q.traffic_metadata_sealed.clone());
+        let completed = q.completed();
         let title = q.config.messages.quest_name.clone();
         if !enrolled {
             self.backend.send(Command::EnrollQuest { quest: id, sealed });
         }
         // Resume where you left off (Discord counts from there).
         let start = if done + 2.0 < target { done } else { 0.0 };
-        self.quest_video = Some(crate::quest_video::QuestVideo::start(&self.ctx, id, title, url, target, start, size));
+        // One video plays at a time, as on Discord.
+        self.video_player = None;
+        let mut video = crate::quest_video::QuestVideo::start(&self.ctx, id, title, url, target, start, size, self.prefs.media_muted, self.prefs.media_volume);
+        video.completed = completed;
+        self.quest_video = Some(video);
     }
 
     /// The video quest player: the clip, how much is watched, and the
@@ -144,44 +208,50 @@ impl RustCord {
             if let Some(Ok(list)) = &self.quests {
                 let pick = list.quests.iter().find_map(|q| q.video().map(|(task, url)| (q.id, q.config.messages.quest_name.clone(), url, task.target as f64)));
                 if let Some((id, title, url, target)) = pick.filter(|_| !DEV_STARTED.swap(true, std::sync::atomic::Ordering::Relaxed)) {
-                    let mut v = crate::quest_video::QuestVideo::start(ctx, id, title, url, target, 0.0, (1280, 720));
+                    let mut v = crate::quest_video::QuestVideo::start(ctx, id, title, url, target, 0.0, (1280, 720), self.prefs.media_muted, self.prefs.media_volume);
                     v.report = false;
                     self.quest_video = Some(v);
                 }
             }
         }
+        let status = self.quest_video.as_ref().and_then(|v| match &self.quests {
+            Some(Ok(list)) => list.quests.iter().find(|q| q.id == v.quest).map(|q| (q.enrolled(), q.completed())),
+            _ => None,
+        });
+        let (enrolled, server_completed) = status.unwrap_or((false, false));
         let Some(v) = self.quest_video.as_mut() else { return };
         let t = self.theme.clone();
-        let (position, loading, finished, error) = {
-            let mut s = v.shared.lock().expect("quest video");
-            if let Some(frame) = s.frame.take() {
-                match &mut v.texture {
-                    Some(tex) => tex.set(frame, egui::TextureOptions::LINEAR),
-                    None => v.texture = Some(ctx.load_texture("quest-video", frame, egui::TextureOptions::LINEAR)),
-                }
-            }
-            (s.position, s.loading, s.finished, s.error.clone())
-        };
-        // Report the watched time every few seconds, and the end.
-        let (quest, target) = (v.quest, v.target);
+        v.player.pump(ctx, &mut self.audio);
+        let st = v.player.state();
+        let (position, loading, finished, duration, error) = (st.position, st.loading, v.player.finished(), st.duration.unwrap_or(0.0), st.error);
+        let muted = v.player.muted;
+        // Report the watched time now and then, and the end. The position is what
+        // was really watched, and the end is told as the clip's length plus one.
+        let quest = v.quest;
+        let target = v.target;
+        let reporting = v.report && enrolled && !server_completed;
         let mut report = None;
-        if v.report && !v.completed && (position - v.reported >= 5.0 || (position >= target && v.reported < target)) {
-            let at = position.min(target);
-            v.reported = at;
-            report = Some(at);
-            if at >= target {
-                v.completed = true;
+        if v.report && !loading && v.player.texture.is_some() && video_report_due(position, &mut v.next_report, rand::random()) && reporting {
+            report = Some(position);
+        }
+        if finished && !v.ended {
+            v.ended = true;
+            if reporting {
+                report = Some(duration.max(position) + 1.0);
             }
         }
+        let just_completed = !v.plain && server_completed && !v.completed;
+        v.completed |= server_completed;
         let completed = v.completed;
         let plain = v.plain;
         let title = v.title.clone();
         let (vw, vh) = v.size;
-        let texture = v.texture.as_ref().map(|tx| (tx.id(), tx.size_vec2()));
+        let texture = v.player.texture.as_ref().map(|tx| (tx.id(), tx.size_vec2()));
 
         let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut mute = false;
         let screen = ctx.screen_rect();
-        crate::style::backdrop(ctx, "quest_video_bg", egui::Order::Foreground, 200);
+        crate::style::backdrop_under(ctx, "quest_video_bg", egui::Order::Foreground, 200, "quest_video");
         let w = (screen.width() - 120.0).min(960.0);
         let h = w * vh.max(1) as f32 / vw.max(1) as f32;
         let h = h.min(screen.height() - 200.0);
@@ -194,6 +264,9 @@ impl RustCord {
                     let heading = if plain { title.to_uppercase() } else { crate::i18n::trf("{title} QUEST", &[("title", &title.to_uppercase())]) };
                     ui.label(RichText::new(heading).font(bold_font(13.0)).color(t.accent_text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, &t, if muted { icon::MUTE } else { icon::SPEAKER_LOW }, Size::Sm, if muted { "Unmute" } else { "Mute" }).clicked() {
+                            mute = true;
+                        }
                         if icon_button(ui, &t, icon::CLOSE, Size::Sm, if plain { "Close" } else { "Close (progress so far is kept)" }).on_hover_text(crate::i18n::tr(if plain { "Close" } else { "Close (progress so far is kept)" })).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
                         }
@@ -227,13 +300,13 @@ impl RustCord {
                 ui.add_space(8.0);
                 let mmss = |s: f64| format!("{}:{:02}", s as u64 / 60, s as u64 % 60);
                 let line = if plain {
-                    crate::i18n::trf("{watched} / {needed}  ·  Picture only, no sound yet", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
+                    crate::i18n::trf("{watched} / {needed}", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
                 } else if completed {
                     crate::i18n::tr("Quest complete! Claim your reward from the Quests page.").to_string()
                 } else if finished {
                     crate::i18n::tr("The video ended before the quest's time; play it again to finish.").to_string()
                 } else {
-                    crate::i18n::trf("Watched {watched} of {needed}  ·  Picture only, no sound yet", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
+                    crate::i18n::trf("Watched {watched} of {needed}", &[("watched", &mmss(position.min(target))), ("needed", &mmss(target))])
                 };
                 ui.label(RichText::new(line).size(14.0).color(if completed { Color32::from_rgb(0x23, 0xa5, 0x5a) } else { t.text_muted }));
             });
@@ -241,12 +314,14 @@ impl RustCord {
         // Clicking off the player closes it (the progress so far is kept).
         close |= super::pressed_outside(ctx, area.response.rect);
 
+        if mute {
+            v.player.toggle_mute();
+        }
         if let Some(at) = report {
-            self.api("qv:progress", reqwest::Method::POST, format!("/quests/{quest}/video-progress"), Some(serde_json::json!({ "timestamp": at })));
-            if at >= target {
-                self.toast(crate::i18n::tr("Video quest complete! Claim the reward from Quests."), false);
-                self.backend.send(Command::FetchQuests);
-            }
+            self.api("qv:progress", reqwest::Method::POST, format!("/quests/{quest}/video-progress"), Some(video_progress_body(at)));
+        }
+        if just_completed {
+            self.toast(crate::i18n::tr("Video quest complete! Claim the reward from Quests."), false);
         }
         if let Some(Err(e)) = self.api_take("qv:progress") {
             self.toast(crate::i18n::trf("Discord didn't count that watch time: {e}", &[("e", &e)]), true);
@@ -255,14 +330,12 @@ impl RustCord {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
         if close {
-            // Count what was watched before leaving.
-            if !completed && self.quest_video.as_ref().is_some_and(|v| v.report && position > v.reported + 1.0) {
-                self.api("qv:progress", reqwest::Method::POST, format!("/quests/{quest}/video-progress"), Some(serde_json::json!({ "timestamp": position.min(target) })));
+            // Count the furthest point watched before leaving.
+            let watched = if finished { duration.max(position) } else { position };
+            if reporting && texture.is_some() && watched > 0.0 {
+                self.api("qv:progress", reqwest::Method::POST, format!("/quests/{quest}/video-progress"), Some(video_progress_body(watched)));
             }
             self.quest_video = None;
-            if !plain {
-                self.backend.send(Command::FetchQuests);
-            }
         }
     }
 
@@ -274,9 +347,14 @@ impl RustCord {
     // ---- Quests ---------------------------------------------------------------
 
     pub fn quests_ui(&mut self, ui: &mut Ui) {
+        self.want_orbs();
         let t = self.theme.clone();
+        let orbs = self.orbs_balance();
         let mut action = None;
         let claimed_tab = self.quests_claimed_tab;
+        if claimed_tab {
+            self.want_claimed_quests();
+        }
         page_header(ui, &t, "quests_header", icon::QUESTS, "Quests", |ui| {
             ui.add_space(16.0);
             for (label, on) in [("All Quests", false), ("Claimed Quests", true)] {
@@ -293,31 +371,32 @@ impl RustCord {
                 }
                 ui.add_space(12.0);
             }
-            orbs_chip(ui, &t, self.orbs);
+            orbs_chip(ui, &t, orbs);
         });
 
         // Discord's column: at most 1300 px wide, centred, 20 px padding.
         let side = ((ui.available_width() - 1300.0) / 2.0).max(0.0) + 20.0;
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(side, 0.0))).show_inside(ui, |ui| {
-            if loading_or_error(ui, &t, &self.quests, "Quests") {
+            if claimed_tab {
+                if loading_or_error(ui, &t, &self.commerce.quests.claimed, "Quests") {
+                    if matches!(self.commerce.quests.claimed, Some(Err(_))) && Button::secondary("Try again").size(Size::Sm).show(ui, &t).clicked() {
+                        self.commerce.quests.claimed = None;
+                    }
+                    return;
+                }
+            } else if loading_or_error(ui, &t, &self.quests, "Quests") {
                 if matches!(self.quests, Some(Err(_))) && Button::secondary("Try again").size(Size::Sm).show(ui, &t).clicked() {
                     action = Some(StoreAction::Retry(StorePage::Quests));
                 }
                 return;
             }
-            let Some(Ok(list)) = &self.quests else { return };
             let now = chrono::Local::now();
-            let mut quests: Vec<&Quest> = list
-                .quests
-                .iter()
-                .filter(|q| {
-                    if claimed_tab {
-                        q.claimed()
-                    } else {
-                        !q.claimed() && parse_time(&q.config.expires_at).map_or(true, |e| e > now) && parse_time(&q.config.starts_at).map_or(true, |s| s <= now)
-                    }
-                })
-                .collect();
+            let mut quests: Vec<&Quest> = if claimed_tab {
+                self.commerce.quests.claimed.iter().flat_map(|r| r.iter().flatten()).collect()
+            } else {
+                let current = |q: &&Quest| !q.claimed() && parse_time(&q.config.expires_at).is_none_or(|e| e > now) && parse_time(&q.config.starts_at).is_none_or(|s| s <= now);
+                self.quests.iter().flat_map(|r| r.iter()).flat_map(|l| &l.quests).filter(current).collect()
+            };
             // Ones you've started first, like Discord's "Suggested".
             quests.sort_by_key(|q| (!(q.enrolled() && !q.completed()), q.completed()));
             crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -349,7 +428,7 @@ impl RustCord {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         for q in row {
-                            if let Some(a) = quest_tile(ui, &t, q, tile_w, nitro, now) {
+                            if let Some(a) = quest_tile(ui, &t, q, tile_w, nitro, now, self.commerce.quests.beat_failed.get(&q.id)) {
                                 action = Some(a);
                             }
                         }
@@ -379,7 +458,8 @@ impl RustCord {
             Some(Ok(s)) => s.categories.first().map(|c| c.name.clone()),
             _ => None,
         };
-        let orbs = self.orbs;
+        self.want_orbs();
+        let orbs = self.orbs_balance();
         page_header(ui, &t, "shop_header", icon::SHOP, "Shop", |ui| {
             ui.add_space(12.0);
             let tabs = [(0u8, crate::i18n::tr("Featured")), (1, crate::i18n::tr("Browse")), (2, crate::i18n::tr("Orbs Shop"))];
@@ -578,25 +658,26 @@ impl RustCord {
         let t = self.theme.clone();
         let page = ui.max_rect();
         ui.painter().rect_filled(page, 0.0, t.bg_primary);
-        let action = nitro_bar(ui, &t);
+        let gift = nitro_bar(ui, &t);
         let rest = Rect::from_min_max(pos2(page.left(), page.top() + 48.0), page.max);
         if let Some(a) = nitro::gate_panel(ui, &t, rest, gate) {
             self.apply_gate_act(a);
         }
-        self.apply_store_action(action);
+        if gift {
+            self.open_checkout(nitro::gift_checkout());
+        }
     }
 }
 
-/// The 48 px bar: Discord's NITRO wordmark, and Gift Nitro.
-fn nitro_bar(ui: &mut Ui, t: &Theme) -> Option<StoreAction> {
+/// The 48 px bar: Discord's NITRO wordmark, and Gift Nitro (whether it was clicked).
+fn nitro_bar(ui: &mut Ui, t: &Theme) -> bool {
     let page = ui.max_rect();
     let (bar, _) = ui.allocate_exact_size(vec2(page.width(), 48.0), Sense::hover());
     ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
     ui.painter().text(pos2(bar.left() + 28.0, bar.center().y), Align2::CENTER_CENTER, icon::NITRO, icon_font(20.0), t.header_primary);
     ui.painter().text(pos2(bar.left() + 44.0, bar.center().y), Align2::LEFT_CENTER, "NITRO", ginto_black(16.0), t.header_primary);
     let gift = Rect::from_min_size(pos2(bar.right() - 16.0 - 120.0, bar.center().y - 16.0), vec2(120.0, 32.0));
-    let clicked = gift_button(ui, t, gift, "nitro_gift_top").on_hover_text(crate::i18n::tr("Opens on discord.com")).clicked();
-    clicked.then(|| StoreAction::Open("https://discord.com/nitro".into()))
+    gift_button(ui, t, gift, "nitro_gift_top").clicked()
 }
 
 /// Discord's display face for Nitro's headings: Ginto Nord Black Italic.
@@ -637,7 +718,7 @@ fn orbs_banner(ui: &mut Ui) -> Option<StoreAction> {
 }
 
 /// One quest tile: hero art, what to do, the reward and the buttons.
-fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chrono::DateTime<chrono::Local>) -> Option<StoreAction> {
+fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chrono::DateTime<chrono::Local>, beat_failed: Option<&String>) -> Option<StoreAction> {
     let mut action = None;
     // Discord's card: 316 px tall, corners of 10.
     let h = 316.0;
@@ -749,6 +830,11 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
         ui.painter().rect_filled(Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.bottom())), 3.0, t.accent);
         let label = if q.completed() { crate::i18n::tr("Completed!").to_string() } else { crate::i18n::trf("{percent}% complete", &[("percent", &(frac * 100.0).round())]) };
         ui.painter().text(pos2(x, by - 30.0), Align2::LEFT_CENTER, label, bold_font(12.0), t.header_primary);
+        if let Some(why) = beat_failed {
+            let at = Rect::from_min_max(pos2(rect.center().x, by - 38.0), pos2(rect.right() - 16.0, by - 22.0));
+            ui.painter().text(at.right_center(), Align2::RIGHT_CENTER, crate::i18n::tr("There's an issue tracking your Quest progress."), FontId::proportional(11.0), t.danger);
+            ui.interact(at, egui::Id::new(("quest_beat", q.id.0)), Sense::hover()).on_hover_text(why);
+        }
     }
     if q.mobile_only() && !q.enrolled() {
         ui.painter().text(pos2(rect.right() - 16.0, by - 14.0), Align2::RIGHT_CENTER, crate::i18n::tr("Complete on mobile"), small, t.text_muted);
@@ -779,16 +865,16 @@ fn quest_tile(ui: &mut Ui, t: &Theme, q: &Quest, w: f32, nitro: bool, now: chron
     };
     let b = Button::new(look, label).show_at(ui, t, right, egui::Id::new(("quest_main", q.id.0)));
     let b = match label {
-        "Claim Reward" => b.on_hover_text(crate::i18n::tr("Claiming opens on discord.com")),
         "Watch Video" if !q.enrolled() => b.on_hover_text(crate::i18n::tr("Accepts the quest and plays the video here")),
-        "Quest Accepted" => b.on_hover_text(crate::i18n::tr("Progress counts while you play with Discord's desktop app running")),
+        "Quest Accepted" => b.on_hover_text(crate::i18n::tr("Progress counts while RustCord's game detection sees you playing")),
         _ => b,
     };
     if b.clicked() {
         action = match label {
             "Accept Quest" => Some(StoreAction::Enroll(q.id, q.traffic_metadata_sealed.clone())),
             "Watch Video" => Some(StoreAction::Watch(q.id)),
-            "Claim Reward" => Some(StoreAction::Open(quest_page)),
+            "Claim Reward" => Some(StoreAction::Claim(q.id)),
+            "Claimed" if reward.is_some_and(|r| r.kind == 1) => Some(StoreAction::Claim(q.id)),
             _ => None,
         };
     }
@@ -891,7 +977,7 @@ fn orbs_pill(ui: &mut Ui, t: &Theme, n: u64) {
 
 /// One product as Discord's square card: the item on your avatar or name,
 /// its name and price at the foot ("Buy for …" on hover), "ORBS EXCLUSIVE"
-/// when only Orbs buy it. A click opens it on discord.com.
+/// when only Orbs buy it. A click opens its window.
 fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::model::User, nitro: bool) -> Option<StoreAction> {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, w), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -964,7 +1050,7 @@ fn product_card(ui: &mut Ui, t: &Theme, p: &ShopProduct, w: f32, me: &discord::m
     }
     let tip = p.summary.trim();
     let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip) };
-    resp.clicked().then(|| StoreAction::Open(format!("https://discord.com/shop#itemSkuId={}", p.sku_id)))
+    resp.clicked().then_some(StoreAction::Product(p.sku_id))
 }
 
 #[cfg(test)]
@@ -980,5 +1066,25 @@ mod tests {
         let p: ShopProduct = serde_json::from_value(serde_json::json!({ "prices": { "0": { "country_prices": { "prices": [{ "amount": 4100, "currency": "discord_orb", "exponent": 0 }] } } } })).unwrap();
         assert_eq!(orb_price(&p).map(|m| m.amount), Some(4100));
         assert!(orb_price(&ShopProduct::default()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod video_report_tests {
+    use super::*;
+
+    #[test]
+    fn a_quest_video_reports_at_the_start_and_then_six_to_eight_seconds_on() {
+        let mut next = 0.0;
+        assert!(video_report_due(0.2, &mut next, 0.5));
+        assert!(!video_report_due(7.1, &mut next, 0.5));
+        assert!(video_report_due(7.2, &mut next, 0.0));
+        assert!((next - 13.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_quest_progress_body_is_the_uncapped_position() {
+        assert_eq!(video_progress_body(31.0).to_string(), r#"{"timestamp":31}"#);
+        assert_eq!(video_progress_body(12.5).to_string(), r#"{"timestamp":12.5}"#);
     }
 }

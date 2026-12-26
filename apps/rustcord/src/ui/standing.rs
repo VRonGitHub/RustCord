@@ -1,7 +1,7 @@
 //! Settings → Account → Account Standing, as Discord's: the row on the
 //! Account page, and the page it opens with your standing on Discord's five
-//! steps (All good … Suspended) and the violations Discord lists. Read-only:
-//! a violation's details and its appeal stay on discord.com.
+//! steps (All good … Suspended) and the violations Discord lists, each opening
+//! its details (`ui/violation.rs`).
 
 use crate::app::RustCord;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
@@ -18,10 +18,10 @@ const TROPHY: &[u8] = include_bytes!("../../assets/standing/trophy.svg");
 const STARS: &[u8] = include_bytes!("../../assets/standing/stars.svg");
 
 /// Your standing and violations (`GET /safety-hub/@me`, as Discord web asks).
-const TAG: &str = "us:standing";
+pub(super) const TAG: &str = "us:standing";
 const PATH: &str = "/safety-hub/@me";
-const TOS: &str = "https://discord.com/terms";
-const GUIDELINES: &str = "https://discord.com/guidelines";
+pub(super) const TOS: &str = "https://discord.com/terms";
+pub(super) const GUIDELINES: &str = "https://discord.com/guidelines";
 /// Discord's All good text (its links: `[text](target)`).
 const ALL_GOOD_TEXT: &str = "Thank you for upholding Discord's [Terms of Service](termsOfService) and [Community Guidelines](communityGuidelines). If you have a violation, it will appear here.";
 /// Violations a group shows at first, and more at a time.
@@ -214,15 +214,16 @@ fn format(font: FontId, color: Color32, line: f32) -> TextFormat {
 }
 
 /// Marked text drawn at `at` (`width` wide), its links clickable: their
-/// targets are `urls` (by name). Its height, and whether it was clicked
-/// outside its links.
+/// targets are `urls` (by name; an empty one is left to the caller). Its
+/// height, whether it was clicked outside its links, and the link clicked.
 #[allow(clippy::too_many_arguments)]
-fn marked_text(ui: &mut Ui, id: egui::Id, at: egui::Pos2, text: &str, width: f32, plain: TextFormat, hook: TextFormat, link: Color32, urls: &[(&str, &str)]) -> (f32, bool) {
+pub(super) fn marked_text(ui: &mut Ui, id: egui::Id, at: egui::Pos2, text: &str, width: f32, plain: TextFormat, hook: TextFormat, link: Color32, urls: &[(&str, &str)]) -> (f32, bool, Option<String>) {
     let hovered: Option<usize> = ui.data(|d| d.get_temp(id));
     let (galley, links) = marked(ui, text, width, plain.clone(), hook.clone(), link, hovered);
     let rect = Rect::from_min_size(at, galley.size());
     let mut now_hovered = None;
     let mut elsewhere = false;
+    let mut followed = None;
     if !links.is_empty() {
         let resp = ui.interact(rect, id, Sense::click());
         if let Some(p) = resp.hover_pos() {
@@ -235,9 +236,10 @@ fn marked_text(ui: &mut Ui, id: egui::Id, at: egui::Pos2, text: &str, width: f32
         if let Some(i) = now_hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             if resp.clicked() {
-                if let Some((_, url)) = urls.iter().find(|(name, _)| *name == links[i].1) {
+                if let Some((_, url)) = urls.iter().find(|(name, url)| *name == links[i].1 && !url.is_empty()) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
                 }
+                followed = Some(links[i].1.clone());
             }
         } else {
             elsewhere = resp.clicked();
@@ -249,7 +251,7 @@ fn marked_text(ui: &mut Ui, id: egui::Id, at: egui::Pos2, text: &str, width: f32
     }
     let h = galley.size().y;
     ui.painter().galley(at, galley, plain.color);
-    (h, elsewhere)
+    (h, elsewhere, followed)
 }
 
 fn svg(ui: &Ui, key: &str, bytes: &'static [u8], color: Color32, rect: Rect) {
@@ -280,11 +282,6 @@ pub(super) fn close_page(ctx: &egui::Context) {
 impl RustCord {
     /// What Discord said, if it has answered: Ok(report) or Err(why).
     fn standing(&self) -> Option<Result<Report, String>> {
-        if self.demo {
-            static STATE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-            let state = *STATE.get_or_init(|| std::env::var("RUSTCORD_DEV_STANDING").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
-            return Some(Ok(Report::parse(&demo_report(state), chrono::Utc::now())));
-        }
         match self.api_results.get(TAG)? {
             Ok(v) => Some(Ok(Report::parse(v, chrono::Utc::now()))),
             Err(e) => Some(Err(e.clone())),
@@ -294,9 +291,7 @@ impl RustCord {
     /// The Account page's row: the standing's tile, "Account Standing" and
     /// what it means, the standing on the right; it opens the page.
     pub(super) fn standing_row(&mut self, ui: &mut Ui, t: &Theme) {
-        if !self.demo {
-            self.api_get_once(TAG, PATH);
-        }
+        self.api_get_once(TAG, PATH);
         let standing = match self.standing() {
             Some(Ok(r)) => Some(r.standing),
             _ => None,
@@ -328,16 +323,14 @@ impl RustCord {
         svg(ui, key, bytes, fg, Rect::from_center_size(tile.center(), vec2(24.0, 24.0)));
         let text_top = mid - content_h / 2.0 + (content_h - (24.0 + desc.size().y)) / 2.0;
         ui.painter().text(pos2(text_x, text_top), egui::Align2::LEFT_TOP, crate::i18n::tr("Account Standing"), medium(16.0), t.header_primary);
-        let (_, text_clicked) = marked_text(ui, ui.id().with("standing-row-links"), pos2(text_x, text_top + 24.0), crate::i18n::tr(about), text_w, plain.clone(), plain, t.text_link, &[("termsOfService", TOS), ("communityGuidelines", GUIDELINES)]);
+        let (_, text_clicked, _) = marked_text(ui, ui.id().with("standing-row-links"), pos2(text_x, text_top + 24.0), crate::i18n::tr(about), text_w, plain.clone(), plain, t.text_link, &[("termsOfService", TOS), ("communityGuidelines", GUIDELINES)]);
         let right = left + full;
         ui.painter().text(pos2(right - 24.0 - 12.0, mid), egui::Align2::RIGHT_CENTER, label, medium(16.0), t.text_normal);
         ui.painter().text(pos2(right - 12.0, mid), egui::Align2::CENTER_CENTER, icon::CHEVRON_SMALL_RIGHT, icon_font(24.0), t.text_normal);
         // (The links inside take their own clicks.)
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() || text_clicked {
             // Discord web reads it again as the page opens.
-            if !self.demo {
-                self.api_results.remove(TAG);
-            }
+            self.api_results.remove(TAG);
             ui.ctx().data_mut(|d| d.insert_temp(page_id(), true));
         }
         ui.allocate_rect(Rect::from_min_size(pos2(left, top), vec2(full, row.height())), Sense::hover());
@@ -361,9 +354,7 @@ impl RustCord {
 
     /// Account Standing's page.
     pub(super) fn standing_page(&mut self, ui: &mut Ui, t: &Theme) {
-        if !self.demo {
-            self.api_get_once(TAG, PATH);
-        }
+        self.api_get_once(TAG, PATH);
         match self.standing() {
             None => {
                 ui.add_space(48.0);
@@ -388,8 +379,11 @@ impl RustCord {
             Some(Ok(report)) => {
                 self.standing_card(ui, t, report.standing);
                 if !report.active.is_empty() || !report.expired.is_empty() {
-                    self.violations(ui, t, Group::Active, &report.active);
-                    self.violations(ui, t, Group::Expired, &report.expired);
+                    let active = self.violations(ui, t, Group::Active, &report.active);
+                    let expired = self.violations(ui, t, Group::Expired, &report.expired);
+                    if let Some(id) = active.or(expired) {
+                        self.open_violation(id);
+                    }
                 }
             }
         }
@@ -414,7 +408,7 @@ impl RustCord {
         let title_h = g.size().y;
         ui.painter().galley(pos2(x, top), g, t.header_primary);
         let body = format(FontId::proportional(14.0), t.text_normal, 18.0);
-        let (desc_h, _) = marked_text(ui, ui.id().with("standing-card-links"), pos2(x, top + title_h + 8.0), crate::i18n::tr(standing.about()), tw, body.clone(), body, t.text_link, &[("termsOfService", TOS), ("communityGuidelines", GUIDELINES)]);
+        let (desc_h, ..) = marked_text(ui, ui.id().with("standing-card-links"), pos2(x, top + title_h + 8.0), crate::i18n::tr(standing.about()), tw, body.clone(), body, t.text_link, &[("termsOfService", TOS), ("communityGuidelines", GUIDELINES)]);
 
         // The meter: a 4 px line through five 28 px marks, the first at the
         // start, the last at the end, the others at a quarter, a half and
@@ -458,7 +452,8 @@ impl RustCord {
 
     /// A group of violations, as Discord's dropdown: closed at first; open,
     /// three at a time with "See 3 more".
-    fn violations(&self, ui: &mut Ui, t: &Theme, group: Group, list: &[Violation]) {
+    fn violations(&self, ui: &mut Ui, t: &Theme, group: Group, list: &[Violation]) -> Option<u64> {
+        let mut picked = None;
         let open_id = ui.id().with(("standing-open", group as u8));
         let shown_id = ui.id().with(("standing-shown", group as u8));
         let open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
@@ -517,9 +512,8 @@ impl RustCord {
                 ui.painter().rect_filled(tag_rect, 8.0, tag_bg);
                 ui.painter().galley(pos2(tag_rect.left() + 6.0, tag_rect.center().y - tg.size().y / 2.0), tg, tag_fg);
                 ui.painter().galley(pos2(card.left() + 16.0, tag_rect.bottom() + 8.0), line, t.text_normal);
-                // Its details and appeal are on discord.com.
                 if cr.clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://discord.com/channels/@me"));
+                    picked = Some(v.id);
                 }
                 y = card.bottom();
             }
@@ -548,6 +542,7 @@ impl RustCord {
         ui.painter().set(bg, Shape::rect_filled(rect, 8.0, t.bg_primary));
         ui.allocate_rect(rect, Sense::hover());
         ui.add_space(8.0);
+        picked
     }
 
     /// An open group with nothing in it: for active ones Discord's trophy
@@ -575,30 +570,6 @@ impl RustCord {
     }
 }
 
-/// The demo's standing: all good, or with `RUSTCORD_DEV_STANDING=<state>`
-/// (200 … 500) that standing with some violations to look at.
-fn demo_report(state: u64) -> Value {
-    if state < 200 {
-        return serde_json::json!({ "account_standing": { "state": 100 }, "classifications": [], "guild_classifications": [] });
-    }
-    // Snowflakes of a few hours, a few weeks and a year ago.
-    let now = chrono::Utc::now();
-    let flake = |ago: chrono::Duration| ((((now - ago).timestamp_millis() - 1_420_070_400_000) as u64) << 22).to_string();
-    let until = |d: chrono::Duration| (now + d).to_rfc3339();
-    serde_json::json!({
-        "account_standing": { "state": state },
-        "classifications": [
-            { "id": flake(chrono::Duration::hours(3)), "description": "Spam", "max_expiration_time": until(chrono::Duration::days(90)) },
-            { "id": flake(chrono::Duration::days(20)), "description": "Harassment", "max_expiration_time": until(chrono::Duration::days(70)) },
-            { "id": flake(chrono::Duration::days(400)), "description": "Spam", "max_expiration_time": until(-chrono::Duration::days(300)) },
-        ],
-        "guild_classifications": [
-            { "id": flake(chrono::Duration::days(40)), "description": "Violent Extremism", "max_expiration_time": until(chrono::Duration::days(50)), "guild_metadata": { "name": "Rustacean Station", "member_type": 1 } },
-            { "id": flake(chrono::Duration::days(60)), "description": "Spam", "max_expiration_time": until(chrono::Duration::days(30)), "guild_metadata": { "name": "Ferris Fan Club", "member_type": 2 } },
-        ],
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,7 +580,7 @@ mod tests {
         assert_eq!(Standing::of(300), Standing::VeryLimited);
         assert_eq!(Standing::of(500), Standing::Suspended);
         let now = chrono::Utc::now();
-        let r = Report::parse(&demo_report(400), now);
+        let r = Report::parse(&crate::demo_mods::standing(400), now);
         assert_eq!(r.standing, Standing::AtRisk);
         assert_eq!((r.active.len(), r.expired.len()), (4, 1));
         // Newest first, the servers' among yours.

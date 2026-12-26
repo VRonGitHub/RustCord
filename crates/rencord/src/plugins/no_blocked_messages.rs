@@ -10,7 +10,7 @@ impl Plugin for NoBlockedMessages {
         PluginMeta {
             id: "NoBlockedMessages",
             name: "NoBlockedMessages",
-            description: "Hides messages from blocked (and optionally ignored) users completely.",
+            description: "Hides messages from blocked (and optionally ignored) users completely: in chats, pins, search and the Inbox, without unread marks or pings.",
             authors: &["RustCord", "p4han"],
             vencord_equivalent: Some("NoBlockedMessages"),
             default_enabled: false,
@@ -19,12 +19,20 @@ impl Plugin for NoBlockedMessages {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef::bool(
-            "alsoHideIgnored",
-            "Also hide ignored users",
-            "Hide messages from users you have ignored as well as blocked users.",
-            true,
-        )]
+        vec![
+            SettingDef::bool(
+                "alsoHideIgnored",
+                "Also hide ignored users",
+                "Hide messages from users you have ignored as well as blocked users.",
+                true,
+            ),
+            SettingDef::bool(
+                "alsoHideReplies",
+                "Also hide replies to them",
+                "Hide other people's replies to these users too. While this is off, such a reply shows \"Blocked message\" in place of the quote.",
+                false,
+            ),
+        ]
     }
 }
 
@@ -40,5 +48,6 @@ mod tests {
         assert!(!meta.default_enabled);
         let settings = PluginSettings::new(NoBlockedMessages.settings(), Default::default());
         assert!(settings.bool("alsoHideIgnored"));
+        assert!(!settings.bool("alsoHideReplies"), "other people's messages stay unless you ask");
     }
 }

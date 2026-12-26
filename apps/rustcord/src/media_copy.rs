@@ -13,6 +13,8 @@ pub enum Kind {
     Save,
     /// A voice message's recording (Discord's "Save File").
     SaveVoice,
+    /// A soundboard sound's file (Discord's "Download Sound").
+    SaveSound,
 }
 
 /// The picture being fetched for the clipboard / a file.
@@ -48,6 +50,7 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                             }),
                             Kind::Save => save(&uri, &bytes),
                             Kind::SaveVoice => save_voice(&uri, &bytes),
+                            Kind::SaveSound => save_sound(&uri, &bytes),
                         };
                         if let (Some(d), Ok(mut list)) = (done, DONE.lock()) {
                             list.push(d);
@@ -59,7 +62,11 @@ pub fn poll(ctx: &egui::Context) -> Vec<(String, bool)> {
                 Err(e) => {
                     *pending = None;
                     log::warn!("media copy: {}: {e}", crate::net_images::log_url(&uri));
-                    let text = if matches!(kind, Kind::Copy) { "Unable to copy image" } else { "Unable to save image" };
+                    let text = match kind {
+                        Kind::Copy => "Unable to copy image",
+                        Kind::Save => "Unable to save image",
+                        Kind::SaveVoice | Kind::SaveSound => "Couldn't save that file.",
+                    };
                     if let Ok(mut list) = DONE.lock() {
                         list.push((crate::i18n::tr(text).into(), true));
                     }
@@ -130,6 +137,27 @@ fn download(url: &str, path: &std::path::Path) -> Result<(), String> {
             file.write_all(&piece).map_err(|e| e.to_string())?;
         }
         file.flush().map_err(|e| e.to_string())
+    })
+}
+
+/// What a soundboard file is, by its first bytes: Discord keeps MP3 and Ogg.
+fn sound_extension(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [b'O', b'g', b'g', b'S', ..] => Some("ogg"),
+        [b'I', b'D', b'3', ..] => Some("mp3"),
+        [0xff, b, ..] if b & 0xe0 == 0xe0 => Some("mp3"),
+        _ => None,
+    }
+}
+
+/// A soundboard sound, named by its ID as Discord names it.
+fn save_sound(uri: &str, bytes: &[u8]) -> Option<(String, bool)> {
+    let Some(ext) = sound_extension(bytes) else { return Some((crate::i18n::tr("Couldn't save that file.").into(), true)) };
+    let id = uri.rsplit('/').next().unwrap_or("sound");
+    let path = rfd::FileDialog::new().set_title(crate::i18n::tr("Save File")).set_file_name(format!("{id}.{ext}")).save_file()?;
+    Some(match std::fs::write(&path, bytes) {
+        Ok(()) => (crate::i18n::tr("File saved.").to_string(), false),
+        Err(e) => (crate::i18n::trf("Couldn't save that file: {e}", &[("e", &e)]), true),
     })
 }
 

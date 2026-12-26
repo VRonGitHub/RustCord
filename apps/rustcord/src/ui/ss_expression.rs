@@ -195,6 +195,10 @@ impl Upload {
     /// from the first bytes), up to `max` bytes.
     fn read(path: &Path, max: usize, kind: fn(&[u8]) -> Option<(&'static str, &'static str)>, wrong: &str) -> Result<Upload, String> {
         let bytes = std::fs::read(path).map_err(|e| trf("Couldn't read the file: {e}", &[("e", &e)]))?;
+        Self::from_bytes(path, bytes, max, kind, wrong)
+    }
+
+    fn from_bytes(path: &Path, bytes: Vec<u8>, max: usize, kind: fn(&[u8]) -> Option<(&'static str, &'static str)>, wrong: &str) -> Result<Upload, String> {
         let (mime, ext) = kind(&bytes).ok_or_else(|| tr(wrong).to_string())?;
         if bytes.len() > max {
             return Err(trf("That file is too big (the limit is {kb} KB).", &[("kb", &(max / 1024))]));
@@ -450,22 +454,37 @@ enum StickerDialog {
 #[derive(Clone, Default, PartialEq)]
 struct StickerForm {
     name: String,
-    /// The related emoji as typed.
+    /// The related emoji as typed, or as the sticker has it.
     emoji: String,
     description: String,
 }
 
 impl StickerForm {
-    /// Discord keeps the related emoji as its name ("fire"); unicode only.
+    /// What web sends for the related emoji: the emoji itself, or the id of a custom one.
     fn tags(&self) -> Option<String> {
-        match EmojiPick::resolve(&self.emoji, &[])? {
-            EmojiPick::Unicode { name, .. } => Some(name),
-            EmojiPick::Custom { .. } => None,
+        match EmojiPick::resolve(&self.emoji, &[]) {
+            Some(EmojiPick::Unicode { emoji, .. }) => Some(emoji),
+            _ => Some(self.emoji.trim()).filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_digit())).map(String::from),
         }
     }
 
+    /// The edit PATCH: all three, with tags RustCord can't read kept as they were.
+    fn edit_body(&self, orig: &Self) -> Value {
+        let tags = self.tags().unwrap_or_else(|| orig.emoji.clone());
+        json!({ "name": self.name.trim(), "tags": tags, "description": self.description.trim() })
+    }
+
     fn valid(&self) -> bool {
-        length_ok(&self.name, 2, 30) && self.tags().is_some() && (self.description.trim().is_empty() || length_ok(&self.description, 2, 100))
+        self.texts_ok() && self.tags().is_some()
+    }
+
+    /// An existing sticker may keep tags it already has.
+    fn valid_edit(&self, orig: &Self) -> bool {
+        self.texts_ok() && (self.tags().is_some() || (!orig.emoji.is_empty() && self.emoji == orig.emoji))
+    }
+
+    fn texts_ok(&self) -> bool {
+        length_ok(&self.name, 2, 30) && (self.description.trim().is_empty() || length_ok(&self.description, 2, 100))
     }
 }
 
@@ -609,7 +628,7 @@ impl RustCord {
             StickerDialog::Edit { id, format, by, orig, form } => {
                 let id = *id;
                 let busy = calls.busy(|c| matches!(c, StickerCall::Edit(_, e) if *e == id));
-                let out = dialog(ui, t, "Edit Sticker", if busy { "Saving…" } else { "Save" }, Btn::Primary, form.valid() && !busy, |ui| {
+                let out = dialog(ui, t, "Edit Sticker", if busy { "Saving…" } else { "Save" }, Btn::Primary, form.valid_edit(orig) && !busy, |ui| {
                     sticker_preview(ui, |ui, r| super::super::expression::paint_sticker(ui, r, id, *format, true, None));
                     if let Some(by) = by {
                         super::help(ui, t, &trf("Uploaded by {by}", &[("by", by)]));
@@ -620,18 +639,9 @@ impl RustCord {
                 match out {
                     Some(true) if form == orig => close = true,
                     Some(true) => {
-                        let mut body = serde_json::Map::new();
-                        if form.name != orig.name {
-                            body.insert("name".into(), json!(form.name.trim()));
-                        }
-                        if form.emoji != orig.emoji {
-                            body.insert("tags".into(), json!(form.tags()));
-                        }
-                        if form.description != orig.description {
-                            body.insert("description".into(), json!(form.description.trim()));
-                        }
+                        let body = form.edit_body(orig);
                         let path = format!("/guilds/{g}/stickers/{id}");
-                        calls.start(acts, StickerCall::Edit(g, id), move |app, tag| app.api(tag, Method::PATCH, path, Some(Value::Object(body))));
+                        calls.start(acts, StickerCall::Edit(g, id), move |app, tag| app.api(tag, Method::PATCH, path, Some(body)));
                     }
                     Some(false) => close = true,
                     None => {}
@@ -760,10 +770,6 @@ const SOUND_MAX_BYTES: usize = 512 * 1024;
 /// Discord's longest sound, in seconds.
 const SOUND_MAX_SECS: f32 = 5.2;
 
-fn tag_sounds(g: Id) -> String {
-    format!("ss:sounds:{g}")
-}
-
 fn sounds_id(g: Id) -> egui::Id {
     egui::Id::new(("ss_soundboard", g.0))
 }
@@ -817,7 +823,21 @@ impl SoundForm {
         length_ok(&self.name, 2, 32) && (self.emoji.trim().is_empty() || EmojiPick::resolve(&self.emoji, server).is_some())
     }
 
-    /// Everything Discord takes but the sound itself.
+    /// The upload: the sound second, and an emoji field only for the kind picked.
+    fn upload_body(&self, server: &[GuildEmoji], sound: String) -> Value {
+        let mut b = serde_json::Map::new();
+        for (key, value) in self.body(server) {
+            if !value.is_null() {
+                b.insert(key.clone(), value);
+            }
+            if key == "name" {
+                b.insert("sound".into(), json!(sound));
+            }
+        }
+        Value::Object(b)
+    }
+
+    /// The edit PATCH: everything Discord takes but the sound itself.
     fn body(&self, server: &[GuildEmoji]) -> serde_json::Map<String, Value> {
         let (emoji_id, emoji_name) = match EmojiPick::resolve(&self.emoji, server) {
             Some(EmojiPick::Custom { id, .. }) => (json!(id.to_string()), Value::Null),
@@ -826,18 +846,12 @@ impl SoundForm {
         };
         let mut m = serde_json::Map::new();
         m.insert("name".into(), json!(self.name.trim()));
-        m.insert("volume".into(), json!((self.volume / 100.0).clamp(0.0, 1.0)));
+        // Web's number: two places at most, and a whole one without a decimal point.
+        let volume = (f64::from(self.volume).clamp(0.0, 100.0)).round() / 100.0;
+        m.insert("volume".into(), if volume.fract() == 0.0 { json!(volume as u8) } else { json!(volume) });
         m.insert("emoji_id".into(), emoji_id);
         m.insert("emoji_name".into(), emoji_name);
         m
-    }
-}
-
-/// The loaded sound list (`{"items": [...]}`), to change in place.
-fn sound_items(app: &mut RustCord, g: Id) -> Option<&mut Vec<Value>> {
-    match app.api_results.get_mut(&tag_sounds(g)) {
-        Some(Ok(v)) => v.get_mut("items").and_then(Value::as_array_mut),
-        _ => None,
     }
 }
 
@@ -852,20 +866,22 @@ impl RustCord {
         ui.add_space(20.0);
         let Some(gs) = self.store.guilds.get(&g) else { return };
         let id = sounds_id(g);
-        let (tag, path) = (tag_sounds(g), format!("/guilds/{g}/soundboard-sounds"));
         let mut s: SoundsUi = page_state(ui, id);
         release_dialog(ui);
         if new_visit(ui, id) {
             s.dialog = None;
             drop_upload_file(ui, id);
-            acts.push(Act::Refetch(tag.clone(), path.clone()));
         }
         s.calls.poll(self, acts, sound_done);
 
         let level = super::super::guild_pages::boost_level(&gs.guild).0.min(3);
-        if let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) {
-            let list = v.get("items").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-            self.sound_list(ui, t, acts, &mut s, g, list, level);
+        // Web gets a server's sounds over the gateway, which then keeps them current.
+        if let Some(sounds) = self.soundboard.guild_sounds.get(&g) {
+            let list: Vec<Value> = sounds.iter().map(|s| s.raw.clone()).collect();
+            self.sound_list(ui, t, acts, &mut s, g, &list, level);
+        } else {
+            ui.spinner();
+            acts.push(Act::Run(Box::new(RustCord::request_guild_sounds)));
         }
         ui.add_space(24.0);
         level_perks(ui, t, level, &SOUND_PERKS, &SOUND_SLOTS, "+{more} Sound Slots ({total} total)");
@@ -978,11 +994,8 @@ impl RustCord {
                 match out {
                     Some(true) => {
                         let Some(f) = file else { return };
-                        let mut body = form.body(server);
-                        calls.start(acts, SoundCall::Upload(g), move |app, tag| {
-                            body.insert("sound".into(), json!(format!("data:{};base64,{}", f.mime, super::base64(&f.bytes))));
-                            app.api(tag, Method::POST, format!("/guilds/{g}/soundboard-sounds"), Some(Value::Object(body)))
-                        });
+                        let body = form.upload_body(server, format!("data:{};base64,{}", f.mime, super::base64(&f.bytes)));
+                        calls.start(acts, SoundCall::Upload(g), move |app, tag| app.api(tag, Method::POST, format!("/guilds/{g}/soundboard-sounds"), Some(body)));
                     }
                     Some(false) => close = true,
                     None => {}
@@ -1040,15 +1053,67 @@ fn sound_fields(ui: &mut Ui, t: &Theme, form: &mut SoundForm, server: &[GuildEmo
     });
 }
 
+impl RustCord {
+    /// May you change `sound` (as Discord sent it) in its server?
+    pub(crate) fn can_edit_sound(&self, g: Id, sound: &Value) -> bool {
+        can_change(self.store.guild_perms(g), self.store.me_id(), sound)
+    }
+
+    /// May you add sounds to the server?
+    pub(crate) fn can_add_sounds(&self, g: Id) -> bool {
+        self.store.guild_perms(g) & (super::MANAGE_GUILD_EXPRESSIONS | super::CREATE_GUILD_EXPRESSIONS) != 0
+    }
+
+    /// The soundboard's "Edit Sound": its server's Soundboard page, with the
+    /// sound's dialog open.
+    pub(crate) fn edit_sound(&mut self, g: Id, id: Id) {
+        let Some(raw) = self.soundboard.guild_sounds.get(&g).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.raw.clone()) else { return };
+        let Some(server) = self.store.guilds.get(&g).map(|s| s.guild.emojis.clone()) else { return };
+        let form = SoundForm::from_value(&raw, &server);
+        self.open_server_settings_at(g, "SOUNDBOARD");
+        with_state::<SoundsUi>(self, sounds_id(g), |s| s.dialog = Some(SoundDialog::Edit { id, orig: form.clone(), form }));
+    }
+
+    /// A message's sound file for `g`'s soundboard: fetched first
+    /// (`sound_file_tick`), then its Upload dialog.
+    pub(crate) fn sound_from_file(&mut self, g: Id, url: String, name: String) {
+        self.sound_file = Some((g, url, name));
+    }
+
+    /// Moves such a file along. Every frame.
+    pub(crate) fn sound_file_tick(&mut self, ctx: &egui::Context) {
+        let Some((g, url, name)) = self.sound_file.take() else { return };
+        match ctx.try_load_bytes(&url) {
+            Ok(egui::load::BytesPoll::Pending { .. }) => {
+                self.sound_file = Some((g, url, name));
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            Ok(egui::load::BytesPoll::Ready { bytes, .. }) => match Upload::from_bytes(Path::new(&name), bytes.to_vec(), SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.") {
+                Ok(f) => {
+                    self.open_server_settings_at(g, "SOUNDBOARD");
+                    with_state::<SoundsUi>(self, sounds_id(g), |s| s.dialog = Some(SoundDialog::Upload(SoundForm::default())));
+                    take_sound(self, g, f);
+                }
+                Err(e) => self.toast(e, true),
+            },
+            Err(e) => self.toast(trf("Couldn't read the file: {e}", &[("e", &e)]), true),
+        }
+    }
+}
+
 /// "Browse": pick the sound file (after the frame: the file dialog blocks).
 fn pick_sound(app: &mut RustCord, g: Id) {
     let Some(path) = rfd::FileDialog::new().set_title(tr("Upload Sound")).add_filter(tr("Sounds"), &["mp3", "ogg"]).pick_file() else {
         return;
     };
-    let f = match Upload::read(&path, SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.") {
-        Ok(f) => f,
-        Err(e) => return app.toast(e, true),
-    };
+    match Upload::read(&path, SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.") {
+        Ok(f) => take_sound(app, g, f),
+        Err(e) => app.toast(e, true),
+    }
+}
+
+/// `f` into the open Upload dialog, unless it's too long.
+fn take_sound(app: &mut RustCord, g: Id, f: Upload) {
     // Only when the file's headers tell; otherwise Discord's answer will.
     let hint = if f.mime == "audio/ogg" { "ogg" } else { "mp3" };
     if sound_length(&f.bytes, hint).is_some_and(|d| d.as_secs_f32() > SOUND_MAX_SECS) {
@@ -1080,13 +1145,9 @@ fn sound_done(app: &mut RustCord, call: SoundCall, r: Result<Value, String>) {
     };
     match call {
         SoundCall::Upload(g) | SoundCall::Edit(g, _) => {
-            let id = super::vid(&v, "sound_id");
-            if let Some(list) = sound_items(app, g) {
-                match list.iter_mut().find(|x| id.is_some() && super::vid(x, "sound_id") == id) {
-                    Some(slot) => *slot = v,
-                    None => list.push(v),
-                }
-            }
+            let mut sound = v;
+            sound["guild_id"] = json!(g.to_string());
+            app.soundboard_dispatch("GUILD_SOUNDBOARD_SOUND_UPDATE", &sound);
             with_state::<SoundsUi>(app, sounds_id(g), |s| match (&s.dialog, &call) {
                 (Some(SoundDialog::Upload(_)), SoundCall::Upload(_)) => s.dialog = None,
                 (Some(SoundDialog::Edit { id: e, .. }), SoundCall::Edit(_, id)) if e == id => s.dialog = None,
@@ -1097,9 +1158,21 @@ fn sound_done(app: &mut RustCord, call: SoundCall, r: Result<Value, String>) {
             }
         }
         SoundCall::Delete(g, id) => {
-            if let Some(list) = sound_items(app, g) {
-                list.retain(|x| super::vid(x, "sound_id") != Some(id));
-            }
+            app.soundboard_dispatch("GUILD_SOUNDBOARD_SOUND_DELETE", &json!({ "guild_id": g.to_string(), "sound_id": id.to_string() }));
         }
+    }
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+
+    #[test]
+    fn stickers_and_sounds_are_written_as_web_writes_them() {
+        let orig = StickerForm { name: "a".into(), emoji: "fire".into(), description: String::new() };
+        assert_eq!(orig.edit_body(&orig).to_string(), r#"{"name":"a","tags":"🔥","description":""}"#);
+        let form = SoundForm { name: "n".into(), emoji: String::new(), volume: 80.0 };
+        assert_eq!(form.upload_body(&[], "data:x".into()).to_string(), r#"{"name":"n","sound":"data:x","volume":0.8}"#);
+        assert_eq!(Value::Object(SoundForm { volume: 100.0, ..form }.body(&[])).to_string(), r#"{"name":"n","volume":1,"emoji_id":null,"emoji_name":null}"#);
     }
 }

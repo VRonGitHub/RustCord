@@ -382,6 +382,7 @@ fn forget_file(account: Id, name: &str) {
 
 /// Forget what is kept for one account (it logged out, or its login was rejected).
 pub fn forget_account(account: Id) {
+    crate::net_images::clear_disk_account(account);
     if let Some(root) = account_root(account) {
         remove_tree(&root);
     }

@@ -29,6 +29,7 @@ impl RustCord {
             }
             self.sync_detected_game();
         }
+        self.quest_heartbeat_tick();
         if !on {
             return;
         }
@@ -115,7 +116,7 @@ impl RustCord {
         if self.do_not_track() {
             ui.add_space(8.0);
             note(ui, t, "The Rencord plugin DoNotTrack is on, so RustCord doesn't look for games.");
-        } else if !self.discord_setting("show_current_game", true) {
+        } else if !self.account_allows(discord::settings_proto::follows::SHOW_CURRENT_GAME) {
             ui.add_space(8.0);
             note(ui, t, "Share my activity is off in Activity Privacy, so the game you're playing isn't shown to others.");
         }

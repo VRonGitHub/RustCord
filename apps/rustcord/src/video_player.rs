@@ -4,16 +4,16 @@
 //! from its address (streaming it, with range requests for seeking), so
 //! playback starts without waiting for a download and the file is never held
 //! in RustCord's memory. The picture is
-//! decoded at real speed on one thread, the sound on another as the audio
+//! decoded at the selected speed on one thread, the sound on another as the audio
 //! output asks for it, and kept in step with the picture by its timestamps;
 //! play / pause, seeking, mute and a window-filling mode are driven from the
 //! chat.
 //!
 //! One video plays at a time, like Discord.
 
-use crate::audio::AudioPlayer;
+use crate::audio::{tempo::{Playback, Speed, Tempo}, AudioPlayer};
 use eframe::egui::{self, ColorImage, ImageData};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -59,8 +59,7 @@ struct Ctl {
     paused: AtomicBool,
     /// Position (seconds) the picture should jump to.
     seek: Mutex<Option<f64>>,
-    /// Bumped on every seek: sound decoded for an older position is dropped.
-    audio_gen: AtomicU64,
+    playback: Arc<Playback>,
     /// Where the sound should resume: (seconds, generation). Set when the
     /// picture has caught up with a seek, so the two restart together.
     audio_seek: Mutex<Option<(f64, u64)>>,
@@ -76,10 +75,27 @@ struct Ctl {
 }
 
 impl Ctl {
-    /// Where the picture is now (seconds), while it is running.
-    fn picture_now(&self) -> Option<f64> {
-        let (at, secs) = (*self.clock.lock().ok()?)?;
-        Some(secs + at.elapsed().as_secs_f64())
+    fn picture_at(&self, now: Instant) -> Option<f64> {
+        let clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, secs) = (*clock)?;
+        Some(secs + now.duration_since(at).as_secs_f64() * self.playback.speed().factor())
+    }
+
+    fn delay_until(&self, frame: f64, now: Instant) -> Duration {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, secs) = *clock.get_or_insert((now, frame));
+        let due = Duration::from_secs_f64((frame - secs).max(0.0) / self.playback.speed().factor());
+        due.saturating_sub(now.duration_since(at))
+    }
+
+    fn set_speed(&self, speed: Speed, now: Instant) {
+        // Only time after the change runs at the new speed.
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, secs)) = clock.as_mut() {
+            *secs += now.duration_since(*at).as_secs_f64() * self.playback.speed().factor();
+            *at = now;
+        }
+        self.playback.set_speed(speed);
     }
 
     /// Tell the threads that stop, pause or a seek changed.
@@ -179,9 +195,9 @@ enum Arrival {
 /// come out of the decoder later than that (a 4K or 60 fps recording on a
 /// slow processor), late ones are left out, as browsers do. Showing every
 /// frame however late made such videos play in slow motion.
-struct Pace {
-    /// (wall clock, video time) that frames are paced against.
-    clock: std::cell::Cell<Option<(Instant, f64)>>,
+struct Pace<'a> {
+    /// Whose clock says where the picture should be, at the selected speed.
+    ctl: &'a Ctl,
     /// Frames before this are decoded but not shown (after a seek).
     skip_until: std::cell::Cell<f64>,
     /// The newest frame shown: when, and its time in the video.
@@ -196,10 +212,10 @@ struct Pace {
     jumped: std::cell::Cell<bool>,
 }
 
-impl Default for Pace {
-    fn default() -> Self {
+impl<'a> Pace<'a> {
+    fn new(ctl: &'a Ctl) -> Self {
         Self {
-            clock: Default::default(),
+            ctl,
             skip_until: Default::default(),
             last: Default::default(),
             before: Default::default(),
@@ -209,9 +225,7 @@ impl Default for Pace {
             jumped: Default::default(),
         }
     }
-}
 
-impl Pace {
     /// The frame for `secs` has come out of the decoder.
     fn arrived(&self, secs: f64, now: Instant) -> Arrival {
         let waited = self.before.take().map_or(0.0, |b| (now - b).as_secs_f64());
@@ -219,15 +233,19 @@ impl Pace {
         if !landed && secs + 0.02 < self.skip_until.get() {
             return Arrival::Skip;
         }
-        let Some((t0, s0)) = self.clock.get() else {
-            self.clock.set(Some((now, secs)));
+        let Some(place) = self.ctl.picture_at(now) else {
+            // (The sound follows this clock: it stands still while you pause.)
+            if !self.ctl.paused.load(Ordering::Relaxed) {
+                self.ctl.set_clock(Some((now, secs)));
+            }
             return Arrival::Show;
         };
         if waited > STALL {
-            self.clock.set(Some((now, secs)));
+            self.ctl.set_clock(Some((now, secs)));
             return Arrival::Stalled;
         }
-        let behind = (now - t0).as_secs_f64() - (secs - s0);
+        // In real time, whatever the speed.
+        let behind = (place - secs) / self.ctl.playback.speed().factor();
         if landed {
             // (Landed on a picture already shown, the jump cost time and won
             // none: leave the next one for much later.)
@@ -243,9 +261,8 @@ impl Pace {
         }
         if behind > self.patience.get() {
             // (Not into the last moments: the end is as near.)
-            let to = secs + behind;
-            if self.duration.get().is_some_and(|d| to < d - 1.0) {
-                self.jump.set(Some(to));
+            if self.duration.get().is_some_and(|d| place < d - 1.0) {
+                self.jump.set(Some(place));
                 return Arrival::Skip;
             }
             self.patience.set(f64::INFINITY);
@@ -269,7 +286,7 @@ impl Pace {
 
     /// After a pause: the next frame starts the clock again.
     fn restart(&self) {
-        self.clock.set(None);
+        self.ctl.set_clock(None);
         self.before.set(None);
         self.patience.set(TOO_FAR);
     }
@@ -349,6 +366,12 @@ impl Iterator for StreamSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        let generation = self.ctl.playback.generation.load(Ordering::Relaxed);
+        if generation != self.gen {
+            self.current = Vec::new().into_iter();
+            self.gen = generation;
+            self.exact = true;
+        }
         loop {
             if let Some(s) = self.current.next() {
                 return Some(s);
@@ -365,7 +388,7 @@ impl Iterator for StreamSource {
                     Err(TryRecvError::Disconnected) => return None,
                 },
             };
-            if gen != self.ctl.audio_gen.load(Ordering::Relaxed) {
+            if gen != self.ctl.playback.generation.load(Ordering::Relaxed) {
                 continue;
             }
             // The sound restarts (a seek): line it up exactly.
@@ -374,7 +397,7 @@ impl Iterator for StreamSource {
                 self.exact = true;
             }
             // (No clock: the picture isn't running, the sound plays as it comes.)
-            match self.ctl.picture_now().map_or(Step::Play, |now| step(now - at, self.exact)) {
+            match self.ctl.picture_at(Instant::now()).map_or(Step::Play, |now| step(now - at, self.exact)) {
                 Step::Play => {}
                 Step::Skip(secs) => {
                     let frames = (secs * self.rate.get() as f64) as usize;
@@ -418,6 +441,11 @@ impl VideoPlayer {
         Self::launch(ctx, url, muted, volume, None, false, None)
     }
 
+    /// Start playing `url` from `at` seconds in.
+    pub fn start_at(ctx: &egui::Context, url: String, muted: bool, volume: f32, at: f64) -> Self {
+        Self::launch(ctx, url, muted, volume, (at > 0.0).then_some(at), false, None)
+    }
+
     /// Start playing `url` (from its downloaded copy `local`, if there is
     /// one), from `at` seconds and paused if asked. The position is set
     /// before the threads start, so the sound never begins from the start.
@@ -426,7 +454,7 @@ impl VideoPlayer {
         let ctl = Arc::new(Ctl::default());
         ctl.paused.store(paused, Ordering::Relaxed);
         if let Some(at) = at {
-            ctl.audio_gen.store(1, Ordering::Relaxed);
+            ctl.playback.generation.store(1, Ordering::Relaxed);
             *ctl.seek.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
             *ctl.audio_seek.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, 1));
         }
@@ -474,7 +502,16 @@ impl VideoPlayer {
         let mut fresh = VideoPlayer::launch(&self.ctx, self.url.clone(), self.muted, self.volume, (at > 0.0).then_some(at), paused, local);
         fresh.texture = self.texture.take();
         fresh.fullscreen = self.fullscreen;
+        fresh.set_speed(self.speed());
         *self = fresh;
+    }
+
+    /// Played to its end (and not started over).
+    pub fn finished(&self) -> bool {
+        match &self.suspended {
+            Some((_, finished, _)) => *finished,
+            None => self.shared.lock().is_ok_and(|s| s.finished),
+        }
     }
 
     pub fn state(&self) -> VideoState {
@@ -533,7 +570,7 @@ impl VideoPlayer {
         if let Some((channels, rate, rx)) = sound {
             if let (Some(channels), Some(rate)) = (std::num::NonZero::new(channels), std::num::NonZero::new(rate)) {
                 let source = StreamSource { rx, ctl: self.ctl.clone(), current: Vec::new().into_iter(), channels, rate, held: None, exact: true, gen: 0 };
-                match audio.open_source_sink(source) {
+                match audio.open_source_sink(Tempo::new(source, self.ctl.playback.clone())) {
                     Ok(sink) => {
                         sink.set_volume(self.gain());
                         self.sink = Some(sink);
@@ -619,7 +656,7 @@ impl VideoPlayer {
 
     fn seek_to(&mut self, secs: f64) {
         // The sound falls silent now and resumes when the picture gets there.
-        self.ctl.audio_gen.fetch_add(1, Ordering::Relaxed);
+        self.ctl.playback.generation.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut s) = self.ctl.seek.lock() {
             *s = Some(secs);
         }
@@ -627,6 +664,14 @@ impl VideoPlayer {
             s.position = secs;
         }
         self.ctl.wake();
+    }
+
+    pub fn speed(&self) -> Speed {
+        self.ctl.playback.speed()
+    }
+
+    pub fn set_speed(&self, speed: Speed) {
+        self.ctl.set_speed(speed, Instant::now());
     }
 
     /// What the sound plays at: Discord's curve over the slider.
@@ -790,7 +835,7 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
     let _ = std::thread::Builder::new().name("rustcord-video-audio".into()).spawn(move || {
         let (tx, rx) = sync_channel::<Block>(AUDIO_QUEUE);
         let mut rx = Some(rx);
-        let gen = std::cell::Cell::new(ctl.audio_gen.load(Ordering::Relaxed));
+        let gen = std::cell::Cell::new(ctl.playback.generation.load(Ordering::Relaxed));
         let stopped = || ctl.stop.load(Ordering::Relaxed);
         let mut seek = || {
             let (secs, g) = ctl.audio_seek.lock().ok()?.take()?;
@@ -843,11 +888,11 @@ fn spawn_audio(source: String, shared: Arc<Mutex<Shared>>, ctl: Arc<Ctl>) {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn spawn_audio(_: String, _: Arc<Mutex<Shared>>, _: Arc<Ctl>) {}
 
-/// Decode from the start (or the pending seek) to the end, at real speed.
+/// Decode from the start (or the pending seek) to the end, at the selected speed.
 #[cfg(any(windows, target_os = "linux"))]
 fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &egui::Context) -> Result<(), String> {
     use std::cell::Cell;
-    let pace = Pace::default();
+    let pace = Pace::new(ctl);
     // The sound restarts at the next frame shown (after a seek or a stall).
     let sync_audio = Cell::new(false);
     let stopped = || ctl.stop.load(Ordering::Relaxed);
@@ -856,7 +901,6 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
         let wanted = ctl.seek.lock().ok()?.take();
         let to = match wanted {
             Some(s) => {
-                ctl.set_clock(None);
                 pace.sought(s);
                 sync_audio.set(true);
                 s
@@ -886,8 +930,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
         Arrival::Stalled => {
             // Frames had stopped coming (a slow download): the sound goes
             // back to where the picture was left.
-            ctl.set_clock(None);
-            ctl.audio_gen.fetch_add(1, Ordering::Relaxed);
+            ctl.playback.generation.fetch_add(1, Ordering::Relaxed);
             sync_audio.set(true);
             picture(frame)
         }
@@ -904,25 +947,23 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
         let secs = ts as f64 / 10_000_000.0;
         if sync_audio.replace(false) {
             if let Ok(mut a) = ctl.audio_seek.lock() {
-                *a = Some((secs, ctl.audio_gen.load(Ordering::Relaxed)));
+                *a = Some((secs, ctl.playback.generation.load(Ordering::Relaxed)));
             }
             ctl.wake();
         }
-        let Some((t0, s0)) = pace.clock.get() else { return true };
-        // Wait for this frame's time (in short naps, so stop / seek are prompt).
-        let due = Duration::from_secs_f64((secs - s0).max(0.0));
-        while t0.elapsed() < due {
+        // Re-evaluate after each nap in case the speed changed.
+        while !ctl.paused.load(Ordering::Relaxed) {
             if stopped() {
                 return false;
             }
             if seek_pending() {
                 return true;
             }
-            std::thread::sleep((due - t0.elapsed().min(due)).min(Duration::from_millis(15)));
-        }
-        // The sound follows this clock (not while paused: it is paused too).
-        if let Ok(mut c) = ctl.clock.lock() {
-            *c = (!ctl.paused.load(Ordering::Relaxed)).then_some((t0, s0));
+            let wait = ctl.delay_until(secs, Instant::now());
+            if wait.is_zero() {
+                break;
+            }
+            std::thread::sleep(wait.min(Duration::from_millis(15)));
         }
         let paused = ctl.paused.load(Ordering::Relaxed);
         // Playing on, it is the picture alone that changes. (Where the
@@ -943,6 +984,7 @@ fn play_once(source: &str, shared: &Arc<Mutex<Shared>>, ctl: &Arc<Ctl>, ctx: &eg
         pace.shown(secs, Instant::now());
         // Paused: hold this frame.
         if ctl.paused.load(Ordering::Relaxed) {
+            ctl.set_clock(None);
             ctl.wait_while(|| ctl.paused.load(Ordering::Relaxed) && !stopped() && !seek_pending());
             pace.restart();
         }
@@ -988,8 +1030,10 @@ mod tests {
 
     /// A video whose frames take `work` seconds each to decode, and `fit`
     /// more to convert when they are shown: which are shown, and when.
-    fn play(fps: f64, secs: f64, work: f64, fit: f64) -> Vec<(f64, f64)> {
-        let pace = Pace::default();
+    fn play(fps: f64, secs: f64, work: f64, fit: f64, speed: Speed) -> Vec<(f64, f64)> {
+        let ctl = Ctl::default();
+        ctl.playback.set_speed(speed);
+        let pace = Pace::new(&ctl);
         pace.duration.set(Some(secs));
         let start = Instant::now();
         let (mut now, mut at, mut shown) = (0.0, 0.0, Vec::new());
@@ -1002,8 +1046,7 @@ mod tests {
             let clock = |secs: f64| start + Duration::from_secs_f64(secs);
             if pace.arrived(at, clock(now)) == Arrival::Show {
                 now += fit;
-                let (t0, s0) = pace.clock.get().unwrap();
-                now = now.max((t0 - start).as_secs_f64() + at - s0);
+                now += ctl.delay_until(at, clock(now)).as_secs_f64();
                 pace.shown(at, clock(now));
                 shown.push((now, at));
             } else {
@@ -1015,24 +1058,40 @@ mod tests {
     }
 
     /// The most the picture was behind, and the longest it stood still.
-    fn worst(shown: &[(f64, f64)]) -> (f64, f64) {
+    fn worst(shown: &[(f64, f64)], speed: Speed) -> (f64, f64) {
         let t0 = shown[0].0;
-        (shown.iter().map(|(now, at)| now - t0 - at).fold(0.0, f64::max), shown.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max))
+        (shown.iter().map(|(now, at)| now - t0 - at / speed.factor()).fold(0.0, f64::max), shown.windows(2).map(|w| w[1].0 - w[0].0).fold(0.0, f64::max))
     }
 
     #[test]
     fn a_fast_computer_shows_every_frame() {
-        let shown = play(60.0, 10.0, 0.004, 0.004);
-        assert_eq!(shown.len(), 600);
-        assert!(worst(&shown).0 < 0.02);
+        for (speed, video) in [(Speed::default(), 10.0), (Speed::ALL[0], 10.0)] {
+            let shown = play(60.0, video, 0.004, 0.004, speed);
+            assert_eq!(shown.len(), 600);
+            assert!(worst(&shown, speed).0 < 0.02);
+        }
+    }
+
+    #[test]
+    fn at_double_speed_the_picture_keeps_up_too() {
+        // 120 frames a second to get through: 6 ms to decode one, 12 to convert.
+        let double = Speed::ALL[5];
+        let shown = play(60.0, 20.0, 0.006, 0.012, double);
+        let (behind, still) = worst(&shown, double);
+        assert!(behind < 0.15 && still < 0.1, "{behind} behind, still for {still}");
+        // And one that can't be decoded that fast jumps ahead.
+        let shown = play(60.0, 60.0, 0.015, 0.005, double);
+        let (behind, still) = worst(&shown, double);
+        assert!(behind < 5.0 && still < 0.6, "{behind} behind, still for {still}");
+        assert!(shown.windows(2).all(|w| w[1].1 > w[0].1), "never back");
     }
 
     #[test]
     fn frames_too_slow_to_convert_are_left_out_and_the_video_keeps_its_speed() {
         // 60 fps, 10 ms to decode and 12 to convert: in slow motion if every
         // frame were shown (13 s for 10).
-        let shown = play(60.0, 10.0, 0.010, 0.012);
-        let (behind, still) = worst(&shown);
+        let shown = play(60.0, 10.0, 0.010, 0.012, Speed::default());
+        let (behind, still) = worst(&shown, Speed::default());
         assert!(behind < 0.15 && still < 0.1, "{behind} behind, still for {still}");
         assert!(shown.len() > 250, "{} shown", shown.len());
     }
@@ -1040,15 +1099,16 @@ mod tests {
     #[test]
     fn a_video_too_slow_to_decode_jumps_ahead_to_the_sound() {
         // 60 fps, 25 ms a frame: 60 s of video would take 90 to decode.
-        let shown = play(60.0, 60.0, 0.025, 0.005);
-        let (behind, still) = worst(&shown);
+        let shown = play(60.0, 60.0, 0.025, 0.005, Speed::default());
+        let (behind, still) = worst(&shown, Speed::default());
         assert!(behind < 5.0 && still < 0.6, "{behind} behind, still for {still}");
         assert!(shown.windows(2).all(|w| w[1].1 > w[0].1), "never back");
     }
 
     #[test]
     fn after_a_wait_for_the_download_the_video_goes_on_where_it_was() {
-        let pace = Pace::default();
+        let ctl = Ctl::default();
+        let pace = Pace::new(&ctl);
         let start = Instant::now();
         let at = |secs: f64| start + Duration::from_secs_f64(secs);
         assert_eq!(pace.arrived(0.0, at(0.0)), Arrival::Show);
@@ -1056,17 +1116,35 @@ mod tests {
         assert_eq!(pace.arrived(0.033, at(3.0)), Arrival::Stalled);
         pace.shown(0.033, at(3.0));
         assert_eq!(pace.arrived(0.066, at(3.01)), Arrival::Show);
-        assert_eq!(pace.clock.get(), Some((at(3.0), 0.033)));
+        assert_eq!(*ctl.clock.lock().unwrap(), Some((at(3.0), 0.033)));
     }
 
     #[test]
     fn a_seek_shows_nothing_before_its_place() {
-        let pace = Pace::default();
+        let ctl = Ctl::default();
+        let pace = Pace::new(&ctl);
         let now = Instant::now();
         pace.sought(5.0);
         assert_eq!(pace.arrived(4.0, now), Arrival::Skip);
         assert_eq!(pace.arrived(5.0, now), Arrival::Show);
         assert_eq!(pace.jump_ahead(), None);
+    }
+
+    #[test]
+    fn changing_speed_resets_the_clock_anchor_without_jumping() {
+        let ctl = Ctl::default();
+        let start = Instant::now();
+        let switch = start + Duration::from_secs(3);
+        ctl.set_clock(Some((start, 12.0)));
+        ctl.set_speed(Speed::ALL[5], switch);
+        assert_eq!(ctl.picture_at(switch), Some(15.0));
+        assert_eq!(ctl.picture_at(switch + Duration::from_secs(2)), Some(19.0));
+        assert_eq!(ctl.delay_until(19.0, switch), Duration::from_secs(2));
+        ctl.set_clock(None);
+        ctl.set_speed(Speed::ALL[0], switch);
+        assert_eq!(ctl.picture_at(switch), None);
+        assert_eq!(ctl.delay_until(29.0, switch), Duration::ZERO);
+        assert_eq!(ctl.delay_until(30.0, switch), Duration::from_secs(2));
     }
 
     #[test]
@@ -1108,10 +1186,23 @@ mod tests {
     }
 
     #[test]
+    fn a_seek_discards_buffered_sound_and_its_overlap() {
+        let (tx, rx) = sync_channel::<Block>(4);
+        let ctl = Arc::new(Ctl::default());
+        let mut audio = Tempo::new(source(rx, &ctl), ctl.playback.clone());
+        ctl.playback.set_speed(Speed::ALL[0]);
+        tx.send((0, 0.0, vec![0.25; 100])).unwrap();
+        assert_eq!(audio.next(), Some(0.25));
+        ctl.playback.generation.store(1, Ordering::Relaxed);
+        tx.send((1, 0.0, vec![0.5; 100])).unwrap();
+        assert_eq!(audio.next(), Some(0.5));
+    }
+
+    #[test]
     fn sound_from_before_a_seek_is_dropped() {
         let (tx, rx) = sync_channel::<Block>(16);
         let ctl = Arc::new(Ctl::default());
-        ctl.audio_gen.store(1, Ordering::Relaxed);
+        ctl.playback.generation.store(1, Ordering::Relaxed);
         tx.send((0, 0.0, vec![1.0; 100])).unwrap();
         tx.send((1, 0.0, vec![2.0; 100])).unwrap();
         assert_eq!(source(rx, &ctl).next(), Some(2.0));

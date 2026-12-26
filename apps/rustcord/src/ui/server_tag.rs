@@ -385,7 +385,8 @@ impl RustCord {
             );
             let r = info_box(&p, t, pos2(x0, y), left_w, &warn);
             if text_link(ui, &part_rects(&warn, pos2(r.left() + 43.0, r.top() + 9.0), 1), egui::Id::new("ss_tag_visibility_link"), t.text_link) {
-                acts.push(Act::Note(tr("RustCord can't change a Server Profile's visibility yet.")));
+                ui.data_mut(|d| d.insert_temp(egui::Id::new(super::profile_page::TO_VISIBILITY), true));
+                acts.push(Act::Goto(Page::Overview));
             }
             y += r.height();
         }

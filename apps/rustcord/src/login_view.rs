@@ -231,9 +231,9 @@ pub struct LoginView {
     ctx: egui::Context,
 }
 
-fn https_host(value: &str) -> Option<String> {
+pub(crate) fn https_host(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
-    (url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
+    (url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none())
         .then(|| url.host_str().map(str::to_ascii_lowercase))
         .flatten()
 }
@@ -247,6 +247,21 @@ fn allowed_navigation(value: &str) -> bool {
         Some(h) => h == "discord.com" || h == "hcaptcha.com" || h.ends_with(".hcaptcha.com"),
         None => value == "about:blank",
     }
+}
+
+/// Whether the window may load `url`. On Linux wry asks about the frames in the
+/// page too (`frames`), without saying so: there the captchas Discord's own page
+/// permits pass, and `hold_page` keeps the page itself on Discord.
+pub(crate) fn may_load(url: &str, frames: bool) -> bool {
+    let path = || url::Url::parse(url).map(|u| u.path().to_string()).unwrap_or_default();
+    allowed_navigation(url)
+        || frames
+            && match https_host(url).as_deref() {
+                Some("challenges.cloudflare.com") => true,
+                Some("www.google.com" | "recaptcha.google.com") => path().starts_with("/recaptcha/"),
+                Some("discordapp.com") => path() == "/domain-migration",
+                _ => url == "about:srcdoc",
+            }
 }
 
 /// Scheme + host + path, without query strings or fragments (which can carry
@@ -478,7 +493,7 @@ impl LoginView {
             .with_background_color((background.r(), background.g(), background.b(), 255))
             .with_initialization_script(script)
             .with_navigation_handler(move |url| {
-                if allowed_navigation(&url) {
+                if may_load(&url, cfg!(target_os = "linux")) {
                     return true;
                 }
                 // A link off Discord (help pages, terms): the browser opens it.
@@ -578,6 +593,8 @@ impl LoginView {
             })
             .with_bounds(bounds(rect, pixels_per_point));
         let view = build_hidden(builder, parent).map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
+        #[cfg(target_os = "linux")]
+        crate::embed_view::hold_page(&view, allowed_navigation);
         let (send_failed, failed) = sync_channel(1);
         let unreachable = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
@@ -664,9 +681,26 @@ mod tests {
     }
 
     #[test]
+    fn discords_other_captchas_load_in_the_page_but_never_as_the_page() {
+        for frame in [
+            "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x",
+            "https://www.google.com/recaptcha/enterprise/anchor?k=1",
+            "https://recaptcha.google.com/recaptcha/enterprise/bframe",
+            "https://discordapp.com/domain-migration",
+            "about:srcdoc",
+        ] {
+            assert!(may_load(frame, true) && !may_load(frame, false), "{frame}");
+        }
+        for other in ["https://www.google.com/search?q=recaptcha", "https://discordapp.com/login", "https://cloudflare.com/", "http://challenges.cloudflare.com/", "data:text/html,x"] {
+            assert!(!may_load(other, true), "{other}");
+        }
+        assert!(may_load("https://discord.com/login", true) && may_load("https://discord.com/login", false));
+    }
+
+    #[test]
     fn only_discord_and_hcaptcha_may_load() {
         assert!(allowed_navigation("https://discord.com/login") && allowed_navigation("https://newassets.hcaptcha.com/x") && allowed_navigation("about:blank"));
-        for other in ["http://discord.com/login", "https://discord.com.example.com/", "https://discord.com@example.com/", "https://examplehcaptcha.com/", "file:///C:/x"] {
+        for other in ["https://discord.com:8888/login", "http://discord.com/login", "https://discord.com.example.com/", "https://discord.com@example.com/", "https://examplehcaptcha.com/", "file:///C:/x"] {
             assert!(!allowed_navigation(other), "{other}");
         }
         assert!(discord_origin("https://discord.com/api/v9/auth/login") && !discord_origin("https://canary.discord.com.example.com/"));

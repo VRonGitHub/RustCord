@@ -1,6 +1,8 @@
 //! Editable keyboard shortcuts: the combinations recorded in Settings →
 //! Keybinds for RustCord's own shortcuts, replacing the built-in ones.
 
+use crate::app::RustCord;
+use crate::hotkey::{Pressed, Toggle};
 use eframe::egui::{self, Key, Modifiers};
 use std::collections::BTreeMap;
 
@@ -46,7 +48,7 @@ impl Binding {
     /// is Ctrl + Alt; ⌥ on macOS).
     pub fn edits_text(&self, mac: bool) -> bool {
         let Some(key) = self.key() else { return false };
-        let character = key.symbol_or_name().chars().count() == 1 && !matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
+        let character = (key.symbol_or_name().chars().count() == 1 || key == Key::Quote) && !matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
         let typed = if mac { self.alt && !self.modifier } else { self.alt && self.modifier && !self.shift };
         let moves = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End | Key::Backspace | Key::Delete);
         let edits = matches!(key, Key::A | Key::C | Key::X | Key::V | Key::Z | Key::Y | Key::Insert);
@@ -97,6 +99,75 @@ pub fn stop_recording(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<String>(egui::Id::new(RECORDING)));
 }
 
+impl RustCord {
+    /// The Custom Keybinds that do what a button in the app does.
+    pub(crate) fn more_keybinds(&mut self, ctx: &egui::Context, pressed: Pressed) {
+        let in_voice = self.voice.is_some();
+        if pressed.has(Toggle::Camera) && self.voice.as_ref().is_some_and(|v| v.connected) {
+            self.toggle_camera();
+        }
+        if pressed.has(Toggle::VoiceMode) {
+            self.voice_ui.prefs.push_to_talk ^= true;
+            self.voice_ui.changed();
+        }
+        // (A DM's call has the DM itself for its chat.)
+        if let Some(call) = self.voice.as_ref().filter(|v| pressed.has(Toggle::VoiceChat) && v.guild.is_some()).map(|v| v.channel) {
+            // With the call not on screen, it opens with its chat.
+            if self.current_channel == Some(call) {
+                self.golive_ui.chat_open ^= true;
+            } else {
+                self.open_call_view();
+                self.golive_ui.chat_open = true;
+            }
+        }
+        if pressed.has(Toggle::Soundboard) && in_voice {
+            self.soundboard_at_pointer(ctx);
+        }
+        if pressed.has(Toggle::Clip) {
+            self.save_clip();
+        }
+        if pressed.has(Toggle::Disconnect) && in_voice {
+            self.leave_voice();
+        }
+        let elsewhere = |id| self.voice.as_ref().is_none_or(|v| v.channel != id);
+        if let Some(channel) = self.voice_ui.prefs.switch_voice_channel.filter(|id| pressed.has(Toggle::SwitchVoice) && elsewhere(*id) && self.store.channels.contains_key(id)) {
+            self.join_voice(channel);
+        }
+        if pressed.has(Toggle::Back) != pressed.has(Toggle::Forward) {
+            self.navigate_history(pressed.has(Toggle::Forward));
+        }
+        if self.switcher.is_none() && !self.settings_open {
+            if pressed.has(Toggle::NewTab) {
+                self.open_new_tab_picker(ctx);
+            }
+            if pressed.has(Toggle::CloseTab) && self.tabs.len() > 1 {
+                self.close_tab(self.tabs.active_id());
+            }
+            if pressed.has(Toggle::NextTab) != pressed.has(Toggle::PreviousTab) {
+                if let Some(id) = self.tabs.beside(pressed.has(Toggle::NextTab)) {
+                    self.switch_tab(id);
+                }
+            }
+        }
+        if pressed.has(Toggle::QuickSwitcher) {
+            if self.switcher.is_some() {
+                self.close_switcher(ctx);
+            } else {
+                self.open_switcher(ctx);
+            }
+        }
+    }
+
+    /// Opens the soundboard where the pointer is (Discord's keybinds do), or closes it.
+    pub(crate) fn soundboard_at_pointer(&mut self, ctx: &egui::Context) {
+        if self.voice.is_none() && !self.soundboard_open() {
+            return;
+        }
+        let at = ctx.input(|i| i.pointer.latest_pos()).unwrap_or_else(|| ctx.screen_rect().center());
+        self.toggle_soundboard(egui::Rect::from_center_size(at, egui::Vec2::ZERO));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,6 +183,7 @@ mod tests {
         }
         assert!(keys(Key::Z, true, false, true).edits_text(false));
         // AltGr + E is Ctrl + Alt + E, and ⌥ E types on macOS.
+        assert!(keys(Key::Quote, true, true, false).edits_text(false));
         assert!(keys(Key::E, true, true, false).edits_text(false));
         assert!(keys(Key::E, false, true, false).edits_text(true) && !keys(Key::E, false, true, false).edits_text(false));
         for free in [keys(Key::M, true, false, true), keys(Key::K, true, false, false), keys(Key::F2, false, false, false), keys(Key::ArrowUp, true, true, false)] {

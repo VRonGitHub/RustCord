@@ -782,8 +782,6 @@ impl RustCord {
 
         // The row: 15 px above and below a 26 px line of pills, which wrap
         // 6 px apart.
-        let buttons = 1.0 + if self.prefs.send_button { 1.0 } else { 0.0 };
-        let width = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
         ui.spacing_mut().item_spacing.x = 0.0;
         // The app's icon where "+" was; its name on hover.
         ui.add_space(11.0);
@@ -800,6 +798,8 @@ impl RustCord {
             }
         }
         ui.add_space(12.0);
+        let right_chrome = 32.0 + if self.prefs.send_button { 40.0 } else { 0.0 } + 12.0;
+        let width = (ui.available_width() - right_chrome).max(60.0);
         let mut tail_resp: Option<egui::Response> = None;
         let area = ui
             .allocate_ui_with_layout(vec2(width, 56.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -843,16 +843,18 @@ impl RustCord {
                         p.rect_filled(key_r, egui::Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, t.surface_high);
                         p.galley(pos2(key_r.left() + 8.0, key_r.center().y - key.size().y / 2.0), key, t.text_normal);
                         p.rect_stroke(r.shrink(0.5), 4.0, Stroke::new(1.0_f32, border));
-                        let mut x = key_r.right() + 8.0;
+                        let chip_limit = (r.right() - 12.0).max(r.left());
+                        let mut x = (key_r.right() + 8.0).min(chip_limit);
                         if let Some(g) = chip {
+                            let clip = p.with_clip_rect(r.with_max_x(chip_limit).intersect(p.clip_rect()));
                             let cr = Rect::from_min_size(pos2(x - 2.0, r.center().y - g.size().y / 2.0), vec2(g.size().x + 4.0, g.size().y));
                             if opt.pick.as_ref().is_some_and(|p| p.kind == PickKind::Mention) {
-                                p.rect_filled(cr, 3.0, picked_bg);
+                                clip.rect_filled(cr, 3.0, picked_bg);
                             }
-                            p.galley(pos2(x, cr.top()), g, t.text_normal);
-                            x += chip_w;
+                            clip.galley(pos2(x, cr.top()), g, t.text_normal);
+                            x = (x + chip_w).min(chip_limit);
                         }
-                        let field = Rect::from_min_max(pos2(x, r.top() + 2.0), pos2(r.right() - 8.0, r.bottom() - 2.0));
+                        let field = Rect::from_min_max(pos2(x, r.top() + 2.0), pos2((r.right() - 8.0).max(x), r.bottom() - 2.0));
                         let before = opt.text.clone();
                         let out = ui.put(
                             field,
@@ -1254,12 +1256,8 @@ impl RustCord {
             if sigil == '@' {
                 // Members RustCord hasn't met yet: asked for as the typed
                 // user / mentionable options ask.
-                if let Some(g) = guild.filter(|_| !q.is_empty()) {
-                    let key = (g, q.clone());
-                    if self.compose.mention_searched.as_ref() != Some(&key) {
-                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
-                        self.compose.mention_searched = Some(key);
-                    }
+                if let Some(g) = guild {
+                    self.member_search.borrow_mut().want(g, &q, crate::member_search::USUAL, std::time::Instant::now());
                 }
                 let mut members: Vec<(u8, Row)> = self
                     .mention_pool(ch)
@@ -1295,11 +1293,7 @@ impl RustCord {
         if matches!(k, USER | MENTIONABLE) {
             // Members RustCord hasn't met yet: asked for as Discord's list asks.
             if let Some(g) = guild.filter(|_| !q.is_empty()) {
-                let key = (g, q.clone());
-                if self.compose.mention_searched.as_ref() != Some(&key) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
-                    self.compose.mention_searched = Some(key);
-                }
+                self.member_search.borrow_mut().want(g, &q, crate::member_search::USUAL, std::time::Instant::now());
             }
             let mut members: Vec<(u8, Row)> = self
                 .mention_pool(ch)
@@ -1436,17 +1430,8 @@ impl RustCord {
             }
         }
         let nonce = Id::from_timestamp_ms(crate::app::now_ms()).0.to_string();
-        let mut body = json!({
-            "type": 4,
-            "application_id": d.cmd["application_id"],
-            "channel_id": ch.to_string(),
-            "session_id": session_id,
-            "data": command_data(&d.cmd, &d.path, options),
-            "nonce": nonce,
-        });
-        if let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) {
-            body["guild_id"] = json!(g.to_string());
-        }
+        let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+        let body = super::context_apps::interaction_body(4, &d.cmd["application_id"], guild, ch, &session_id, command_data(&d.cmd, &d.path, options), &nonce);
         self.api("cmd:ac", reqwest::Method::POST, "/interactions", Some(body));
         if let Some(state) = self.compose.command_auto.options.get_mut(focused) {
             state.pending = Some((nonce, query.to_string(), Instant::now()));

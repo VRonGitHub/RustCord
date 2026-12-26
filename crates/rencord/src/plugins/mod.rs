@@ -3,15 +3,19 @@
 
 mod always_trust;
 mod anonymise_file_names;
+pub mod chat_exporter;
 pub mod better_folders;
 pub mod better_gif_picker;
 pub mod better_sessions;
 mod better_nsfw_tag;
+pub mod better_upload_button;
 mod clear_urls;
 mod compress_to_fit;
 pub mod do_not_track;
 pub mod fake_nitro;
 pub mod fake_message;
+pub mod fix_images_quality;
+pub mod gif_cache;
 mod game_activity_toggle;
 mod member_count;
 mod message_logger;
@@ -23,6 +27,7 @@ mod no_reply_mention;
 pub mod open_in_app;
 pub mod pin_dms;
 mod platform_indicators;
+pub mod preview_message;
 mod reverse_image_search;
 mod send_timestamps;
 pub mod server_details;
@@ -31,6 +36,7 @@ mod silent_message_toggle;
 mod silent_typing;
 pub mod spotify_controls;
 pub mod staff_tag;
+pub mod super_reaction_tweaks;
 mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
@@ -40,19 +46,24 @@ pub mod view_profile_picture;
 pub mod vencord_ui;
 pub mod voice_chat_double_click;
 pub mod voice_messages;
+pub mod volume_booster;
 
 pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
+pub use chat_exporter::ChatExporter;
 pub use better_folders::BetterFolders;
 pub use better_gif_picker::BetterGifPicker;
 pub use better_sessions::BetterSessions;
 pub use better_nsfw_tag::BetterNsfwTag;
+pub use better_upload_button::BetterUploadButton;
 pub use clear_urls::ClearUrls;
 pub use compress_to_fit::CompressToFit;
 pub use do_not_track::DoNotTrack;
 pub use fake_nitro::FakeNitro;
 pub use fake_message::FakeMessage;
+pub use fix_images_quality::FixImagesQuality;
 pub use game_activity_toggle::GameActivityToggle;
+pub use gif_cache::GifCache;
 pub use member_count::MemberCount;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
@@ -61,7 +72,9 @@ pub use no_blocked_messages::NoBlockedMessages;
 pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
 pub use open_in_app::OpenInApp;
+pub use pin_dms::PinDMs;
 pub use platform_indicators::PlatformIndicators;
+pub use preview_message::PreviewMessage;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
 pub use server_details::ServerDetails;
@@ -70,9 +83,10 @@ pub use silent_message_toggle::SilentMessageToggle;
 pub use silent_typing::SilentTyping;
 pub use spotify_controls::SpotifyControls;
 pub use staff_tag::StaffTag;
+pub use super_reaction_tweaks::SuperReactionTweaks;
 pub use text_replace::TextReplace;
 pub use translate::Translate;
-pub use ui_plugins::{CallTimer, Dock, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
+pub use ui_plugins::{AccountPanelServerProfile, CallTimer, Dock, FixSpotifyEmbeds, FullSearchContext, NoProfileThemes, PermissionsViewer, Petpet, PictureInPicture, ReadAllNotificationsButton, ShowMeYourName, TypingIndicator, TypingTweaks};
 pub use unindent::Unindent;
 pub use usrbg::Usrbg;
 pub use view_profile_picture::ViewProfilePicture;
@@ -81,6 +95,7 @@ pub use vencord_ui::{
 };
 pub use voice_chat_double_click::VoiceChatDoubleClick;
 pub use voice_messages::VoiceMessages;
+pub use volume_booster::VolumeBooster;
 
 pub mod copy_user_urls;
 pub mod custom_rpc;
@@ -128,6 +143,13 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ShowMeYourName),
         Box::new(TypingIndicator),
         Box::new(TypingTweaks),
+        Box::new(AccountPanelServerProfile),
+        Box::new(FullSearchContext),
+        Box::new(PermissionsViewer),
+        Box::new(PictureInPicture),
+        Box::new(Petpet),
+        Box::new(FixSpotifyEmbeds),
+        Box::new(NoProfileThemes),
         Box::new(CallTimer),
         Box::new(Dock),
         Box::new(AlwaysTrust),
@@ -135,7 +157,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
         Box::new(BetterFolders),
-        Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
@@ -159,6 +180,14 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ServerListIndicators),
         Box::new(ShowTimeoutDuration),
         Box::new(VoiceChatDoubleClick),
+        Box::new(GifCache),
+        Box::new(ChatExporter),
+        Box::new(PinDMs),
+        Box::new(VolumeBooster),
+        Box::new(BetterUploadButton),
+        Box::new(PreviewMessage),
+        Box::new(FixImagesQuality),
+        Box::new(SuperReactionTweaks),
         Box::new(copy_user_urls::CopyUserURLs),
         Box::new(copy_emoji_markdown::CopyEmojiMarkdown),
         Box::new(voice_download::VoiceDownload),

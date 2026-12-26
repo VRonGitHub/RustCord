@@ -14,6 +14,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+#[path = "ss_app_permissions.rs"]
+mod app_permissions;
+
 // ---- Integrations -----------------------------------------------------------------
 
 /// The names Discord gives new webhooks (one at random).
@@ -71,6 +74,8 @@ enum View {
     Overview,
     Webhooks,
     Followed,
+    /// One app's page.
+    App(Id),
 }
 
 #[derive(Clone, Default)]
@@ -82,6 +87,7 @@ struct IntegrationsUi {
     confirm: Option<Confirm>,
     /// When "Copy Webhook URL" was clicked, and for which webhook.
     copied: Option<(Id, f64)>,
+    perms: app_permissions::PermsUi,
 }
 
 #[derive(Clone)]
@@ -122,6 +128,8 @@ enum Call {
     Save(Place, Id),
     Delete(Place, Id),
     RemoveApp(Id, Id),
+    /// Server, app and the command (the app's own id: the whole app).
+    SavePerms(Id, Id, Id),
 }
 
 /// Drop a closed panel's avatar preview from egui's image cache.
@@ -201,13 +209,14 @@ impl RustCord {
                 acts.push(Act::Refetch(at.tag(), at.path()));
             }
             if apps {
-                acts.push(Act::Refetch(tag_integrations(g), format!("/guilds/{g}/integrations?include_applications=true")));
+                acts.push(Act::Refetch(tag_integrations(g), format!("/guilds/{g}/integrations?include_applications=true&include_role_connections_metadata=true")));
             }
         }
         s.calls.poll(self, acts, integration_done);
         match s.view {
             View::Overview => self.integrations_overview(ui, t, acts, at, &mut s, webhooks, apps),
             View::Webhooks | View::Followed => self.webhook_list(ui, t, acts, at, &mut s),
+            View::App(app) => self.app_page(ui, t, acts, at.guild, app, &mut s),
         }
         self.integrations_confirm(ui, t, acts, at, &mut s);
         ui.data_mut(|d| d.insert_temp(id, s));
@@ -258,9 +267,9 @@ impl RustCord {
             }
             ui.label(bold(tr("Bots and Apps")).size(16.0).color(t.header_primary));
             ui.add_space(12.0);
-            let path = format!("/guilds/{g}/integrations?include_applications=true");
+            let path = format!("/guilds/{g}/integrations?include_applications=true&include_role_connections_metadata=true");
             if let Some(v) = self.ss_loaded(ui, t, &tag_integrations(g), &path, acts) {
-                self.app_rows(ui, t, s, v.as_array().map(Vec::as_slice).unwrap_or(&[]));
+                self.app_rows(ui, t, acts, g, s, v.as_array().map(Vec::as_slice).unwrap_or(&[]));
             }
         }
     }
@@ -448,17 +457,8 @@ impl RustCord {
                         let saving = calls.busy(|c| matches!(c, Call::Save(_, s) if *s == id));
                         let valid = length_ok(&d.name, 1, 80) && d.channel.is_some();
                         if super::btn(ui, t, Btn::Positive, if saving { "Saving…" } else { "Save Changes" }, valid && !saving).clicked() {
-                            let mut body = serde_json::Map::new();
-                            if d.name.trim() != super::vstr(w, "name") {
-                                body.insert("name".into(), json!(d.name.trim()));
-                            }
-                            if d.channel != super::vid(w, "channel_id") {
-                                body.insert("channel_id".into(), super::opt_id(d.channel));
-                            }
-                            if let Some(a) = &d.avatar {
-                                body.insert("avatar".into(), json!(&*a.data_uri));
-                            }
-                            calls.start(acts, Call::Save(at, id), move |app, tag| app.api(tag, Method::PATCH, format!("/webhooks/{id}"), Some(Value::Object(body))));
+                            let body = webhook_body(w, &d.name, d.channel, d.avatar.as_ref().map(|a| &*a.data_uri));
+                            calls.start(acts, Call::Save(at, id), move |app, tag| app.api(tag, Method::PATCH, format!("/webhooks/{id}"), Some(body)));
                         }
                         ui.add_space(8.0);
                         if super::link(ui, "Reset", t.text_normal).clicked() {
@@ -475,7 +475,7 @@ impl RustCord {
 
     /// Bots and Apps: each app's icon, name, when and by whom it was added,
     /// and Remove.
-    fn app_rows(&self, ui: &mut Ui, t: &Theme, s: &mut IntegrationsUi, list: &[Value]) {
+    fn app_rows(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, s: &mut IntegrationsUi, list: &[Value]) {
         let mut any = false;
         for i in list {
             let (Some(id), Some(app)) = (super::vid(i, "id"), i.get("application").filter(|a| a.is_object())) else { continue };
@@ -492,7 +492,7 @@ impl RustCord {
             };
             let av = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(40.0, 40.0));
             super::super::paint_avatar(ui, av, icon_url, name);
-            let p = ui.painter_at(Rect::from_min_max(r.min, pos2(r.right() - 110.0, r.bottom())));
+            let p = ui.painter_at(Rect::from_min_max(r.min, pos2(r.right() - 210.0, r.bottom())));
             let x = av.right() + 12.0;
             let title = p.text(pos2(x, r.center().y - 10.0), Align2::LEFT_CENTER, name, super::bold_font(15.0), t.header_primary);
             if bot.is_some() {
@@ -513,10 +513,66 @@ impl RustCord {
             } else if super::super::put_over(ui, button, |ui: &mut Ui| super::btn(ui, t, Btn::Critical, "Remove", true)).clicked() {
                 s.confirm = Some(Confirm::RemoveApp { id, name: name.to_string() });
             }
+            let manage = button.translate(vec2(-108.0, 0.0));
+            if let Some(application) = super::vid(app, "id") {
+                if super::super::put_over(ui, manage, |ui: &mut Ui| super::btn(ui, t, Btn::Secondary, "Manage", true)).clicked() {
+                    s.view = View::App(application);
+                    s.perms = Default::default();
+                    for (tag, path) in app_permissions::fetches(g, application) {
+                        // The app's own list answers 404 until something is set.
+                        let raw = tag.starts_with("ss:app-perms:");
+                        acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
+                            if raw {
+                                app.api_raw(&tag, Method::GET, path, None);
+                            } else {
+                                app.api(&tag, Method::GET, path, None);
+                            }
+                        })));
+                    }
+                }
+            }
             ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0_f32, t.border_subtle));
         }
         if !any {
             super::help(ui, t, "No apps have been added to this server yet.");
+        }
+    }
+
+    fn app_page(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, application: Id, s: &mut IntegrationsUi) {
+        // One command's permissions stand alone, as in Discord's window for them.
+        if s.perms.in_command() {
+            return self.app_permissions(ui, t, acts, g, application, &mut s.perms, &mut s.calls);
+        }
+        if super::back_link(ui, t).clicked() {
+            if s.perms.unsaved() {
+                acts.push(Act::Run(Box::new(|app: &mut RustCord| crate::ui::server_settings::nag_save_bar(&app.ctx))));
+            } else {
+                s.view = View::Overview;
+                return;
+            }
+        }
+        let found = match self.api_result(&tag_integrations(g)) {
+            Some(Ok(v)) => v.as_array().and_then(|l| l.iter().find(|i| i.get("application").and_then(|a| super::vid(a, "id")) == Some(application))),
+            _ => None,
+        };
+        let Some(i) = found else { return };
+        let app = &i["application"];
+        let name = super::vstr(app, "name");
+        ui.label(bold(name).size(20.0).color(t.header_primary));
+        ui.add_space(12.0);
+        if !super::vstr(app, "description").is_empty() {
+            ui.label(RichText::new(super::vstr(app, "description")).size(14.0).color(t.text_normal));
+            ui.add_space(8.0);
+        }
+        if let Some(id) = super::vid(i, "id") {
+            if super::btn(ui, t, Btn::Critical, "Remove", !s.calls.busy(|c| matches!(c, Call::RemoveApp(..)))).clicked() {
+                s.confirm = Some(Confirm::RemoveApp { id, name: name.to_string() });
+            }
+        }
+        // Only apps with slash or menu commands have permissions for them.
+        if i["scopes"].as_array().is_some_and(|a| a.iter().any(|v| v == "applications.commands")) {
+            super::divider(ui, t);
+            self.app_permissions(ui, t, acts, g, application, &mut s.perms, &mut s.calls);
         }
     }
 
@@ -556,6 +612,17 @@ impl RustCord {
     }
 }
 
+/// Web sends the whole webhook as loaded, with the edited fields replaced.
+fn webhook_body(w: &Value, name: &str, channel: Option<Id>, avatar: Option<&str>) -> Value {
+    let mut body = w.clone();
+    body["name"] = json!(name.trim());
+    body["channel_id"] = super::opt_id(channel);
+    if let Some(avatar) = avatar {
+        body["avatar"] = json!(avatar);
+    }
+    body
+}
+
 /// The webhook avatar picker (after the frame: the file dialog blocks).
 fn pick_avatar(app: &mut RustCord, at: Place, webhook: Id) {
     let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an avatar")).add_filter(tr("Images"), &super::IMAGE_EXTS).pick_file() else {
@@ -586,6 +653,7 @@ fn integration_done(app: &mut RustCord, call: Call, r: Result<Value, String>) {
                 Call::Save(..) => "Couldn't save the webhook",
                 Call::Delete(..) => "Couldn't delete the webhook",
                 Call::RemoveApp(..) => "Couldn't remove the app",
+                Call::SavePerms(..) => "Couldn't save the command permissions",
             };
             app.toast(format!("{}: {e}", tr(what)), true);
             return;
@@ -631,7 +699,14 @@ fn integration_done(app: &mut RustCord, call: Call, r: Result<Value, String>) {
                 }
             });
         }
-        Call::RemoveApp(g, id) => app.ss_list_remove(&tag_integrations(g), |i| super::vid(i, "id") == Some(id)),
+        Call::RemoveApp(g, id) => {
+            app.ss_list_remove(&tag_integrations(g), |i| super::vid(i, "id") == Some(id));
+            with_state::<IntegrationsUi>(app, Place { guild: g, channel: None }.id(), |s| s.view = View::Overview);
+        }
+        Call::SavePerms(g, application, command) => {
+            app_permissions::saved(app, g, application, command, &v);
+            with_state::<IntegrationsUi>(app, Place { guild: g, channel: None }.id(), |s| s.perms.edited_saved());
+        }
     }
     forget_avatar(&app.ctx, closed);
 }
@@ -879,4 +954,16 @@ fn template_done(app: &mut RustCord, call: TemplateCall, r: Result<Value, String
     let list = if matches!(call, TemplateCall::Delete(_)) { json!([]) } else { json!([v]) };
     app.api_results.insert(tag_templates(g), Ok(list));
     with_state::<TemplateUi>(app, template_id(g), |s| s.form = None);
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn a_webhook_save_sends_the_whole_webhook() {
+        let w = json!({ "id": "1", "type": 1, "name": "a", "avatar": "hash", "channel_id": "2", "token": "t" });
+        assert_eq!(webhook_body(&w, " b ", Some(Id(3)), None).to_string(), r#"{"id":"1","type":1,"name":"b","avatar":"hash","channel_id":"3","token":"t"}"#);
+        assert_eq!(webhook_body(&w, "a", Some(Id(2)), Some("data:x")).to_string(), r#"{"id":"1","type":1,"name":"a","avatar":"data:x","channel_id":"2","token":"t"}"#);
+    }
 }

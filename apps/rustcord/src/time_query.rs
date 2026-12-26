@@ -586,6 +586,17 @@ fn clock(t: &[&str]) -> Option<Clock> {
     Some(Clock { time: NaiveTime::from_hms_opt(h, m, s.unwrap_or(0))?, hour: true, second: s.is_some(), midnight: false })
 }
 
+/// A time typed on its own: "5:43 PM", "17:43", "17:43:20", "5pm", "17"…
+pub fn time_of_day(text: &str) -> Option<NaiveTime> {
+    let text = text.to_lowercase();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.as_slice() {
+        [w] if w.bytes().all(|b| b.is_ascii_digit()) => clock(&["at", w]),
+        w => clock(w),
+    }
+    .map(|c| c.time)
+}
+
 /// "am", "a.m.", "a" → false; "pm", "p.m.", "p" → true.
 fn meridiem_word(w: &str) -> Option<bool> {
     match w {

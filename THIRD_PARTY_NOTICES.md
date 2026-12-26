@@ -68,6 +68,37 @@ SOFTWARE.
 
 Emoji images are [Twemoji](https://github.com/jdecked/twemoji) (CC-BY 4.0), loaded from jsDelivr.
 
+## Project Phoenix
+
+Parts of RustCord follow or are adapted from [Project Phoenix](https://github.com/RoxasYTB/project-phoenix)
+(commit 91d022f), used under its MIT license (Project Phoenix is MIT OR Apache-2.0):
+
+| RustCord file | Adapted from |
+| --- | --- |
+| `apps/rustcord/src/ui/unread_pills.rs` (which pill shows, how far it scrolls) | `crates/phoenix-chat-ui/src/channel_unread_bar.rs` |
+| `apps/rustcord/src/emoticons.rs` (the list) | `crates/phoenix-text/src/emoticons.rs` |
+| `apps/rustcord/src/ui/typed_shortcuts.rs` (`silent_text`) | `crates/phoenix-backend/src/silent.rs` |
+| `apps/rustcord/src/desktop_shortcuts.rs` (the shortcuts portal) | `crates/phoenix-voice/src/hotkey.rs` |
+| `apps/rustcord/src/ui/summaries.rs` (the pill and its list) | `crates/phoenix-chat-ui/src/summaries.rs` |
+
+```
+MIT License
+
+Copyright (c) 2026 Discord Phoenix contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## VenPlugs' petpet
+
+The hand of `/petpet` (Rencord's petpet) is drawn from the ten frames of
+[VenPlugs/petpet](https://github.com/VenPlugs/petpet), Apache License 2.0. They aren't part of
+RustCord: they are downloaded, unchanged, when the command is used.
+
 ## emojibase
 
 `apps/rustcord/src/emoji_data.rs` (the emoji picker's list: Unicode's emoji in

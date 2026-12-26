@@ -96,6 +96,38 @@ pub struct Translation {
     /// What the theme's `backdrop-filter` does to the wallpaper behind its
     /// panels.
     pub backdrop: Backdrop,
+    /// Parts of Discord's layout a rule hides with
+    /// `display: none`, which RustCord leaves out too.
+    pub hidden: Vec<&'static str>,
+}
+
+/// Only unconditional selectors on the avatar itself, not its children or a
+/// hover state. A later declaration wins unless an earlier one was important.
+fn hidden_parts(css: &str) -> Vec<&'static str> {
+    let mut hidden = false;
+    let mut important = false;
+    each_rule(css, |selectors, body| {
+        if !selectors.split(',').any(|s| {
+            let s = s.trim();
+            if s == ".replyAvatar" {
+                return true;
+            }
+            let Some((tag, attr)) = s.strip_suffix(']').and_then(|s| s.split_once('[')) else { return false };
+            let Some((key, name)) = attr.split_once('=') else { return false };
+            tag.chars().all(|c| c.is_ascii_alphanumeric())
+                && matches!(key.trim(), "class*" | "class^" | "class")
+                && matches!(name.trim().trim_matches(['"', '\'']), "replyAvatar" | "replyAvatar_")
+        }) {
+            return;
+        }
+        for (name, value, priority) in declarations_flagged(body) {
+            if name.eq_ignore_ascii_case("display") && (priority || !important) {
+                hidden = value.eq_ignore_ascii_case("none");
+                important = priority;
+            }
+        }
+    });
+    if hidden { vec!["replyAvatar"] } else { Vec::new() }
 }
 
 /// A `backdrop-filter`'s share RustCord can copy: the wallpaper behind the
@@ -236,6 +268,7 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
     surfaces::translate(&css, class, &vars, &mut t);
     palette::infer(&css, class, &vars, &mut t);
     layout_warnings(&vars, &mut t.warnings);
+    t.hidden = hidden_parts(&css);
     t
 }
 
@@ -316,11 +349,23 @@ fn declarations(body: &str) -> impl Iterator<Item = (&str, &str)> {
     declarations_flagged(body).map(|(name, value, _)| (name, value))
 }
 
+/// Strip a trailing CSS `!important` flag (case-insensitive, allowing
+/// whitespace between `!` and `important`).
+fn strip_important(value: &str) -> (&str, bool) {
+    let v = value.trim();
+    if v.len() >= 9 && v.as_bytes()[v.len() - 9..].eq_ignore_ascii_case(b"important") {
+        if let Some(before) = v[..v.len() - 9].trim_end().strip_suffix('!') {
+            return (before.trim_end(), true);
+        }
+    }
+    (v, false)
+}
+
 /// [`declarations`], each with whether it is `!important`.
 fn declarations_flagged(body: &str) -> impl Iterator<Item = (&str, &str, bool)> {
     body.split(';').filter_map(|decl| decl.split_once(':')).map(|(name, value)| {
-        let value = value.trim();
-        (name.trim(), value.trim_end_matches("!important").trim(), value.ends_with("!important"))
+        let (value, important) = strip_important(value);
+        (name.trim(), value, important)
     })
 }
 
@@ -832,6 +877,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidden_parts() {
+        // The QuickCSS rule people use to hide avatars in replies.
+        let css = "/* Hide profile pictures in replies */\n[class*=\"replyAvatar\"] {\n    display: none !important;\n}";
+        assert_eq!(translate(css).hidden, vec!["replyAvatar"]);
+        // In a selector list, nested in @media, any spacing.
+        assert_eq!(translate("@media (min-width: 1px) { .a, div[class^=replyAvatar_] {display:none} }").hidden, vec!["replyAvatar"]);
+        // Not hidden: another property, only while hovered, or commented out.
+        assert!(translate("[class*=replyAvatar] { opacity: 0 }").hidden.is_empty());
+        assert!(translate("[class*=replyAvatar]:hover { display: none }").hidden.is_empty());
+        assert!(translate("/* [class*=replyAvatar] { display: none } */").hidden.is_empty());
+        assert!(translate("[class*=avatar] { display: none }").hidden.is_empty());
+        assert!(translate("[class*=replyAvatar] img { display: none }").hidden.is_empty());
+        assert!(translate(".replyAvatarWrapper { display: none }").hidden.is_empty());
+        assert!(translate("[class*=replyAvatar] { display: none; display: flex }").hidden.is_empty());
+        assert!(translate("[class*=replyAvatar] { display: none } [class*=replyAvatar] { display: flex }").hidden.is_empty());
+        assert_eq!(translate("[class*=replyAvatar] { display: none !important; display: flex }").hidden, vec!["replyAvatar"]);
+    }
+
+    #[test]
     fn colors() {
         assert_eq!(parse_color("#fff"), Some([255, 255, 255, 255]));
         assert_eq!(parse_color("#11223380"), Some([0x11, 0x22, 0x33, 0x80]));
@@ -1235,5 +1299,13 @@ mod tests {
         // Names stay names: whitespace folded, the absurd dropped.
         assert_eq!(families(&format!("  Comic   Sans MS ,, {} ", "x".repeat(65))), list(&["Comic Sans MS"]));
         assert_eq!(families(&"a,".repeat(40)).len(), 16);
+    }
+
+    #[test]
+    fn important_flag_is_case_insensitive() {
+        let decls: Vec<_> = declarations_flagged("a: #112233 !IMPORTANT; b: #445566 !Important; c: #778899 ! important; d: important").collect();
+        assert_eq!(decls, vec![("a", "#112233", true), ("b", "#445566", true), ("c", "#778899", true), ("d", "important", false)]);
+        let t = translate(".sidebar_abc123 { background: #112233 !IMPORTANT; } .sidebar_abc123 { background: #445566; }");
+        assert_eq!(t.palette.get("bg_secondary"), Some([0x11, 0x22, 0x33, 255]));
     }
 }

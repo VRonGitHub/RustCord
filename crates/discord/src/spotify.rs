@@ -4,10 +4,10 @@
 //! Settings → Experimental, which drives the Spotify app on your PC (or any
 //! of your devices) the way Spotify Connect does. Nothing plays in RustCord.
 //!
-//! The token is asked of Discord once and kept for 45 minutes (it lasts an
-//! hour), so controlling Spotify adds almost nothing to Discord's traffic.
+//! The link and its first token come with READY; Discord is asked for a new
+//! token only once Spotify refuses it (they last an hour).
 
-use crate::http::Http;
+use crate::http::{ApiError, Http};
 use crate::reqlog;
 use anyhow::{anyhow, Result};
 use reqwest::Method;
@@ -16,12 +16,93 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const API: &str = "https://api.spotify.com/v1";
-/// A cached token is used this long (Spotify's last an hour).
-const TOKEN_FOR: Duration = Duration::from_secs(45 * 60);
+/// Where Discord lists your linked accounts (READY has the same list).
+pub(crate) const CONNECTIONS: &str = "/users/@me/connections";
+/// Discord's answer for a link that Spotify no longer honours (CONNECTION_REVOKED).
+const CONNECTION_REVOKED: u64 = 40012;
+/// After a token Discord couldn't give: the first wait, doubled up to the second.
+const WAIT: (Duration, Duration) = (Duration::from_secs(30), Duration::from_secs(16 * 60));
 
-/// Your Spotify account ID and Discord's token for it, and when it came.
+/// The Spotify account linked to yours, as Discord last listed your connections.
 #[derive(Default)]
-pub(crate) struct TokenCache(Mutex<Option<(String, String, Instant)>>);
+pub(crate) struct Linked(Mutex<Link>);
+
+#[derive(Default)]
+struct Link {
+    account: Option<Account>,
+    /// A token Discord couldn't give: no new ask before `until`.
+    wait: Option<Wait>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Account {
+    id: String,
+    /// `None` once Spotify refused the last one.
+    token: Option<String>,
+    /// "Display Spotify as your status".
+    shown: bool,
+    revoked: bool,
+}
+
+struct Wait {
+    until: Instant,
+    fails: u32,
+    why: String,
+}
+
+impl Linked {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Link> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Take over Discord's list. As on web, a token already held stays: the list's may be older.
+    pub(crate) fn learn(&self, connections: &Value) {
+        let Some(list) = connections.as_array() else { return };
+        let mut link = self.lock();
+        let held = link.account.take();
+        link.account = list.iter().find(|c| c["type"] == "spotify").and_then(|c| {
+            let id = c["id"].as_str()?.to_string();
+            let token = held.filter(|h| h.id == id).and_then(|h| h.token).or_else(|| c["access_token"].as_str().map(String::from));
+            Some(Account { id, token, shown: c["show_activity"].as_bool() != Some(false), revoked: c["revoked"].as_bool() == Some(true) })
+        });
+        link.wait = None;
+    }
+
+    fn account(&self) -> Option<Account> {
+        self.lock().account.clone()
+    }
+
+    /// Spotify refused `token`; a newer one that has come meanwhile stays.
+    fn refused(&self, token: &str) {
+        if let Some(account) = self.lock().account.as_mut().filter(|a| a.token.as_deref() == Some(token)) {
+            account.token = None;
+        }
+    }
+
+    /// Why Discord isn't asked for a token yet, while it isn't.
+    fn waiting(&self, now: Instant) -> Option<String> {
+        self.lock().wait.as_ref().filter(|w| now < w.until).map(|w| w.why.clone())
+    }
+
+    /// Discord's answer to asking for a new token of `id`.
+    fn answered(&self, id: &str, token: std::result::Result<String, &anyhow::Error>, now: Instant) {
+        let mut link = self.lock();
+        let Some(account) = link.account.as_mut().filter(|a| a.id == id) else { return };
+        match token {
+            Ok(token) => {
+                account.token = Some(token);
+                link.wait = None;
+            }
+            Err(e) if ApiError::code_of(e) == Some(CONNECTION_REVOKED) => account.revoked = true,
+            Err(e) => {
+                let fails = link.wait.as_ref().map_or(0, |w| w.fails) + 1;
+                let wait = WAIT.0.saturating_mul(1 << (fails - 1).min(10)).min(WAIT.1);
+                log::warn!("spotify: Discord gave no new token ({e:#}); asking again in {} s at the earliest", wait.as_secs());
+                link.wait = Some(Wait { until: now + wait, fails, why: format!("Couldn't get your Spotify token from Discord: {e:#}") });
+            }
+        }
+    }
+}
 
 /// Something to tell your Spotify to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,35 +209,31 @@ impl Command {
 }
 
 impl Http {
-    /// Your Spotify account ID and Discord's token for it (cached).
-    async fn spotify_token(&self) -> Result<(String, String)> {
-        if let Some((id, token, at)) = self.spotify.0.lock().ok().and_then(|c| c.clone()) {
-            if at.elapsed() < TOKEN_FOR {
-                return Ok((id, token));
-            }
-        }
-        let conns = self.request(Method::GET, "/users/@me/connections", None).await?;
-        let spotify = conns
-            .as_array()
-            .and_then(|a| a.iter().find(|c| c["type"] == "spotify"))
-            .ok_or_else(|| anyhow!("Connect Spotify to your account first (Settings → Connections)."))?;
-        let id = spotify["id"].as_str().unwrap_or_default().to_string();
-        let token = match self.request(Method::GET, &format!("/users/@me/connections/spotify/{id}/access-token"), None).await {
-            Ok(v) => v["access_token"].as_str().map(String::from),
-            Err(_) => None,
-        }
-        .or_else(|| spotify["access_token"].as_str().map(String::from))
-        .ok_or_else(|| anyhow!("Discord didn't give a Spotify token. Reconnect Spotify in Settings → Connections."))?;
-        if let Ok(mut c) = self.spotify.0.lock() {
-            *c = Some((id.clone(), token.clone(), Instant::now()));
-        }
-        Ok((id, token))
+    /// Your linked accounts as READY lists them.
+    pub fn set_connections(&self, list: &Value) {
+        self.spotify.learn(list);
     }
 
-    fn forget_spotify_token(&self) {
-        if let Ok(mut c) = self.spotify.0.lock() {
-            *c = None;
+    /// Your Spotify account ID and Discord's token for it. As web does, Discord is asked
+    /// only once Spotify refuses the token held, and never whether Spotify is linked.
+    async fn spotify_token(&self) -> Result<(String, String)> {
+        let Some(account) = self.spotify.account() else {
+            return Err(anyhow!("Connect Spotify to your account first (Settings → Connections)."));
+        };
+        let id = account.id;
+        if account.revoked {
+            return Err(anyhow!("Discord didn't give a Spotify token. Reconnect Spotify in Settings → Connections."));
         }
+        if let Some(token) = account.token {
+            return Ok((id, token));
+        }
+        if let Some(why) = self.spotify.waiting(Instant::now()) {
+            return Err(anyhow!(why));
+        }
+        let answer = self.request(Method::GET, &format!("{CONNECTIONS}/spotify/{id}/access-token"), None).await;
+        let token = answer.and_then(|v| v["access_token"].as_str().map(String::from).ok_or_else(|| anyhow!("the answer holds no token")));
+        self.spotify.answered(&id, token.as_ref().map(Clone::clone), Instant::now());
+        Ok((id, token?))
     }
 
     /// One Spotify Web API call: (status, JSON body if any). A 401 (the
@@ -164,7 +241,7 @@ impl Http {
     async fn spotify_call(&self, method: Method, url: &str, body: Option<&Value>) -> Result<(u16, Option<Value>)> {
         for attempt in 0..2 {
             let (_, token) = self.spotify_token().await?;
-            let mut req = self.plain_client().request(method.clone(), url).bearer_auth(token);
+            let mut req = self.plain_client().request(method.clone(), url).bearer_auth(&token);
             req = match body {
                 Some(b) => req.json(b),
                 None if method != Method::GET => req.header("Content-Length", "0"),
@@ -181,7 +258,7 @@ impl Http {
             let status = resp.status().as_u16();
             if status == 401 && attempt == 0 {
                 reqlog::record_media(method.as_str(), url, sent, Some(401), 0, Some("token ran out; getting a new one".into()));
-                self.forget_spotify_token();
+                self.spotify.refused(&token);
                 continue;
             }
             let text = resp.text().await.unwrap_or_default();
@@ -207,12 +284,10 @@ impl Http {
     /// The token for showing what you listen to: `None` when Spotify isn't connected or
     /// its connection has "Display Spotify as your status" switched off.
     pub async fn spotify_status_token(&self) -> Result<Option<String>> {
-        let conns = self.request(Method::GET, "/users/@me/connections", None).await?;
-        let Some(spotify) = conns.as_array().and_then(|a| a.iter().find(|c| c["type"] == "spotify")) else { return Ok(None) };
-        if spotify["show_activity"].as_bool() == Some(false) || spotify["revoked"].as_bool() == Some(true) {
+        if !self.spotify.account().is_some_and(|a| a.shown && !a.revoked) {
             return Ok(None);
         }
-        Ok(self.spotify_token().await.ok().map(|(_, token)| token))
+        Ok(Some(self.spotify_token().await?.1))
     }
 
     /// What your Spotify is playing right now (Spotify's Web API "currently playing"
@@ -228,7 +303,7 @@ impl Http {
             200 => Ok(resp.json::<Value>().await.ok()),
             202 | 204 => Ok(None),
             401 => {
-                self.forget_spotify_token();
+                self.spotify.refused(token);
                 Err(anyhow!("401"))
             }
             s => Err(anyhow!("{s}")),
@@ -335,6 +410,55 @@ fn playlists_from(v: &Value) -> Vec<(Playlist, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a Spotify link Discord was asked for your connections every half minute.
+    #[tokio::test]
+    async fn no_spotify_link_asks_discord_nothing() {
+        let http = Http::new(Some("t".into()));
+        http.set_connections(&json!([{ "type": "youtube", "id": "y" }]));
+        assert!(http.spotify_player().await.unwrap_err().to_string().starts_with("Connect Spotify"));
+        assert_eq!(http.spotify_status_token().await.unwrap(), None);
+        http.set_connections(&json!([{ "type": "spotify", "id": "s", "revoked": true, "show_activity": true }]));
+        assert!(http.spotify_player().await.unwrap_err().to_string().contains("Reconnect Spotify"));
+        assert_eq!(http.spotify_status_token().await.unwrap(), None);
+    }
+
+    #[test]
+    fn the_token_held_stays_until_spotify_refuses_it() {
+        let link = Linked::default();
+        link.learn(&json!([{ "type": "spotify", "id": "s", "access_token": "ready", "show_activity": false }]));
+        assert_eq!(link.account(), Some(Account { id: "s".into(), token: Some("ready".into()), shown: false, revoked: false }));
+        link.refused("another");
+        assert_eq!(link.account().unwrap().token.as_deref(), Some("ready"), "a newer token isn't thrown away");
+        link.refused("ready");
+        assert_eq!(link.account().unwrap().token, None);
+        link.answered("s", Ok("fresh".into()), Instant::now());
+        link.learn(&json!([{ "type": "spotify", "id": "s", "access_token": "ready", "show_activity": true }]));
+        assert_eq!(link.account(), Some(Account { id: "s".into(), token: Some("fresh".into()), shown: true, revoked: false }));
+        link.learn(&json!([]));
+        assert_eq!(link.account(), None);
+    }
+
+    #[test]
+    fn a_token_discord_cannot_give_is_asked_for_less_and_less_often() {
+        let link = Linked::default();
+        let list = json!([{ "type": "spotify", "id": "s" }]);
+        link.learn(&list);
+        let now = Instant::now();
+        let error = anyhow!("offline");
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            link.answered("s", Err(&error), now);
+            waits.push(link.lock().wait.as_ref().unwrap().until.duration_since(now).as_secs());
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 480, 960, 960]);
+        assert!(link.waiting(now + Duration::from_secs(959)).unwrap().contains("offline"));
+        assert_eq!(link.waiting(now + Duration::from_secs(960)), None);
+        link.learn(&list);
+        assert_eq!(link.waiting(now), None, "a new list starts afresh");
+        link.answered("s", Err(&ApiError { status: 400, code: Some(CONNECTION_REVOKED), message: String::new() }.into()), now);
+        assert!(link.account().unwrap().revoked);
+    }
 
     #[test]
     fn reads_spotifys_player_answer() {

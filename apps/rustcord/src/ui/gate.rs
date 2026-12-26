@@ -238,6 +238,13 @@ fn no_permission(ui: &mut Ui, t: &Theme, id: egui::Id, text: &str) {
         });
 }
 
+impl GateUi {
+    /// A server's rules or application are being filled in.
+    pub(super) fn form_open(&self) -> bool {
+        self.form.is_some()
+    }
+}
+
 impl RustCord {
     /// When your timeout in `g` ends (unix seconds), while one holds you: an
     /// administrator can't be timed out.
@@ -250,7 +257,7 @@ impl RustCord {
     /// or what [`Self::send_blocker`] shows.
     pub(super) fn has_message_box(&self, channel: &Channel) -> bool {
         let other = (channel.kind == channel_kind::DM).then(|| channel.recipients.first()).flatten();
-        if channel.is_message_request || other.is_some_and(|u| u.system || self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 2)) {
+        if channel.is_message_request || other.is_some_and(|u| u.system || self.store.blocked(u.id)) {
             return false;
         }
         let held = |g: Id| self.held_by_timeout(g).is_some() || self.store.send_gate(g, now_ms()).is_some();
@@ -327,7 +334,7 @@ impl RustCord {
             }
             SendGate::Submitted => self.gate.withdraw = Some(g),
             SendGate::Rejected => self.gate.rejected = Some(g),
-            SendGate::Phone => self.open_discord(ui, "verify your phone number"),
+            SendGate::Phone => self.open_phone_for(super::account_windows::PhoneFor::Server),
             SendGate::Email => self.api("gate:resend", reqwest::Method::POST, "/auth/verify/resend", None),
             SendGate::MissingRole(_) | SendGate::NewMember(_) | SendGate::NewAccount(_) => {}
         }
@@ -641,12 +648,7 @@ impl RustCord {
             }
         }
         match verify {
-            // (RustCord has no phone verification: Discord's site does it.)
-            Some(true) => {
-                ctx.open_url(egui::OpenUrl::new_tab("https://discord.com/channels/@me"));
-                let what = crate::i18n::tr("verify your phone number");
-                self.toast(crate::i18n::trf("Opened discord.com: {what} there.", &[("what", &what)]), false);
-            }
+            Some(true) => self.open_phone_for(super::account_windows::PhoneFor::Server),
             Some(false) => self.api("gate:resend", reqwest::Method::POST, "/auth/verify/resend", None),
             None => {}
         }

@@ -90,7 +90,6 @@ const BACKDROP: &str = "https://discord.com/assets/3ebfa123a3805f56.svg";
 const BACKDROP_H: f32 = 984.0;
 const GIFT_ART: &str = "https://cdn.discordapp.com/assets/content/577cd1f06ad2e0559c8a531a20a840448c66d6a6251f5c0bac311ceba4d37396.png";
 const FOOTER: &str = "https://discord.com/assets/cd2be35d285d4675.svg";
-const GIFT_URL: &str = "https://discord.com/store";
 
 /// Nitro's tenure tiers: months, badge, its picture on the Reward card, and
 /// its plain badge (none for a first month).
@@ -507,7 +506,7 @@ impl RustCord {
     /// not): your profile and the Nitro program's rewards.
     fn nitro_home_ready(&mut self) -> bool {
         let Some(me) = self.store.me_id() else { return false };
-        self.want_profile(me, None);
+        self.want_profile(me, None, discord::http::ProfileView::Plain);
         self.api_get_once(PROGRAM_REWARDS.0, PROGRAM_REWARDS.1);
         self.profiles.contains_key(&(me, None)) && self.api_results.contains_key(PROGRAM_REWARDS.0)
     }
@@ -619,7 +618,7 @@ impl RustCord {
             Go::Page(page) => self.open_store_page(page),
             Go::Profile => self.open_full_profile(me, None),
             Go::Perk(id) => self.ctx.open_url(egui::OpenUrl::new_tab(format!("https://discord.com/store?perk={id}"))),
-            Go::Gift => self.ctx.open_url(egui::OpenUrl::new_tab(GIFT_URL)),
+            Go::Gift => self.open_checkout(super::nitro::gift_checkout()),
         }
     }
 
@@ -1080,7 +1079,7 @@ fn gift_banner(ui: &mut Ui, t: &Theme, rect: Rect, go: &mut Option<Go>) {
     ui.painter().galley(pos2(x, top), title, t.header_primary);
     ui.painter().galley(pos2(x, words_top), words, t.text_normal);
     let b = Rect::from_min_size(pos2(x, button_top), vec2(121.0, 40.0));
-    if button(ui, b, Id::new("nitro_subscriber_gift"), Look::Glass, "Gift Nitro", Some(("gift", 20.0)), medium(16.0)).on_hover_text(tr("Opens on discord.com")).clicked() {
+    if button(ui, b, Id::new("nitro_subscriber_gift"), Look::Glass, "Gift Nitro", Some(("gift", 20.0)), medium(16.0)).clicked() {
         *go = Some(Go::Gift);
     }
 }
@@ -1096,7 +1095,7 @@ fn nav_bar(ui: &mut Ui, t: &Theme, view: Rect, offset: f32, go: &mut Option<Go>)
     glyph(ui, "nitro", t.header_primary, pos2(bar.left() + 28.0, bar.center().y), 24.0);
     ui.painter().text(pos2(bar.left() + 46.0, bar.center().y), Align2::LEFT_CENTER, "NITRO", FontId::new(16.0, egui::FontFamily::Name(crate::style::GINTO_BLACK_ITALIC.into())), t.header_primary);
     let gift = Rect::from_min_size(pos2(bar.right() - 16.0 - 101.0, bar.top() + 8.0), vec2(101.0, 32.0));
-    if button(ui, gift, Id::new("nitro_subscriber_bar_gift"), Look::Dark, "Gift Nitro", Some(("gift", 16.0)), medium(14.0)).on_hover_text(tr("Opens on discord.com")).clicked() {
+    if button(ui, gift, Id::new("nitro_subscriber_bar_gift"), Look::Dark, "Gift Nitro", Some(("gift", 16.0)), medium(14.0)).clicked() {
         *go = Some(Go::Gift);
     }
 }

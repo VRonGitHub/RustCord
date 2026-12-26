@@ -4,11 +4,15 @@
 //! `during:` and `after:` with a date, `pinned:true`, `authorType:bot`.
 
 mod filters;
+mod tabs;
 
 pub use filters::SearchFilters;
+pub(super) use tabs::tab_bar;
 
+use super::channel_gate::{preview_allowed, Agreed};
 use crate::app::RustCord;
-use discord::http::{SearchQuery, SearchSort};
+use crate::store::Store;
+use discord::http::{SearchQuery, SearchSort, SearchTab};
 use discord::model::{Id, Message, User, DISCORD_EPOCH};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rect, Sense, Stroke};
 
@@ -24,25 +28,15 @@ pub struct SearchSent {
     pub total: Option<u64>,
 }
 
-impl SearchSuggest {
-    // Discord batches gateway member queries after 200 ms of quiet.
-    fn member_delay(&mut self, guild: Id, value: &str, now: std::time::Instant) -> Option<std::time::Duration> {
-        if self.asked.as_ref().is_some_and(|(g, q)| *g == guild && q == value) {
-            self.pending = None;
+impl SearchSent {
+    /// Keep the exact filters used to correlate this page with its response.
+    fn prepare(&mut self, store: &Store, agreed: &Agreed) -> Option<SearchQuery> {
+        let all_dms = self.dms && self.guild.is_none();
+        if (!all_dms && !preview_allowed(store, agreed, self.channel)) || self.filters.channel_id.iter().any(|&id| !preview_allowed(store, agreed, id)) {
             return None;
         }
-        let delay = std::time::Duration::from_millis(200);
-        if let Some((g, q, at)) = &self.pending {
-            if *g == guild && q == value {
-                let left = delay.saturating_sub(now.duration_since(*at));
-                if left.is_zero() {
-                    self.asked = self.pending.take().map(|(g, q, _)| (g, q));
-                }
-                return Some(left);
-            }
-        }
-        self.pending = Some((guild, value.to_owned(), now));
-        Some(delay)
+        self.filters.include_nsfw = self.guild.is_some_and(|g| agreed.of_age(store, g));
+        Some(self.filters.clone())
     }
 }
 
@@ -69,6 +63,15 @@ impl RustCord {
         self.search_sort = sort;
         sent.filters.sort = sort;
         sent.filters.offset = offset;
+        self.send_search(sent, query);
+    }
+
+    /// The search showing, under another of its tabs, from the first page.
+    pub(crate) fn search_tab(&mut self, tab: SearchTab) {
+        let (Some(mut sent), Some((query, _))) = (self.search_sent.clone(), self.search.clone()) else { return };
+        sent.filters.tab = tab;
+        sent.filters.offset = 0;
+        sent.total = None;
         self.send_search(sent, query);
     }
 
@@ -100,10 +103,15 @@ impl RustCord {
         }
     }
 
-    fn send_search(&mut self, sent: SearchSent, query: String) {
+    fn send_search(&mut self, mut sent: SearchSent, query: String) {
         self.stop_search_players();
+        let Some(filters) = sent.prepare(&self.store, &self.prefs.agreed) else {
+            self.search_sent = None;
+            self.search = Some((query, Some(Err(crate::i18n::tr("Open the channel before searching its messages.").to_string()))));
+            return;
+        };
         self.search = Some((query.clone(), None));
-        self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters: sent.filters.clone() });
+        self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters });
         self.search_sent = Some(sent);
     }
 }
@@ -241,7 +249,7 @@ fn current(text: &str) -> (&str, Option<Filter>, &str) {
 enum Row {
     /// A filter to start: icon, what it does, its key, what follows the key.
     Filter { filter: Option<Filter>, icon: Option<&'static str>, title: &'static str, key: &'static str, hint: &'static str },
-    User(User, Option<String>),
+    User(User, Option<String>, String),
     Channel(String),
     Value(String),
     /// A search made here before (Discord web's "History").
@@ -275,15 +283,14 @@ pub struct SearchSuggest {
     pub open: bool,
     /// The row chosen with the arrow keys.
     highlight: Option<usize>,
+    /// Keyboard navigation changed `highlight` this frame; scroll it into view.
+    scroll_to_highlight: bool,
     /// "More filters" was clicked.
     more: bool,
     /// Rows shown last frame (for the arrow keys).
     len: usize,
     /// Where the list was last frame: a press there keeps it open.
     rect: Option<Rect>,
-    /// The member search last asked of the gateway for `from:` / `mentions:`.
-    asked: Option<(Id, String)>,
-    pending: Option<(Id, String, std::time::Instant)>,
     /// A search picked from the history: run it.
     pub run: bool,
 }
@@ -394,6 +401,29 @@ impl RustCord {
     /// (kept in your account, so Discord's apps do the same).
     pub fn cross_dm_search(&self, ch: Id) -> bool {
         self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_none()) && self.account_proto.bool(&[6, 36]).unwrap_or(false)
+    }
+
+    /// The results put away.
+    pub(super) fn close_search(&mut self) {
+        self.stop_search_players();
+        self.search = None;
+        self.search_sent = None;
+        self.search_filters = None;
+    }
+
+    /// The search text Ctrl + F starts with: "in:" and the open channel, where
+    /// a search could go further than that (not in a DM searched by itself).
+    pub(super) fn search_here(&self, ch: Id) -> Option<String> {
+        let name = if self.cross_dm_search(ch) {
+            self.dm_pool().into_iter().find(|(id, _)| *id == ch)?.1
+        } else {
+            let pool = self.channel_pool(ch);
+            let name = pool.iter().find(|c| c.id == ch)?.name.clone()?;
+            // (Two channels of one name: the search would take the first.)
+            pool.iter().find(|c| c.name.as_deref().is_some_and(|n| same(n, &name))).filter(|c| c.id == ch)?;
+            name
+        };
+        Some(format!("{} {} ", Filter::In.key(), filter_value(&name)))
     }
 
     /// The DMs `in:` can name in a search across all DMs, by the names
@@ -522,7 +552,12 @@ impl RustCord {
                 let mut users: Vec<(u8, User, Option<String>)> =
                     self.mention_pool(ch).into_iter().filter_map(|(u, nick)| Some((rank(&u, &nick)?, u, nick))).collect();
                 users.sort_by_key(|(r, _, _)| *r);
-                users.into_iter().take(MAX_VALUES).map(|(_, u, nick)| Row::User(u, nick)).collect()
+                let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+                let row = |(_, u, nick)| {
+                    let avatar = self.avatar_in(guild, &u, 32, false);
+                    Row::User(u, nick, avatar)
+                };
+                users.into_iter().take(MAX_VALUES).map(row).collect()
             }
             Filter::In if self.cross_dm_search(ch) => {
                 let names = self.dm_pool().into_iter().map(|(_, n)| n).filter(|n| n.to_lowercase().contains(&q));
@@ -564,9 +599,11 @@ impl RustCord {
         });
         if down {
             s.highlight = Some(s.highlight.map_or(0, |h| (h + 1) % s.len));
+            s.scroll_to_highlight = true;
         }
         if up {
             s.highlight = Some(s.highlight.map_or(s.len - 1, |h| (h + s.len - 1) % s.len));
+            s.scroll_to_highlight = true;
         }
         if enter {
             return s.highlight;
@@ -590,7 +627,7 @@ impl RustCord {
             }
         }
         if !s.open {
-            *s = SearchSuggest { asked: s.asked.take(), ..Default::default() };
+            *s = SearchSuggest::default();
             return;
         }
         let text = &self.search_input;
@@ -599,15 +636,7 @@ impl RustCord {
             _ => "",
         };
         if let Some(guild) = self.store.channels.get(&ch).and_then(|c| c.guild_id).filter(|_| !query.is_empty()) {
-            if let Some(delay) = s.member_delay(guild, query, std::time::Instant::now()) {
-                if delay.is_zero() {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild, query: query.to_owned() });
-                } else {
-                    ctx.request_repaint_after(delay);
-                }
-            }
-        } else {
-            s.pending = None;
+            self.member_search.borrow_mut().want(guild, query, crate::member_search::USUAL, std::time::Instant::now());
         }
         let rows = self.search_rows(ch, text);
         self.search_suggest.len = rows.len();
@@ -625,6 +654,7 @@ impl RustCord {
         }
         let t = self.theme.clone();
         let highlight = self.search_suggest.highlight;
+        let scroll_to = std::mem::take(&mut self.search_suggest.scroll_to_highlight);
         let mut clicked = None;
         let mut hovered = None;
         let (mut clear_history, mut forget) = (false, None);
@@ -638,60 +668,69 @@ impl RustCord {
                 .inner_margin(egui::Margin::symmetric(8.0, 12.0))
                 .show(ui, |ui| {
                     ui.set_width(LIST_W - 18.0);
+                    ui.set_max_width(LIST_W - 18.0);
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    let heading = |ui: &mut egui::Ui, title: &str| -> Rect {
-                        // 12 px semibold, 8 px in, 10 px above the rows.
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
-                        ui.painter().text(pos2(r.left() + 8.0, r.top() + 15.0), Align2::LEFT_CENTER, crate::i18n::tr(title), crate::style::bold_font(12.0), t.text_muted);
-                        ui.add_space(2.0);
-                        r
-                    };
-                    let history = rows.iter().take_while(|r| matches!(r, Row::History(_))).count();
-                    if history > 0 {
-                        // "History", with Discord's trash button to clear it.
-                        let r = heading(ui, "History");
-                        let bin = Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 15.0), vec2(20.0, 20.0));
-                        let b = ui.interact(bin, egui::Id::new("search_history_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
-                        super::paint_icon(ui.painter(), Rect::from_center_size(bin.center(), vec2(16.0, 16.0)), crate::style::icon::DELETE, c);
-                        clear_history = b.on_hover_text(crate::i18n::tr("Clear Search History")).clicked();
-                    }
-                    let mut filters_heading = false;
-                    for (i, row) in rows.iter().enumerate() {
-                        if matches!(row, Row::Filter { .. }) && !filters_heading {
-                            filters_heading = true;
-                            if i > 0 {
-                                ui.add_space(4.0);
+                    let max_h = (ctx.screen_rect().height() - bar.bottom() - 24.0).clamp(160.0, 520.0);
+                    crate::ui::scroll::vertical().id_salt("search_suggest_scroll").max_width(LIST_W - 18.0).max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
+                        ui.set_min_width(LIST_W - 18.0);
+                        let heading = |ui: &mut egui::Ui, title: &str| -> Rect {
+                            // 12 px semibold, 8 px in, 10 px above the rows.
+                            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
+                            ui.painter().text(pos2(r.left() + 8.0, r.top() + 15.0), Align2::LEFT_CENTER, crate::i18n::tr(title), crate::style::bold_font(12.0), t.text_muted);
+                            ui.add_space(2.0);
+                            r
+                        };
+                        let history = rows.iter().take_while(|r| matches!(r, Row::History(_))).count();
+                        if history > 0 {
+                            // "History", with Discord's trash button to clear it.
+                            let r = heading(ui, "History");
+                            let bin = Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 15.0), vec2(20.0, 20.0));
+                            let b = ui.interact(bin, egui::Id::new("search_history_clear"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                            super::paint_icon(ui.painter(), Rect::from_center_size(bin.center(), vec2(16.0, 16.0)), crate::style::icon::DELETE, c);
+                            clear_history = b.on_hover_text(crate::i18n::tr("Clear Search History")).clicked();
+                        }
+                        let mut filters_heading = false;
+                        for (i, row) in rows.iter().enumerate() {
+                            if matches!(row, Row::Filter { .. }) && !filters_heading {
+                                filters_heading = true;
+                                if i > 0 {
+                                    ui.add_space(4.0);
+                                }
+                                heading(ui, "Filters");
                             }
-                            heading(ui, "Filters");
-                        }
-                        let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
-                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.hovered() {
-                            hovered = Some(i);
-                        }
-                        if resp.hovered() || highlight == Some(i) {
-                            ui.painter().rect_filled(r, 8.0, t.bg_hover);
-                        }
-                        // A past search: an × to take it out (Discord's
-                        // "Remove from Search History").
-                        let mut on_x = false;
-                        if let (Row::History(q), true) = (row, resp.hovered() || highlight == Some(i)) {
-                            let x = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
-                            let xr = ui.interact(x, egui::Id::new(("search_history_x", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            on_x = xr.hovered();
-                            let c = if on_x { t.interactive_hover } else { t.interactive_normal };
-                            super::paint_icon(ui.painter(), Rect::from_center_size(x.center(), vec2(16.0, 16.0)), crate::style::icon::CLOSE, c);
-                            if xr.on_hover_text(crate::i18n::tr("Remove from Search History")).clicked() {
-                                forget = Some(q.clone());
+                            let h = if matches!(row, Row::Filter { .. }) { FILTER_ROW_H } else { VALUE_ROW_H };
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let over = eframe::pointer_over(ui, r);
+                            if over {
+                                hovered = Some(i);
                             }
+                            if over || highlight == Some(i) {
+                                ui.painter().rect_filled(r, 8.0, t.bg_hover);
+                            }
+                            if scroll_to && highlight == Some(i) {
+                                ui.scroll_to_rect(r, None);
+                            }
+                            // A past search: an × to take it out (Discord's
+                            // "Remove from Search History").
+                            let mut on_x = false;
+                            if let (Row::History(q), true) = (row, over || highlight == Some(i)) {
+                                let x = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(20.0, 20.0));
+                                let xr = ui.interact(x, egui::Id::new(("search_history_x", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                on_x = xr.hovered();
+                                let c = if on_x { t.interactive_hover } else { t.interactive_normal };
+                                super::paint_icon(ui.painter(), Rect::from_center_size(x.center(), vec2(16.0, 16.0)), crate::style::icon::CLOSE, c);
+                                if xr.on_hover_text(crate::i18n::tr("Remove from Search History")).clicked() {
+                                    forget = Some(q.clone());
+                                }
+                            }
+                            if resp.clicked() && !on_x {
+                                clicked = Some(i);
+                            }
+                            paint_row(ui, &t, r, row);
                         }
-                        if resp.clicked() && !on_x {
-                            clicked = Some(i);
-                        }
-                        paint_row(ui, &t, r, row);
-                    }
+                    });
                 });
         });
         self.search_suggest.rect = Some(area.response.rect);
@@ -706,13 +745,14 @@ impl RustCord {
         let Some(row) = clicked.or(picked).and_then(|i| rows.get(i)) else { return };
         let (before, filter, _) = current(&text);
         let key = filter.map_or("", |f| f.key());
+        let run_history = matches!(row, Row::History(_));
         let new_text = match row {
             Row::Filter { filter: None, .. } => {
                 self.search_suggest.more = true;
                 text.clone()
             }
             Row::Filter { key, .. } => format!("{before}{key}"),
-            Row::User(u, _) => format!("{before}{key}{} ", u.username),
+            Row::User(u, ..) => format!("{before}{key}{} ", u.username),
             Row::Channel(name) => format!("{before}{key}{} ", filter_value(name)),
             Row::Value(v) => format!("{before}{key}{v} "),
             // (Run at once, as on Discord.)
@@ -723,12 +763,17 @@ impl RustCord {
         };
         self.search_suggest.highlight = None;
         self.search_input = new_text;
-        // Back to the box, typing at the end.
-        ctx.memory_mut(|m| m.request_focus(box_id));
-        if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, box_id) {
-            let end = egui::text::CCursor::new(self.search_input.chars().count());
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-            state.store(ctx, box_id);
+        if run_history {
+            self.search_suggest.open = false;
+            ctx.memory_mut(|m| m.surrender_focus(box_id));
+        } else {
+            // Back to the box, typing at the end.
+            ctx.memory_mut(|m| m.request_focus(box_id));
+            if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, box_id) {
+                let end = egui::text::CCursor::new(self.search_input.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ctx, box_id);
+            }
         }
     }
 }
@@ -763,10 +808,10 @@ fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
             }
             p.text(pos2(x, r.top() + 31.0), Align2::LEFT_CENTER, *hint, medium, t.channel_default);
         }
-        Row::User(u, nick) => {
+        Row::User(u, nick, avatar) => {
             let av = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0));
             let name = nick.clone().unwrap_or_else(|| u.display_name().to_string());
-            super::paint_avatar(ui, av, Some(super::avatar_uri(u, 32, false)), &name);
+            super::paint_avatar(ui, av, Some(avatar.clone()), &name);
             let g = p.layout_no_wrap(name, medium.clone(), t.text_normal);
             let w = g.size().x;
             p.galley(pos2(r.left() + 40.0, r.center().y - g.size().y / 2.0), g, t.text_normal);
@@ -793,6 +838,35 @@ fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sent_search_keeps_the_consent_of_this_account_and_server() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.upsert_channel(&serde_json::json!({"id":"10","type":0,"guild_id":"5"}));
+        store.upsert_channel(&serde_json::json!({"id":"11","type":0,"guild_id":"5","nsfw":true}));
+        let agreed: Agreed = serde_json::from_value(serde_json::json!({"age_by_account":[["1","5"]]})).unwrap();
+        let mut sent = SearchSent { guild: Some(Id(5)), channel: Id(10), dms: false, filters: SearchQuery::default(), total: None };
+        let filters = sent.prepare(&store, &agreed).unwrap();
+        assert!(filters.include_nsfw);
+        assert_eq!(sent.filters, filters, "the response must match the saved request");
+        sent.filters.channel_id.push(Id(11));
+        assert!(sent.prepare(&store, &agreed).is_some());
+        store.me.as_mut().unwrap().id = Id(2);
+        assert!(sent.prepare(&store, &agreed).is_none(), "never widen a restricted in: filter");
+        sent.filters.channel_id.clear();
+        assert!(!sent.prepare(&store, &agreed).unwrap().include_nsfw);
+    }
+
+    #[test]
+    fn a_search_across_all_dms_needs_no_origin_channel() {
+        let store = Store::default();
+        let agreed = Agreed::default();
+        let mut sent = SearchSent { guild: None, channel: Id(0), dms: true, filters: SearchQuery::default(), total: None };
+        assert!(sent.prepare(&store, &agreed).is_some());
+        sent.dms = false;
+        assert!(sent.prepare(&store, &agreed).is_none());
+    }
 
     #[test]
     fn a_results_video_is_found_by_its_address() {
@@ -851,19 +925,6 @@ mod tests {
         // A name with spaces in quotes, as a pick from the list writes it.
         assert_eq!(words(&format!("in:{} hi", filter_value("Road Trip"))), vec![(Some(Filter::In), "Road Trip".into()), (None, "hi".into())]);
         assert_eq!(words("in: \"a b\""), vec![(Some(Filter::In), "a b".into())]);
-    }
-
-    #[test]
-    fn member_queries_wait_for_quiet_and_deduplicate() {
-        use std::time::{Duration, Instant};
-        let mut state = SearchSuggest::default();
-        let start = Instant::now();
-        let delay = Duration::from_millis(200);
-        assert_eq!(state.member_delay(Id(1), "a", start), Some(delay));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay), Some(delay));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 2), Some(Duration::ZERO));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 3), None);
-        assert_eq!(state.member_delay(Id(2), "ab", start + delay * 3), Some(delay));
     }
 
     #[test]

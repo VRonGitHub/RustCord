@@ -115,7 +115,7 @@ fn show(ctx: &egui::Context, t: &Theme, notes: &ReleaseNotes) -> bool {
     let ok_id = egui::Id::new((ID, "ok"));
     // (Above Settings, which opens it.)
     close |= modal_frame_on(ctx, t, ID, egui::Order::Tooltip, width, |ui| {
-        close |= modal_head(ui, t, ID, width, tr("What's New"), date.as_deref());
+        close |= modal_head(ui, t, ID, width, tr("What's New"), date.as_deref(), true);
         ui.add_space(24.0);
         let body = super::scroll::vertical().max_height(tallest.max(60.0)).show(ui, |ui| {
             egui::Frame::none().inner_margin(egui::Margin::symmetric(PAD, 0.0)).show(ui, |ui| {

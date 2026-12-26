@@ -472,6 +472,8 @@ pub struct Alert<'a> {
     enter: bool,
     /// Only the action, across the card (Discord's alerts with one "Okay").
     alone: bool,
+    /// No ✕: only its button answers it.
+    stays: bool,
 }
 
 /// The card's width inside its 1 px edge, and its padding.
@@ -482,12 +484,18 @@ impl<'a> Alert<'a> {
     /// `title` (shown as given: translate it first), with Cancel and
     /// `action` (drawn `Md`, as wide as Cancel).
     pub fn new(id: &'a str, title: &'a str, action: Button<'a>) -> Self {
-        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false }
+        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false, stays: false }
     }
 
     /// No Cancel: the action alone, across the card.
     pub fn alone(mut self) -> Self {
         self.alone = true;
+        self
+    }
+
+    /// It can't be closed: no ✕, and Esc does nothing.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
         self
     }
 
@@ -520,10 +528,10 @@ impl<'a> Alert<'a> {
     /// none).
     pub fn show(self, ctx: &egui::Context, t: &Theme, body: impl FnOnce(&mut Ui)) -> Answer {
         let ok_id = Id::new((self.id, "ok"));
-        let mut answer = Answer { cancel: ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
+        let mut answer = Answer { cancel: !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
         let inner = ALERT_W - 2.0 * ALERT_PAD;
         answer.cancel |= super::guild_pages::modal_frame_on(ctx, t, self.id, self.order, ALERT_W, |ui| {
-            answer.cancel |= modal_head(ui, t, self.id, ALERT_W, self.title, self.subtitle);
+            answer.cancel |= modal_head(ui, t, self.id, ALERT_W, self.title, self.subtitle, !self.stays);
             ui.add_space(24.0);
             let shown = Frame::none().inner_margin(Margin::symmetric(ALERT_PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(inner);
@@ -550,14 +558,15 @@ impl<'a> Alert<'a> {
                 ctx.memory_mut(|m| m.request_focus(ok_id));
             }
         }
+        answer.cancel &= !self.stays;
         answer
     }
 }
 
 /// The top of one of Discord's modals, `width` wide: the title, the subtitle
-/// 8 px under it, and the close button in the corner. True when that was
-/// clicked.
-pub(super) fn modal_head(ui: &mut Ui, t: &Theme, id: &str, width: f32, title: &str, subtitle: Option<&str>) -> bool {
+/// 8 px under it, and the close button in the corner if it `closes`. True
+/// when that was clicked.
+pub(super) fn modal_head(ui: &mut Ui, t: &Theme, id: &str, width: f32, title: &str, subtitle: Option<&str>, closes: bool) -> bool {
     let inner = width - 2.0 * ALERT_PAD;
     // The title keeps clear of the close button.
     let title = wrapped(ui, title, bold_font(20.0), 24.0, t.header_primary, inner - 36.0);
@@ -569,6 +578,9 @@ pub(super) fn modal_head(ui: &mut Ui, t: &Theme, id: &str, width: f32, title: &s
     ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD), title, t.header_primary);
     if let Some(g) = sub {
         ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD + title_h + 8.0), g, t.header_secondary);
+    }
+    if !closes {
+        return false;
     }
     let xr = ui.interact(x, Id::new((id, "close")), Sense::click());
     super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));

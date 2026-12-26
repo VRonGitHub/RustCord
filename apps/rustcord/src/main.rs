@@ -2,6 +2,8 @@
 
 mod ansi;
 mod accounts;
+mod activity_rpc;
+mod activity_view;
 mod apex;
 mod app;
 mod app_links;
@@ -10,6 +12,7 @@ mod cache;
 mod channels;
 mod clipboard;
 mod i18n;
+mod import;
 mod keybinds;
 mod music_rich_presence;
 mod quest_video;
@@ -22,28 +25,38 @@ mod soundcloud;
 mod saved;
 mod sensitive;
 mod social_watch;
+mod tabs;
 mod tray;
+mod read_markers;
 mod typing_signal;
 mod voice_call;
 mod voice_message;
 mod camera;
+mod checkout_view;
 mod golive;
+mod golive_upload;
 mod audio;
 mod autostart;
 mod backdrop;
 mod backend;
 mod better_sessions;
 mod browser_locale;
+mod browser_login;
 mod compress;
 mod dates;
 mod decompress;
 mod demo;
+mod demo_shop;
+mod demo_mods;
 mod desktop_icon;
 mod diagnostics;
 mod discord_fonts;
 mod emoji;
 mod emoji_data;
+mod emoticons;
+mod event_series;
 mod features;
+mod file_links;
 mod games;
 mod live_picture;
 mod login_view;
@@ -57,20 +70,28 @@ mod overlay;
 mod lottie;
 mod palette;
 mod paths;
+mod petpet;
 mod presence;
+mod qr;
 mod shortcodes;
 mod spellcheck;
+mod gifts;
 mod hibernate;
 mod highlight;
 mod invites;
 mod hotkey;
 #[cfg(target_os = "linux")]
+mod desktop_shortcuts;
+#[cfg(target_os = "linux")]
 mod linux;
 mod markdown;
+mod member_search;
 mod media_copy;
 mod store;
+mod subscriptions;
 mod streamer;
 mod style;
+mod system_messages;
 mod svg;
 mod system_fonts;
 mod theme_files;
@@ -116,6 +137,15 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Desktop shortcuts must never start a new session or replace the running one.
+    #[cfg(target_os = "linux")]
+    if let Some(word) = std::env::args().skip(1).find_map(|arg| linux::voice_shortcut(&arg)) {
+        if !app::single_instance() || !linux::ask_other_to_toggle(word) {
+            eprintln!("No running RustCord instance acknowledged the voice shortcut.");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // Before anything (the log, the saved accounts) is written there.
     cache::make_folders_private();
     #[cfg(target_os = "linux")]
@@ -142,12 +172,23 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     #[cfg(target_os = "linux")]
+    let open_uri = std::env::args().skip(1).find(|a| ui::leaving::discord_uri_to_web(a).is_some());
+    #[cfg(target_os = "linux")]
     if app::single_instance()
         && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
-        && !autostart::started_minimized()
-        && linux::ask_other_to_show()
+        && (open_uri.is_some() || !autostart::started_minimized())
     {
-        return Ok(());
+        let handled = match open_uri.as_deref() {
+            Some(uri) => linux::ask_other_to_open(uri),
+            None => linux::ask_other_to_show(),
+        };
+        if handled {
+            return Ok(());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(uri) = open_uri {
+        linux::queue_open_uri(uri);
     }
     diagnostics::tune_allocator();
     diagnostics::init();
@@ -176,6 +217,8 @@ fn main() -> eframe::Result<()> {
         // Started at sign-in with "Start RustCord minimized": shown without
         // taking the focus, on its way to the tray (see `RustCord::update`).
         .with_active(!autostart::started_minimized());
+    #[cfg(target_os = "linux")]
+    let viewport = window_place::restore(viewport, demo);
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).

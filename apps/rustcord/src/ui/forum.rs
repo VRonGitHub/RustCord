@@ -30,6 +30,51 @@ use serde_json::json;
 
 /// Posts per request (Discord's page size).
 const PAGE: usize = 25;
+
+/// Discord waits this long after the last key before it searches.
+const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// The picked tags as they go in an address (JavaScript's encodeURIComponent
+/// of "1,2"); none: no `tag` at all.
+fn tag_query(tags: &[Id]) -> String {
+    if tags.is_empty() {
+        return String::new();
+    }
+    format!("&tag={}", tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().join("%2C"))
+}
+
+fn tag_setting(match_all: bool) -> &'static str {
+    if match_all { "match_all" } else { "match_some" }
+}
+
+/// Web module 7909, loadArchivedThreads.
+fn archived_path(forum: Id, tags: &[Id], match_all: bool, offset: usize) -> String {
+    format!(
+        "/channels/{forum}/threads/search?archived=true&sort_by=last_message_time&sort_order=desc&limit={PAGE}{}&tag_setting={}&offset={offset}",
+        tag_query(tags),
+        tag_setting(match_all),
+    )
+}
+
+/// Web module 7909, searchThreads.
+fn search_path(forum: Id, name: &str, tags: &[Id], match_all: bool) -> String {
+    format!("/channels/{forum}/threads/search?name={}{}&tag_setting={}", discord::http::url_encode(name), tag_query(tags), tag_setting(match_all))
+}
+
+/// A new post's first message; "@silent" in front becomes its flag, as web
+/// module 971389 does.
+/// (`ready`: what is left of it to do before it goes out, see `post_words`.)
+fn post_message(text: &str, ready: impl FnOnce(&str) -> Option<String>) -> Option<serde_json::Value> {
+    Some(match super::typed_shortcuts::silent_text(text) {
+        Some(rest) => json!({ "content": ready(rest)?, "flags": super::typed_shortcuts::SILENT }),
+        None => json!({ "content": ready(text)? }),
+    })
+}
+
+/// What a post is ordered by, newest first.
+fn sort_id(post: &Channel, by_creation: bool) -> Id {
+    if by_creation { post.id } else { post.last_message_id.unwrap_or(post.id).max(post.id) }
+}
 /// Gallery columns: Discord's narrowest and widest, and the gap.
 const GRID_MIN: f32 = 320.0;
 const GRID_MAX: f32 = 450.0;
@@ -41,7 +86,8 @@ const SETUP_DAYS: u64 = 15;
 #[derive(Default)]
 pub struct ForumState {
     pub channel: Option<Id>,
-    /// Active posts (Discord lists these first, latest activity on top).
+    /// Posts seen active since the list was loaded, so one that's closed
+    /// meanwhile stays in it.
     active: Vec<Id>,
     /// Archived posts, in Discord's order, a page at a time.
     posts: Vec<Id>,
@@ -84,10 +130,6 @@ pub struct ForumState {
     /// to the list.
     tag: Option<String>,
     append: bool,
-    /// The request for active posts in flight (there are rarely more than
-    /// a page of them; further pages follow by themselves).
-    active_tag: Option<String>,
-    active_loaded: bool,
     generation: u32,
     /// Requests whose answers no longer matter (dropped when they arrive).
     stale: Vec<String>,
@@ -98,6 +140,21 @@ pub struct ForumState {
 }
 
 impl ForumState {
+    /// Whether a new post is being written.
+    pub(super) fn drafting(&self) -> bool {
+        self.draft.is_some()
+    }
+}
+
+impl ForumState {
+    /// A new gateway session: what was missed is unknown, so first messages
+    /// are asked for again (web module 969043).
+    pub(crate) fn reconnected(&mut self) {
+        self.first.clear();
+        self.listed.clear();
+        self.asked.clear();
+    }
+
     /// A post's first message, as its card shows it.
     pub(crate) fn first_message(&self, post: Id) -> Option<&Message> {
         self.first.get(&post)
@@ -120,7 +177,7 @@ impl ForumState {
     /// A message the gateway brought: a post's first message has the
     /// post's id.
     pub(crate) fn message_created(&mut self, forum: Option<Id>, m: &Message) {
-        if m.id == m.channel_id && forum.is_some() && forum == self.channel {
+        if m.id == m.channel_id && forum.is_some() {
             self.first.insert(m.channel_id, m.clone());
             self.listed.insert(m.channel_id);
         }
@@ -678,41 +735,18 @@ impl RustCord {
         )
     }
 
-    /// Ask for a page of the forum's posts. Discord's search lists archived
-    /// and active posts separately (asked for both at once, it misplaces
-    /// active posts nobody has replied to), so each is its own request, as
-    /// in Discord's client.
-    fn forum_request(&mut self, ch: Id, archived: bool, offset: usize) -> String {
-        let f = &mut self.forum;
-        f.generation += 1;
-        let mut path = format!(
-            "/channels/{ch}/threads/search?archived={archived}&sort_by={}&sort_order=desc&limit={PAGE}&tag_setting={}&offset={offset}",
-            if f.by_creation { "creation_time" } else { "last_message_time" },
-            if f.match_all { "match_all" } else { "match_some" },
-        );
-        if !f.tags.is_empty() {
-            path += "&tag=";
-            path += &f.tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",");
-        }
-        let tag = format!("forum:{ch}:{}", f.generation);
-        self.api(&tag, reqwest::Method::GET, path, None);
-        tag
-    }
-
-    /// Load the archived posts from `offset` on; from 0, the active ones too.
+    /// Ask for a page of the forum's archived posts from `offset` on. The
+    /// active ones come from the gateway, as in Discord's client.
     fn forum_load(&mut self, ch: Id, offset: usize) {
         if let Some(old) = self.forum.tag.take() {
             self.forum.stale.push(old);
         }
         self.forum.append = offset > 0;
-        self.forum.tag = Some(self.forum_request(ch, true, offset));
-        if offset == 0 {
-            if let Some(old) = self.forum.active_tag.take() {
-                self.forum.stale.push(old);
-            }
-            self.forum.active_loaded = false;
-            self.forum.active_tag = Some(self.forum_request(ch, false, 0));
-        }
+        self.forum.generation += 1;
+        let path = archived_path(ch, &self.forum.tags, self.forum.match_all, offset);
+        let tag = format!("forum:{ch}:{}", self.forum.generation);
+        self.api(&tag, reqwest::Method::GET, path, None);
+        self.forum.tag = Some(tag);
     }
 
     /// Keep a page of posts: the threads go to the store, their first
@@ -771,8 +805,7 @@ impl RustCord {
         }
         if self.forum.search.as_ref().is_none_or(|s| s.0 != needle) {
             self.forum.search = Some((needle.to_string(), None));
-            self.forum.stale.extend(self.forum.search_tag.take());
-            self.forum.search_due = Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+            self.forum.search_due = Some(std::time::Instant::now() + SEARCH_PAUSE);
         }
         let Some(due) = self.forum.search_due else { return };
         let now = std::time::Instant::now();
@@ -780,14 +813,16 @@ impl RustCord {
             self.ctx.request_repaint_after(due - now);
             return;
         }
+        // One search at a time, as in Discord: the pause starts again after
+        // the one in flight.
+        if self.forum.search_tag.is_some() {
+            self.forum.search_due = Some(now + SEARCH_PAUSE);
+            self.ctx.request_repaint_after(SEARCH_PAUSE);
+            return;
+        }
         self.forum.search_due = None;
         self.forum.generation += 1;
-        let name: String = url::form_urlencoded::byte_serialize(needle.as_bytes()).collect();
-        let mut path = format!("/channels/{ch}/threads/search?name={name}&tag_setting={}", if self.forum.match_all { "match_all" } else { "match_some" });
-        if !self.forum.tags.is_empty() {
-            path += "&tag=";
-            path += &self.forum.tags.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(",");
-        }
+        let path = search_path(ch, needle, &self.forum.tags, self.forum.match_all);
         let tag = format!("forum:{ch}:{}", self.forum.generation);
         self.api(&tag, reqwest::Method::GET, path, None);
         self.forum.search_tag = Some(tag);
@@ -824,30 +859,9 @@ impl RustCord {
                     Vec::new()
                 }
             };
-            if let Some(s) = self.forum.search.as_mut() {
+            // (A newer text waits to be sent: this answer isn't its.)
+            if let Some(s) = self.forum.search.as_mut().filter(|_| self.forum.search_due.is_none()) {
                 s.1 = Some(ids);
-            }
-        }
-        // Active posts: all of them, a page after another (up to 200).
-        if let Some(result) = self.forum.active_tag.clone().and_then(|tag| self.api_take(&tag)) {
-            self.forum.active_tag = None;
-            self.forum.active_loaded = true;
-            match result {
-                Ok(v) => {
-                    let (ids, more) = self.forum_keep(&v);
-                    let known = self.forum.active.len();
-                    for id in ids {
-                        if !self.forum.active.contains(&id) {
-                            self.forum.active.push(id);
-                        }
-                    }
-                    let n = self.forum.active.len();
-                    if let (true, Some(ch)) = (more && n > known && n < 200, self.forum.channel) {
-                        self.forum.active_tag = Some(self.forum_request(ch, false, n));
-                    }
-                }
-                // (The archived list's failure is the one that's shown.)
-                Err(e) => log::warn!("forum: active posts: {e}"),
             }
         }
         let Some(tag) = self.forum.tag.clone() else { return };
@@ -877,7 +891,7 @@ impl RustCord {
 
     /// Whether the forum has a post ("Make the first post!").
     fn forum_has_posts(&self, ch: Id) -> bool {
-        (self.forum.channel == Some(ch) && (!self.forum.active.is_empty() || !self.forum.posts.is_empty()))
+        (self.forum.channel == Some(ch) && !self.forum.posts.is_empty())
             || self.store.channels.values().any(|c| c.parent_id == Some(ch) && channel_kind::is_thread(c.kind))
     }
 
@@ -994,19 +1008,21 @@ impl RustCord {
     /// What `post`'s card shows.
     fn forum_card<'a>(&'a self, forum: &'a Channel, post: &'a Channel, title: &'a str, by_creation: bool, thumb_px: u32) -> Card<'a> {
         let first = self.forum.first.get(&post.id);
+        let shunned = first.and_then(|m| self.store.shunned_message(m));
         let last = if by_creation { post.id } else { post.last_message_id.unwrap_or(post.id).max(post.id) };
         let last_read = self.store.read_states.get(&post.id).and_then(|r| r.last_read);
         Card {
             title,
             tags: post.applied_tags.iter().filter_map(|id| forum.available_tags.iter().find(|g| g.id == *id)).collect(),
             preview: match first {
+                Some(m) if shunned.is_some() => Some(Some((crate::streamer::author(m).into_owned(), super::chat::shunned_words(shunned == Some(crate::store::Shunned::Blocked)).to_string()))),
                 Some(m) => Some(Some((crate::streamer::author(m).into_owned(), self.named_mentions(m, &m.content).split_whitespace().collect::<Vec<_>>().join(" ")))),
                 None if self.forum.listed.contains(&post.id) => Some(None),
                 None => None,
             },
             author_color: first.and_then(|m| self.role_name_color(m)),
-            avatar: first.map(|m| m.author.avatar_or_default(48)),
-            thumb: first.and_then(|m| thumbnail(m, thumb_px, self.sensitive_mask(m), self.store.age.scan_version)),
+            avatar: first.map(|m| self.author_avatar(m, 48, false)),
+            thumb: first.filter(|_| shunned.is_none()).and_then(|m| thumbnail(m, thumb_px, self.sensitive_mask(m), self.store.age.scan_version)),
             reaction: first.and_then(|m| leading_reaction(forum, m)),
             messages: post.message_count.unwrap_or(0),
             when: ago(last.timestamp_ms()),
@@ -1128,16 +1144,19 @@ impl RustCord {
         if self.forum.channel != Some(ch) {
             let mut stale = std::mem::take(&mut self.forum.stale);
             stale.extend(self.forum.tag.take());
-            stale.extend(self.forum.active_tag.take());
             stale.extend(self.forum.search_tag.take());
             stale.extend(self.forum.first_tag.take());
+            let old = std::mem::take(&mut self.forum);
             self.forum = ForumState {
                 channel: Some(ch),
+                // First messages are kept between visits, as in Discord.
+                first: old.first,
+                listed: old.listed,
                 by_creation,
                 match_all,
-                generation: self.forum.generation,
+                generation: old.generation,
                 stale,
-                setup_folded: self.forum.setup_folded,
+                setup_folded: old.setup_folded,
                 ..Default::default()
             };
             self.forum_load(ch, 0);
@@ -1195,6 +1214,7 @@ impl RustCord {
         let mut setup_hide = false;
         // Cards in sight, whose first message may still be unknown.
         let mut unknown = Vec::new();
+        let mut now_active = Vec::new();
         let has_posts = self.forum_has_posts(ch);
         let steps = self.forum_setup_steps(channel, has_posts);
         let now = ui.input(|i| i.time);
@@ -1473,8 +1493,7 @@ impl RustCord {
                     }
 
                     // ---- the posts ----
-                    // Active posts first: the ones Discord listed, and any the
-                    // gateway has told RustCord of since (a post made just now).
+                    // Active posts first, as the gateway has them.
                     let by_creation = self.forum.by_creation;
                     let tags = &self.forum.tags;
                     let wanted = |c: &Channel| {
@@ -1486,13 +1505,16 @@ impl RustCord {
                         .channels
                         .values()
                         .filter(|c| c.parent_id == Some(ch) && !c.archived() && channel_kind::is_thread(c.kind))
-                        .filter(|c| (self.forum.active_loaded || self.forum.active.contains(&c.id)) && wanted(c))
+                        .filter(|c| wanted(c))
                         .collect();
-                    posts.sort_by_key(|c| std::cmp::Reverse(if by_creation { c.id } else { c.last_message_id.unwrap_or(c.id).max(c.id) }));
+                    now_active.extend(posts.iter().map(|c| c.id).filter(|id| !self.forum.active.contains(id)));
                     // Keep newly closed posts reachable while the archived pages are open.
                     posts.extend(self.forum.active.iter().filter_map(|id| self.store.channels.get(id))
                         .filter(|c| c.archived() && wanted(c) && !self.forum.posts.contains(&c.id)));
                     posts.extend(self.forum.posts.iter().filter_map(|id| self.store.channels.get(id)).filter(|c| c.archived() && wanted(c)));
+                    // Discord lists archived posts by latest activity whatever
+                    // the sort, so the order on screen is made here.
+                    posts.sort_by_key(|c| std::cmp::Reverse(sort_id(c, by_creation)));
                     // Searching: what Discord found instead, in its order.
                     let searching = self.forum.search.is_some();
                     let found = self.forum.search.as_ref().and_then(|s| s.1.as_ref());
@@ -1572,7 +1594,7 @@ impl RustCord {
                                 reload = true;
                             }
                         });
-                    } else if !self.forum.loaded || (shown == 0 && !self.forum.active_loaded) {
+                    } else if !self.forum.loaded {
                         // Stand-in posts until the first page arrives.
                         super::chat_placeholder::post_cards(ui, channel.id.0, 4, t.text_normal, t.border_subtle);
                     } else if shown == 0 && !self.forum.has_more {
@@ -1648,18 +1670,20 @@ impl RustCord {
         if submit && self.compressing(ch) {
             self.toast(crate::i18n::tr("Wait for compression to finish."), true);
         } else if submit {
-            if let Some(d) = &self.forum.draft {
+            let words = self.forum.draft.as_ref().map(|d| d.message.trim().to_string());
+            let message = words.and_then(|w| post_message(&w, |w| self.post_words(ch, w)));
+            if let (Some(d), Some(message)) = (&self.forum.draft, message) {
                 let body = json!({
                     "name": self.forum.query.trim(),
                     "auto_archive_duration": channel.default_auto_archive_duration.unwrap_or(4320),
                     "applied_tags": d.tags.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
-                    "message": { "content": d.message.trim() },
+                    "message": message,
                 });
                 let mut uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
                 self.rencord.name_uploads(&mut uploads);
                 self.forum.media_open = false;
                 if uploads.is_empty() {
-                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));
+                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads?use_nested_fields=true"), Some(body));
                 } else {
                     // The files are stored first, then the post names them (see
                     // `compose_tick`). They stay in the form until it's made.
@@ -1688,6 +1712,7 @@ impl RustCord {
         } else if more {
             self.forum_load(ch, self.forum.posts.len());
         }
+        self.forum.active.extend(now_active);
         if let Some((id, at)) = thread_menu {
             self.open_channel_menu(id, at);
         }
@@ -1838,6 +1863,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_silent_post_carries_the_flag() {
+        let post_message = |text: &str| super::post_message(text, |words| Some(words.to_string())).unwrap();
+        assert_eq!(post_message("@silent hi").to_string(), r#"{"content":"hi","flags":4096}"#);
+        assert_eq!(post_message("@silently").to_string(), r#"{"content":"@silently"}"#);
+    }
+
+    #[test]
+    fn posts_are_asked_for_as_discord_writes_it() {
+        assert_eq!(
+            archived_path(Id(10), &[], false, 0),
+            "/channels/10/threads/search?archived=true&sort_by=last_message_time&sort_order=desc&limit=25&tag_setting=match_some&offset=0"
+        );
+        assert_eq!(
+            archived_path(Id(10), &[Id(1), Id(2)], true, 25),
+            "/channels/10/threads/search?archived=true&sort_by=last_message_time&sort_order=desc&limit=25&tag=1%2C2&tag_setting=match_all&offset=25"
+        );
+        assert_eq!(search_path(Id(10), "a b&c", &[Id(1), Id(2)], false), "/channels/10/threads/search?name=a%20b%26c&tag=1%2C2&tag_setting=match_some");
+        assert_eq!(search_path(Id(10), "x", &[], true), "/channels/10/threads/search?name=x&tag_setting=match_all");
+    }
+
+    #[test]
+    fn sorting_by_date_posted_ignores_replies() {
+        let old = Channel { id: Id(1), last_message_id: Some(Id(9)), ..Default::default() };
+        let new = Channel { id: Id(2), ..Default::default() };
+        assert!(sort_id(&old, false) > sort_id(&new, false));
+        assert!(sort_id(&old, true) < sort_id(&new, true));
+    }
+
+    #[test]
     fn the_gateway_fills_in_the_open_forum_s_cards() {
         let mut f = ForumState { channel: Some(Id(1)), ..Default::default() };
         // A post made just now isn't asked of Discord: its first message
@@ -1853,5 +1907,7 @@ mod tests {
         // Deleted: the card says so, and nothing is asked again.
         f.message_deleted(Id(5), Id(5));
         assert!(f.first_message(Id(5)).is_none() && f.listed.contains(&Id(5)));
+        f.reconnected();
+        assert!(f.asked.is_empty() && f.listed.is_empty() && f.first.is_empty());
     }
 }

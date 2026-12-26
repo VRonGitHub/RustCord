@@ -49,6 +49,16 @@ pub struct Voice {
     /// "Voice Connected", or how the connection is doing.
     pub status: String,
     pub connected: bool,
+    /// The Soundboard widget's sounds.
+    pub sounds: Vec<Sound>,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Sound {
+    pub id: Id,
+    pub name: String,
+    /// Its emoji's picture.
+    pub emoji: Option<ImageKey>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -120,6 +130,8 @@ pub enum Action {
     Camera,
     GoLive,
     Disconnect,
+    /// Play this sound to the call.
+    Sound(Id),
     /// Watch this member's stream (in RustCord's window).
     Watch(Id),
     /// Send a message typed in the overlay chat.

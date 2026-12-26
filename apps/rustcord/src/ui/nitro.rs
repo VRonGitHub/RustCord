@@ -13,6 +13,7 @@
 
 use super::button::Button;
 use crate::app::{RustCord, SettingsTab};
+use crate::checkout_view::Page;
 use crate::i18n::tr;
 use crate::style::{bold_font, Theme};
 use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Color32, FontId, Id, Rect, Sense, Stroke, TextFormat, Ui};
@@ -53,6 +54,17 @@ impl Sku {
         }
     }
 
+    /// The checkout for its plan of this length (Discord's own, long-lived ids).
+    pub(crate) fn checkout(self, every: Interval) -> Page {
+        let plan = match (self, every) {
+            (Sku::Basic, Interval::Month) => "978380692553465866",
+            (Sku::Basic, Interval::Year) => "1024422698568122368",
+            (_, Interval::Month) => "511651880837840896",
+            (_, Interval::Year) => "511651885459963904",
+        };
+        Page::Nitro { plan: plan.to_owned(), gift: false }
+    }
+
     fn path(self) -> String {
         let id = match self {
             Sku::Basic => "978380684370378762",
@@ -62,6 +74,11 @@ impl Sku {
         };
         format!("/store/published-listings/skus/{id}/subscription-plans?revenue_surface=0")
     }
+}
+
+/// The checkout for a gift of Nitro.
+pub(crate) fn gift_checkout() -> Page {
+    Page::Nitro { plan: "511651880837840896".to_owned(), gift: true }
 }
 
 /// How often a plan renews.
@@ -115,6 +132,15 @@ impl RustCord {
         for sku in Sku::ALL {
             self.api_get_once(sku.tag(), sku.path());
         }
+    }
+
+    /// Your subscriptions and payments may have changed: ask anew.
+    pub(crate) fn refresh_billing(&mut self) {
+        for tag in ["us:payments", "us:gifts"] {
+            self.api_results.remove(tag);
+        }
+        self.refresh_subscriptions();
+        self.api_refresh(PAYMENT_SOURCES.0, PAYMENT_SOURCES.1);
     }
 
     /// Your subscriptions, unless they're loaded or loading (Settings →

@@ -29,6 +29,7 @@ struct Popups {
     dialog: Option<super::moderation::Dialog>,
     menu_drawn: u64,
     board: Option<(Rect, u64)>,
+    reactions: Option<(Rect, u64)>,
     share: Option<crate::golive::SharePicker>,
     invite: Option<super::invite::InviteModal>,
     hide_video: Option<bool>,
@@ -53,6 +54,7 @@ impl Popups {
         swap(&mut self.dialog, &mut app.moderation.dialog);
         swap(&mut self.menu_drawn, &mut app.voice_ui.menu_drawn);
         swap(&mut self.board, &mut app.soundboard.open);
+        swap(&mut self.reactions, &mut app.call_effects.bar);
         swap(&mut self.share, &mut app.share_picker);
         swap(&mut self.invite, &mut app.invite);
         swap(&mut self.hide_video, &mut app.voice_ui.hide_own_video_alert);
@@ -70,6 +72,7 @@ impl Popups {
         swap(&mut a.upload_edit, &mut b.upload_edit);
         swap(&mut a.remove_attachment, &mut b.remove_attachment);
         swap(&mut a.schedule_dialog, &mut b.schedule_dialog);
+        swap(&mut a.stamp_edit, &mut b.stamp_edit);
         swap(&mut a.too_long, &mut b.too_long);
         swap(&mut a.text_menu, &mut b.text_menu);
         swap(&mut a.text_menu_word, &mut b.text_menu_word);
@@ -198,6 +201,7 @@ impl RustCord {
                 self.plus_menu_ui(ctx);
                 self.message_too_long_ui(ctx);
                 self.schedule_dialog_ui(ctx);
+                self.timestamp_dialog_ui(ctx);
                 if self.compose.poll.as_ref().is_some_and(|d| d.channel == channel) {
                     self.poll_dialog_ui(ctx);
                 }
@@ -205,6 +209,7 @@ impl RustCord {
                 self.app_launcher_ui(ctx);
                 self.mention_list_ui(ctx);
                 self.emoji_picker_ui(ctx);
+                self.call_effects_ui(ctx);
                 self.picker_favorites_menu_ui(ctx);
                 self.profile_ui(ctx);
                 self.full_profile_ui(ctx);

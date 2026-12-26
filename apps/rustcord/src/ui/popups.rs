@@ -232,7 +232,7 @@ impl RustCord {
         let mut send = false;
         let mut open_picker: Option<egui::Pos2> = None;
         let mut open = true;
-        let window = egui::Window::new(if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
+        let window = egui::Window::new(if f.clip.is_some() { crate::i18n::tr("Share Clip") } else if f.theme.is_some() { crate::i18n::tr("Share Custom Theme") } else if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
             .open(&mut open)
             .order(Order::Foreground)
             .collapsible(false)
@@ -240,9 +240,11 @@ impl RustCord {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(440.0)
             .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
+            // (Over the window it shares from: the Checkpoint, or Settings.)
+            .order(if f.clip.is_some() { egui::Order::Tooltip } else if f.card.is_some() { egui::Order::Foreground } else { egui::Order::Middle })
             .show(ctx, |ui| {
                 ui.ctx().move_to_top(ui.layer_id());
-                let what = if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
+                let what = if f.clip.is_some() { crate::i18n::tr("Select where you want to share this clip.") } else if f.theme.is_some() { crate::i18n::tr("Make your friends Discord match yours with sharing.") } else if f.card.is_some() { crate::i18n::tr("Select where you want to share your Checkpoint.") } else if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
                 ui.label(RichText::new(what).color(t.text_muted));
                 ui.add_space(8.0);
                 let (search_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
@@ -307,7 +309,7 @@ impl RustCord {
                             if let Some(a) = picture {
                                 let (rect, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, crate::style::overlay(0.06));
-                                let url = super::chat::picture_url(a, 46.0, 46.0);
+                                let url = super::chat::picture_url(a, 46.0, 46.0, false);
                                 super::paint_cover(ui, rect, &url, egui::Rounding::same(4.0));
                             }
                             ui.vertical(|ui| {

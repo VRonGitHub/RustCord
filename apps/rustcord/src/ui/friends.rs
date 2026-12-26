@@ -153,11 +153,30 @@ fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph:
     b.on_hover_text(crate::i18n::tr(tip))
 }
 
+/// The menu of someone outside servers: a friend row's (`full`: right-click's, else its ⋮
+/// button's), or right-click's on them in the DM or group `channel`.
+#[derive(Clone, Copy)]
+pub struct PersonMenu {
+    pub user: Id,
+    pub at: egui::Pos2,
+    /// Frame it opened (the opening click doesn't close it).
+    pub opened: u64,
+    pub full: bool,
+    pub channel: Option<Id>,
+}
+
 /// A friend menu row.
 #[derive(Clone, Copy)]
 enum FriendAct {
     Profile,
+    Mention,
+    JoinGame,
     Message,
+    /// Ring them to the DM or group call you're in, or stop.
+    Ring(bool),
+    /// The group's owner: take them out of it, or hand it to them.
+    Group(super::group_dm::MemberAction),
+    AddFriend,
     /// Start a call in your DM with them: with the camera on, or voice only.
     Call(bool),
     AddNote,
@@ -169,6 +188,11 @@ enum FriendAct {
     Block(bool),
     CopyId,
     CopyUrl,
+    ViewAvatar,
+}
+
+fn red_row(label: &str, act: FriendAct) -> super::guild_menu::Row<FriendAct> {
+    super::guild_menu::Row::Item { glyph: None, label: label.into(), sub: None, act, danger: true, enabled: true }
 }
 
 enum FriendAction {
@@ -531,7 +555,6 @@ impl RustCord {
             });
 
         self.apply_friend_action(action);
-        self.friend_menu_ui(ui.ctx());
         self.clear_requests_ui(ui.ctx());
     }
 
@@ -700,8 +723,7 @@ impl RustCord {
                 }
             }
             Some(FriendAction::Menu(id, at, full)) => {
-                self.friend_menu = Some((id, at, self.ctx.cumulative_pass_nr(), full));
-                self.ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
+                self.show_person_menu(PersonMenu { user: id, at, opened: 0, full, channel: None });
             }
             Some(FriendAction::Guild(g)) => {
                 self.friends_open = false;
@@ -722,12 +744,25 @@ impl RustCord {
         }
     }
 
+    fn show_person_menu(&mut self, menu: PersonMenu) {
+        self.friend_menu = Some(PersonMenu { opened: self.ctx.cumulative_pass_nr(), ..menu });
+        self.ctx.data_mut(|d| d.remove::<Vec<usize>>(super::guild_menu::sub_path_id()));
+    }
+
+    /// A right-click on someone in a DM or group: in its chat, or its member list.
+    pub(super) fn open_person_menu(&mut self, channel: Id, user: discord::model::User, at: egui::Pos2) {
+        let id = user.id;
+        self.store.users.entry(id).or_insert(user);
+        self.context_menu = None;
+        self.show_person_menu(PersonMenu { user: id, at, opened: 0, full: true, channel: Some(channel) });
+    }
+
     /// A friend row's menus, as Discord's: the ⋮ button's (calls and Remove
-    /// Friend) and right-click's (its user menu).
-    fn friend_menu_ui(&mut self, ctx: &egui::Context) {
-        let Some((user, pos, opened, full)) = self.friend_menu else { return };
+    /// Friend) and right-click's (its user menu, which people in DMs have too).
+    pub(super) fn friend_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some(PersonMenu { user, at: pos, opened, full, channel }) = self.friend_menu else { return };
         let t = self.theme.clone();
-        let rows = self.friend_menu_rows(user, full);
+        let rows = if full { self.person_menu_rows(user, channel) } else { self.friend_button_rows() };
         let mut picked = None;
         let mut rects = Vec::new();
         super::guild_menu::draw_menu(ctx, &t, egui::Id::new(("friend_menu", full)), pos, &rows, 0, &mut picked, &mut rects);
@@ -743,7 +778,16 @@ impl RustCord {
                     self.open_profile(u, None, pos + vec2(-320.0, -40.0));
                 }
             }
+            FriendAct::Mention => self.mention_in_chat(user),
+            FriendAct::JoinGame => self.join_or_ask(user),
             FriendAct::Message => self.open_dm_with(user, String::new()),
+            FriendAct::Ring(on) => {
+                if let Some(ch) = channel {
+                    self.ring_person(ch, user, on);
+                }
+            }
+            FriendAct::Group(action) => self.group_admin = channel.map(|channel| super::group_dm::GroupAdmin::Member { channel, user, action }),
+            FriendAct::AddFriend => self.relationship(user, true, "ContextMenu"),
             FriendAct::Call(video) => self.call_friend(user, video),
             // The full profile holds the note, as the other user menus' Add Note.
             FriendAct::AddNote => {
@@ -761,40 +805,79 @@ impl RustCord {
             },
             FriendAct::Nickname => self.open_friend_nickname(user),
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
-            FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
+            FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default(), "ContextMenu")),
             FriendAct::Ignore(on) => {
                 // (Ignoring someone's request takes it off the list: no
                 // RelationshipNotifier notice for that.)
                 if on {
                     self.social_own(user);
                 }
-                self.backend.send(crate::backend::Command::Ignore { user, on })
+                self.backend.send(crate::backend::Command::Ignore { user, on, location: self.person_menu_name(channel) })
             }
-            FriendAct::Block(on) => self.set_blocked(user, on),
+            FriendAct::Block(on) => self.set_blocked_from(user, on, Some(self.person_menu_name(channel))),
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
+            FriendAct::ViewAvatar => {
+                if let Some((_, link)) = person.and_then(|u| self.avatar_pictures(&u, None).into_iter().next()) {
+                    self.view_picture(link);
+                }
+            }
             FriendAct::CopyUrl => ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(user)),
         }
     }
 
-    /// Discord's friend menus (2026-12-05). The ⋮ button: Start Video Call,
-    /// Start Voice Call, Remove Friend. Right-click: Profile, Message, Start a
-    /// Call, Add Note, the nickname; Invite to Server, Remove Friend, Ignore,
-    /// Block; Copy User ID.
-    fn friend_menu_rows(&self, user: Id, full: bool) -> Vec<super::guild_menu::Row<FriendAct>> {
-        use super::guild_menu::{item, Row};
-        let red = |label: &str, act| Row::Item { glyph: None, label: label.into(), sub: None, act, danger: true, enabled: true };
-        if !full {
-            return vec![item(None, "Start Video Call", FriendAct::Call(true)), item(None, "Start Voice Call", FriendAct::Call(false)), red("Remove Friend", FriendAct::Remove)];
+    /// What web calls the menu someone was ignored or blocked from.
+    fn person_menu_name(&self, channel: Option<Id>) -> &'static str {
+        match channel.and_then(|c| self.store.channels.get(&c)).map(|c| c.kind) {
+            Some(discord::model::channel_kind::DM) => "DMUserContextMenu",
+            Some(discord::model::channel_kind::GROUP_DM) => "GroupDMUserContextMenu",
+            _ => "ContextMenu",
         }
+    }
+
+    /// Discord's ⋮ button (2026-12-05): Start Video Call, Start Voice Call, Remove Friend.
+    fn friend_button_rows(&self) -> Vec<super::guild_menu::Row<FriendAct>> {
+        use super::guild_menu::item;
+        vec![item(None, "Start Video Call", FriendAct::Call(true)), item(None, "Start Voice Call", FriendAct::Call(false)), red_row("Remove Friend", FriendAct::Remove)]
+    }
+
+    /// Discord's right-click menu of someone outside servers (2026-12-05): Profile, Message,
+    /// Start a Call, Add Note, the nickname; Invite to Server, Remove Friend, Ignore, Block;
+    /// Copy User ID. In a DM or group also Mention, ringing them, and the group owner's rows.
+    fn person_menu_rows(&self, user: Id, channel: Option<Id>) -> Vec<super::guild_menu::Row<FriendAct>> {
+        use super::group_dm::MemberAction;
+        use super::guild_menu::{item, Row};
         let rel = self.store.relationships.get(&user);
         let (friend, blocked, ignored) = (rel.is_some_and(|r| r.kind == 1), rel.is_some_and(|r| r.kind == 2), rel.is_some_and(|r| r.user_ignored));
-        let mut rows = vec![
-            item(None, "Profile", FriendAct::Profile),
-            item(None, "Message", FriendAct::Message),
-            item(None, "Start a Call", FriendAct::Call(false)),
-            Row::Item { glyph: None, label: "Add Note".into(), sub: Some("Only visible to you".into()), act: FriendAct::AddNote, danger: false, enabled: true },
-        ];
+        let me = self.store.me_id();
+        let (is_me, bot) = (me == Some(user), self.store.users.get(&user).is_some_and(|u| u.bot));
+        let mut rows = vec![item(None, "Profile", FriendAct::Profile)];
+        if channel.is_some() {
+            rows.push(item(None, "Mention", FriendAct::Mention));
+        }
+        let mut last = vec![item(Some(icon::ID), "Copy User ID", FriendAct::CopyId)];
+        if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+            last.insert(0, item(Some(icon::LINK), "Copy User URL", FriendAct::CopyUrl));
+        }
+        if self.full_picture("").is_some() {
+            last.insert(0, item(Some(icon::ZOOM_IN), "View Avatar", FriendAct::ViewAvatar));
+        }
+        if is_me {
+            rows.push(Row::Sep);
+            rows.append(&mut last);
+            return rows;
+        }
+        rows.push(item(None, "Message", FriendAct::Message));
+        if let Some((_, open)) = self.joinable_game(user) {
+            rows.push(item(None, if open { "Join" } else { "Ask to Join" }, FriendAct::JoinGame));
+        }
+        match channel.and_then(|c| self.ringing_state(c, user)) {
+            Some(rung) => rows.push(item(None, if rung { "Stop Ringing" } else { "Ring to Call" }, FriendAct::Ring(!rung))),
+            // (No bots, nobody blocked, and not while you're in your call with them.)
+            None if !bot && !blocked && !self.in_dm_call_with(user) => rows.push(item(None, "Start a Call", FriendAct::Call(false))),
+            None => {}
+        }
+        rows.push(Row::Item { glyph: None, label: "Add Note".into(), sub: Some("Only visible to you".into()), act: FriendAct::AddNote, danger: false, enabled: true });
         if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
             rows.push(item(None, "Fake Message", FriendAct::FakeMessage));
         }
@@ -802,6 +885,14 @@ impl RustCord {
             rows.push(item(None, label, FriendAct::Nickname));
         }
         rows.push(Row::Sep);
+        let group = channel.and_then(|c| self.store.channels.get(&c)).filter(|c| c.kind == discord::model::channel_kind::GROUP_DM);
+        if group.is_some_and(|c| me.is_some() && c.owner_id == me && c.recipients.iter().any(|u| u.id == user)) {
+            rows.push(red_row("Remove From Group", FriendAct::Group(MemberAction::Remove)));
+            if !bot {
+                rows.push(red_row("Make Group Owner", FriendAct::Group(MemberAction::Transfer)));
+            }
+            rows.push(Row::Sep);
+        }
         // Servers you can invite them to that they aren't known to be in.
         let servers: Vec<Row<FriendAct>> = self
             .store
@@ -815,17 +906,21 @@ impl RustCord {
         }
         if friend {
             rows.push(item(None, "Remove Friend", FriendAct::Remove));
+        } else if !bot && !blocked && rel.is_none_or(|r| !matches!(r.kind, 3 | 4)) {
+            rows.push(item(None, "Add Friend", FriendAct::AddFriend));
         }
         if !blocked {
             rows.push(item(None, if ignored { "Unignore" } else { "Ignore" }, FriendAct::Ignore(!ignored)));
         }
-        rows.push(red(if blocked { "Unblock" } else { "Block" }, FriendAct::Block(!blocked)));
+        rows.push(red_row(if blocked { "Unblock" } else { "Block" }, FriendAct::Block(!blocked)));
         rows.push(Row::Sep);
-        rows.push(item(Some(icon::ID), "Copy User ID", FriendAct::CopyId));
-        if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
-            rows.push(item(Some(icon::LINK), "Copy User URL", FriendAct::CopyUrl));
-        }
+        rows.append(&mut last);
         rows
+    }
+
+    /// The call you're in is the one in your DM with `user`.
+    fn in_dm_call_with(&self, user: Id) -> bool {
+        self.voice.as_ref().and_then(|v| self.store.channels.get(&v.channel)).is_some_and(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user))
     }
 
     /// The friend menus' calls, in your DM with them as Discord's.
@@ -845,14 +940,15 @@ impl RustCord {
     // ---- Active Now -----------------------------------------------------------
 
     fn active_now_cards(&self) -> (Vec<VoiceCard>, Vec<GameCard>) {
-        let friends: Vec<Id> = self.store.relationships.values().filter(|r| r.kind == 1).map(|r| r.id).collect();
+        let friends: Vec<Id> = self.store.relationships.values().filter(|r| r.kind == 1 && !r.user_ignored).map(|r| r.id).collect();
         let mut voice: Vec<VoiceCard> = self
             .store
             .voice
             .iter()
             .filter_map(|(ch, users)| {
                 let in_it: Vec<Id> = users.iter().copied().filter(|u| friends.contains(u)).collect();
-                (!in_it.is_empty()).then(|| VoiceCard {
+                // (Discord shows no card for a call someone you blocked or ignored is in.)
+                (!in_it.is_empty() && !users.iter().any(|u| self.store.blocked_or_ignored(*u))).then(|| VoiceCard {
                     guild: self.store.channels.get(ch).and_then(|c| c.guild_id),
                     channel: *ch,
                     friends: in_it,
@@ -1289,7 +1385,9 @@ impl RustCord {
                     TopBottomPanel::bottom("request_preview_bar")
                         .show_separator_line(false)
                         .frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 16.0, right: 16.0, top: 4.0, bottom: 16.0 }))
-                        .show_inside(ui, |ui| preview_answer = super::chat::request_bar(ui, &t).map(|a| (pid, a)));
+                        .show_inside(ui, |ui| {
+                            preview_answer = self.request_footer_ui(ui, &t, &channel).map(|a| (pid, a));
+                        });
                     CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
                         let mut actions = Vec::new();
                         let mut editing = None;
@@ -1326,16 +1424,17 @@ impl RustCord {
                 });
             });
         let mut action: Option<(Id, Option<bool>)> = None;
+        let mut reported = None;
         let now = crate::app::now_ms();
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary)).inner_margin(Margin { left: 14.0, right: 16.0, top: 16.0, bottom: 0.0 })).show_inside(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let title = if spam_tab { crate::i18n::trf("Spam — {n}", &[("n", &reqs.len())]) } else { crate::i18n::trf("Pending requests — {n}", &[("n", &reqs.len())]) };
+            let title = if spam_tab { crate::i18n::trf("Spam - {count}", &[("count", &reqs.len())]) } else if reqs.is_empty() { crate::i18n::tr("Pending Requests").into() } else { crate::i18n::trf("Pending Requests — {count}", &[("count", &reqs.len())]) };
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, title, FontId::proportional(14.0), t.text_muted);
             if reqs.is_empty() {
                 ui.add_space(60.0);
                 ui.vertical_centered(|ui| {
-                    let msg = if spam_tab { crate::i18n::tr("No spam here. Nice.") } else { crate::i18n::tr("There are no pending message requests. Here's Wumpus for now.") };
+                    let msg = if spam_tab { crate::i18n::tr("There are no spam requests. Here's Wumpus for now.") } else { crate::i18n::tr("There are no pending message requests. Here's Wumpus for now.") };
                     ui.label(RichText::new(msg).size(15.0).color(t.text_muted));
                 });
                 return;
@@ -1359,10 +1458,12 @@ impl RustCord {
                     if let Some(deco) = super::decoration_uri(&user, hovered) {
                         egui::Image::new(deco).paint_at(ui, av.expand(3.2));
                     }
-                    // Decline / Accept DM, right-aligned.
-                    let accept_r = Rect::from_min_size(pos2(rect.right() - 10.0 - 100.0, rect.center().y - 16.0), vec2(100.0, 32.0));
-                    let decline_r = Rect::from_min_size(pos2(accept_r.left() - 8.0 - 76.0, accept_r.top()), vec2(76.0, 32.0));
-                    let p = ui.painter_at(Rect::from_min_max(rect.min, pos2(decline_r.left() - 8.0, rect.bottom())));
+                    // Decline / Accept DM, right-aligned; spam has Accept DM / Report Spam.
+                    let right_r = Rect::from_min_size(pos2(rect.right() - 10.0 - 100.0, rect.center().y - 16.0), vec2(100.0, 32.0));
+                    let left_w = if spam_tab { 100.0 } else { 76.0 };
+                    let left_r = Rect::from_min_size(pos2(right_r.left() - 8.0 - left_w, right_r.top()), vec2(left_w, 32.0));
+                    let (accept_r, other_r) = if spam_tab { (left_r, right_r) } else { (right_r, left_r) };
+                    let p = ui.painter_at(Rect::from_min_max(rect.min, pos2(left_r.left() - 8.0, rect.bottom())));
                     let name_y = rect.center().y - 9.0;
                     let mut x = super::paint_text_emoji(ui, &p, pos2(av.right() + 12.0, name_y), &name, bold_font(16.0), t.header_primary).right();
                     if let Some((tag, badge)) = user.server_tag() {
@@ -1384,16 +1485,31 @@ impl RustCord {
                     }
                     let sub = preview.as_deref().and_then(|s| s.lines().next()).unwrap_or(crate::i18n::tr("Sent you a message"));
                     super::paint_text_emoji(ui, &p, pos2(av.right() + 12.0, rect.center().y + 10.0), sub, FontId::proportional(14.0), t.text_muted);
-                    let decline = ui.interact(decline_r, egui::Id::new(("req_decline", c.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().rect(decline_r, 8.0, if decline.hovered() { overlay(0.2) } else { overlay(0.12) }, Stroke::new(1.0_f32, overlay(0.04)));
-                    ui.painter().text(decline_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Decline"), bold_font(14.0), t.header_primary);
-                    let accept = ui.interact(accept_r, egui::Id::new(("req_accept", c.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    ui.painter().rect_filled(accept_r, 8.0, if accept.hovered() { t.accent_hover() } else { t.accent });
-                    ui.painter().text(accept_r.center(), Align2::CENTER_CENTER, crate::i18n::tr("Accept DM"), bold_font(14.0), Color32::WHITE);
-                    if decline.clicked() {
-                        action = Some((c.id, Some(false)));
-                    } else if accept.clicked() {
+                    let button = |key: &str, r: Rect, label: &str, fill: [Color32; 2], text: Color32, enabled: bool| {
+                        let resp = ui.interact(r, egui::Id::new((key, c.id.0)), if enabled { Sense::click() } else { Sense::hover() });
+                        let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+                        super::a11y(&resp, egui::WidgetType::Button, label);
+                        let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
+                        ui.painter().rect_filled(r, 8.0, fade(fill[usize::from(enabled && resp.hovered())]));
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, bold_font(14.0), fade(text));
+                        resp.clicked()
+                    };
+                    let grey = [overlay(0.12), overlay(0.2)];
+                    let accept_fill = if spam_tab { grey } else { [t.accent, t.accent_hover()] };
+                    let accept = button("req_accept", accept_r, crate::i18n::tr("Accept DM"), accept_fill, if spam_tab { t.header_primary } else { Color32::WHITE }, true);
+                    let report = self.spam_report_target(c.id);
+                    let other = if spam_tab {
+                        let red = Color32::from_rgb(0xda, 0x37, 0x3c);
+                        button("req_report", other_r, crate::i18n::tr("Report Spam"), [red, red.gamma_multiply(0.85)], Color32::WHITE, report.is_some())
+                    } else {
+                        button("req_decline", other_r, crate::i18n::tr("Decline"), grey, t.header_primary, true)
+                    };
+                    if accept {
                         action = Some((c.id, Some(true)));
+                    } else if other && spam_tab {
+                        reported = report;
+                    } else if other {
+                        action = Some((c.id, Some(false)));
                     } else if resp.clicked() {
                         action = Some((c.id, None));
                     }
@@ -1404,12 +1520,12 @@ impl RustCord {
             self.requests_spam = on;
         }
         match action.or(preview_answer.map(|(ch, a)| (ch, Some(a)))) {
-            Some((ch, Some(accept))) => {
-                self.request_preview = None;
-                self.answer_request(ch, accept);
-            }
+            Some((ch, Some(accept))) => self.answer_request(ch, accept),
             Some((ch, None)) => self.request_preview = Some(ch),
             None => {}
+        }
+        if let Some(target) = reported {
+            self.report_spam_request(target);
         }
     }
 }

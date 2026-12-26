@@ -109,22 +109,25 @@ fn svg(ui: &Ui, key: &str, view: u32, paths: &[(bool, &str)], rect: Rect, color:
 }
 
 /// The search tabs' body: one result each, but exact totals.
-fn counts_body(user: Id) -> Value {
+fn counts_body(user: Id, include_nsfw: bool) -> Value {
     let one = |extra: Value| {
-        let mut q = json!({ "author_id": [user.to_string()], "limit": 1, "cursor": null });
+        let mut q = json!({ "sort_by": "timestamp", "sort_order": "desc" });
         if let (Some(q), Some(extra)) = (q.as_object_mut(), extra.as_object()) {
             q.extend(extra.clone());
+            q.insert("author_id".into(), json!([user.to_string()]));
+            q.insert("cursor".into(), Value::Null);
+            q.insert("limit".into(), json!(1));
         }
         q
     };
     json!({
+        "include_nsfw": include_nsfw,
         "tabs": {
             "messages": one(json!({})),
             "links": one(json!({ "has": ["link"] })),
             "media": one(json!({ "attachment_extension": MEDIA_EXTENSIONS })),
         },
         "track_exact_total_hits": true,
-        "include_nsfw": true,
     })
 }
 
@@ -237,8 +240,19 @@ impl RustCord {
             v.audit = (!can_audit).then(|| Err(String::new()));
         }
         self.mod_view_fetch(g, u);
-        self.api(&join, Method::POST, format!("/guilds/{g}/members/supplemental"), Some(json!({ "user_ids": [u.to_string()] })));
-        self.api(&counts, Method::POST, format!("/guilds/{g}/messages/search/tabs"), Some(counts_body(u)));
+        // Web asks how someone joined once a session.
+        match self.moderation.joins.get(&(g, u)) {
+            Some(known) => {
+                if let Some(v) = self.moderation.view.as_mut() {
+                    v.join = known.clone();
+                }
+            }
+            None if self.api_busy(&join) || self.api_result(&join).is_some() => {}
+            None => {
+                self.api(&join, Method::POST, format!("/guilds/{g}/members/supplemental"), Some(json!({ "user_ids": [u.to_string()] })));
+            }
+        }
+        self.api(&counts, Method::POST, format!("/guilds/{g}/messages/search/tabs"), Some(counts_body(u, self.prefs.agreed.of_age(&self.store, g))));
         if can_audit {
             self.api(&audit, Method::GET, format!("/guilds/{g}/audit-logs?limit=50&target_id={u}"), None);
         }
@@ -250,7 +264,19 @@ impl RustCord {
         let (g, u) = (v.guild, v.user.id);
         let (counts, audit, join) = (tag("counts", v), tag("audit", v), tag("join", v));
         if let Some(r) = self.api_take(&join) {
-            let entry = r.ok().and_then(|list| list.as_array()?.iter().find(|e| Id::from_value(&e["user_id"]) == Some(u)).cloned());
+            let entry = match r {
+                Ok(list) => {
+                    let entry = list.as_array().into_iter().flatten().find(|e| Id::from_value(&e["user_id"]) == Some(u)).cloned();
+                    self.moderation.joins.insert((g, u), entry.clone());
+                    entry
+                }
+                // Not remembered: asked again the next time.
+                Err(e) => {
+                    log::warn!("mod view: how they joined didn't load: {e}");
+                    self.moderation.joins.remove(&(g, u));
+                    None
+                }
+            };
             if let Some(v) = self.moderation.view.as_mut() {
                 v.join = entry;
             }
@@ -285,7 +311,7 @@ impl RustCord {
             if let Some(v) = self.moderation.view.as_mut() {
                 v.recount = Some((f64::INFINITY, tries));
             }
-            self.api(&counts, Method::POST, format!("/guilds/{g}/messages/search/tabs"), Some(counts_body(u)));
+            self.api(&counts, Method::POST, format!("/guilds/{g}/messages/search/tabs"), Some(counts_body(u, self.prefs.agreed.of_age(&self.store, g))));
         }
     }
 
@@ -417,7 +443,7 @@ impl RustCord {
         let top = Rect::from_min_size(card.min, vec2(card.width(), 72.0));
         p.rect_filled(top, Rounding { nw: 8.0, ne: 8.0, sw: 0.0, se: 0.0 }, t.bg_tertiary);
         let av = Rect::from_min_size(pos2(top.left() + 8.0, top.top() + 12.0), vec2(48.0, 48.0));
-        crate::ui::paint_avatar(ui, av, Some(user.avatar_or_default(96)), user.display_name());
+        crate::ui::paint_avatar(ui, av, Some(self.avatar_in(Some(g), user, 96, false)), user.display_name());
         crate::ui::paint_status_dot(ui, pos2(av.right() - 6.0, av.bottom() - 6.0), 6.0, self.store.status_of(user.id), t.bg_tertiary);
         let name = self.store.name_in(Some(g), None, user);
         let text_clip = Rect::from_min_max(pos2(av.right() + 8.0, top.top()), pos2(top.right() - 44.0, top.bottom()));
@@ -1027,8 +1053,10 @@ mod tests {
 
     #[test]
     fn the_counts_ask_one_search_with_three_tabs() {
-        let b = counts_body(Id(7));
-        assert_eq!(b["tabs"]["messages"], json!({ "author_id": ["7"], "limit": 1, "cursor": null }));
+        assert_eq!(counts_body(Id(7), false)["include_nsfw"], false);
+        let b = counts_body(Id(7), true);
+        assert_eq!(b["include_nsfw"], true);
+        assert_eq!(b["tabs"]["messages"].to_string(), r#"{"sort_by":"timestamp","sort_order":"desc","author_id":["7"],"cursor":null,"limit":1}"#);
         assert_eq!(b["tabs"]["links"]["has"], json!(["link"]));
         assert_eq!(b["tabs"]["media"]["attachment_extension"].as_array().map(Vec::len), Some(12));
         assert_eq!(b["track_exact_total_hits"], json!(true));

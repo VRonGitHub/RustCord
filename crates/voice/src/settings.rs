@@ -228,19 +228,44 @@ pub fn set_push_to_talk(mode: Option<bool>) {
     PUSH_TO_TALK.store(value, Ordering::Release);
 }
 
-/// The call's send threshold: the input sensitivity, or with Push to Talk a level
-/// nothing reaches (key up) or everything does (key held).
+/// Push to Mute's key is held.
+static PUSH_TO_MUTE: AtomicBool = AtomicBool::new(false);
+
+/// Push to Mute: while its key is held, voice activity sends nothing. (Push to Talk
+/// doesn't look at it.)
+pub fn set_push_to_mute(held: bool) {
+    PUSH_TO_MUTE.store(held, Ordering::Release);
+}
+
+/// The priority speaker's key is held.
+static PRIORITY: AtomicBool = AtomicBool::new(false);
+
+/// While its key is held you speak as a priority speaker (if the channel lets you), with
+/// Push to Talk too.
+pub fn set_priority_speaker(held: bool) {
+    PRIORITY.store(held, Ordering::Release);
+}
+
+pub(crate) fn priority_held() -> bool {
+    PRIORITY.load(Ordering::Acquire)
+}
+
+/// The call's send threshold: the input sensitivity, or while a key decides a level
+/// nothing reaches (Push to Talk's is up, Push to Mute's held) or everything does.
 pub(crate) fn call_threshold_db() -> i16 {
     match PUSH_TO_TALK.load(Ordering::Acquire) {
-        1 => i16::MAX,
+        1 if !priority_held() => i16::MAX,
+        1 => i16::MIN,
         2 => i16::MIN,
+        _ if PUSH_TO_MUTE.load(Ordering::Acquire) => i16::MAX,
         _ => send_threshold_db(),
     }
 }
 
-/// Push to Talk is the input mode (key held or not).
-pub(crate) fn push_to_talk_on() -> bool {
-    PUSH_TO_TALK.load(Ordering::Acquire) != 0
+/// A key decides what is sent, not the input sensitivity: Push to Talk is the input
+/// mode, or Push to Mute is held.
+pub(crate) fn key_decides() -> bool {
+    PUSH_TO_TALK.load(Ordering::Acquire) != 0 || PUSH_TO_MUTE.load(Ordering::Acquire)
 }
 
 /// The send gate's and the speaking indicator's threshold, in dBFS.
@@ -555,6 +580,27 @@ pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_keys_decide_what_is_sent() {
+        let _serial = test_serial();
+        set_push_to_talk(None);
+        let open = call_threshold_db();
+        assert!(!key_decides() && open != i16::MAX);
+        set_push_to_mute(true);
+        assert_eq!((call_threshold_db(), key_decides()), (i16::MAX, true));
+        // (Push to Mute is voice activity's.)
+        set_push_to_talk(Some(true));
+        assert_eq!(call_threshold_db(), i16::MIN);
+        set_push_to_mute(false);
+        set_push_to_talk(Some(false));
+        assert_eq!(call_threshold_db(), i16::MAX);
+        set_priority_speaker(true);
+        assert_eq!(call_threshold_db(), i16::MIN, "the priority key talks too");
+        set_push_to_talk(None);
+        assert_eq!(call_threshold_db(), open, "voice activity still decides");
+        set_priority_speaker(false);
+    }
 
     #[test]
     fn preferences_round_trip_and_clamp() {

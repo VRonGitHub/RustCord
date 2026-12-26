@@ -182,13 +182,20 @@ A copy from a package manager is updated by the package manager instead of by Ru
   sudo apt install gnome-keyring libpam-gnome-keyring
   ```
 
-- **What works:** chat, voice and video calls, Go Live and nearly everything else. Keybinds that
-  work in other apps and video quests are Windows-only for now. The game
+- **What works:** chat, voice and video calls, Go Live and nearly everything else. Video quests
+  are Windows-only for now. The game
   overlay is new on Linux: it shows over games under X11 or XWayland while a compositor runs (turn
   it on in **Settings → Game Overlay**). On a Wayland desktop RustCord runs through XWayland.
+- **Keybinds that work in other apps** (Push to Talk, Toggle Mute and the rest) are kept by your
+  desktop: **Settings → System → Custom Keybinds → Set Up** has it ask you for the keys once. This
+  needs a desktop with the global shortcuts portal (KDE Plasma, GNOME 48 or newer, Hyprland);
+  elsewhere, let your desktop's own keyboard settings run `rustcord --toggle-mute` and
+  `rustcord --toggle-deafen`.
+- **Videos from YouTube, Vimeo, Twitch and other sites** play in the chat, in WebKitGTK.
 - **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
   `hunspell-en_us`), found for your system language plus English; words added with "Add to
-  Dictionary" are kept in RustCord's config folder (`dictionary.txt`).
+  Dictionary" are kept in RustCord's config folder (`dictionary.txt`) and can be removed again from
+  the same menu.
 - **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
 
   ```sh
@@ -498,7 +505,16 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Text selected across several messages, links and mentions included, and copied in one go
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments;
   Spotify links drawn as Spotify's player, which only loads when you press play
-- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers
+- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers. Drag the picker's
+  left edge, top edge or corner to make it wider: the GIFs get more columns, so more of them show
+  at once (a double click puts its size back)
+- Gifts: Nitro and other gifts as Discord's cards, taken or not, with the gift's window, its opening
+  and Discord's question before you accept one
+- Discord's special messages (boosts, purchases, new events, safety notices and more) as its own
+  client words and draws them
+- Channel summaries, spoiler and age-restricted channels behind Discord's gates, and the author's
+  avatar and decoration for that server
+- 0.5× to 3× playback speed for videos, audio files and voice messages
 - Uploads by button, drag and drop or paste (screenshots, copied pictures and files); pasted text
   too long for one message goes as message.txt
 - Discord's message menu and hover toolbar (hold Shift for its extra buttons and a Delete that
@@ -507,7 +523,17 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Videos play in the chat; Discord's media viewer, text-file previews and sensitive-media filters
 - Search with Discord's Filters window, sort, history and DM search; keyboard navigation of
   messages (Tab in the message box) and Discord's shortcuts (Ctrl + / lists them)
+- Tabs and split view, as in Discord's new desktop app: Ctrl + T, Ctrl + W, Ctrl + Shift + T and
+  the rest of its shortcuts, middle click, and Open in New Tab / Open in Split View in the menus
+- Search results in Discord's tabs (Messages, Media, Links, Files, Pins)
+- Reporting messages, people and servers with Discord's own questions, and message requests with
+  their Spam tab (Accept DM, Report Spam, Mark as Not Spam)
+- Links to Discord's own pages (channels, invites, quests, the shop, the App Directory, message
+  requests and more) open in RustCord, not in a browser
 - Forum channels, threads and the Threads list
+- Timestamps show as their time in the message box, with Discord's dialog to insert one (`@time`) or
+  change it, and GIF suggestions
+- Links to files whose address has expired are renewed when you open them
 - Slash commands as in Discord: each app's commands as you type `/`, options as pills with member,
   role and channel pickers, a bot's own suggestions, and Discord's checks before sending
 
@@ -520,13 +546,28 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Favorites, Stage channels, Discover, Events, Server and Channel Settings (with Discord's Server
   Profile page: traits, games and the server's card as it will look), Mod View, onboarding,
   membership applications, and apps: the App Directory and apps' commands in message and user menus
+- Adding an app to a server or your account without a browser: the page that asks what the app may do
+  is RustCord's own, also for the links bots post. Nothing is allowed before you press Authorize
+- For moderators and owners: the members table with filters, signals and bulk ban, command
+  permissions per app, the onboarding and Server Guide editors, and Private Profile
+- Events that repeat, with one of the series moved or cancelled on its own; member applications,
+  raid notices, Linked Roles, and the Server Web Page of servers in Discovery
+- Discord's safety warnings in DMs with somebody new
 - Several accounts: Switch Accounts in the account menu
 - DMs and group DMs, unread state and mention badges synced with Discord
+- "1 New Mention" and "New Unreads" pills over a server's channel list, which scroll to the channel
+- `@silent` messages, `:)` as emoji, Publish for announcements, Clear Channel Status
 - Friends page (online, all, pending, blocked), quick switcher, invites, muting and notification levels
 - Remembers where you were in every server and chat, also after a restart
 - Desktop notifications, and a tray icon: closing the window leaves RustCord running there, as in
   Discord (System → General → Minimize RustCord to System Tray)
-- Opens on the monitor, at the place and size it was closed at (Windows)
+- Opens on the monitor, at the place and size it was closed at (Windows and Linux)
+- The whole member list of a big server, loaded as you scroll
+- Discord's right-click menus for people in servers, DMs, groups and calls; in a call, Ring to Call
+  calls one friend who isn't there yet
+- "View Main Profile" and back in a full profile, and "View Interaction Info" on an app's answer
+- Settings → Import takes over the plugins and settings of the Vencord or Vesktop on this computer:
+  it lists each change before you apply it, and Undo puts everything back. Your login isn't read
 
 </details>
 
@@ -542,7 +583,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   Voice playback adapts its delay to a jittery connection and rebuilds lost packets from the
   next one when the sender includes a copy (Opus FEC)
 - Per-person volume (0–200 %) and local mute, plus server mute, deafen and disconnect with permissions
-- Camera video in calls
+- Camera video in calls, reactions and effects during a call, and Discord's notice when your
+  microphone stays silent
 - Go Live: share a screen or window at 720p, 1080p, 1440p or source quality, at 15, 30 or 60 fps
   as far as your Nitro or the server's boosts allow, with audio
   (Windows 10 version 2004 or newer, or Linux with PulseAudio or PipeWire); watch other people's
@@ -551,11 +593,18 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   such a game (Minecraft Java on an NVIDIA GPU with two screens, for one) and the stream freezes,
   RustCord makes the game's window one pixel taller while you stream it (Voice & Video → Fix Frozen
   Fullscreen Games)
+- Clips (Settings → Clips, off until you turn it on): keeps the last 30 seconds to 2 minutes of your
+  own stream in memory, saves them with a shortcut or from the stream's menu, and has a library to
+  play, trim and share them. People who don't allow it in Discord's settings aren't heard in a clip
+- Activities, Discord's apps played together in a call or a chat (new; tried on Linux only so far)
+- Voice Details: outbound packet loss, and the Voice Privacy Code to compare with the others
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
-  Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
-  button (Windows)
-- A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
+- Push to Talk (with Discord's sounds and release delay), Push to Mute, Priority Speaker, and
+  Toggle Mute / Toggle Deafen / Toggle Screen Share / Toggle Streamer Mode keybinds that work in any
+  app: on Windows also on Mouse 4, Mouse 5 or the middle button, on Linux through your desktop
+- Priority speakers are heard over everyone else, as in Discord
+- Discord's Winter Sound Pack while its event runs (Settings → Notifications)
+- A game overlay like Discord's desktop app's: voice, chat, notifications, soundboard and quick actions over
   your game, in see-through windows of RustCord's own, nothing added to the game (Windows; new on
   Linux and macOS)
 - End-to-end encrypted calls (Discord's DAVE protocol)
@@ -568,8 +617,19 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Profile cards and full profiles: banners, badges, pronouns, bios, roles, mutual friends and servers, connections
 - Names in role colours (gradient and holographic ones too), role icons, server tags, avatar
   decorations, nameplates
-- Statuses, custom statuses and activities; set your own from the account menu
-- Rich Presence: games that support Discord's RPC show up as your activity
+- Statuses, custom statuses and activities; set your own from the account menu, also for a set time
+- Account security in Settings → Account: password, email, phone number, two-factor login (an
+  authenticator app, SMS, backup codes) and the devices you're logged in on
+- Checkpoint, Discord's yearly recap, with your stats and your own character, while it runs
+- Family Centre, the age group settings, and Account Standing with the details of a violation and
+  its appeal; whatever Discord wants before you can go on (a verified email or phone number, new
+  terms) is asked for in RustCord
+- Shop, wishlists and quests with their progress and rewards, and shared Nitro plans. Your subscriptions, payment methods
+  and purchases are under Settings; whatever takes a card or real money opens Discord's own
+  payment page in a window of RustCord's
+- Rich Presence: games that support Discord's RPC show up as your activity, and Join and Ask to Join
+  work for those that take Discord's invites, once the game is running
+- Your profile's Board, edited in place: widgets, games, comments and tags
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
 - SoundCloud: the song a SoundCloud tab plays shows as your activity, with its cover and a
   Listen on SoundCloud button, like Spotify's (Windows, Linux and macOS; Settings → Activity
@@ -586,6 +646,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 
 - Discord's Light, Ash, Dark and Onyx themes, your account's Nitro client theme, every Nitro
   gradient preset, and RGB, whose colours go round the hue wheel
+- A custom theme of your own colours, tried on in the app before you save it (saving needs Nitro)
 - UI Themes (Settings → Appearance): Classic, Discord's look; macOS, with a see-through window
   (Windows 11), a Dock-like server list and rounder controls; or Horizontal, with the server list
   along the top, so the channels and chat get the full width
@@ -604,7 +665,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 
 </details>
 
-Not yet: Activities (Discord's apps played together in a call).
+Not yet: video backgrounds in calls.
 
 <a id="rencord"></a>
 ## 🧩 Rencord
@@ -664,6 +725,20 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ServerListIndicators | ServerListIndicators | How many friends are online, or how many servers you're in, under Home. |
 | ShowTimeoutDuration | ShowTimeoutDuration | A clock beside the name of someone in a timeout, with how long it still lasts. |
 | VoiceChatDoubleClick | VoiceChatDoubleClick | Voice channels in the channel list are joined with a double click, so a stray click doesn't connect you. |
+| ChatExporter | ChatExporter (userplugin) | "Export Chat" in a channel's, thread's or DM's menu saves its history as HTML (dark or light), JSON, CSV or plain text, with a date range, a message limit and a bots switch. History is fetched in parallel, several parts of the channel at once, with the pace adjusted to Discord's rate limits; a progress bar shows the speed and has a Cancel button. Hyper-Speed fetches harder and risks a temporary block from Discord. Its logic is in [Qssaf/rencord-chat-exporter](https://github.com/Qssaf/rencord-chat-exporter). |
+| GifCache | GifCache (userplugin) | GIFs (Tenor, Giphy, Klipy, GIF attachments and GIF videos), and if you like every picture people send, kept in the disk cache so they download once instead of after every restart. Sets the disk cache's size. Pictures on disk aren't encrypted. Its logic is in [Qssaf/rencord-gif-cache](https://github.com/Qssaf/rencord-gif-cache). |
+| BetterUploadButton | BetterUploadButton | A left click on the message box's + opens the file picker; a right click opens its menu. |
+| FixImagesQuality | FixImagesQuality | Pictures in chat and embeds are shown at a higher resolution. |
+| PreviewMessage | PreviewMessage | A button in the message box shows your draft as it will look. |
+| SuperReactionTweaks | SuperReactionTweaks | How many super reactions animate at once, and whether reactions start as super ones. |
+| VolumeBooster | VolumeBooster | People and streams can be turned up beyond 200%. |
+| AccountPanelServerProfile | AccountPanelServerProfile | A right click on your account panel opens your profile for the server you're in. |
+| FullSearchContext | FullSearchContext | Search results and pinned messages get the whole message menu. |
+| PermissionsViewer | PermissionsViewer | "Permissions" in people's and channels' menus: what they may do, and which role gives it. |
+| PictureInPicture | PictureInPicture | A button on videos opens them in a small window that stays on top. |
+| petpet | petpet | `/petpet` makes a GIF of a hand patting someone's avatar or a picture. It waits in the message box for you to send. |
+| FixSpotifyEmbeds | FixSpotifyEmbeds | Spotify's players in chat, which are very loud, play at a volume you set. |
+| NoProfileThemes | NoProfileThemes | Everyone's profile but your own is drawn in your theme's colours instead of their Nitro ones. |
 | CopyUserURLs | CopyUserURLs | Copy a user profile link from their context menu. |
 | CopyEmojiMarkdown | CopyEmojiMarkdown | Copy the markup of custom emoji from the emoji picker. |
 | VoiceDownload | VoiceDownload | Open the audio file of a voice message in your browser. |
@@ -711,7 +786,9 @@ behind see-through panels, with a Transparency slider. A theme made for a see-th
 its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names
 (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's
 installed on the PC; on Linux `system-ui` is the font picked in your desktop's settings, which
-**Settings → Appearance → Use System Font** uses without a theme. Layout rules don't carry over.
+**Settings → Appearance → Use System Font** uses without a theme. Layout rules don't carry over,
+except `display: none` on `[class*="replyAvatar"]`, which leaves out the avatar in replies' quote
+lines.
 
 <details>
 <summary><b>Writing a plugin</b></summary>
@@ -756,7 +833,10 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 <a id="privacy"></a>
 ## 🔒 Privacy and security
 
-- **Logging in** happens on Discord's own login page (password, 2FA, captcha, QR code, passkey),
+- **Logging in with your browser:** RustCord can also take over the login of a browser you're
+  already signed in with. It opens Discord's hand-off page there and waits for the answer on this
+  computer only (127.0.0.1, port 6463 to 6472, for that sign-in and no longer).
+- **Logging in** otherwise happens on Discord's own login page (password, 2FA, captcha, QR code, passkey),
   shown in an embedded browser (WebView2 on Windows, WebKitGTK on Linux, WebKit on macOS) and
   closed as soon as you're in. What the page asks of Discord's API, RustCord sends for it on
   its own connection, so the session token goes straight to RustCord and never to the page.
@@ -790,8 +870,15 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   answers fastest. No token or account data goes with it
 - jsDelivr, for the Twemoji images (it sees your IP address and which emoji are drawn)
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
-  Tenor and so on), as Discord's own client does, and hCaptcha or Cloudflare Turnstile
-  (challenges.cloudflare.com) when Discord asks for a captcha
+  Tenor and so on), as Discord's own client does, and hCaptcha, Cloudflare Turnstile
+  (challenges.cloudflare.com) or Google's reCAPTCHA (www.google.com) when Discord asks for a captcha
+- an Activity's own page (`<app id>.discordsays.com`, Discord's proxy for the app) **only while**
+  you are in that Activity. It runs in a private web view without your token or cookies, and what
+  it may know of you it asks for in RustCord's own approval window
+- the payment services Discord's own payment page uses (Stripe, PayPal and so on), **only while**
+  you have that page open to pay for something
+- GitHub's file server (raw.githubusercontent.com), **only when** you use `/petpet` of the petpet
+  plugin: it downloads the pictures of the hand, and sees your IP address
 - any theme URL you enter, and the stylesheets (`@import`) and wallpaper a theme names (https only)
 - Spotify's Web API, for the Spotify controller and Listen Along, with the Spotify token
   Discord keeps for your connected account

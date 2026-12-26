@@ -107,6 +107,20 @@ impl RustCord {
         }
     }
 
+    /// Discord's camera list: kept for next time, and switched to at once while on.
+    pub fn choose_camera(&mut self, id: String, name: String) {
+        if self.voice_ui.prefs.camera_device.as_ref() == Some(&id) {
+            return;
+        }
+        self.voice_ui.prefs.camera_device = Some(id);
+        self.voice_ui.prefs.camera_device_name = Some(name);
+        self.voice_ui.changed();
+        if self.camera.on.is_some() || self.camera.pending {
+            self.stop_camera();
+            self.start_camera();
+        }
+    }
+
     pub fn start_camera(&mut self) {
         if !self.voice.as_ref().is_some_and(|v| v.connected) {
             return;
@@ -126,7 +140,11 @@ impl RustCord {
 
     /// The backend's answer: the camera is on (its handle), off, or failed.
     pub fn on_camera(&mut self, result: Result<Option<Arc<voice::Camera>>, String>) {
-        let wanted = std::mem::take(&mut self.camera.pending);
+        // ("Off" may answer a camera just switched away from: the next one is still wanted.)
+        let wanted = self.camera.pending;
+        if !matches!(result, Ok(None)) {
+            self.camera.pending = false;
+        }
         match result {
             Ok(Some(camera)) if wanted => {
                 log::info!("camera: on");
@@ -199,6 +217,12 @@ impl RustCord {
     }
 
     pub fn refresh_camera_devices(&mut self, ctx: &egui::Context) {
+        // The screenshot aid never touches this computer's cameras.
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+            let made_up = |id: &str, name: &str| voice::CameraDevice { id: id.into(), name: name.into() };
+            self.camera.devices = Some(vec![made_up("demo-0", "Integrated Camera"), made_up("demo-1", "USB Webcam")]);
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {

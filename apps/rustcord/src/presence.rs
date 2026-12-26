@@ -21,6 +21,7 @@
 //! - A custom status that expires is dropped when it does, and the app
 //!   clears it from the account's settings, as web does.
 
+use crate::backend::Event;
 use discord::gateway::GatewayCommand;
 use discord::model::{GuildEmoji, Id};
 use discord::settings_proto::CustomStatus;
@@ -45,6 +46,8 @@ pub type Shared = Arc<Mutex<SelfPresence>>;
 pub struct Settings {
     /// "online" | "idle" | "dnd" | "invisible"
     pub status: String,
+    /// When the status turns back into "online" (Unix ms).
+    pub until: Option<u64>,
     pub custom: Option<CustomStatus>,
     /// The custom status's emoji as presence carries it ([`status_emoji`]).
     pub emoji: Value,
@@ -55,10 +58,12 @@ pub struct Settings {
 pub struct SelfPresence {
     gateway: Option<UnboundedSender<GatewayCommand>>,
     /// Tells the app a custom status ran out.
-    on_expired: Option<Box<dyn Fn() + Send>>,
+    /// Tells the app (that the custom status ran out, that you're idle).
+    tell: Option<Box<dyn Fn(Event) + Send>>,
     /// A session has opened since the login.
     opened: bool,
     status: String,
+    until: Option<u64>,
     custom: Option<CustomStatus>,
     emoji: Value,
     /// The games' Rich Presence, the game detected running, then what Spotify
@@ -79,9 +84,10 @@ impl Default for SelfPresence {
     fn default() -> Self {
         Self {
             gateway: None,
-            on_expired: None,
+            tell: None,
             opened: false,
             status: String::new(),
+            until: None,
             custom: None,
             emoji: Value::Null,
             games: Vec::new(),
@@ -100,15 +106,15 @@ impl Default for SelfPresence {
 impl SelfPresence {
     /// A new login, like a fresh Discord web page (being away carries on).
     /// Returns the presence IDENTIFY starts with.
-    pub fn start(&mut self, gateway: UnboundedSender<GatewayCommand>, on_expired: impl Fn() + Send + 'static) -> Value {
+    pub fn start(&mut self, gateway: UnboundedSender<GatewayCommand>, tell: impl Fn(Event) + Send + 'static) -> Value {
         let (idle_since, afk) = (self.idle_since, self.afk);
-        *self = Self { gateway: Some(gateway), on_expired: Some(Box::new(on_expired)), idle_since, afk, ..Self::default() };
+        *self = Self { gateway: Some(gateway), tell: Some(Box::new(tell)), idle_since, afk, ..Self::default() };
         self.local(crate::app::now_ms())
     }
 
     pub fn stop(&mut self) {
         self.gateway = None;
-        self.on_expired = None;
+        self.tell = None;
     }
 
     /// READY: the session is open, with the account's settings as READY
@@ -193,12 +199,13 @@ impl SelfPresence {
 
     fn apply(&mut self, s: Settings) {
         self.status = s.status;
+        self.until = s.until;
         self.custom = s.custom;
         self.emoji = s.emoji;
         if let Some(t) = s.afk_timeout {
             self.afk_timeout = t;
         }
-        // (The watch times the custom status's expiry anew.)
+        // (The watch times the expiries anew.)
         changed().notify_one();
     }
 
@@ -251,6 +258,9 @@ impl SelfPresence {
         if idle_since != self.idle_since {
             self.idle_since = idle_since;
             self.push();
+            if let Some(tell) = self.tell.as_ref().filter(|_| idle_since.is_some()) {
+                tell(Event::WentIdle);
+            }
         }
         if afk != self.afk {
             self.afk = afk;
@@ -258,18 +268,31 @@ impl SelfPresence {
         }
     }
 
-    fn expiry(&self) -> Option<u64> {
-        self.custom.as_ref()?.expires_at_ms
+    /// The end of a status set for a while ("online" has none to turn into).
+    fn status_end(&self) -> Option<u64> {
+        self.until.filter(|_| self.status != "online")
     }
 
-    /// The custom status ran out: gone from presence, and the app clears it.
+    /// The next thing to run out.
+    fn expiry(&self) -> Option<u64> {
+        self.custom.as_ref().and_then(|c| c.expires_at_ms).into_iter().chain(self.status_end()).min()
+    }
+
+    /// What ran out is gone from presence, and the app saves that.
     fn expire(&mut self, now: u64) {
-        if self.expiry().is_some_and(|e| e <= now) {
+        if self.status_end().is_some_and(|e| e <= now) {
+            (self.status, self.until) = ("online".into(), None);
+            self.push();
+            if let Some(tell) = &self.tell {
+                tell(Event::StatusExpired);
+            }
+        }
+        if self.custom.as_ref().and_then(|c| c.expires_at_ms).is_some_and(|e| e <= now) {
             self.custom = None;
             self.emoji = Value::Null;
             self.push();
-            if let Some(tell) = &self.on_expired {
-                tell();
+            if let Some(tell) = &self.tell {
+                tell(Event::CustomStatusExpired);
             }
         }
     }
@@ -434,7 +457,7 @@ fn away(now: u64, active_at: u64, afk_timeout: u32) -> (Option<u64>, bool) {
     (idle_since, afk)
 }
 
-/// For the life of the app: the away check, and the custom status's expiry.
+/// For the life of the app: the away check, and the statuses' expiry.
 pub async fn watch(shared: Shared) {
     active_at(0);
     #[cfg(target_os = "linux")]
@@ -539,6 +562,17 @@ mod tests {
     }
 
     #[test]
+    fn a_status_for_a_while_turns_back_into_online() {
+        let mut p = opened("dnd");
+        p.until = Some(5_000);
+        assert_eq!(p.expiry(), Some(5_000));
+        p.expire(4_999);
+        assert_eq!(p.local(0)["status"], "dnd");
+        p.expire(5_000);
+        assert_eq!((p.local(0)["status"].as_str(), p.expiry()), (Some("online"), None));
+    }
+
+    #[test]
     fn the_custom_status_is_built_as_web_builds_it() {
         let cs = CustomStatus { text: "busy".into(), expires_at_ms: Some(5_000), ..Default::default() };
         let emoji = json!({ "id": null, "name": "🦀", "animated": false });
@@ -612,7 +646,7 @@ mod tests {
         p.status = "online".into();
         // A new login starts with a bare presence.
         let (gateway, _sent) = tokio::sync::mpsc::unbounded_channel();
-        p.start(gateway, || {});
+        p.start(gateway, |_| {});
         assert!(p.custom_rpc.is_none());
         assert_eq!(p.local(0)["status"], "unknown");
     }

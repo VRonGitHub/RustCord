@@ -4,7 +4,7 @@
 //! names (see `fingerprint::browser_emulation`); everything else goes through
 //! an ordinary client.
 
-use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
+use crate::model::{AllowedMentions, Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
@@ -44,6 +44,91 @@ impl ApiError {
     pub fn code_of(e: &anyhow::Error) -> Option<u64> {
         e.downcast_ref::<ApiError>().and_then(|a| a.code)
     }
+
+    /// Whether `e` is Discord saying no (4xx), not a dropped connection or
+    /// trouble on its side (5xx), which a later try gets past.
+    pub fn refused(e: &anyhow::Error) -> bool {
+        e.downcast_ref::<ApiError>().is_some_and(|a| a.status < 500)
+    }
+}
+
+/// How often a request goes out at most: one that Discord answered with
+/// "slow down", or that couldn't reach it, once more and no further.
+const TRIES: u32 = 2;
+
+/// The longest "slow down" that is waited out before that. A longer one is
+/// told instead, as web tells every one of them.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Discord answered "slow down" to every try of a request.
+#[derive(Debug)]
+struct StillLimited(String);
+
+impl std::fmt::Display for StillLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate limited too many times on {}", self.0)
+    }
+}
+
+impl std::error::Error for StillLimited {}
+
+/// A [`Before`] said no: the request wasn't sent.
+#[derive(Debug)]
+struct Stopped(String);
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Stopped {}
+
+/// The last look before a message is submitted: made after any rate limit's
+/// wait, and again when Discord refused a try with a 429, so a message that
+/// waited is never posted late or into a chat that has changed.
+pub struct Before {
+    /// When it is too late. (The clock's time, not a timer's: a timer stands
+    /// still while the PC sleeps.)
+    pub until: Option<std::time::SystemTime>,
+    /// What to say then.
+    pub late: &'static str,
+    /// Whether it may still go, or why not.
+    pub check: Box<dyn Fn() -> CheckAnswer + Send + Sync>,
+}
+
+pub type CheckAnswer = std::pin::Pin<Box<dyn std::future::Future<Output = std::result::Result<(), String>> + Send>>;
+
+/// One use of a [`Before`], and whether the request may be at Discord by now.
+struct Submission<'a> {
+    before: &'a Before,
+    submitted: std::sync::atomic::AtomicBool,
+}
+
+impl Submission<'_> {
+    fn note(&self, submitted: bool) {
+        self.submitted.store(submitted, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn clear(&self) -> Result<()> {
+        (self.before.check)().await.map_err(Stopped)?;
+        if self.before.until.is_some_and(|t| std::time::SystemTime::now() >= t) {
+            return Err(Stopped(self.before.late.into()).into());
+        }
+        self.note(true);
+        Ok(())
+    }
+}
+
+/// Why [`Http::send_message_once`] has no message to show.
+#[derive(Debug)]
+pub enum NotSent {
+    /// Its [`Before`] said no. Nothing was submitted.
+    Stopped(String),
+    /// Discord refused it. Nothing was posted.
+    Refused(anyhow::Error),
+    /// It was submitted and no answer came: it may be in the chat.
+    Unknown(anyhow::Error),
 }
 
 #[derive(Clone)]
@@ -60,7 +145,7 @@ pub struct Http {
     /// Whether Discord still takes the login (see [`Http::login_refused`]).
     login: std::sync::Arc<LoginState>,
     /// Discord's token for your Spotify connection, kept a while (see `spotify`).
-    pub(crate) spotify: std::sync::Arc<crate::spotify::TokenCache>,
+    pub(crate) spotify: std::sync::Arc<crate::spotify::Linked>,
 }
 
 /// What a client knows about its login, shared by its copies.
@@ -73,6 +158,65 @@ struct LoginState {
     refused: std::sync::atomic::AtomicBool,
     /// Told once, when that happens.
     on_refused: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Shows the window that asks for a second factor.
+    on_mfa: std::sync::OnceLock<Box<dyn Fn(MfaPrompt) + Send + Sync>>,
+}
+
+/// Discord wants a second factor before it does what was asked. The request
+/// waits: an answer goes to `answers`, and why it wasn't taken comes back in
+/// `refusals`, which closes once the request is through. Dropping `answers`
+/// gives the request up.
+#[derive(Debug)]
+pub struct MfaPrompt {
+    pub ticket: String,
+    /// What Discord takes here: "totp", "sms", "backup", "password", "webauthn".
+    pub methods: Vec<String>,
+    /// (which of them, the code or password)
+    pub answers: tokio::sync::mpsc::UnboundedSender<(String, String)>,
+    pub refusals: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
+/// The other end of an [`MfaPrompt`].
+struct Asking {
+    ticket: String,
+    answers: tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
+    refusals: tokio::sync::mpsc::UnboundedSender<String>,
+}
+
+/// The header that proves the second factor on the request it was asked for.
+const MFA_PROOF: &str = "X-Discord-MFA-Authorization";
+
+/// A request that needs a second factor, or whose proof of one wasn't taken.
+#[derive(Debug)]
+struct MfaWanted {
+    error: ApiError,
+    challenge: Value,
+}
+
+impl std::fmt::Display for MfaWanted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for MfaWanted {}
+
+/// Whether Discord's refusal is the question for a second factor: 60003 with
+/// a ticket to answer it with. Once a proof went along, 60003 and 60008 both
+/// say that it wasn't taken.
+fn asks_for_mfa(body: &Value, proof_sent: bool) -> bool {
+    match body["code"].as_u64() {
+        Some(60003) => proof_sent || body["mfa"]["ticket"].is_string(),
+        Some(60008) => proof_sent,
+        _ => false,
+    }
+}
+
+/// `extra` with this proof in place of an earlier one.
+fn with_proof<'a>(extra: &[(&'a str, String)], proof: String) -> Vec<(&'a str, String)> {
+    let mut extra: Vec<_> = extra.iter().filter(|(name, _)| *name != MFA_PROOF).cloned().collect();
+    extra.push((MFA_PROOF, proof));
+    extra
 }
 
 /// Discord's answer to a login it no longer takes: 401 with error code 0
@@ -82,7 +226,6 @@ fn is_dead_login(status: StatusCode, code: Option<u64>) -> bool {
     status == StatusCode::UNAUTHORIZED && code == Some(0)
 }
 
-/// Percent-encode a query-string value.
 /// A message search, as Discord web's search box sends it: the words, then
 /// what its filters (`from:`, `has:`, `before:`, ...) turned into.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,6 +253,35 @@ pub struct SearchQuery {
     pub sort: SearchSort,
     /// How many results come before this page (pages of [`SEARCH_PAGE`]).
     pub offset: u32,
+    /// With age-restricted channels, once you've agreed to them in the server.
+    pub include_nsfw: bool,
+    /// Which of the results' tabs is asked for.
+    pub tab: SearchTab,
+}
+
+/// The results' tabs, by the names Discord's tabbed search goes by.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchTab {
+    #[default]
+    Messages,
+    Media,
+    Links,
+    Files,
+    Pins,
+}
+
+impl SearchTab {
+    pub const ALL: [SearchTab; 5] = [SearchTab::Messages, SearchTab::Media, SearchTab::Links, SearchTab::Files, SearchTab::Pins];
+
+    pub const fn key(self) -> &'static str {
+        match self {
+            SearchTab::Messages => "messages",
+            SearchTab::Media => "media",
+            SearchTab::Links => "links",
+            SearchTab::Files => "files",
+            SearchTab::Pins => "pins",
+        }
+    }
 }
 
 /// Results a search page holds, as on Discord web.
@@ -154,19 +326,35 @@ impl SearchQuery {
         out.extend(self.author_type.iter().map(|t| format!("author_type={}", url_encode(t))));
         let (by, order) = self.sort.api();
         out.push(format!("sort_by={by}&sort_order={order}&offset={}", self.offset));
+        out.extend(self.include_nsfw.then(|| "include_nsfw=true".to_string()));
         out.join("&")
     }
 
-    /// The body of a search across all your DMs, as Discord web sends it to
-    /// `/users/@me/messages/search/tabs`: its "messages" tab, a page of 25
-    /// results in the chosen order, with an exact total. `in:` goes in
-    /// `channel_ids`.
-    pub fn to_dm_tabs_body(&self) -> Value {
+    /// The body of a `…/messages/search/tabs` request, as Discord web builds
+    /// it: the tab asked for with what narrows it, a page of 25 results in the
+    /// chosen order, with an exact total. `in:` goes in `channel_ids`.
+    pub fn to_tabs_body(&self) -> Value {
         let ids = |v: &[Id]| Value::from(v.iter().map(|i| i.to_string()).collect::<Vec<_>>());
         let mut tab = serde_json::Map::new();
         let (by, order) = self.sort.api();
         tab.insert("sort_by".into(), json!(by));
         tab.insert("sort_order".into(), json!(order));
+        // (A filter typed in the box replaces the tab's own, as web merges them.)
+        match self.tab {
+            SearchTab::Messages => {}
+            SearchTab::Media => {
+                tab.insert("has".into(), json!(["image", "video"]));
+            }
+            SearchTab::Links => {
+                tab.insert("has".into(), json!(["link"]));
+            }
+            SearchTab::Files => {
+                tab.insert("has".into(), json!(["file"]));
+            }
+            SearchTab::Pins => {
+                tab.insert("pinned".into(), json!(true));
+            }
+        }
         if !self.content.is_empty() {
             tab.insert("content".into(), json!(self.content));
         }
@@ -185,6 +373,9 @@ impl SearchQuery {
         if let Some(id) = self.min_id {
             tab.insert("min_id".into(), json!(id.to_string()));
         }
+        if !self.attachment_extension.is_empty() {
+            tab.insert("attachment_extension".into(), json!(self.attachment_extension));
+        }
         if let Some(p) = self.pinned {
             tab.insert("pinned".into(), json!(p));
         }
@@ -194,10 +385,13 @@ impl SearchQuery {
         tab.insert("offset".into(), json!(self.offset));
         tab.insert("limit".into(), json!(SEARCH_PAGE));
         let mut body = serde_json::Map::new();
+        if self.include_nsfw {
+            body.insert("include_nsfw".into(), json!(true));
+        }
         if !self.channel_id.is_empty() {
             body.insert("channel_ids".into(), ids(&self.channel_id));
         }
-        body.insert("tabs".into(), json!({ "messages": tab }));
+        body.insert("tabs".into(), json!({ self.tab.key(): tab }));
         body.insert("track_exact_total_hits".into(), json!(true));
         Value::Object(body)
     }
@@ -246,6 +440,11 @@ pub fn gif_categories_path() -> String {
     gif_path(GifList::FirstPage, &gif_locale())
 }
 
+/// A GIF search, or with no words the trending list.
+pub fn gif_list_path(query: Option<&str>) -> String {
+    gif_path(query.map_or(GifList::Trending, GifList::Search), &gif_locale())
+}
+
 /// The lists the GIF picker asks Discord for.
 enum GifList<'a> {
     /// Categories and the "Trending GIFs" tile's clip.
@@ -265,6 +464,11 @@ fn gif_path(list: GifList, locale: &str) -> String {
         GifList::Trending => format!("/gifs/trending-gifs?media_format={GIF_FORMAT}&locale={locale}"),
         GifList::Search(q) => format!("/gifs/search?q={}&media_format={GIF_FORMAT}&locale={locale}", url_encode(q)),
     }
+}
+
+/// Other words to search for when the results for `query` run out.
+pub fn gif_suggest_path(query: &str) -> String {
+    format!("/gifs/suggest?q={}&limit=5&locale={}", url_encode(query), url_encode(&gif_locale()))
 }
 
 /// The language GIF results come in: the account's, as in Discord web.
@@ -302,6 +506,22 @@ fn path_shape(path: &str) -> String {
         code_next = BEFORE_A_CODE.contains(&p);
     }
     out.join("/")
+}
+
+/// What the Request Log shows of `path`: all of it, but for what an app sent
+/// to the authorise page (keys, redirects) and gift codes.
+fn logged_path(path: &str) -> String {
+    if path.starts_with("/oauth2/") || path.contains("/gift-codes/") {
+        path_shape(path)
+    } else {
+        path.to_string()
+    }
+}
+
+/// [`path_shape`] of a rate-limit route ("POST/invites/<code>"), for the log.
+pub(crate) fn route_shape(route: &str) -> String {
+    let (method, path) = route.split_once('/').unwrap_or((route, ""));
+    format!("{method} /{}", path_shape(path))
 }
 
 /// Log the first few 401s of a run: which request Discord refused the login
@@ -403,9 +623,146 @@ pub fn set_account_locale(locale: &str) {
 /// removes, naming the part of the app the click came from. Relationship
 /// writes without it look like a script to Discord's anti-spam.
 pub fn context_header(location: &str) -> (&'static str, String) {
+    context_of(Some(location))
+}
+
+/// [`context_header`], or for no `location` an empty context: what web
+/// sends where its code passes one along that wasn't given.
+pub fn context_of(location: Option<&str>) -> (&'static str, String) {
+    context_json(&location.map_or_else(|| json!({}), |l| json!({ "location": l })))
+}
+
+/// `X-Context-Properties` with more to say than the location.
+pub fn context_json(context: &Value) -> (&'static str, String) {
     use base64::Engine;
-    let json = json!({ "location": location }).to_string();
-    ("X-Context-Properties", base64::engine::general_purpose::STANDARD.encode(json))
+    ("X-Context-Properties", base64::engine::general_purpose::STANDARD.encode(context.to_string()))
+}
+
+/// The reason a moderator gave, for the server's audit log.
+pub fn reason_header(reason: &str) -> (&'static str, String) {
+    ("X-Audit-Log-Reason", url_encode(reason))
+}
+
+pub const ORIGINAL_MD5: &str = "X-Discord-Original-MD5";
+
+pub fn md5_sum(bytes: &[u8]) -> String {
+    use md5::{Digest, Md5};
+    Md5::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What web says of the files a request brings, as it reads them from disk:
+/// the MD5 of the only one, or of each by `name` ("user_default_profile_avatar").
+pub fn md5_header(files: &[(Option<&str>, &[u8])]) -> Option<(&'static str, String)> {
+    let sum = md5_sum;
+    let value = match files {
+        [] => return None,
+        [(None, bytes)] => sum(bytes),
+        named => {
+            let mut parts: Vec<_> = named.iter().filter_map(|(name, bytes)| Some((name.as_ref()?.to_lowercase(), sum(bytes)))).collect();
+            parts.sort();
+            parts.iter().map(|(name, sum)| format!("{name}=\"{sum}\"")).collect::<Vec<_>>().join(", ")
+        }
+    };
+    Some((ORIGINAL_MD5, value))
+}
+
+/// A message's body as Discord web writes it (its message queue): what the
+/// browser says of the network first ("unknown" in web's scripts, which only
+/// the phone apps fill in), then the message's own fields.
+pub fn message_body(msg: &OutgoingMessage) -> serde_json::Result<Value> {
+    let mut body = serde_json::Map::new();
+    body.insert("mobile_network_type".into(), "unknown".into());
+    if let Value::Object(fields) = serde_json::to_value(msg)? {
+        body.extend(fields);
+    }
+    Ok(Value::Object(body))
+}
+
+/// The body of `POST /users/@me/scheduled-messages`, as web writes it. Stored
+/// files are added under `attachments` by whoever uploads them.
+pub fn scheduled_body(msg: &OutgoingMessage, at: &str) -> serde_json::Result<Value> {
+    let mut body = json!({ "channel_id": msg.channel_id, "content": msg.content, "scheduled_timestamp": at, "flags": msg.flags });
+    let mut fields = serde_json::to_value(msg)?;
+    for name in ["message_reference", "allowed_mentions", "sticker_ids", "poll"] {
+        if let Some(value) = fields.get_mut(name) {
+            body[name] = value.take();
+        }
+    }
+    body["attachments"] = json!([]);
+    Ok(body)
+}
+
+/// What a read marker says beside the message, as web sends it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The day you last had the channel open (see [`day_seen`]), if ever.
+    pub day: Option<u64>,
+    /// The marker's flags, only when they changed: 1 a server's channel, 2 a thread.
+    pub flags: Option<u64>,
+}
+
+/// Days since Discord began (its snowflakes' epoch), counted up as web does.
+pub fn day_seen(now_ms: u64) -> u64 {
+    now_ms.saturating_sub(crate::model::DISCORD_EPOCH).div_ceil(24 * 60 * 60 * 1000)
+}
+
+fn ack_body(token: Option<String>, seen: Seen) -> Value {
+    let mut body = json!({ "token": token });
+    for (name, value) in [("last_viewed", seen.day), ("flags", seen.flags)] {
+        if let Some(value) = value {
+            body[name] = json!(value);
+        }
+    }
+    body
+}
+
+/// The address of a page of messages, asked in the order web asks.
+fn history_path(channel: Id, before: Option<Id>, after: Option<Id>, limit: u8, around: Option<Id>) -> String {
+    let mut path = format!("/channels/{channel}/messages");
+    let mut sign = '?';
+    for (name, value) in [("before", before.map(|i| i.0)), ("after", after.map(|i| i.0)), ("limit", Some(limit.into())), ("around", around.map(|i| i.0))] {
+        if let Some(value) = value {
+            path.push_str(&format!("{sign}{name}={value}"));
+            sign = '&';
+        }
+    }
+    path
+}
+
+/// Which view of a profile asks for it: Discord web names the view, and asks
+/// each for only the parts it shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProfileView {
+    /// The card you get by clicking someone.
+    #[default]
+    Card,
+    /// Your own card, by your name at the bottom left.
+    Account,
+    /// The full profile (its Mutual Friends tab asks for the friends itself:
+    /// [`Http::mutual_friends`]).
+    Full,
+    /// Settings → Profiles and the like.
+    Plain,
+}
+
+/// Whose profile it is: nobody shares friends with an app, or with themselves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ProfileOf {
+    #[default]
+    Person,
+    App,
+    You,
+}
+
+fn profile_path(user: Id, guild: Option<Id>, view: ProfileView, of: ProfileOf) -> String {
+    let (kind, guilds, friends, count) = match view {
+        ProfileView::Card => ("type=popout&", of != ProfileOf::You, of == ProfileOf::Person, false),
+        ProfileView::Account => ("type=account_popout&", false, false, false),
+        ProfileView::Full => ("type=modal&", true, false, of != ProfileOf::App),
+        ProfileView::Plain => ("", false, false, false),
+    };
+    let guild = guild.map(|g| format!("&guild_id={g}")).unwrap_or_default();
+    format!("/users/{user}/profile?{kind}with_mutual_guilds={guilds}&with_mutual_friends={friends}&with_mutual_friends_count={count}{guild}")
 }
 
 /// A captcha the person solved goes back the way Discord's client sends it:
@@ -420,6 +777,12 @@ fn captcha_headers(captcha: Option<&crate::model::CaptchaAnswer>) -> Vec<(&'stat
         h.push(("X-Captcha-Session-Id", session.clone()));
     }
     h
+}
+
+/// A gift's code, if it is only what one is made of (it goes into the
+/// request's path).
+fn gift_code(code: &str) -> Option<&str> {
+    ((1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(code)
 }
 
 /// The code in an invite as typed: "hTKzmak", "discord.gg/hTKzmak",
@@ -493,9 +856,9 @@ pub fn rate_limit_count() -> u64 {
 }
 
 /// A 429: count it, and hold its route (or, for Discord's global limit, every
-/// request) for as long as Discord asks; the caller then tries again. Says
-/// what Discord asked for.
-async fn rate_limited(route: &str, resp: wreq::Response) -> String {
+/// request) for as long as Discord asks. Says what Discord asked for, and
+/// whether to try again after it.
+async fn rate_limited(route: &str, resp: wreq::Response) -> (String, bool) {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     // A 429 without Discord's JSON comes from the network in front of it
@@ -506,14 +869,14 @@ async fn rate_limited(route: &str, resp: wreq::Response) -> String {
     let global = v.get("global").and_then(Value::as_bool).unwrap_or(!from_discord);
     RATE_LIMITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     guard::rate_limited();
-    log::warn!("rate limited{} on {route}, retrying in {secs}s", if global { " (global)" } else { "" });
+    log::warn!("rate limited{} on {} for {secs}s", if global { " (global)" } else { "" }, route_shape(route));
     ratelimit::limited(route, secs, global);
-    format!("rate limited{}: retry in {secs:.1} s", if global { " (everything)" } else { "" })
+    (format!("rate limited{} for {secs:.1} s", if global { " (everything)" } else { "" }), secs <= PATIENCE.as_secs_f64())
 }
 
 /// Send `req` and read its answer, noting both in the Request Log. A 429
-/// holds the route and gives `None`: send it again.
-async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<Option<(StatusCode, String)>> {
+/// holds the route and gives whether to send it again.
+async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>) -> Result<std::result::Result<(StatusCode, String), bool>> {
     let resp = match req.send().await {
         Ok(r) => r,
         Err(e) => {
@@ -525,14 +888,14 @@ async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>
     let status = resp.status();
     ratelimit::update(route, resp.headers());
     if status == StatusCode::TOO_MANY_REQUESTS {
-        let wait = rate_limited(route, resp).await;
+        let (wait, again) = rate_limited(route, resp).await;
         Sent::done(trace, Some(429), 0, Some(wait));
-        return Ok(None);
+        return Ok(Err(again));
     }
     match resp.text().await {
         Ok(text) => {
             Sent::done(trace, Some(status.as_u16()), text.len(), None);
-            Ok(Some((status, text)))
+            Ok(Ok((status, text)))
         }
         Err(e) => {
             let e = api_error(e);
@@ -552,7 +915,7 @@ impl Sent {
         if !reqlog::enabled() {
             return None;
         }
-        let target = path.to_string();
+        let target = logged_path(path);
         Some(Self {
             entry: reqlog::Entry {
                 seq: 0,
@@ -925,6 +1288,48 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
     Ok(PageAnswer { status: status.as_u16(), status_text: status_text.to_string(), headers, body, base64 })
 }
 
+/// Swap the token a browser's page handed over for a login of RustCord's own
+/// (see `browser_login.rs` in the app). `key` is the one the page asked
+/// Discord for the token with: without it the token is no use.
+pub async fn exchange_handoff(key: &str, token: &str) -> Result<PageLogin> {
+    // As at any sign-in of Discord's client: first the fingerprint (and the
+    // cookies that come with it), then the sign-in that carries it.
+    let hello = page_request(&signed_out(Method::GET, "/experiments?with_guild_experiments=true", None)).await?;
+    let fingerprint = browser_json(&hello.body).and_then(|v| v["fingerprint"].as_str().map(String::from));
+    if fingerprint.is_none() {
+        log::warn!("login: Discord gave no fingerprint to sign in with (answer {})", hello.status);
+    }
+    let request = handoff_request(key, token, fingerprint);
+    let answer = page_request(&request).await?;
+    answer.login(&request.url).ok_or_else(|| handoff_refusal(&answer))
+}
+
+/// A request Discord's client makes before anyone is signed in.
+fn signed_out(method: Method, path: &str, body: Option<Value>) -> PageRequest {
+    PageRequest {
+        method: method.to_string(),
+        url: format!("{API_BASE}{path}"),
+        headers: body.iter().map(|_| ("Content-Type".to_string(), "application/json".to_string())).collect(),
+        body: body.map(|b| b.to_string()),
+        referrer: Some("https://discord.com/login".into()),
+    }
+}
+
+fn handoff_request(key: &str, token: &str, fingerprint: Option<String>) -> PageRequest {
+    let mut request = signed_out(Method::POST, "/auth/handoff/exchange", Some(json!({ "key": key, "handoff_token": token })));
+    request.headers.extend(fingerprint.map(|f| ("X-Fingerprint".to_string(), f)));
+    request
+}
+
+/// Why Discord gave no login, in its own words where it has some.
+fn handoff_refusal(answer: &PageAnswer) -> anyhow::Error {
+    let said = browser_json(&answer.body).and_then(|v| v["message"].as_str().map(|m| m.chars().take(200).collect::<String>()));
+    match said {
+        Some(said) if !said.trim().is_empty() => anyhow!("{said}"),
+        _ => anyhow!("Discord answered {}", answer.status),
+    }
+}
+
 impl Http {
     pub fn new(token: Option<String>) -> Self {
         let client = discord_client();
@@ -957,6 +1362,45 @@ impl Http {
     /// `f` runs once, when Discord refuses this client's login.
     pub fn on_login_refused(&self, f: impl Fn() + Send + Sync + 'static) {
         let _ = self.login.on_refused.set(Box::new(f));
+    }
+
+    /// `f` shows the window for the second factor Discord wants, whichever
+    /// request it wants one for.
+    pub fn on_mfa(&self, f: impl Fn(MfaPrompt) + Send + Sync + 'static) {
+        let _ = self.login.on_mfa.set(Box::new(f));
+    }
+
+    /// Ask for the second factor `wanted` is about (or say that the last one
+    /// wasn't taken), until Discord gives a proof for it.
+    async fn second_factor(&self, asking: &mut Option<Asking>, wanted: MfaWanted) -> Result<String> {
+        let asking = match asking {
+            Some(asking) => {
+                let _ = asking.refusals.send(wanted.error.message);
+                asking
+            }
+            None => {
+                let Some(ask) = self.login.on_mfa.get() else { return Err(wanted.error.into()) };
+                let ticket = wanted.challenge["ticket"].as_str().unwrap_or_default().to_string();
+                let methods = wanted.challenge["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str().map(String::from)).collect();
+                let (answers, answered) = tokio::sync::mpsc::unbounded_channel();
+                let (refusals, refused) = tokio::sync::mpsc::unbounded_channel();
+                ask(MfaPrompt { ticket: ticket.clone(), methods, answers, refusals: refused });
+                asking.insert(Asking { ticket, answers: answered, refusals })
+            }
+        };
+        loop {
+            let Some((kind, data)) = asking.answers.recv().await else { return Err(anyhow!("Multi-factor authentication cancelled")) };
+            let answer = json!({ "ticket": asking.ticket, "mfa_type": kind, "data": data });
+            let refused = match self.send_raw(&Method::POST, "/mfa/finish", Some(&answer), &[]).await {
+                Ok((200..=299, v)) => match v["token"].as_str() {
+                    Some(proof) => return Ok(proof.to_string()),
+                    None => "Discord's answer has no proof in it".to_string(),
+                },
+                Ok((_, v)) => Self::error_message(&v),
+                Err(e) => format!("{e:#}"),
+            };
+            let _ = asking.refusals.send(refused);
+        }
     }
 
     /// Discord refused the login on a request (a plain 401): it has ended
@@ -1010,8 +1454,10 @@ impl Http {
     }
 
     /// A request Discord challenged, sent again with the solved captcha.
-    pub async fn request_solved(&self, method: Method, path: &str, body: Value, captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
-        self.request_with(method, path, Some(body), &captcha_headers(Some(captcha))).await
+    pub async fn request_solved(&self, method: Method, path: &str, body: Value, headers: &[(&str, String)], captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
+        let mut extra = headers.to_vec();
+        extra.extend(captcha_headers(Some(captcha)));
+        self.request_with(method, path, Some(body), &extra).await
     }
 
     /// `request` with extra headers (a solved captcha's answer).
@@ -1022,15 +1468,42 @@ impl Http {
     /// The request behind `request_with`; `held` is how long the caller
     /// already waited before it (history pacing), for the Request Log.
     async fn send_json(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)], held: Duration) -> Result<Value> {
+        let connections = method == Method::GET && path == crate::spotify::CONNECTIONS;
+        let (value, _) = self.send_json_with_limits(method, path, body, extra, held, None).await?;
+        if connections {
+            self.set_connections(&value);
+        }
+        Ok(value)
+    }
+
+    /// Report only this request's 429s. Unrelated routes have their own limits.
+    /// `submission`: asked before each try whether it may still go.
+    async fn send_json_with_limits(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)], held: Duration, submission: Option<&Submission<'_>>) -> Result<(Value, bool)> {
+        let (mut extra, mut held, mut asking) = (extra.to_vec(), held, None);
+        loop {
+            let e = match self.send_json_tries(&method, path, body.as_ref(), &extra, std::mem::take(&mut held), submission).await {
+                Err(e) if e.is::<MfaWanted>() => e,
+                answer => return answer,
+            };
+            let proof = self.second_factor(&mut asking, e.downcast::<MfaWanted>()?).await?;
+            extra = with_proof(&extra, proof);
+        }
+    }
+
+    async fn send_json_tries(&self, method: &Method, path: &str, body: Option<&Value>, extra: &[(&str, String)], held: Duration, submission: Option<&Submission<'_>>) -> Result<(Value, bool)> {
+        let mut limited = false;
         let url = format!("{API_BASE}{path}");
-        let route = ratelimit::route_key(&method, path);
-        guard::note(&method, path, body.as_ref());
+        let route = ratelimit::route_key(method, path);
+        guard::note(method, path, body);
         let mut held = held;
-        for attempt in 0..5 {
+        for attempt in 0..TRIES {
             let waiting = Instant::now();
             ratelimit::acquire(&route).await;
+            if let Some(s) = submission {
+                s.clear().await?;
+            }
             let (token, live) = self.authorization()?;
-            let mut trace = Sent::start(&method, path, held + waiting.elapsed());
+            let mut trace = Sent::start(method, path, held + waiting.elapsed());
             held = Duration::ZERO;
             let mut req = self.discord_request(method.clone(), &url);
             if let Some(token) = &token {
@@ -1039,9 +1512,12 @@ impl Http {
             for (name, value) in extra {
                 req = req.header(*name, value);
             }
-            if let Some(body) = &body {
+            if attempt > 0 {
+                req = req.header("X-Failed-Requests", attempt.to_string());
+            }
+            if let Some(body) = body {
                 req = req.json(body);
-            } else if method == Method::PUT || method == Method::POST {
+            } else if *method == Method::PUT || *method == Method::POST {
                 // Discord wants an explicit Content-Length: 0 on bodyless writes.
                 req = req.body(Vec::<u8>::new());
             }
@@ -1049,10 +1525,10 @@ impl Http {
             let resp = match req.send().await {
                 Ok(r) => r,
                 // Connection hiccup: retry reads once or twice, report writes.
-                Err(e) if method == Method::GET && attempt < 2 => {
+                Err(e) if *method == Method::GET && attempt + 1 < TRIES => {
                     let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
-                    log::warn!("GET {} failed ({e}), retrying", log_path(path));
+                    log::warn!("GET {} failed ({e}), retrying", path_shape(path));
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
                     continue;
                 }
@@ -1067,13 +1543,20 @@ impl Http {
             ratelimit::update(&route, resp.headers());
 
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let wait = rate_limited(&route, resp).await;
+                limited = true;
+                if let Some(s) = submission {
+                    s.note(false);
+                }
+                let (wait, again) = rate_limited(&route, resp).await;
                 Sent::done(&mut trace, Some(429), 0, Some(wait));
-                continue;
+                if again {
+                    continue;
+                }
+                break;
             }
             if status == StatusCode::NO_CONTENT {
                 Sent::done(&mut trace, Some(204), 0, None);
-                return Ok(Value::Null);
+                return Ok((Value::Null, limited));
             }
 
             let text = match resp.text().await {
@@ -1097,21 +1580,26 @@ impl Http {
                     message = format!("{message} ({})", fields.join("; "));
                 }
                 let code = parsed.as_ref().and_then(|v| v["code"].as_u64());
+                let error = ApiError { status: status.as_u16(), code, message };
+                if let Some(mut body) = parsed.filter(|v| asks_for_mfa(v, extra.iter().any(|(name, _)| *name == MFA_PROOF))) {
+                    return Err(MfaWanted { error, challenge: body["mfa"].take() }.into());
+                }
                 if status == StatusCode::UNAUTHORIZED {
-                    note_unauthorized(&method, path, &message, sent);
+                    note_unauthorized(method, path, &error.message, sent);
                 }
                 if is_dead_login(status, code) {
                     self.refused_with(token.as_deref(), live);
                 }
-                return Err(ApiError { status: status.as_u16(), code, message }.into());
+                return Err(error.into());
             }
-            return Ok(if text.is_empty() {
+            let value = if text.is_empty() {
                 Value::Null
             } else {
                 serde_json::from_str(&text)?
-            });
+            };
+            return Ok((value, limited));
         }
-        Err(anyhow!("rate limited too many times on {}", log_path(path)))
+        Err(StillLimited(log_path(path).to_string()).into())
     }
 
     /// A multipart form POST (sticker and soundboard uploads): text `fields`
@@ -1121,7 +1609,7 @@ impl Http {
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&Method::POST, path);
         guard::note(&Method::POST, path, None);
-        for _ in 0..3 {
+        for attempt in 0..TRIES {
             let waiting = Instant::now();
             ratelimit::acquire(&route).await;
             let mut trace = Sent::start(&Method::POST, path, waiting.elapsed());
@@ -1133,12 +1621,19 @@ impl Http {
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
             let (token, live) = self.authorization()?;
             let mut req = self.discord_request(Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
+            if let Some((name, sum)) = md5_header(&[(None, bytes)]) {
+                req = req.header(name, sum);
+            }
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
+            if attempt > 0 {
+                req = req.header("X-Failed-Requests", attempt.to_string());
+            }
             let (status, text) = match answer(req, &route, &mut trace).await? {
-                Some(answer) => answer,
-                None => continue,
+                Ok(answer) => answer,
+                Err(true) => continue,
+                Err(false) => break,
             };
             if !status.is_success() {
                 let parsed = serde_json::from_str::<Value>(&text).ok();
@@ -1161,6 +1656,34 @@ impl Http {
     /// One request, no retries, answered whatever the status: (status, body).
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
+        let (mut extra, mut asking) = (extra.to_vec(), None);
+        loop {
+            let (status, mut answer) = self.send_raw(&method, path, body.as_ref(), &extra).await?;
+            if !asks_for_mfa(&answer, asking.is_some()) || self.login.on_mfa.get().is_none() {
+                return Ok((status, answer));
+            }
+            let error = ApiError { status, code: answer["code"].as_u64(), message: Self::error_message(&answer) };
+            let proof = self.second_factor(&mut asking, MfaWanted { error, challenge: answer["mfa"].take() }).await?;
+            extra = with_proof(&extra, proof);
+        }
+    }
+
+    /// Whose sign-in an app's `access_token` is, and what it allows. Asked
+    /// with that token alone: yours isn't sent, and an app's bad token must
+    /// not count as Discord refusing your login.
+    pub async fn app_sign_in(&self, access_token: &str) -> Result<Value> {
+        let path = "/oauth2/@me";
+        let req = self.discord_request(Method::GET, &format!("{API_BASE}{path}")).header("Authorization", format!("Bearer {access_token}"));
+        let route = ratelimit::route_key(&Method::GET, path);
+        ratelimit::acquire(&route).await;
+        match answer(req, &route, &mut Sent::start(&Method::GET, path, Duration::ZERO)).await? {
+            Ok((status, text)) if status.is_success() => Ok(serde_json::from_str(&text)?),
+            Ok((status, _)) => Err(anyhow!("Discord returned {status}")),
+            Err(_) => Err(anyhow!("Discord returned 429")),
+        }
+    }
+
+    async fn send_raw(&self, method: &Method, path: &str, body: Option<&Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
         let (token, live) = self.authorization()?;
         let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
         if let Some(token) = &token {
@@ -1169,23 +1692,23 @@ impl Http {
         for (name, value) in extra {
             req = req.header(*name, value);
         }
-        if let Some(body) = &body {
+        if let Some(body) = body {
             req = req.json(body);
-        } else if method == Method::PUT || method == Method::POST {
+        } else if *method == Method::PUT || *method == Method::POST {
             req = req.body(Vec::<u8>::new());
         }
-        let route = ratelimit::route_key(&method, path);
-        guard::note(&method, path, body.as_ref());
-        let mut trace = Sent::start(&method, path, Duration::ZERO);
+        let route = ratelimit::route_key(method, path);
+        guard::note(method, path, body);
+        let mut trace = Sent::start(method, path, Duration::ZERO);
         match answer(req, &route, &mut trace).await? {
-            Some((status, text)) => {
+            Ok((status, text)) => {
                 let body = serde_json::from_str(&text).unwrap_or(Value::Null);
                 if is_dead_login(status, body["code"].as_u64()) {
                     self.refused_with(token.as_deref(), live);
                 }
                 Ok((status.as_u16(), body))
             }
-            None => Ok((429, json!({ "message": "You are being rate limited." }))),
+            Err(_) => Ok((429, json!({ "message": "You are being rate limited." }))),
         }
     }
 
@@ -1208,63 +1731,112 @@ impl Http {
     /// Newest-first page of messages, like the API returns. Older pages
     /// (`before`) wait their turn (see `ratelimit::history_page`).
     pub async fn messages(&self, channel: Id, before: Option<Id>, limit: u8) -> Result<Vec<Message>> {
-        let mut path = format!("/channels/{channel}/messages?limit={limit}");
-        let mut held = Duration::ZERO;
-        if let Some(before) = before {
-            held = ratelimit::history_page().await;
-            path.push_str(&format!("&before={before}"));
-        }
+        let path = history_path(channel, before, None, limit, None);
+        let held = if before.is_some() { ratelimit::history_page().await } else { Duration::ZERO };
         Ok(serde_json::from_value(self.send_json(Method::GET, &path, None, &[], held).await?)?)
     }
 
-    /// A page of messages around `around` (the Inbox's unread previews, which
-    /// Discord web loads around your last read message), paced like history.
     /// A page of messages after `after` (newer than the history a jump
     /// loaded), paced like history.
     pub async fn messages_after(&self, channel: Id, after: Id, limit: u8) -> Result<Vec<Message>> {
         let held = ratelimit::history_page().await;
-        Ok(serde_json::from_value(self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&after={after}"), None, &[], held).await?)?)
+        Ok(serde_json::from_value(self.send_json(Method::GET, &history_path(channel, None, Some(after), limit, None), None, &[], held).await?)?)
     }
 
+    /// A page of 100 messages for a chat export (Rencord's ChatExporter): raw
+    /// JSON with every field, and not held back by [`ratelimit::history_page`]
+    /// (the exporter paces its own requests). 429s are waited out as for every
+    /// request; the flag says whether one came while this page was asked for.
+    pub async fn export_page(&self, channel: Id, after: Option<Id>, before: Option<Id>) -> Result<(Value, bool)> {
+        let path = history_path(channel, before, after, 100, None);
+        self.send_json_with_limits(Method::GET, &path, None, &[], Duration::ZERO, None).await
+    }
+
+    /// A page of forum/media posts for a chat export, falling back on 400/404
+    /// for archived posts to `/threads/archived/public`.
+    pub async fn forum_threads_page(&self, channel: Id, archived: bool, offset: usize) -> Result<Value> {
+        let path = format!("/channels/{channel}/threads/search?archived={archived}&sort_by=last_message_time&sort_order=desc&limit=25&tag_setting=match_some&offset={offset}");
+        match self.send_json(Method::GET, &path, None, &[], Duration::ZERO).await {
+            Ok(v) => Ok(v),
+            Err(e) if archived && offset == 0 && e.downcast_ref::<ApiError>().is_some_and(|a| matches!(a.status, 400 | 404)) => {
+                self.send_json(Method::GET, &format!("/channels/{channel}/threads/archived/public?limit=50"), None, &[], Duration::ZERO).await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// A page of messages around `around` (the Inbox's unread previews, which
+    /// Discord web loads around your last read message), paced like history.
     pub async fn messages_around(&self, channel: Id, around: Id, limit: u8) -> Result<Value> {
         let held = ratelimit::history_page().await;
-        self.send_json(Method::GET, &format!("/channels/{channel}/messages?limit={limit}&around={around}"), None, &[], held).await
+        self.send_json(Method::GET, &history_path(channel, None, None, limit, Some(around)), None, &[], held).await
     }
 
     pub async fn send_message(&self, msg: &OutgoingMessage) -> Result<Message> {
-        let body = serde_json::to_value(msg)?;
+        let body = message_body(msg)?;
         let path = format!("/channels/{}/messages", msg.channel_id);
         // Files go the way the official client sends them: straight to
         // Discord's storage, then the message names them.
         if !msg.uploads.is_empty() {
             return self.send_with_stored_files(&path, body, msg).await;
         }
-        let extra = captcha_headers(msg.captcha.as_ref());
+        let mut extra: Vec<_> = msg.location.map(context_header).into_iter().collect();
+        extra.extend(captcha_headers(msg.captcha.as_ref()));
         Ok(serde_json::from_value(
             self.request_with(Method::POST, &path, Some(body), &extra).await?,
         )?)
     }
 
+    /// Send a message that must go at most once, and not late: `before` has
+    /// the last word, and at its `until` a request still under way is dropped
+    /// (nobody waits for its answer any more). `attachments`: files already
+    /// stored (see [`Http::store_files`]). Gives Discord's message as it came.
+    pub async fn send_message_once(&self, msg: &OutgoingMessage, attachments: Vec<Value>, before: &Before) -> std::result::Result<Value, NotSent> {
+        let mut body = message_body(msg).map_err(|e| NotSent::Refused(e.into()))?;
+        if !attachments.is_empty() {
+            body["attachments"] = Value::Array(attachments);
+        }
+        let path = format!("/channels/{}/messages", msg.channel_id);
+        let submission = Submission { before, submitted: Default::default() };
+        let sending = self.send_json_with_limits(Method::POST, &path, Some(body), &[], Duration::ZERO, Some(&submission));
+        let sent = match before.until {
+            None => sending.await,
+            Some(until) => {
+                let left = until.duration_since(std::time::SystemTime::now()).unwrap_or_default();
+                match tokio::time::timeout(left, sending).await {
+                    Ok(sent) => sent,
+                    Err(_) if submission.submitted.load(std::sync::atomic::Ordering::Relaxed) => return Err(NotSent::Unknown(anyhow!("Discord didn't answer in time"))),
+                    Err(_) => return Err(NotSent::Stopped(before.late.into())),
+                }
+            }
+        };
+        sent.map(|(message, _)| message).map_err(not_sent)
+    }
+
     /// Send a message whose files go to Discord's storage first.
     async fn send_with_stored_files(&self, path: &str, mut payload: Value, msg: &OutgoingMessage) -> Result<Message> {
-        let mut attachments = self.store_files(msg.channel_id, &msg.uploads).await?;
+        let mut attachments = self.store_files(msg.channel_id, &msg.uploads, msg.clip.as_deref()).await?;
+        if let (Some(clip), Some(file)) = (&msg.clip, attachments.first_mut()) {
+            clip.describe(file);
+        }
         if let Some(voice) = &msg.voice {
             describe_voice_message(&mut attachments, voice);
         }
         payload["attachments"] = Value::Array(attachments);
-        let message = self.request(Method::POST, path, Some(payload)).await?;
+        let context: Vec<_> = msg.location.map(context_header).into_iter().collect();
+        let message = self.request_with(Method::POST, path, Some(payload), &context).await?;
         if msg.voice.is_some() {
             log_voice_message(&message);
         }
         Ok(serde_json::from_value(message)?)
     }
 
-    /// Ask for an upload address per file (`/attachments`) and PUT each file
+    /// Ask for an upload address for each file (`/attachments`), then PUT each
     /// there: the `attachments` entries naming the stored files, in order
-    /// (ids "0", "1", …), for a message or a bot form. Discord checks the
-    /// sizes against this account's limit in this channel when it hands out
-    /// the addresses, before any file is sent.
-    pub async fn store_files(&self, channel: Id, uploads: &[Upload]) -> Result<Vec<Value>> {
+    /// (ids "0", "1", …), for a message or a bot form. The addresses come
+    /// first, as Discord checks a file's size against this account's limit in
+    /// this channel when it hands one out: nothing is sent if one is too big.
+    pub async fn store_files(&self, channel: Id, uploads: &[Upload], clip: Option<&crate::model::ClipDetails>) -> Result<Vec<Value>> {
         let mut sizes = Vec::with_capacity(uploads.len());
         for u in uploads {
             sizes.push(match &u.data {
@@ -1273,23 +1845,26 @@ impl Http {
                 UploadData::Temporary(f) => std::fs::metadata(f.path()).map_err(|e| anyhow!("couldn't read {}: {e}", u.filename))?.len(),
             });
         }
-        let files: Vec<Value> = uploads
-            .iter()
-            .zip(&sizes)
-            .enumerate()
-            .map(|(i, (u, size))| json!({ "filename": u.filename, "file_size": size, "id": i.to_string(), "is_clip": false }))
-            .collect();
-        let slots = match self.request(Method::POST, &format!("/channels/{channel}/attachments"), Some(json!({ "files": files }))).await {
-            Ok(v) => v,
-            Err(e) if ApiError::code_of(&e) == Some(FILE_TOO_LARGE) => {
-                let said = e.downcast_ref::<ApiError>().map(|a| a.message.clone()).unwrap_or_default();
-                return Err(anyhow!("Discord won't take a file this big from you here ({said})"));
+        static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let mut slots = Vec::with_capacity(uploads.len());
+        for (u, size) in uploads.iter().zip(&sizes) {
+            let id = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut wanted = upload_request(&u.filename, *size, id);
+            if let Some(clip) = clip {
+                clip.describe(&mut wanted["files"][0]);
             }
-            Err(e) => return Err(e),
-        };
-        let slots = slots["attachments"].as_array().cloned().unwrap_or_default();
-        if slots.len() != uploads.len() {
-            return Err(anyhow!("Discord didn't accept the upload"));
+            let answer = match self.request(Method::POST, &format!("/channels/{channel}/attachments"), Some(wanted)).await {
+                Ok(v) => v,
+                Err(e) if ApiError::code_of(&e) == Some(FILE_TOO_LARGE) => {
+                    let said = e.downcast_ref::<ApiError>().map(|a| a.message.clone()).unwrap_or_default();
+                    return Err(anyhow!("Discord won't take a file this big from you here ({said})"));
+                }
+                Err(e) => return Err(e),
+            };
+            match answer["attachments"].get(0) {
+                Some(slot) => slots.push(slot.clone()),
+                None => return Err(anyhow!("Discord didn't accept the upload")),
+            }
         }
         let mut attachments = Vec::new();
         for (i, ((u, slot), size)) in uploads.iter().zip(&slots).zip(&sizes).enumerate() {
@@ -1336,12 +1911,8 @@ impl Http {
         Ok(attachments)
     }
 
-    pub async fn user_profile(&self, user: Id, guild: Option<Id>) -> Result<UserProfile> {
-        let mut path = format!("/users/{user}/profile?with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=true");
-        if let Some(g) = guild {
-            path.push_str(&format!("&guild_id={g}"));
-        }
-        let v = self.request(Method::GET, &path, None).await?;
+    pub async fn user_profile(&self, user: Id, guild: Option<Id>, view: ProfileView, of: ProfileOf) -> Result<UserProfile> {
+        let v = self.request(Method::GET, &profile_path(user, guild, view, of), None).await?;
         // Once per run: which profile sections Discord sends (names only).
         static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -1351,40 +1922,43 @@ impl Http {
         Ok(serde_json::from_value(v)?)
     }
 
+    /// The friends you share with someone, for the full profile's Mutual
+    /// Friends tab.
+    pub async fn mutual_friends(&self, user: Id) -> Result<Vec<User>> {
+        Ok(serde_json::from_value(self.request(Method::GET, &format!("/users/{user}/relationships"), None).await?)?)
+    }
+
     /// Open (or fetch) the DM channel with a user. Returns the channel object.
-    pub async fn open_dm(&self, user: Id) -> Result<Value> {
-        self.request(Method::POST, "/users/@me/channels", Some(json!({ "recipients": [user] })))
-            .await
+    /// `from`: where in the client that was, for the few places web names
+    /// ("Quickswitcher"); `None` for a DM only something is sent in (an
+    /// invite), where web says nothing at all.
+    pub async fn open_dm(&self, user: Id, from: Option<Option<&str>>) -> Result<Value> {
+        let context: Vec<_> = from.map(context_of).into_iter().collect();
+        self.request_with(Method::POST, "/users/@me/channels", Some(json!({ "recipients": [user] })), &context).await
     }
 
     /// A page of pinned messages, newest pin first, as Discord web asks for
     /// them: 25 at a time (`/messages/pins`, `{items: [{message, pinned_at}],
-    /// has_more}`), the next page `before` the last one's `pinned_at`. A first
-    /// page falls back to the older `/pins` list (all of them, no more pages).
+    /// has_more}`), the next page `before` the last one's `pinned_at`.
     pub async fn pins(&self, channel: Id, before: Option<&str>) -> Result<PinsPage> {
         let mut path = format!("/channels/{channel}/messages/pins?limit=25");
         if let Some(b) = before {
             path.push_str("&before=");
             path.push_str(&js_iso(b).replace(':', "%3A"));
         }
-        match self.request(Method::GET, &path, None).await {
-            Ok(v) if v["items"].is_array() => {
-                let items = v["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-                Ok(PinsPage {
-                    messages: items.iter().filter_map(|i| serde_json::from_value::<Message>(i["message"].clone()).ok()).collect(),
-                    last_pinned_at: items.last().and_then(|i| i["pinned_at"].as_str()).map(str::to_string),
-                    has_more: v["has_more"].as_bool().unwrap_or(false),
-                })
-            }
-            Err(e) if before.is_some() => Err(e),
-            _ => Ok(PinsPage { messages: serde_json::from_value(self.request(Method::GET, &format!("/channels/{channel}/pins"), None).await?)?, last_pinned_at: None, has_more: false }),
-        }
+        let v = self.request(Method::GET, &path, None).await?;
+        let items = v["items"].as_array().ok_or_else(|| anyhow!("Discord's answer had no pins list"))?;
+        Ok(PinsPage {
+            messages: items.iter().filter_map(|i| serde_json::from_value::<Message>(i["message"].clone()).ok()).collect(),
+            last_pinned_at: items.last().and_then(|i| i["pinned_at"].as_str()).map(str::to_string),
+            has_more: v["has_more"].as_bool().unwrap_or(false),
+        })
     }
 
-    /// Give (`add`) or take away a role.
-    pub async fn set_member_role(&self, guild: Id, user: Id, role: Id, add: bool) -> Result<()> {
-        let path = format!("/guilds/{guild}/members/{user}/roles/{role}");
-        self.request(if add { Method::PUT } else { Method::DELETE }, &path, None).await?;
+    /// The roles someone has from now on, all of them (as web gives or takes
+    /// one away).
+    pub async fn set_member_roles(&self, guild: Id, user: Id, roles: &[Id]) -> Result<()> {
+        self.request(Method::PATCH, &format!("/guilds/{guild}/members/{user}"), Some(json!({ "roles": roles }))).await?;
         Ok(())
     }
 
@@ -1410,25 +1984,11 @@ impl Http {
         self.request(Method::POST, &format!("/guilds/{guild}/channels"), Some(body)).await
     }
 
-    /// Invite link for a channel (7 days, unlimited uses — Discord's default).
-    /// A new invite to `channel` (Discord's invite modal defaults: 30 days,
-    /// no use limit, not temporary).
-    pub async fn create_invite(&self, channel: Id, max_age: u32, max_uses: u32, temporary: bool) -> Result<String> {
-        let v = self
-            .request(Method::POST, &format!("/channels/{channel}/invites"), Some(json!({ "max_age": max_age, "max_uses": max_uses, "temporary": temporary })))
-            .await?;
+    /// A new invite to `channel`: `options` as the part of the client that
+    /// makes it writes them, `location` its name for that part.
+    pub async fn create_invite(&self, channel: Id, options: Value, location: &str) -> Result<String> {
+        let v = self.request_with(Method::POST, &format!("/channels/{channel}/invites"), Some(options), &[context_header(location)]).await?;
         v["code"].as_str().map(|c| format!("https://discord.gg/{c}")).ok_or_else(|| anyhow!("Discord didn't return an invite code"))
-    }
-
-    /// Accept (`true`) or ignore a message request.
-    pub async fn answer_message_request(&self, channel: Id, accept: bool) -> Result<()> {
-        let path = format!("/channels/{channel}/recipients/@me");
-        if accept {
-            self.request(Method::PUT, &path, Some(json!({ "consent_status": 2 }))).await?;
-        } else {
-            self.request(Method::DELETE, &path, None).await?;
-        }
-        Ok(())
     }
 
     /// The message that started each request (up to 25 channels).
@@ -1575,17 +2135,14 @@ impl Http {
     }
 
     /// "Accept Quest", as from the desktop Quests page.
-    pub async fn enroll_quest(&self, quest: Id, traffic_sealed: Option<&str>) -> Result<()> {
+    pub async fn enroll_quest(&self, quest: Id, traffic_sealed: Option<&str>) -> Result<Value> {
         let body = json!({
             "location": 11,
             "is_targeted": false,
-            "metadata_raw": null,
             "metadata_sealed": null,
-            "traffic_metadata_raw": null,
             "traffic_metadata_sealed": traffic_sealed,
         });
-        self.request(Method::POST, &format!("/quests/{quest}/enroll"), Some(body)).await?;
-        Ok(())
+        self.request(Method::POST, &format!("/quests/{quest}/enroll"), Some(body)).await
     }
 
     /// The collectibles Shop's home tab (featured categories and products).
@@ -1600,8 +2157,7 @@ impl Http {
     /// A clip is a fraction of the GIF file's size, and Windows decodes it on
     /// the GPU.
     pub async fn gifs(&self, query: Option<&str>) -> Result<Vec<Gif>> {
-        let list = query.map_or(GifList::Trending, GifList::Search);
-        let v = self.request(Method::GET, &gif_path(list, &gif_locale()), None).await?;
+        let v = self.request(Method::GET, &gif_list_path(query), None).await?;
         Ok(v.as_array()
             .into_iter()
             .flatten()
@@ -1612,12 +2168,15 @@ impl Http {
 
     /// Message search in a server (or a DM channel). Returns (total, hits).
     pub async fn search(&self, guild: Option<Id>, channel: Id, query: &SearchQuery) -> Result<(u64, Vec<Message>)> {
-        let q = query.to_query_string();
-        let path = match guild {
-            Some(g) => format!("/guilds/{g}/messages/search?{q}"),
-            None => format!("/channels/{channel}/messages/search?{q}"),
+        let base = match guild {
+            Some(g) => format!("/guilds/{g}/messages/search"),
+            None => format!("/channels/{channel}/messages/search"),
         };
-        let v = self.request(Method::GET, &path, None).await?;
+        // (The messages themselves come from the plain search, as web asks it.)
+        if query.tab != SearchTab::Messages {
+            return self.search_tab(&format!("{base}/tabs"), query).await;
+        }
+        let v = self.request(Method::GET, &format!("{base}?{}", query.to_query_string()), None).await?;
         if v.get("messages").is_none() {
             // 202: Discord is still indexing this server.
             return Err(anyhow!("Discord is still indexing this server's messages. Try again in a few seconds."));
@@ -1628,19 +2187,23 @@ impl Http {
     /// Message search across all your DMs (Discord's "Search all DMs").
     /// Returns (total, hits).
     pub async fn search_dms(&self, query: &SearchQuery) -> Result<(u64, Vec<Message>)> {
-        let v = self.request(Method::POST, "/users/@me/messages/search/tabs", Some(query.to_dm_tabs_body())).await?;
-        let tab = &v["tabs"]["messages"];
+        self.search_tab("/users/@me/messages/search/tabs", query).await
+    }
+
+    async fn search_tab(&self, path: &str, query: &SearchQuery) -> Result<(u64, Vec<Message>)> {
+        let v = self.request(Method::POST, path, Some(query.to_tabs_body())).await?;
+        let tab = &v["tabs"][query.tab.key()];
         if tab.get("messages").is_none() {
-            // 202: Discord is still indexing your messages.
+            // 202: Discord is still indexing.
             return Err(anyhow!("Before searching, Discord needs to index your messages. Try again in a few seconds."));
         }
         Ok(search_hits(tab))
     }
 
     /// Mark a channel read up to `message`. Returns the ack token to send next time.
-    pub async fn ack(&self, channel: Id, message: Id, token: Option<String>) -> Result<Option<String>> {
+    pub async fn ack(&self, channel: Id, message: Id, token: Option<String>, seen: Seen) -> Result<Option<String>> {
         let path = format!("/channels/{channel}/messages/{message}/ack");
-        let v = self.request(Method::POST, &path, Some(json!({ "token": token, "manual": false }))).await?;
+        let v = self.request(Method::POST, &path, Some(ack_body(token, seen))).await?;
         Ok(v.get("token").and_then(Value::as_str).map(String::from))
     }
 
@@ -1657,16 +2220,18 @@ impl Http {
         Ok(crate::settings_proto::decode(b64)?)
     }
 
-    /// Persist status / custom status (re-reads settings first for the data version).
-    pub async fn save_status(&self, status: &str, custom: Option<&crate::settings_proto::CustomStatus>) -> Result<()> {
-        let current = self.settings_proto().await?;
-        let patch = crate::settings_proto::encode_status_patch(&current, status, custom)?;
-        self.request(
-            Method::PATCH,
-            "/users/@me/settings-proto/1",
-            Some(json!({ "settings": patch, "required_data_version": current.version })),
-        )
-        .await?;
+    /// Save your status: `patch` as `RawSettings::set_status` made it, or,
+    /// while your settings aren't known, made here from Discord's copy (a
+    /// patch replaces all of a section, so never from nothing).
+    pub async fn save_status(&self, patch: Option<String>, status: &str, custom: Option<&crate::settings_proto::CustomStatus>, until: Option<u64>) -> Result<()> {
+        let patch = match patch {
+            Some(patch) => patch,
+            None => {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                self.settings_proto().await?.raw.set_status(status, custom, until, now)?
+            }
+        };
+        self.request(Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))).await?;
         Ok(())
     }
 
@@ -1674,16 +2239,17 @@ impl Http {
     /// the client it was clicked, as Discord's own client names it ("Friends",
     /// "User Profile", "DM Channel", "Context Menu"); see [`context_header`].
     pub async fn add_friend(&self, user: Id, location: &str) -> Result<()> {
-        self.add_friend_with(user, None, false, location).await
+        self.add_friend_with(user, None, None, location).await
     }
 
-    /// `add_friend`, with the answer to a captcha Discord demanded for it, and
-    /// `stranger` once you've confirmed accepting a request from someone you
-    /// share no friends or small servers with (Discord's "Accept friend request?").
-    pub async fn add_friend_with(&self, user: Id, captcha: Option<&crate::model::CaptchaAnswer>, stranger: bool, location: &str) -> Result<()> {
+    /// `add_friend`, with the answer to a captcha Discord demanded for it.
+    /// `accept`: it answers their request, and whether you've confirmed that
+    /// for someone you share no friends or small servers with (Discord's
+    /// "Accept friend request?").
+    pub async fn add_friend_with(&self, user: Id, captcha: Option<&crate::model::CaptchaAnswer>, accept: Option<bool>, location: &str) -> Result<()> {
         let mut extra = vec![context_header(location)];
         extra.extend(captcha_headers(captcha));
-        let body = if stranger { json!({ "confirm_stranger_request": true }) } else { json!({}) };
+        let body = accept.map_or_else(|| json!({}), |confirmed| json!({ "confirm_stranger_request": confirmed }));
         self.request_with(Method::PUT, &format!("/users/@me/relationships/{user}"), Some(body), &extra).await?;
         Ok(())
     }
@@ -1706,6 +2272,12 @@ impl Http {
     /// server itself arrives over the gateway (GUILD_CREATE).
     pub async fn create_guild(&self, body: &Value, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<Id> {
         let v = self.request_with(Method::POST, "/guilds", Some(body.clone()), &captcha_headers(captcha)).await?;
+        id_field(&v["id"]).ok_or_else(|| anyhow!("Discord didn't say which server it made"))
+    }
+
+    /// A server made from template `code`, as the template's link does.
+    pub async fn create_from_template(&self, code: &str, body: &Value, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<Id> {
+        let v = self.request_with(Method::POST, &format!("/guilds/templates/{code}"), Some(body.clone()), &captcha_headers(captcha)).await?;
         id_field(&v["id"]).ok_or_else(|| anyhow!("Discord didn't say which server it made"))
     }
 
@@ -1764,6 +2336,23 @@ impl Http {
         Ok(InviteLookup::Answered { status, body })
     }
 
+    /// What Discord says about a gift code, whatever the status: `(status,
+    /// body)`. `agreement`: with the subscription agreement, as web asks for
+    /// gift messages and your own gifts.
+    pub async fn gift(&self, code: &str, agreement: bool) -> Result<(u16, Value)> {
+        let code = gift_code(code).ok_or_else(|| anyhow!("That isn't a gift code."))?;
+        let path = format!("/entitlements/gift-codes/{code}?with_application=false&with_subscription_plan=true&with_gift_subscription_agreement={agreement}");
+        self.request_raw(Method::GET, &path, None, &[]).await
+    }
+
+    /// Claim a gift for this account, from the channel its message is in.
+    /// `(status, body)`: a refusal's code says why.
+    pub async fn claim_gift(&self, code: &str, channel: Option<Id>, captcha: Option<&crate::model::CaptchaAnswer>) -> Result<(u16, Value)> {
+        let code = gift_code(code).ok_or_else(|| anyhow!("That isn't a gift code."))?;
+        let body = json!({ "channel_id": channel, "gateway_checkout_context": null });
+        self.request_raw(Method::POST, &format!("/entitlements/gift-codes/{code}/redeem"), Some(body), &captcha_headers(captcha)).await
+    }
+
     /// Accept an invite the way Discord web does from a message's invite
     /// card or its invite window: `POST /invites/{code}` with the gateway
     /// session (and the card's `invite_instance_id`) in the body, and where
@@ -1788,18 +2377,21 @@ impl Http {
     }
 
     pub async fn set_pinned(&self, channel: Id, id: Id, pinned: bool) -> Result<()> {
-        let path = format!("/channels/{channel}/pins/{id}");
+        let path = format!("/channels/{channel}/messages/pins/{id}");
         let method = if pinned { Method::PUT } else { Method::DELETE };
         self.request(method, &path, None).await?;
         Ok(())
     }
 
-    pub async fn edit_message(&self, channel: Id, id: Id, content: &str) -> Result<Message> {
+    /// `quiet_reply`: the message is a reply sent without pinging its author,
+    /// which the edit has to say again (or it would ping them after all).
+    pub async fn edit_message(&self, channel: Id, id: Id, content: &str, quiet_reply: bool) -> Result<Message> {
         let path = format!("/channels/{channel}/messages/{id}");
-        Ok(serde_json::from_value(
-            self.request(Method::PATCH, &path, Some(json!({ "content": content })))
-                .await?,
-        )?)
+        let mut body = json!({ "content": content });
+        if quiet_reply {
+            body["allowed_mentions"] = json!(AllowedMentions::without_reply_ping());
+        }
+        Ok(serde_json::from_value(self.request(Method::PATCH, &path, Some(body)).await?)?)
     }
 
     pub async fn delete_message(&self, channel: Id, id: Id) -> Result<()> {
@@ -1846,14 +2438,41 @@ impl Http {
     }
 }
 
+/// What a failed submission means for the message: only a refusal says for
+/// sure that it isn't in the chat (a 408 is a timeout, not a refusal).
+fn not_sent(e: anyhow::Error) -> NotSent {
+    if let Some(Stopped(why)) = e.downcast_ref::<Stopped>() {
+        return NotSent::Stopped(why.clone());
+    }
+    let refused = e.downcast_ref::<ApiError>().is_some_and(|a| (400..500).contains(&a.status) && a.status != 408);
+    if refused || e.is::<StillLimited>() {
+        NotSent::Refused(e)
+    } else {
+        NotSent::Unknown(e)
+    }
+}
+
+/// What web asks for an upload address with: one file, `id` its own count.
+fn upload_request(filename: &str, size: u64, id: u64) -> Value {
+    json!({ "files": [{ "filename": filename, "file_size": size, "id": id.to_string(), "is_clip": false, "original_content_type": content_type(filename) }] })
+}
+
+/// The type a browser gives a file of this name ("" when it knows none).
+fn content_type(filename: &str) -> &'static str {
+    mime_guess::from_path(filename).first_raw().unwrap_or_default()
+}
+
 fn stored_attachment(index: usize, upload: &Upload, stored: &str) -> Value {
-    let mut entry = json!({ "id": index.to_string(), "filename": upload.filename, "uploaded_filename": stored });
+    let mut entry = json!({ "id": index.to_string() });
     if let Some(description) = &upload.description {
         entry["description"] = json!(description);
     }
+    entry["filename"] = json!(upload.filename);
+    entry["uploaded_filename"] = json!(stored);
     if upload.filename.starts_with("SPOILER_") {
         entry["is_spoiler"] = json!(true);
     }
+    entry["original_content_type"] = json!(content_type(&upload.filename));
     entry
 }
 
@@ -1875,30 +2494,204 @@ fn log_voice_message(message: &Value) {
 /// A voice message's one file carries its length and waveform, as Discord's own apps
 /// send them (after `uploaded_filename`).
 fn describe_voice_message(attachments: &mut [Value], voice: &VoiceMessageMeta) {
-    if let Some(file) = attachments.first_mut() {
-        file["duration_secs"] = json!(voice.duration_secs);
-        file["waveform"] = json!(voice.waveform);
+    if let Some(file) = attachments.first_mut().and_then(Value::as_object_mut) {
+        // (Web writes the type after them.)
+        let kind = file.remove("original_content_type");
+        file.insert("duration_secs".into(), json!(voice.duration_secs));
+        file.insert("waveform".into(), json!(voice.waveform));
+        file.extend(kind.map(|k| ("original_content_type".to_string(), k)));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_clip_says_what_it_is_where_its_file_goes() {
+        let clip = crate::model::ClipDetails { title: "Shell yeah".into(), application: Some(Id(5)), created_at: "2026-12-26T11:00:00.000Z".into(), people: vec![Id(7)] };
+        let mut asked = upload_request("Clip.mp4", 12, 3);
+        clip.describe(&mut asked["files"][0]);
+        assert_eq!(
+            asked.to_string(),
+            r#"{"files":[{"filename":"Clip.mp4","file_size":12,"id":"3","is_clip":true,"title":"Shell yeah","application_id":"5","clip_created_at":"2026-12-26T11:00:00.000Z","clip_participant_ids":["7"],"original_content_type":"video/mp4"}]}"#
+        );
+    }
+
+    #[test]
+    fn a_search_tab_asks_for_what_it_shows() {
+        let body = |tab| SearchQuery { tab, include_nsfw: true, ..Default::default() }.to_tabs_body();
+        assert_eq!(body(SearchTab::Media)["tabs"]["media"], json!({ "sort_by": "timestamp", "sort_order": "desc", "has": ["image", "video"], "offset": 0, "limit": 25 }));
+        assert_eq!(body(SearchTab::Links)["tabs"]["links"]["has"], json!(["link"]));
+        assert_eq!(body(SearchTab::Files)["tabs"]["files"]["has"], json!(["file"]));
+        assert_eq!(body(SearchTab::Pins)["tabs"]["pins"]["pinned"], json!(true));
+        assert_eq!(body(SearchTab::Pins)["include_nsfw"], json!(true));
+        let typed = SearchQuery { tab: SearchTab::Media, has: vec!["embed".into()], ..Default::default() };
+        assert_eq!(typed.to_tabs_body()["tabs"]["media"]["has"], json!(["embed"]));
+    }
+
+    #[test]
+    fn a_scheduled_message_keeps_what_the_message_had() {
+        use crate::model::MessageReference;
+        let mut msg = OutgoingMessage { channel_id: Id(7), content: "hi".into(), nonce: "1".into(), location: Some("chat_input"), ..Default::default() };
+        let bare = scheduled_body(&msg, "2026-12-26T10:00:00.000Z").unwrap().to_string();
+        assert_eq!(bare, r#"{"channel_id":"7","content":"hi","scheduled_timestamp":"2026-12-26T10:00:00.000Z","flags":0,"attachments":[]}"#);
+        msg.message_reference = Some(MessageReference { kind: 0, guild_id: Some(Id(3)), channel_id: Id(7), message_id: Id(9), forward_only: None });
+        msg.allowed_mentions = Some(AllowedMentions::without_reply_ping());
+        msg.sticker_ids = vec![Id(4)];
+        msg.poll = Some(json!({ "question": { "text": "Tea?" } }));
+        let full = scheduled_body(&msg, "2026-12-26T10:00:00.000Z").unwrap().to_string();
+        assert_eq!(
+            full,
+            r#"{"channel_id":"7","content":"hi","scheduled_timestamp":"2026-12-26T10:00:00.000Z","flags":0,"message_reference":{"guild_id":"3","channel_id":"7","message_id":"9"},"allowed_mentions":{"parse":["users","roles","everyone"],"replied_user":false},"sticker_ids":["4"],"poll":{"question":{"text":"Tea?"}},"attachments":[]}"#
+        );
+    }
+
     use super::*;
+
+    fn before(until: Option<std::time::SystemTime>, looks: &std::sync::Arc<std::sync::atomic::AtomicU32>, answer: std::result::Result<(), String>) -> Before {
+        let looks = looks.clone();
+        Before {
+            until,
+            late: "too late",
+            check: Box::new(move || {
+                looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Box::pin(std::future::ready(answer.clone()))
+            }),
+        }
+    }
+
+    // (Neither reaches the network: the look before submitting says no.)
+    #[tokio::test]
+    async fn a_message_held_by_a_rate_limit_is_looked_at_after_the_wait() {
+        let http = Http::new(None);
+        let msg = OutgoingMessage { channel_id: Id(990001), content: "hi".into(), ..Default::default() };
+        let route = ratelimit::route_key(&Method::POST, "/channels/990001/messages");
+        ratelimit::limited(&route, 0.1, false);
+        let (looks, start) = (Default::default(), Instant::now());
+        let answer = http.send_message_once(&msg, Vec::new(), &before(None, &looks, Err("moved on".into()))).await;
+        assert!(matches!(answer, Err(NotSent::Stopped(why)) if why == "moved on"));
+        assert!(start.elapsed() >= Duration::from_millis(100));
+        assert_eq!(looks.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_message_still_held_at_its_deadline_never_goes() {
+        let http = Http::new(None);
+        let msg = OutgoingMessage { channel_id: Id(990002), content: "hi".into(), ..Default::default() };
+        let route = ratelimit::route_key(&Method::POST, "/channels/990002/messages");
+        ratelimit::limited(&route, 30.0, false);
+        let (looks, start) = (Default::default(), Instant::now());
+        let until = std::time::SystemTime::now() + Duration::from_millis(80);
+        let answer = http.send_message_once(&msg, Vec::new(), &before(Some(until), &looks, Ok(()))).await;
+        assert!(matches!(answer, Err(NotSent::Stopped(why)) if why == "too late"));
+        assert!(start.elapsed() < Duration::from_secs(5), "it doesn't wait the limit out");
+        // A deadline that passed while the look was under way counts too.
+        let past = std::time::SystemTime::now() - Duration::from_secs(1);
+        let b = before(Some(past), &looks, Ok(()));
+        assert!(Submission { before: &b, submitted: Default::default() }.clear().await.is_err());
+    }
+
+    #[test]
+    fn only_a_refusal_says_a_message_isnt_in_the_chat() {
+        let api = |status| not_sent(ApiError { status, code: None, message: "no".into() }.into());
+        assert!(matches!(api(403), NotSent::Refused(_)));
+        assert!(matches!(api(408), NotSent::Unknown(_)));
+        assert!(matches!(api(502), NotSent::Unknown(_)));
+        assert!(matches!(not_sent(StillLimited("/x".into()).into()), NotSent::Refused(_)));
+        assert!(matches!(not_sent(anyhow!("couldn't reach Discord")), NotSent::Unknown(_)));
+    }
+
+    #[test]
+    fn messages_are_written_like_discord_webs() {
+        use crate::model::MessageReference;
+        let text = |msg: &OutgoingMessage| message_body(msg).unwrap().to_string();
+        let mut msg = OutgoingMessage { channel_id: Id(7), content: "hi".into(), nonce: "1".into(), location: Some("chat_input"), ..Default::default() };
+        // (Which channel it goes to and from where is said elsewhere.)
+        assert_eq!(text(&msg), r#"{"mobile_network_type":"unknown","content":"hi","nonce":"1","tts":false,"flags":0}"#);
+        msg.message_reference = Some(MessageReference { kind: 0, guild_id: Some(Id(3)), channel_id: Id(7), message_id: Id(9), forward_only: None });
+        msg.allowed_mentions = Some(AllowedMentions::without_reply_ping());
+        msg.sticker_ids = vec![Id(4)];
+        assert_eq!(
+            text(&msg),
+            r#"{"mobile_network_type":"unknown","content":"hi","nonce":"1","tts":false,"message_reference":{"guild_id":"3","channel_id":"7","message_id":"9"},"allowed_mentions":{"parse":["users","roles","everyone"],"replied_user":false},"flags":0,"sticker_ids":["4"]}"#
+        );
+    }
+
+    #[test]
+    fn files_and_reasons_are_told_like_discord_webs() {
+        assert_eq!(reason_header("spam, again (50%)").1, "spam%2C%20again%20(50%25)");
+        let header = |files: &[(Option<&str>, &[u8])]| md5_header(files).map(|h| h.1);
+        assert_eq!(header(&[]), None);
+        assert_eq!(header(&[(None, b"abc")]).as_deref(), Some("900150983cd24fb0d6963f7d28e17f72"));
+        assert_eq!(
+            header(&[(Some("user_default_profile_banner"), b""), (Some("USER_DEFAULT_PROFILE_AVATAR"), b"abc")]).as_deref(),
+            Some(r#"user_default_profile_avatar="900150983cd24fb0d6963f7d28e17f72", user_default_profile_banner="d41d8cd98f00b204e9800998ecf8427e""#)
+        );
+    }
+
+    #[test]
+    fn where_it_came_from_is_told_like_discord_webs() {
+        use base64::Engine;
+        let read = |h: (&str, String)| (h.0.to_string(), String::from_utf8(base64::engine::general_purpose::STANDARD.decode(h.1).unwrap()).unwrap());
+        assert_eq!(read(context_header("chat_input")), ("X-Context-Properties".into(), r#"{"location":"chat_input"}"#.into()));
+        assert_eq!(read(context_of(None)).1, "{}");
+    }
+
+    #[test]
+    fn history_is_asked_in_discord_webs_order() {
+        let c = Id(7);
+        assert_eq!(history_path(c, None, None, 50, None), "/channels/7/messages?limit=50");
+        assert_eq!(history_path(c, Some(Id(9)), None, 50, None), "/channels/7/messages?before=9&limit=50");
+        assert_eq!(history_path(c, None, Some(Id(9)), 50, None), "/channels/7/messages?after=9&limit=50");
+        assert_eq!(history_path(c, None, None, 50, Some(Id(9))), "/channels/7/messages?limit=50&around=9");
+    }
+
+    #[test]
+    fn each_view_asks_for_the_profile_it_shows() {
+        use {ProfileOf::*, ProfileView::*};
+        let path = |view, of| profile_path(Id(5), None, view, of);
+        assert_eq!(
+            profile_path(Id(5), Some(Id(3)), Card, Person),
+            "/users/5/profile?type=popout&with_mutual_guilds=true&with_mutual_friends=true&with_mutual_friends_count=false&guild_id=3"
+        );
+        assert_eq!(path(Card, App), "/users/5/profile?type=popout&with_mutual_guilds=true&with_mutual_friends=false&with_mutual_friends_count=false");
+        assert_eq!(path(Card, You), "/users/5/profile?type=popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false");
+        assert_eq!(path(Account, You), "/users/5/profile?type=account_popout&with_mutual_guilds=false&with_mutual_friends=false&with_mutual_friends_count=false");
+        assert_eq!(path(Full, Person), "/users/5/profile?type=modal&with_mutual_guilds=true&with_mutual_friends=false&with_mutual_friends_count=true");
+        assert_eq!(path(Full, App), "/users/5/profile?type=modal&with_mutual_guilds=true&with_mutual_friends=false&with_mutual_friends_count=false");
+        // Never the friends and their number at once: web has no such request.
+        for view in [Card, Account, Full, Plain] {
+            for of in [Person, App, You] {
+                assert!(!path(view, of).contains("with_mutual_friends=true&with_mutual_friends_count=true"));
+            }
+        }
+    }
+
+    #[test]
+    fn read_markers_say_what_discord_webs_do() {
+        let seen = Seen { day: Some(4375), flags: Some(1) };
+        assert_eq!(ack_body(None, seen).to_string(), r#"{"token":null,"last_viewed":4375,"flags":1}"#);
+        assert_eq!(ack_body(Some("t".into()), Seen { day: Some(4375), flags: None }).to_string(), r#"{"token":"t","last_viewed":4375}"#);
+        assert_eq!(ack_body(None, Seen::default()).to_string(), r#"{"token":null}"#);
+        // The days are counted from Discord's first, the day begun included.
+        assert_eq!(day_seen(crate::model::DISCORD_EPOCH), 0);
+        assert_eq!(day_seen(crate::model::DISCORD_EPOCH + 1), 1);
+        assert_eq!(day_seen(crate::model::DISCORD_EPOCH + 86_400_001), 2);
+    }
 
     #[test]
     fn dm_search_body_is_discord_webs() {
         let q = SearchQuery { content: "hi".into(), author_id: vec![Id(5)], channel_id: vec![Id(9)], pinned: Some(true), ..Default::default() };
-        let body = q.to_dm_tabs_body();
+        let body = q.to_tabs_body();
         assert_eq!(body, json!({
             "channel_ids": ["9"],
             "tabs": { "messages": { "sort_by": "timestamp", "sort_order": "desc", "content": "hi", "author_id": ["5"], "pinned": true, "offset": 0, "limit": 25 } },
             "track_exact_total_hits": true,
         }));
         // Without in:, no channel_ids at all.
-        assert!(SearchQuery::default().to_dm_tabs_body().get("channel_ids").is_none());
+        assert!(SearchQuery::default().to_tabs_body().get("channel_ids").is_none());
         // Discord web's Oldest, page 3.
         let q = SearchQuery { content: "hi".into(), sort: SearchSort::Oldest, offset: 50, ..Default::default() };
-        assert_eq!(q.to_dm_tabs_body()["tabs"]["messages"], json!({ "sort_by": "timestamp", "sort_order": "asc", "content": "hi", "offset": 50, "limit": 25 }));
+        assert_eq!(q.to_tabs_body()["tabs"]["messages"], json!({ "sort_by": "timestamp", "sort_order": "asc", "content": "hi", "offset": 50, "limit": 25 }));
     }
 
     #[test]
@@ -1924,14 +2717,23 @@ mod tests {
             data: UploadData::Disk("original.png".into()), anonymise: None,
         };
         assert_eq!(stored_attachment(0, &file, "cloud/key"), json!({
-            "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key"
+            "id": "0", "filename": "cat.png", "uploaded_filename": "cloud/key", "original_content_type": "image/png"
         }));
         file.filename = "SPOILER_cat.png".into();
         file.description = Some("A sleeping cat".into());
-        assert_eq!(stored_attachment(1, &file, "cloud/key"), json!({
-            "id": "1", "filename": "SPOILER_cat.png", "uploaded_filename": "cloud/key",
-            "description": "A sleeping cat", "is_spoiler": true
-        }));
+        assert_eq!(
+            stored_attachment(1, &file, "cloud/key").to_string(),
+            r#"{"id":"1","description":"A sleeping cat","filename":"SPOILER_cat.png","uploaded_filename":"cloud/key","is_spoiler":true,"original_content_type":"image/png"}"#
+        );
+    }
+
+    #[test]
+    fn each_file_asks_for_its_own_address_like_discord_webs() {
+        assert_eq!(
+            upload_request("cat.png", 12, 3).to_string(),
+            r#"{"files":[{"filename":"cat.png","file_size":12,"id":"3","is_clip":false,"original_content_type":"image/png"}]}"#
+        );
+        assert_eq!(content_type("notes"), "");
     }
 
     /// A voice message is Discord's: no text, the voice message flag, and the one
@@ -1948,15 +2750,16 @@ mod tests {
         let file = Upload { filename: "voice-message.ogg".into(), description: None, data: UploadData::Memory(vec![1u8, 2].into()), anonymise: None };
         let mut attachments = vec![stored_attachment(0, &file, "cloud/voice-message.ogg")];
         describe_voice_message(&mut attachments, msg.voice.as_ref().unwrap());
-        let mut body = serde_json::to_value(&msg).unwrap();
+        let mut body = message_body(&msg).unwrap();
         body["attachments"] = Value::Array(attachments);
         assert_eq!(body, json!({
-            "content": "", "nonce": "1450000000000000000", "tts": false, "flags": 8192,
+            "mobile_network_type": "unknown", "content": "", "nonce": "1450000000000000000", "tts": false, "flags": 8192,
             "attachments": [{
                 "id": "0", "filename": "voice-message.ogg", "uploaded_filename": "cloud/voice-message.ogg",
-                "duration_secs": 3.48, "waveform": "AAB/"
+                "duration_secs": 3.48, "waveform": "AAB/", "original_content_type": "audio/ogg"
             }]
         }));
+        assert!(body.to_string().ends_with(r#""waveform":"AAB/","original_content_type":"audio/ogg"}]}"#));
         // Nothing to describe without a file.
         describe_voice_message(&mut [], msg.voice.as_ref().unwrap());
     }
@@ -2001,6 +2804,23 @@ mod tests {
         ] {
             assert!(api_url(wrong).is_none(), "{wrong} was let through");
         }
+    }
+
+    /// Only a question with a ticket can be answered; once a proof went
+    /// along, the same codes say that Discord didn't take it.
+    #[test]
+    fn a_second_factor_is_asked_for_when_discord_wants_one() {
+        let question = json!({ "code": 60003, "mfa": { "ticket": "t", "methods": [] } });
+        assert!(asks_for_mfa(&question, false) && asks_for_mfa(&question, true));
+        for (body, first, again) in [(json!({ "code": 60003 }), false, true), (json!({ "code": 60008 }), false, true), (json!({ "code": 0 }), false, false), (Value::Null, false, false)] {
+            assert_eq!((asks_for_mfa(&body, false), asks_for_mfa(&body, true)), (first, again), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_new_proof_replaces_the_refused_one() {
+        let extra = [("X-Context-Properties", "c".to_string()), (MFA_PROOF, "old".to_string())];
+        assert_eq!(with_proof(&extra, "new".into()), [("X-Context-Properties", "c".to_string()), (MFA_PROOF, "new".to_string())]);
     }
 
     /// The page says what its request is about; who sends it, from where and
@@ -2057,6 +2877,9 @@ mod tests {
     fn logged_paths_name_no_ids_or_codes() {
         assert_eq!(path_shape("/api/v9/users/123456789012345678/profile?with_mutual_guilds=true"), "/api/v9/users/:id/profile");
         assert_eq!(path_shape("/api/v9/users/@me/remote-auth/login"), "/api/v9/users/@me/remote-auth/login");
+        assert_eq!(logged_path("/oauth2/authorize?client_id=1&state=secret"), "/oauth2/authorize");
+        assert_eq!(logged_path("/users/@me/entitlements/gift-codes/AbCdEf"), "/users/@me/entitlements/gift-codes/…");
+        assert_eq!(logged_path("/channels/1/messages?limit=50"), "/channels/1/messages?limit=50");
         assert_eq!(path_shape("/api/v9/users/@me/settings-proto/1"), "/api/v9/users/@me/settings-proto/1");
         assert_eq!(path_shape("/api/v9/auth/verify/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "/api/v9/auth/verify/…");
         assert_eq!(path_shape("/api/v9/invites/TgKP2PYwc8"), "/api/v9/invites/…");
@@ -2085,6 +2908,23 @@ mod tests {
         assert!(answer(200, r#"{"encrypted_token":"aaaaaaaaaaaaaaaaaaaaaa"}"#).login("https://discord.com/api/v9/users/@me/remote-auth/login").is_none());
         assert!(answer(200, r#"{"mfa":true,"ticket":"t"}"#).login("https://discord.com/api/v9/auth/login").is_none());
         assert!(answer(200, r#"{"token":"short"}"#).login("https://discord.com/api/v9/auth/login").is_none());
+    }
+
+    #[test]
+    fn a_browsers_token_is_swapped_with_the_key_it_was_made_for() {
+        let r = handoff_request("the-key", "the-token", Some("1.abc".into()));
+        assert_eq!((r.method.as_str(), r.url.as_str()), ("POST", "https://discord.com/api/v9/auth/handoff/exchange"));
+        assert_eq!(serde_json::from_str::<Value>(r.body.as_deref().unwrap()).unwrap(), json!({ "key": "the-key", "handoff_token": "the-token" }));
+        let sent = page_headers(&r, discord_headers());
+        assert_eq!((&sent["content-type"], &sent["x-fingerprint"], &sent["referer"]), (&"application/json".parse().unwrap(), &"1.abc".parse().unwrap(), &"https://discord.com/login".parse().unwrap()));
+        assert!(!page_headers(&handoff_request("k", "t", None), discord_headers()).contains_key("x-fingerprint"));
+        // The answer signs in like any other sign-in's; a refusal says why.
+        let answer = |status: u16, body: &str| PageAnswer { status, status_text: String::new(), headers: vec![], body: body.into(), base64: false };
+        assert_eq!(answer(200, r#"{"token":"mfa.aaaaaaaaaaaaaaaaaaaa","user":{"id":"1"}}"#).login(&r.url).unwrap().token, "mfa.aaaaaaaaaaaaaaaaaaaa");
+        let refused = answer(401, r#"{"message":"Invalid handoff token","code":0}"#);
+        assert!(refused.login(&r.url).is_none());
+        assert_eq!(handoff_refusal(&refused).to_string(), "Invalid handoff token");
+        assert_eq!(handoff_refusal(&answer(502, "<html>")).to_string(), "Discord answered 502");
     }
 
     /// What the page gets of a sign-in route's answer never holds a login.
@@ -2191,6 +3031,7 @@ mod tests {
             q.to_query_string(),
             "content=hello&has=snapshot&has=sound&max_id=1571676173107200000&min_id=1571313785241600000&pinned=false&author_type=bot&sort_by=timestamp&sort_order=desc&offset=0"
         );
+        assert_eq!(SearchQuery { include_nsfw: true, ..Default::default() }.to_query_string(), "sort_by=timestamp&sort_order=desc&offset=0&include_nsfw=true");
     }
 
     /// Discord web's GIF picker requests (2026-12-06), apart from the clip
@@ -2299,6 +3140,14 @@ mod tests {
     }
 
     #[test]
+    fn a_rate_limited_route_keeps_its_codes_out_of_the_log() {
+        let shape = |method, path: &str| route_shape(&ratelimit::route_key(&method, path));
+        assert_eq!(shape(Method::POST, "/entitlements/gift-codes/AbC123xyZ789/redeem"), "POST /entitlements/gift-codes/…/redeem");
+        assert_eq!(shape(Method::GET, "/invites/lowercase?with_counts=true"), "GET /invites/…");
+        assert!(shape(Method::GET, "/channels/123456789/messages").starts_with("GET /channels/"));
+    }
+
+    #[test]
     fn api_errors_keep_their_text_and_code() {
         let e: anyhow::Error = ApiError { status: 400, code: Some(STRANGER_REQUEST_NEEDS_CONFIRMATION), message: "Confirm it".into() }.into();
         assert_eq!(ApiError::code_of(&e), Some(80013));
@@ -2336,4 +3185,3 @@ fn pin_times_read_like_javascript() {
     assert_eq!(js_iso("2026-12-14T18:48:00.5Z"), "2026-12-14T18:48:00.500Z");
     assert_eq!(js_iso("2026-12-14T19:48:00+01:00"), "2026-12-14T19:48:00+01:00");
 }
-

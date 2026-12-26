@@ -646,6 +646,18 @@ fn rows_from_paragraphs(
     rows
 }
 
+/// RustCord: the room for a picture that starts a new row. Pictures in text
+/// boxes are a gap before characters that aren't seen; a break used to drop
+/// the gap, and the picture was drawn left of the box.
+fn picture_room(paragraph: &Paragraph, job: &LayoutJob, idx: usize) -> f32 {
+    let section_index = paragraph.glyphs[idx].section_index;
+    if idx > 0 && paragraph.glyphs[idx - 1].section_index == section_index {
+        return 0.0;
+    }
+    let section = &job.sections[section_index as usize];
+    if section.format.color == Color32::TRANSPARENT { section.leading_space } else { 0.0 }
+}
+
 fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, elided: &mut bool) {
     let wrap_width = job.effective_wrap_width();
 
@@ -706,7 +718,7 @@ fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, e
 
                 // Start a new row:
                 row_start_idx = last_kept_index + 1;
-                row_start_x = paragraph.glyphs[row_start_idx].pos.x;
+                row_start_x = paragraph.glyphs[row_start_idx].pos.x - picture_room(paragraph, job, row_start_idx);
                 row_break_candidates.forget_before_idx(row_start_idx);
             } else {
                 // Found no place to break, so we have to overrun wrap_width.

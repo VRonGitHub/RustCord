@@ -65,7 +65,11 @@ FALLBACK = {
     0xE8B7: 'folder', 0xE7FC: 'game_controller', 0xE77B: 'user_circle', 0xE768: 'play',
     0xE769: 'pause', 0xE74F: 'speaker_x',
     0xE707: 'pin', 0xE71D: 'apps', 0xE76B: ('chevron_down', 90),
-    0xE7B3: 'eye',
+    0xE7B3: 'eye', 0xE71C: 'filters_horizontal', 0xE8FD: 'polls', 0xED1A: 'eye_slash',
+    0xE823: 'clock', 0xE724: 'send',
+    # Plain shapes of RustCord's own.
+    0xE8A4: 'bookmark', 0xE72C: 'refresh', 0xE740: 'corners_out', 0xE73F: 'corners_in',
+    0xE7C9: 'pointer', 0xE898: 'upload',
 }
 
 

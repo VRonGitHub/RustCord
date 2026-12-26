@@ -183,9 +183,9 @@ impl RustCord {
                 continue;
             }
             let who = self.store.name_in(guild, Some(channel), &m.author);
-            if let Some(text) = self.system_line(m) {
+            if let Some(line) = self.system_line(m) {
                 last = None;
-                lines.push(TextLine { head: None, text: text.replace(super::system_lines::WHO, &who), quiet: true });
+                lines.push(TextLine { head: None, text: line.text(), quiet: true });
                 continue;
             }
             let at = m.id.0 >> 22;

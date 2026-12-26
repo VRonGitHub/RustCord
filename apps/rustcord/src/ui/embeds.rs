@@ -16,10 +16,10 @@ use super::chat::{fit, spoiler_colors, UiAction};
 use super::gif_star::StarGif;
 use super::sensitive::Cover;
 use crate::app::RustCord;
+use crate::audio::tempo::Speed;
 use crate::style::{bold_font, icon, icon_font, overlay};
 use discord::model::{Component, Embed, EmbedMedia, Id, Message, ReactionEmoji, SelectOption};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rect, Response, RichText, Rounding, Sense, Stroke, Ui, Vec2};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
@@ -305,7 +305,7 @@ fn paint_embed_bar(p: &egui::Painter, card: Rect, radius: f32, outline: f32, col
 impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
-        let cards = self.discord_setting("render_embeds", true);
+        let cards = self.account_allows(discord::settings_proto::follows::RENDER_EMBEDS);
         let (me, guild) = (self.store.me_id(), m.guild_id.or_else(|| self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id)));
         // Discord: embeds come off your own messages, and with Manage
         // Messages anyone's; never Clyde's, an ephemeral one's, or a message
@@ -324,7 +324,8 @@ impl RustCord {
         let fake = self.fake_nitro().filter(|o| o.transforms() && !m.embeds.is_empty());
         let mask = self.sensitive_mask(m);
         for (idx, e, extras) in merged(&m.embeds) {
-            if e.kind.as_deref() == Some("poll_result") || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
+            // (Poll results and gifts are cards of their own.)
+            if matches!(e.kind.as_deref(), Some("poll_result" | "gift")) || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
                 continue;
             }
             let parts = Parts::of(e);
@@ -352,7 +353,9 @@ impl RustCord {
             }
             if parts.inline(e) {
                 gap(ui);
-                self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
+                ui.push_id((m.id.0, idx), |ui| {
+                    self.inline_media(ui, m, idx, e, &parts, hidden, sens, actions);
+                });
                 continue;
             }
             let empty = e.title.is_none() && e.description.is_none() && e.fields.is_empty() && e.author.is_none() && e.footer.is_none() && e.provider.is_none() && parts.image.is_none() && parts.thumbnail.is_none() && parts.video.is_none();
@@ -458,10 +461,10 @@ impl RustCord {
             // later. It plays only if the clip can't.
             let video = e.video_url();
             let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-            let url = match video.as_deref() {
+            let url = crate::net_images::with_gif_playback(|| match video.as_deref() {
                 Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
                 _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
-            };
+            });
             egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             let id = r.id;
@@ -480,12 +483,20 @@ impl RustCord {
         }
     }
 
+    /// Viewer and inline URLs for an embed picture, respecting FixImagesQuality.
+    fn embed_media_urls(&self, ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> (String, String) {
+        let fix_img = self.rencord.enabled("FixImagesQuality");
+        let orig_in_chat = fix_img.is_some_and(|e| e.settings.bool("originalImagesInChat"));
+        let url = if fix_img.is_some() && !m.url.is_empty() { m.url.clone() } else { media_url(m) };
+        let shown = if orig_in_chat && !m.url.is_empty() { m.url.clone() } else { media_sized(ui, m, w, h) };
+        (url, shown)
+    }
+
     /// One picture, fitted; a click opens the viewer.
     fn embed_image(&self, ui: &mut Ui, img: &EmbedMedia, max_w: f32, max_h: f32, rounding: f32, actions: &mut Vec<UiAction>) {
         let (dw, dh) = dims(img, (400.0, 300.0));
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
-        let url = media_url(img);
-        let shown = media_sized(ui, img, w, h);
+        let (url, shown) = self.embed_media_urls(ui, img, w, h);
         let r = super::media_image(ui, &shown, vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
@@ -506,7 +517,8 @@ impl RustCord {
         // Discord never lets a player get smaller than 150 × 144.
         let size = vec2(w.max(150.0).min(ui.available_width()), h.max(144.0));
         if let Some(file) = v.proxy_url.as_deref().filter(|p| !p.is_empty()) {
-            self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            let rect = self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            self.video_pip_button(ui, rect, 0.0, file, actions);
             return;
         }
         let provider = e.provider.as_ref().map(|p| p.name.as_str());
@@ -627,6 +639,16 @@ impl RustCord {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
+        // In its own window: its place in chat brings it back.
+        if self.popped_out(url) {
+            let c = rect.center();
+            super::picture_in_picture::paint_icon(ui.painter(), c - vec2(0.0, 14.0), 32.0, crate::style::rgba(255, 255, 255, 170));
+            ui.painter_at(rect).text(c + vec2(0.0, 18.0), Align2::CENTER_CENTER, crate::i18n::tr("Playing in Picture in Picture"), crate::style::medium(13.0), crate::style::rgba(255, 255, 255, 170));
+            if resp.on_hover_text(crate::i18n::tr("Back to Chat")).clicked() {
+                actions.push(UiAction::VideoPip(url.to_string()));
+            }
+            return rect;
+        }
         let player = self.video_player.as_ref().filter(|p| p.url == url);
         // Nothing but the black box to show yet?
         let mut bare = true;
@@ -706,7 +728,8 @@ impl RustCord {
         let seeking = ui.ctx().is_being_dragged(seek_id);
         // A slider being dragged keeps the controls up, even with the pointer off the video.
         let sliding = seeking || ui.ctx().is_being_dragged(id.with("volume"));
-        if eframe::pointer_over(ui, rect) || !st.playing || sliding {
+        let speed_id = id.with("speed");
+        if eframe::pointer_over(ui, rect) || !st.playing || sliding || ui.memory(|m| m.is_popup_open(speed_id)) {
             painter.rect_filled(bar, Rounding { sw: rounding, se: rounding, nw: 0.0, ne: 0.0 }, Color32::from_black_alpha(153));
             // 32 px buttons with white 24 px icons: play at the far left,
             // volume and full screen at the far right.
@@ -724,10 +747,16 @@ impl RustCord {
             if clicked {
                 actions.push(UiAction::VideoToggle(url.to_string()));
             }
-            let (c, clicked) = button(ui, bar.right() - 32.0, "full", if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
-            fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
+            // (Shown in the small window, there's no full screen but the way back.)
+            let popped_out = self.popped_out(url);
+            let (c, clicked) = button(ui, bar.right() - 32.0, "full", if popped_out { "Back to Chat" } else if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
+            if popped_out {
+                super::picture_in_picture::paint_icon(&painter, c, 20.0, Color32::WHITE);
+            } else {
+                fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
+            }
             if clicked {
-                actions.push(UiAction::VideoFullscreen);
+                actions.push(if popped_out { UiAction::VideoPip(url.to_string()) } else { UiAction::VideoFullscreen });
             }
             let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
             let silent = p.muted || p.volume <= 0.0;
@@ -740,13 +769,20 @@ impl RustCord {
             if let Some((volume, done)) = media_volume_slider(ui, &painter, id, button, on, if p.muted { 0.0 } else { p.volume }, self.theme.accent, false) {
                 actions.push(UiAction::VideoVolume { volume, done });
             }
+            let mut end = button.left();
+            if bar.width() >= 140.0 {
+                end -= SPEED_WIDTH;
+                if let Some(speed) = speed_button(ui, speed_id, button, p.speed(), Color32::WHITE) {
+                    actions.push(UiAction::VideoSpeed(url.to_string(), speed));
+                }
+            }
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
             let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
             let mut x = bar.left() + 32.0 + 8.0 + 4.0;
             let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| painter.layout_no_wrap(s, crate::style::medium(12.0), Color32::WHITE));
             let time_w = parts.iter().map(|g| g.size().x).sum::<f32>() + 4.0;
-            if x + time_w + 4.0 <= bar.right() - 64.0 {
+            if x + time_w + 44.0 <= end {
                 for (i, g) in parts.into_iter().enumerate() {
                     let w = g.size().x;
                     painter.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, Color32::WHITE);
@@ -757,7 +793,7 @@ impl RustCord {
             }
             // Seek bar in what is left (7 px either side): a 6 px rail with
             // round ends, blurple up to the position, a knob on hover.
-            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(bar.right() - 64.0 - 7.0, bar.center().y + 3.0));
+            let rail = Rect::from_min_max(pos2(x + 7.0, bar.center().y - 3.0), pos2(end - 7.0, bar.center().y + 3.0));
             if rail.width() > 24.0 {
                 let sr = ui.interact(rail.expand2(vec2(0.0, 9.0)), seek_id, Sense::click_and_drag());
                 let frac = match st.duration {
@@ -817,7 +853,7 @@ impl RustCord {
     /// button; Esc leaves).
     pub fn video_fullscreen_ui(&mut self, ctx: &egui::Context) {
         let Some(url) = self.video_player.as_ref().filter(|p| p.fullscreen).map(|p| p.url.clone()) else { return };
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if let Some(p) = &mut self.video_player {
                 p.fullscreen = false;
             }
@@ -877,113 +913,114 @@ impl RustCord {
             // Discord: 2 px of grid padding (+1 border) above the first part's 8 px margin.
             .inner_margin(Margin { left: 16.0, right: 17.0, top: 3.0, bottom: 17.0 })
             .show(ui, |ui| {
-                ui.set_max_width(width - 33.0);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let inner_w = ui.available_width();
-                let actions = &mut local;
-                // Footer: icon, text • timestamp (12 px medium, wraps).
-                let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
-                let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
-                let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
-                if let Some(ts) = &e.timestamp {
-                    let when = footer_time(ts);
-                    footer_text = if footer_text.is_empty() { when.to_string() } else { format!("{footer_text} • {when}") };
-                }
-                let footer_font = crate::style::medium(12.0);
-                let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
-                // Like Discord's, the card is only as wide as what's in it:
-                // its widest line of text, its media, its footer.
-                let media_w = match parts.video.or(parts.image) {
-                    Some(_) if gallery => inner_w,
-                    Some(o) => {
-                        let (dw, dh) = dims(o, (400.0, 300.0));
-                        let w = fit(dw, dh, max_mw.min(inner_w), max_mh).0;
-                        if parts.video.is_some() { w.max(150.0) } else { w }
+                ui.push_id(idx, |ui| {
+                    ui.set_max_width(width - 33.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let inner_w = ui.available_width();
+                    let actions = &mut local;
+                    // Footer: icon, text • timestamp (12 px medium, wraps).
+                    let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
+                    let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
+                    let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
+                    if let Some(ts) = &e.timestamp {
+                        let when = footer_time(ts);
+                        footer_text = if footer_text.is_empty() { when.to_string() } else { format!("{footer_text} • {when}") };
                     }
-                    None => 0.0,
-                };
-                let thumb_w = if thumb.is_some() { 96.0 } else { 0.0 };
-                let floor = (media_w.max(footer_w.ceil()).min(inner_w) - thumb_w).max(0.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let col_w = (inner_w - thumb_w).max(120.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(col_w);
-                        ui.set_min_width(floor.min(col_w));
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        self.markup_wrapped.set(false);
-                        self.embed_text(ui, m, e, parts, col_w, actions);
-                        // Text that wrapped fills the whole width.
-                        if self.markup_wrapped.get() {
-                            ui.set_min_width(col_w);
+                    let footer_font = crate::style::medium(12.0);
+                    let footer_w = if footer_text.is_empty() { 0.0 } else { super::text_emoji_width(ui, &footer_text, &footer_font) + if footer_icon.is_some() { 28.0 } else { 0.0 } };
+                    // Like Discord's, the card is only as wide as what's in it:
+                    // its widest line of text, its media, its footer.
+                    let media_w = match parts.video.or(parts.image) {
+                        Some(_) if gallery => inner_w,
+                        Some(o) => {
+                            let (dw, dh) = dims(o, (400.0, 300.0));
+                            let w = fit(dw, dh, max_mw.min(inner_w), max_mh).0;
+                            if parts.video.is_some() { w.max(150.0) } else { w }
+                        }
+                        None => 0.0,
+                    };
+                    let thumb_w = if thumb.is_some() { 96.0 } else { 0.0 };
+                    let floor = (media_w.max(footer_w.ceil()).min(inner_w) - thumb_w).max(0.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let col_w = (inner_w - thumb_w).max(120.0);
+                        ui.vertical(|ui| {
+                            ui.set_max_width(col_w);
+                            ui.set_min_width(floor.min(col_w));
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            self.markup_wrapped.set(false);
+                            self.embed_text(ui, m, e, parts, col_w, actions);
+                            // Text that wrapped fills the whole width.
+                            if self.markup_wrapped.get() {
+                                ui.set_min_width(col_w);
+                            }
+                        });
+                        if let Some(th) = thumb {
+                            ui.add_space(16.0);
+                            ui.vertical(|ui| {
+                                ui.add_space(8.0);
+                                let (dw, dh) = dims(th, (80.0, 80.0));
+                                let (w, h) = fit(dw, dh, 80.0, 80.0);
+                                if sens.hides() {
+                                    self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
+                                    return;
+                                }
+                                let (url, shown) = self.embed_media_urls(ui, th, w, h);
+                                let r = super::media_image(ui, &shown, vec2(w, h), 4.0, th.placeholder.as_deref());
+                                super::note_media(ui, &r, &url, &th.url);
+                                let rect = r.rect;
+                                if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                                    actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: th.url.clone(), size: Some((dw, dh)), file: None }));
+                                }
+                                self.sensitive_eye(ui, rect, &sens, actions);
+                            });
                         }
                     });
-                    if let Some(th) = thumb {
+
+                    if let Some(v) = parts.video {
                         ui.add_space(16.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(8.0);
-                            let (dw, dh) = dims(th, (80.0, 80.0));
-                            let (w, h) = fit(dw, dh, 80.0, 80.0);
-                            if sens.hides() {
-                                self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
-                                return;
+                        if sens.hides() {
+                            let (dw, dh) = dims(v, (1280.0, 720.0));
+                            let (w, h) = fit(dw, dh, max_mw.min(inner_w), max_mh);
+                            self.covered_box(ui, vec2(w.max(150.0).min(ui.available_width()), h.max(144.0)), 4.0, &sens, true, actions);
+                        } else {
+                            let r = ui.scope(|ui| self.embed_video(ui, m, idx, e, parts, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
+                            self.sensitive_eye(ui, r, &sens.on_video(true), actions);
+                        }
+                    } else if let Some(img) = parts.image {
+                        ui.add_space(16.0);
+                        if gallery {
+                            let (all, covers): (Vec<&EmbedMedia>, Vec<Cover>) = std::iter::once((img, sens)).chain(extras.iter().copied()).take(4).unzip();
+                            self.gallery(ui, &all, &covers, inner_w, max_mh, actions);
+                        } else if sens.hides() {
+                            let (dw, dh) = dims(img, (400.0, 300.0));
+                            let (w, h) = fit(dw, dh, max_mw.min(inner_w).min(ui.available_width()), max_mh);
+                            self.covered_box(ui, vec2(w, h), 4.0, &sens, true, actions);
+                        } else {
+                            let r = ui.scope(|ui| self.embed_image(ui, img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
+                            self.sensitive_eye(ui, r, &sens, actions);
+                        }
+                    }
+
+                    if !footer_text.is_empty() {
+                        ui.add_space(8.0);
+                        let (text, font) = (footer_text, footer_font);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if let Some(icon) = footer_icon {
+                                ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).rounding(10.0));
                             }
-                            let url = media_url(th);
-                            let shown = media_sized(ui, th, w, h);
-                            let r = super::media_image(ui, &shown, vec2(w, h), 4.0, th.placeholder.as_deref());
-                            super::note_media(ui, &r, &url, &th.url);
-                            let rect = r.rect;
-                            if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: th.url.clone(), size: Some((dw, dh)), file: None }));
+                            let text_w = super::text_emoji_width(ui, &text, &font);
+                            if text_w <= ui.available_width() {
+                                // (16 px lines; 20 next to the icon.)
+                                let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
+                                super::paint_text_emoji(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal);
+                            } else {
+                                ui.add(egui::Label::new(RichText::new(text).font(font).line_height(Some(16.0)).color(t.text_normal)).wrap());
                             }
-                            self.sensitive_eye(ui, rect, &sens, actions);
                         });
                     }
                 });
-
-                if let Some(v) = parts.video {
-                    ui.add_space(16.0);
-                    if sens.hides() {
-                        let (dw, dh) = dims(v, (1280.0, 720.0));
-                        let (w, h) = fit(dw, dh, max_mw.min(inner_w), max_mh);
-                        self.covered_box(ui, vec2(w.max(150.0).min(ui.available_width()), h.max(144.0)), 4.0, &sens, true, actions);
-                    } else {
-                        let r = ui.scope(|ui| self.embed_video(ui, m, idx, e, parts, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
-                        self.sensitive_eye(ui, r, &sens.on_video(true), actions);
-                    }
-                } else if let Some(img) = parts.image {
-                    ui.add_space(16.0);
-                    if gallery {
-                        let (all, covers): (Vec<&EmbedMedia>, Vec<Cover>) = std::iter::once((img, sens)).chain(extras.iter().copied()).take(4).unzip();
-                        self.gallery(ui, &all, &covers, inner_w, max_mh, actions);
-                    } else if sens.hides() {
-                        let (dw, dh) = dims(img, (400.0, 300.0));
-                        let (w, h) = fit(dw, dh, max_mw.min(inner_w).min(ui.available_width()), max_mh);
-                        self.covered_box(ui, vec2(w, h), 4.0, &sens, true, actions);
-                    } else {
-                        let r = ui.scope(|ui| self.embed_image(ui, img, max_mw.min(inner_w), max_mh, 4.0, actions)).response.rect;
-                        self.sensitive_eye(ui, r, &sens, actions);
-                    }
-                }
-
-                if !footer_text.is_empty() {
-                    ui.add_space(8.0);
-                    let (text, font) = (footer_text, footer_font);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        if let Some(icon) = footer_icon {
-                            ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(20.0, 20.0)).rounding(10.0));
-                        }
-                        let text_w = super::text_emoji_width(ui, &text, &font);
-                        if text_w <= ui.available_width() {
-                            // (16 px lines; 20 next to the icon.)
-                            let (row, _) = ui.allocate_exact_size(vec2(text_w.ceil(), if ui.min_rect().width() > 1.0 { 20.0 } else { 16.0 }), Sense::hover());
-                            super::paint_text_emoji(ui, ui.painter(), pos2(row.left(), row.center().y), &text, font, t.text_normal);
-                        } else {
-                            ui.add(egui::Label::new(RichText::new(text).font(font).line_height(Some(16.0)).color(t.text_normal)).wrap());
-                        }
-                    });
-                }
             });
         let r = frame.response.rect;
         if hidden {
@@ -1026,8 +1063,9 @@ impl RustCord {
             ui.add_space(8.0);
             let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
             let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
-            let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let linked = a.url.is_some();
+            let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), if linked { Sense::click() } else { Sense::hover() });
+            let resp = if linked { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
             let mut x = row.left();
             if let Some(icon) = icon_url {
                 egui::Image::new(icon).rounding(12.0).paint_at(ui, Rect::from_min_size(row.min, vec2(24.0, 24.0)));
@@ -1168,14 +1206,13 @@ impl RustCord {
                 self.paint_sensitive(ui, r, rounding, &sens, false, actions);
                 continue;
             }
-            let url = media_url(img);
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
-            let shown = media_sized(ui, img, nw * cover, nh * cover);
+            let (url, shown) = self.embed_media_urls(ui, img, nw * cover, nh * cover);
             super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
-            let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
+            let id = ui.id().with(("gallery", i, &img.url));
+            let resp = ui.interact(r, id, Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
-            let id = resp.id;
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 actions.push(UiAction::View(crate::features::MediaView { image: url, video: None, link: img.url.clone(), size: Some(dims(img, (400.0, 300.0))), file: None }));
             }
@@ -1191,12 +1228,14 @@ impl RustCord {
             // Discord: 4 px under the embeds, 6 px between rows (the column
             // adds its own 3 px to each).
             ui.add_space(1.0);
-            for (i, c) in comps.iter().enumerate() {
-                if i > 0 && matches!(c.kind, 1 | 3 | 5 | 6 | 7 | 8) {
-                    ui.add_space(3.0);
+            ui.push_id(m.id.0, |ui| {
+                for (i, c) in comps.iter().enumerate() {
+                    if i > 0 && matches!(c.kind, 1 | 3 | 5 | 6 | 7 | 8) {
+                        ui.add_space(3.0);
+                    }
+                    ui.push_id(i, |ui| self.component_ui(ui, m, c, actions));
                 }
-                self.component_ui(ui, m, c, actions);
-            }
+            });
         }
         self.message_notes(ui, m, actions);
     }
@@ -1252,12 +1291,17 @@ impl RustCord {
     fn component_ui(&self, ui: &mut Ui, m: &Message, c: &Component, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
         match c.kind {
+            20 => {
+                if let Some(data) = &c.checkpoint_data {
+                    self.checkpoint_card_ui(ui, data, actions);
+                }
+            }
             // Action row.
             1 => {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    for child in &c.components {
-                        self.component_ui(ui, m, child, actions);
+                    for (i, child) in c.components.iter().enumerate() {
+                        ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                     }
                 });
             }
@@ -1279,13 +1323,13 @@ impl RustCord {
                     };
                     ui.vertical(|ui| {
                         ui.set_width((w - side).max(120.0));
-                        for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                        for (i, child) in c.components.iter().enumerate() {
+                            ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                         }
                     });
                     if let Some(acc) = c.accessory.as_deref() {
                         ui.add_space(16.0);
-                        ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
+                        ui.push_id("acc", |ui| ui.vertical(|ui| self.component_ui(ui, m, acc, actions)));
                     }
                 });
             }
@@ -1329,8 +1373,7 @@ impl RustCord {
                         self.covered_box(ui, vec2(iw, ih), 8.0, &covers[0], true, actions);
                         return;
                     }
-                    let url = media_url(img);
-                    let shown = media_sized(ui, img, iw, ih);
+                    let (url, shown) = self.embed_media_urls(ui, img, iw, ih);
                     let r = super::media_image(ui, &shown, vec2(iw, ih), 8.0, img.placeholder.as_deref());
                     super::note_media(ui, &r, &url, &img.url);
                     let rect = r.rect;
@@ -1346,13 +1389,22 @@ impl RustCord {
             }
             13 => {
                 if let Some(f) = &c.file {
-                    let name = f.url.rsplit('/').next().unwrap_or("file").to_string();
-                    Frame::none().fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
+                    let path = f.url.split(['?', '#']).next().unwrap_or(&f.url);
+                    let name = path.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or("file");
+                    let card = Frame::none().fill(t.surface_high).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(12.0)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(crate::style::icon::FILE).font(crate::style::icon_font(22.0)).color(t.interactive_normal));
-                            ui.label(RichText::new(name).size(15.0).color(t.text_link));
-                        });
+                            ui.add(egui::Label::new(RichText::new(name).size(15.0).color(t.text_link)).selectable(false).sense(Sense::hover()))
+                        })
+                        .inner
                     });
+                    let resp = ui.interact(card.response.rect, ui.id().with(("comp_file", m.id.0, &f.url)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.hovered() {
+                        ui.painter().hline(card.inner.rect.x_range(), card.inner.rect.bottom() - 1.0, Stroke::new(1.0_f32, t.text_link));
+                    }
+                    if super::leaving::link_clicked(&resp, &f.url) {
+                        actions.push(UiAction::OpenUrl(f.url.clone()));
+                    }
                 }
             }
             // Separator: a gap, optionally with a line.
@@ -1379,8 +1431,8 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(w - 36.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                        for (i, child) in c.components.iter().enumerate() {
+                            ui.push_id(i, |ui| self.component_ui(ui, m, child, actions));
                         }
                     });
                 if let Some(col) = c.accent_color {
@@ -1540,7 +1592,7 @@ impl RustCord {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(wait));
             } else {
                 st.asked = asking.clone();
-                self.ask_members(ui.ctx(), g, asking);
+                self.member_search.borrow_mut().want(g, &asking, 15, std::time::Instant::now());
             }
         }
         let known = (self.store.members.len(), self.store.channels.len());
@@ -1551,25 +1603,6 @@ impl RustCord {
         let options = st.options.clone();
         ui.data_mut(|d| d.insert_temp(id, st));
         options
-    }
-
-    /// Op 8 for the members of a server whose names start with `query`, at
-    /// most once a minute for the same search (as Discord's client).
-    fn ask_members(&self, ctx: &egui::Context, guild: Id, query: String) {
-        let now = ctx.input(|i| i.time);
-        let fresh = ctx.data_mut(|d| {
-            let asked = d.get_temp_mut_or_default::<HashMap<(Id, String), f64>>(egui::Id::new("member_searches"));
-            asked.retain(|_, at| now - *at < 60.0);
-            let key = (guild, query.clone());
-            if asked.contains_key(&key) {
-                return false;
-            }
-            asked.insert(key, now);
-            true
-        });
-        if fresh {
-            self.backend.send(crate::backend::Command::SearchMembers { guild, query });
-        }
     }
 
     /// What a user (5), role (6), mentionable (7) or channel (8) menu offers
@@ -1759,6 +1792,75 @@ fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Compo
 }
 
 
+pub(super) const SPEED_WIDTH: f32 = 44.0;
+
+/// The speed menu as last drawn.
+#[derive(Clone, Copy)]
+struct SpeedMenu {
+    id: egui::Id,
+    window: egui::ViewportId,
+    pass: u64,
+}
+
+fn speed_menu() -> egui::Id {
+    egui::Id::new("speed_menu_drawn")
+}
+
+/// Every frame: a speed menu whose player has gone (scrolled away, another
+/// chat) closes. egui would keep it open unseen, and Escape with it.
+pub(crate) fn speed_menu_tick(ctx: &egui::Context) {
+    let Some(menu) = ctx.data(|d| d.get_temp::<SpeedMenu>(speed_menu())) else { return };
+    if menu.window != ctx.viewport_id() || ctx.cumulative_pass_nr() <= menu.pass + 1 {
+        return;
+    }
+    ctx.data_mut(|d| d.remove::<SpeedMenu>(speed_menu()));
+    if ctx.memory(|m| m.is_popup_open(menu.id)) {
+        ctx.memory_mut(|m| m.close_popup());
+    }
+}
+
+/// Just left of the speaker button in all three attachment players.
+pub(super) fn speed_button(ui: &mut Ui, id: egui::Id, speaker: Rect, current: Speed, color: Color32) -> Option<Speed> {
+    let button = Rect::from_min_max(speaker.left_top() - vec2(SPEED_WIDTH, 0.0), speaker.left_bottom());
+    let label = crate::i18n::tr("Playback Speed");
+    let resp = ui.interact(button, id.with("button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label);
+    super::a11y(&resp, egui::WidgetType::Button, format_args!("{label} {}×", current.factor()));
+    if resp.hovered() {
+        ui.painter().rect_filled(button.shrink(2.0), 5.0, crate::style::overlay(0.14));
+    }
+    ui.painter().text(button.center(), Align2::CENTER_CENTER, format!("{}×", current.factor()), crate::style::medium(13.0), color);
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    if !ui.memory(|m| m.is_popup_open(id)) {
+        return None;
+    }
+    let drawn = SpeedMenu { id, window: ui.ctx().viewport_id(), pass: ui.ctx().cumulative_pass_nr() };
+    ui.ctx().data_mut(|d| d.insert_temp(speed_menu(), drawn));
+    let mut picked = None;
+    let order = ui.layer_id().order.max(egui::Order::Foreground);
+    let area = egui::Area::new(id).order(order).pivot(Align2::RIGHT_BOTTOM).fixed_pos(button.right_top() - vec2(0.0, 4.0)).constrain(true).show(ui.ctx(), |ui| {
+        super::ctx_menu_frame(&super::select::theme(ui.ctx())).show(ui, |ui| {
+            ui.set_width(104.0);
+            super::scroll::vertical().max_height((ui.ctx().screen_rect().height() - 32.0).max(40.0)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for rate in Speed::ALL {
+                    if super::select::option(ui, rate == current, format!("{}×", rate.factor())).clicked() {
+                        picked = Some(rate);
+                    }
+                }
+            });
+        });
+    });
+    if ui.layer_id().order == order {
+        ui.ctx().set_sublayer(ui.layer_id(), area.response.layer_id);
+    }
+    if !resp.clicked() && (area.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    picked
+}
+
 /// Discord's volume slider over a media player's speaker button: while the
 /// pointer is on the button (`button_on`) or the slider, and 150 ms after it
 /// leaves, a dark pill stands on the button's top with a rail that fills in
@@ -1807,6 +1909,27 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_speed_menu_closes_with_its_player() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let id = egui::Id::new("clip");
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        let frame = |shown: bool| {
+            let _ = ctx.run(input(), |ctx| {
+                speed_menu_tick(ctx);
+                if shown {
+                    egui::CentralPanel::default().show(ctx, |ui| speed_button(ui, id, Rect::from_min_size(pos2(400.0, 400.0), vec2(24.0, 24.0)), Speed::default(), Color32::WHITE));
+                }
+            });
+            ctx.memory(|m| m.any_popup_open())
+        };
+        ctx.memory_mut(|m| m.open_popup(id));
+        assert!(frame(true) && frame(true) && frame(true));
+        frame(false);
+        assert!(!frame(false), "scrolled away, it would keep Escape for itself");
+    }
 
     #[test]
     fn the_colour_bar_covers_the_outline_beside_it() {

@@ -1,13 +1,11 @@
 //! Server Settings → Access, Enable Community / Community Overview and
 //! Server Insights.
 //!
-//! Community choices save the moment they're made (like Safety Setup);
-//! Access and the server description have a Save, like Discord. The server object is
-//! the cached GET /guilds/{g} (`tag_guild`), kept fresh by the PATCH
-//! helpers in `ss_safety.rs`.
+//! Access and Community Overview have one Save, like Discord. The server object is
+//! the gateway's copy (`tag_guild`), kept fresh by the PATCH helpers in `ss_safety.rs`.
 
 use super::safety_pages::{dialog, features_with, first_frame, has_feature, heading, option_card, patch_guild, release_escape, run};
-use super::{btn, chan_job, combo, divider, help, icon_button, input, link, notice, section, tag_guild, tag_roles, title, vbool, vid, vstr, vu64, Act, Btn, ChanOpt, Theme};
+use super::{btn, chan_job, combo, divider, help, icon_button, input, link, notice, section, tag_guild, tag_roles, title, vid, vstr, vu64, Act, Btn, ChanOpt, Theme};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::{bold, icon, icon_font};
@@ -132,8 +130,17 @@ struct AccessUi {
     /// The settings as edited; None until loaded (and after a save).
     draft: Option<AccessDraft>,
     new_rule: String,
-    /// The form PATCH that goes once the features PATCH is through.
+    /// The second request of a save (the form or the server PATCH), sent once the first is through.
     queued: Option<Value>,
+}
+
+/// The drafts of every server: they are the account's that wrote them.
+pub(super) fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        d.remove_by_type::<AccessUi>();
+        d.remove_by_type::<CommunityUi>();
+        d.remove_by_type::<Value>();
+    });
 }
 
 fn access_id(g: Id) -> egui::Id {
@@ -145,16 +152,10 @@ fn tag_verification(g: Id) -> String {
 fn tag_verification_save(g: Id) -> String {
     format!("ss:member-verification-save:{g}")
 }
-/// The features PATCH (DISCOVERABLE on / off) of an Access save.
+/// The server PATCH (DISCOVERABLE on / off) of an Access save.
 fn tag_access_features(g: Id) -> String {
     format!("ss:access-features:{g}")
 }
-/// The server again after a form save: Discord switches its join
-/// features (MEMBER_VERIFICATION_MANUAL_APPROVAL…) from the form itself.
-fn tag_access_guild(g: Id) -> String {
-    format!("ss:access-guild:{g}")
-}
-
 /// Start the page again from what Discord has.
 fn access_reload(app: &mut RustCord, g: Id) {
     app.ctx.data_mut(|d| {
@@ -166,6 +167,10 @@ fn access_reload(app: &mut RustCord, g: Id) {
 
 fn send_form(app: &mut RustCord, g: Id, body: Value) {
     app.api(&tag_verification_save(g), Method::PATCH, format!("/guilds/{g}/member-verification"), Some(body));
+}
+
+fn send_access(app: &mut RustCord, g: Id, body: Value) {
+    app.api(&tag_access_features(g), Method::PATCH, format!("/guilds/{g}"), Some(body));
 }
 
 /// Trimmed, blank ones dropped.
@@ -188,15 +193,15 @@ fn terms_field(rules: &[String]) -> Value {
     json!({ "field_type": "TERMS", "label": RULES_LABEL, "values": rules, "required": true })
 }
 
-/// What a save sends, like Discord's client: (the new features list if
+/// What a save sends, like Discord's client: (the server PATCH if
 /// DISCOVERABLE changes, the member-verification PATCH if the form
 /// changes), or the reason it can't be saved.
 fn access_plan(v: &Value, saved: &AccessDraft, d: &AccessDraft) -> Result<(Option<Value>, Option<Value>), &'static str> {
     let discoverable = has_feature(v, "DISCOVERABLE");
     let rules = clean(&d.rules);
-    let features = match d.mode {
-        JoinMode::Discoverable if !discoverable => Some(features_with(v, &["DISCOVERABLE"], &[])),
-        JoinMode::Invite | JoinMode::Apply if discoverable => Some(features_with(v, &[], &["DISCOVERABLE"])),
+    let server = match d.mode {
+        JoinMode::Discoverable if !discoverable => Some(discoverable_body(v)),
+        JoinMode::Invite | JoinMode::Apply if discoverable => Some(json!({ "features": features_with(v, &[], &["DISCOVERABLE"]) })),
         _ => None,
     };
     let form = match d.mode {
@@ -225,7 +230,20 @@ fn access_plan(v: &Value, saved: &AccessDraft, d: &AccessDraft) -> Result<(Optio
             changed.then(|| json!({ "form_fields": fields, "enabled": d.gate }))
         }
     };
-    Ok((features, form))
+    Ok((server, form))
+}
+
+/// The PATCH that makes a server discoverable: web sends what Discovery shows along with the features.
+fn discoverable_body(v: &Value) -> Value {
+    let mut b = serde_json::Map::new();
+    b.insert("description".into(), v["description"].clone());
+    b.insert("features".into(), features_with(v, &["DISCOVERABLE"], &["MEMBER_VERIFICATION_MANUAL_APPROVAL"]));
+    for key in ["preferred_locale", "discovery_splash"] {
+        if let Some(value) = v.get(key) {
+            b.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(b)
 }
 
 impl RustCord {
@@ -239,6 +257,7 @@ impl RustCord {
         }
         let queued = st.queued.clone();
         self.on_answer(acts, tag_access_features(g), move |app, r| {
+            app.ctx.data_mut(|d| d.get_temp_mut_or_default::<AccessUi>(access_id(g)).queued = None);
             match r {
                 Ok(v) => {
                     app.ss_guild_changed(g, v);
@@ -249,20 +268,23 @@ impl RustCord {
                 }
                 Err(e) => app.toast(trf("Couldn't change how people join: {e}", &[("e", &e)]), true),
             }
-            app.ctx.data_mut(|d| d.get_temp_mut_or_default::<AccessUi>(access_id(g)).queued = None);
         });
+        let queued = st.queued.clone();
         self.on_answer(acts, tag_verification_save(g), move |app, r| match r {
             Ok(form) => {
                 app.api_results.insert(tag_verification(g), Ok(form));
-                app.api(&tag_access_guild(g), Method::GET, format!("/guilds/{g}"), None);
+                match queued {
+                    Some(body) => {
+                        app.ctx.data_mut(|d| d.get_temp_mut_or_default::<AccessUi>(access_id(g)).queued = None);
+                        send_access(app, g, body);
+                    }
+                    None => access_reload(app, g),
+                }
             }
-            Err(e) => app.toast(trf("Couldn't save the join settings: {e}", &[("e", &e)]), true),
-        });
-        self.on_answer(acts, tag_access_guild(g), move |app, r| {
-            if let Ok(v) = r {
-                app.ss_guild_changed(g, v);
+            Err(e) => {
+                app.ctx.data_mut(|d| d.get_temp_mut_or_default::<AccessUi>(access_id(g)).queued = None);
+                app.toast(trf("Couldn't save the join settings: {e}", &[("e", &e)]), true);
             }
-            access_reload(app, g);
         });
         self.ss_access_body(ui, t, acts, g, &mut st);
         ui.data_mut(|d| d.insert_temp(sid, st));
@@ -283,7 +305,7 @@ impl RustCord {
         };
         let saved = AccessDraft::saved(v, form);
         let busy = st.queued.is_some()
-            || [tag_access_features(g), tag_verification_save(g), tag_access_guild(g)].iter().any(|tag| self.api_busy(tag));
+            || [tag_access_features(g), tag_verification_save(g)].iter().any(|tag| self.api_busy(tag));
         let community = has_feature(v, "COMMUNITY");
         let d = st.draft.get_or_insert_with(|| saved.clone());
         let new_rule = &mut st.new_rule;
@@ -303,10 +325,14 @@ impl RustCord {
                 *d = saved;
             } else if save {
                 match access_plan(v, &saved, d) {
-                    Ok((Some(features), form)) => {
+                    // Web saves the form before it makes a server discoverable, and after it leaves Discovery.
+                    Ok((Some(server), Some(form))) if d.mode == JoinMode::Discoverable => {
+                        st.queued = Some(server);
+                        acts.push(run(move |app| send_form(app, g, form)));
+                    }
+                    Ok((Some(server), form)) => {
                         st.queued = form;
-                        let body = json!({ "features": features });
-                        acts.push(run(move |app| app.api(&tag_access_features(g), Method::PATCH, format!("/guilds/{g}"), Some(body))));
+                        acts.push(run(move |app| send_access(app, g, server)));
                     }
                     Ok((None, Some(form))) => acts.push(run(move |app| send_form(app, g, form))),
                     // Only blank lines changed: nothing to send.
@@ -314,6 +340,9 @@ impl RustCord {
                     Err(why) => acts.push(run(move |app| app.toast(tr(why), true))),
                 }
             }
+        } else {
+            // (Unchanged, the page follows the server: what a save did comes by the gateway.)
+            st.draft = None;
         }
     }
 }
@@ -464,6 +493,17 @@ fn nag_id() -> egui::Id {
     egui::Id::new("ss_access_save_bar_nag")
 }
 
+/// The frame [`save_bar`] was last drawn in.
+fn shown_id() -> egui::Id {
+    egui::Id::new("ss_page_save_bar_shown")
+}
+
+/// Whether a page's own [`save_bar`] is up: it has changes to save.
+pub(super) fn save_bar_up(ctx: &egui::Context) -> bool {
+    let frame = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(shown_id())).is_some_and(|at| at + 1 >= frame)
+}
+
 /// Someone tried to leave a page with unsaved changes: like Discord's, its
 /// [`save_bar`] shakes and turns red for a moment.
 pub(in crate::ui) fn nag_save_bar(ctx: &egui::Context) {
@@ -475,6 +515,8 @@ pub(in crate::ui) fn nag_save_bar(ctx: &egui::Context) {
 /// Discord's "Careful — you have unsaved changes!" bar, floating at the
 /// bottom of the page. Returns (Save Changes, Reset) clicks.
 pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bool) {
+    let frame = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| d.insert_temp(shown_id(), frame));
     // (The same shake as Server Settings' bar.)
     let since = ui.input(|i| i.time) - ui.data(|d| d.get_temp::<f64>(nag_id())).unwrap_or(f64::MIN);
     let nag = since < 0.9;
@@ -501,10 +543,10 @@ pub(in crate::ui) fn save_bar(ui: &mut Ui, t: &Theme, saving: bool) -> (bool, bo
 
 // ---- Enable Community / Community Overview ---------------------------------------------------------
 
-/// Permissions "Remove moderation permissions from @everyone" takes away:
-/// Administrator, Kick, Ban, Manage Channels / Server / Messages /
-/// Nicknames / Roles / Webhooks / Expressions / Events / Threads,
-/// Mention @everyone and Timeout Members.
+/// Permissions "Remove moderation permissions from @everyone" takes away, as web's
+/// setup does: Administrator, Kick, Ban, Manage Channels / Server / Messages / Roles,
+/// Create and Manage Expressions and Events, Mention @everyone, Timeout Members
+/// and Manage Official Messages.
 const MOD_PERMS: u64 = 1 << 1
     | 1 << 2
     | 1 << 3
@@ -512,13 +554,13 @@ const MOD_PERMS: u64 = 1 << 1
     | 1 << 5
     | 1 << 13
     | 1 << 17
-    | 1 << 27
     | 1 << 28
-    | 1 << 29
     | 1 << 30
     | 1 << 33
-    | 1 << 34
-    | 1 << 40;
+    | 1 << 40
+    | 1 << 43
+    | 1 << 44
+    | 1 << 53;
 
 /// Discord's server languages: (locale, name).
 const LOCALES: &[(&str, &str)] = &[
@@ -574,8 +616,59 @@ struct Setup {
 struct CommunityUi {
     setup: Option<Setup>,
     confirm_disable: bool,
-    /// The server description as edited; None until shown.
+    edit: OverviewEdit,
+}
+
+/// What was changed on Community Overview and not saved yet (None: as Discord has it).
+#[derive(Clone, Default)]
+struct OverviewEdit {
+    rules: Option<Option<Id>>,
+    updates: Option<Option<Id>>,
+    alerts: Option<Option<Id>>,
+    locale: Option<String>,
     description: Option<String>,
+}
+
+/// Community Overview's one save: web sends all six, so what wasn't edited comes from `v`,
+/// the server as Discord has it. `disable` is "Disable Community". None until `v` is known.
+fn overview_body(v: &Value, edit: &OverviewEdit, disable: bool) -> Option<Value> {
+    v["features"].as_array()?;
+    let channel = |edited: Option<Option<Id>>, key: &str| edited.map_or_else(|| v[key].clone(), super::opt_id);
+    let mut b = serde_json::Map::new();
+    let description = match edit.description.as_deref().map(str::trim) {
+        Some("") => Value::Null,
+        Some(text) => json!(text),
+        None => v["description"].clone(),
+    };
+    b.insert("description".into(), description);
+    let off: &[&str] = if disable { &["COMMUNITY", "DISCOVERABLE", "PREVIEW_ENABLED"] } else { &[] };
+    b.insert("features".into(), features_with(v, &[], off));
+    if let Some(locale) = edit.locale.as_deref().or_else(|| v["preferred_locale"].as_str()) {
+        b.insert("preferred_locale".into(), json!(locale));
+    }
+    let gone = disable.then_some(None);
+    b.insert("rules_channel_id".into(), channel(gone.or(edit.rules), "rules_channel_id"));
+    b.insert("public_updates_channel_id".into(), channel(gone.or(edit.updates), "public_updates_channel_id"));
+    b.insert("safety_alerts_channel_id".into(), channel(edit.alerts, "safety_alerts_channel_id"));
+    Some(Value::Object(b))
+}
+
+/// The PATCH that makes a server a Community one: web names only the settings it has to change.
+fn enable_body(v: &Value, rules: Id, updates: Id, mentions_only: bool) -> Value {
+    let mut b = serde_json::Map::new();
+    b.insert("features".into(), features_with(v, &["COMMUNITY"], &[]));
+    if vu64(v, "verification_level") == 0 {
+        b.insert("verification_level".into(), json!(1));
+    }
+    if mentions_only && vu64(v, "default_message_notifications") != 1 {
+        b.insert("default_message_notifications".into(), json!(1));
+    }
+    if vu64(v, "explicit_content_filter") != 2 {
+        b.insert("explicit_content_filter".into(), json!(2));
+    }
+    b.insert("rules_channel_id".into(), json!(rules.to_string()));
+    b.insert("public_updates_channel_id".into(), json!(updates.to_string()));
+    Value::Object(b)
 }
 
 fn community_id(g: Id) -> egui::Id {
@@ -584,6 +677,10 @@ fn community_id(g: Id) -> egui::Id {
 fn tag_everyone_perms(g: Id) -> String {
     format!("ss:community-perms:{g}")
 }
+/// The server PATCH waiting for @everyone's to be through.
+fn enable_after_id(g: Id) -> egui::Id {
+    egui::Id::new(("ss_community_enable", g.0))
+}
 
 impl RustCord {
     pub(super) fn ss_community(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
@@ -591,14 +688,22 @@ impl RustCord {
         let mut st: CommunityUi = ui.data(|d| d.get_temp(sid)).unwrap_or_default();
         if first_frame(ui, "community", g) {
             st = CommunityUi::default();
+            // A setup left unfinished must not send its server change on a later visit.
+            ui.data_mut(|d| d.remove_temp::<Value>(enable_after_id(g)));
         }
         self.poll_guild_patch(acts, g);
-        self.on_answer(acts, tag_everyone_perms(g), move |app, r| match r {
-            Ok(role) => {
-                app.ss_list_upsert(&tag_roles(g), &role);
-                app.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": role }));
+        self.on_answer(acts, tag_everyone_perms(g), move |app, r| {
+            let body = app.ctx.data_mut(|d| d.remove_temp::<Value>(enable_after_id(g)));
+            match r {
+                Ok(role) => {
+                    app.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": role }));
+                    app.ss_list_upsert(&tag_roles(g), &role);
+                    if let Some(body) = body {
+                        app.api(&super::safety_pages::tag_guild_patch(g), Method::PATCH, format!("/guilds/{g}"), Some(body));
+                    }
+                }
+                Err(e) => app.toast(trf("Couldn't change @everyone's permissions: {e}", &[("e", &e)]), true),
             }
-            Err(e) => app.toast(trf("Couldn't change @everyone's permissions: {e}", &[("e", &e)]), true),
         });
         let (gtag, gpath) = (tag_guild(g), format!("/guilds/{g}"));
         self.ss_want(acts, gtag.clone(), gpath.clone());
@@ -679,7 +784,7 @@ impl RustCord {
     fn ss_community_setup(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id, v: &Value, st: &mut CommunityUi) {
         let Some(s) = st.setup.as_mut() else { return };
         let text = self.ss_guild_channels(g, |k| k == channel_kind::GUILD_TEXT);
-        let saving = self.guild_saving(g);
+        let saving = self.guild_saving(g) || self.api_busy(&tag_everyone_perms(g));
         let step = s.step;
         let ready = match step {
             0 => s.email && s.scan,
@@ -722,7 +827,7 @@ impl RustCord {
                     _ => {
                         ui.label(bold(tr("Finishing touches")).size(20.0).color(t.header_primary));
                         ui.add_space(16.0);
-                        check_row(ui, t, "Default notifications to only @mentions", "Members who haven't set their own notification settings are only notified when they're @mentioned.", &mut s.mentions_only, true);
+                        check_row(ui, t, "Default notifications to only @mentions", "We highly recommend setting this to only @mentions for a Community Server.", &mut s.mentions_only, true);
                         check_row(ui, t, "Remove moderation permissions from @everyone", "Permissions like Administrator, Manage Server, Kick and Ban Members are taken away from @everyone.", &mut s.strip_perms, true);
                         check_row(ui, t, "I agree and understand", "Community servers must follow Discord's Community Guidelines.", &mut s.agree, true);
                         if link(ui, tr("Community Guidelines"), t.text_link).clicked() {
@@ -761,25 +866,25 @@ impl RustCord {
         }
     }
 
-    /// "Finish Setup": the server becomes a Community server.
+    /// "Finish Setup": the server becomes a Community server. As on web, @everyone loses
+    /// its moderation permissions first and the server changes only once that is done.
     fn ss_enable_community(&self, acts: &mut Vec<Act>, g: Id, v: &Value, s: &Setup) {
         let (Some(rules), Some(updates)) = (s.rules, s.updates) else { return };
-        let mut body = json!({
-            "features": features_with(v, &["COMMUNITY"], &[]),
-            "rules_channel_id": rules.to_string(),
-            "public_updates_channel_id": updates.to_string(),
-            "verification_level": vu64(v, "verification_level").max(1),
-            "explicit_content_filter": 2,
-        });
-        if s.mentions_only {
-            body["default_message_notifications"] = json!(1);
+        let Some(Ok(Value::Array(roles))) = self.api_result(&tag_roles(g)) else { return };
+        let Some(role) = roles.iter().find(|r| vid(r, "id") == Some(g)) else { return };
+        let body = enable_body(v, rules, updates, s.mentions_only);
+        let current = super::RoleDraft::from_value(role);
+        if !s.strip_perms || current.perms & MOD_PERMS == 0 {
+            patch_guild(acts, g, body);
+            return;
         }
-        patch_guild(acts, g, body);
-        let everyone = self.store.guilds.get(&g).and_then(|gs| gs.guild.roles.iter().find(|r| r.id == g)).map(|r| r.permission_bits());
-        if let Some(perms) = everyone.filter(|p| s.strip_perms && p & MOD_PERMS != 0) {
-            let body = json!({ "permissions": (perms & !MOD_PERMS).to_string() });
-            acts.push(run(move |app| app.api(&tag_everyone_perms(g), Method::PATCH, format!("/guilds/{g}/roles/{g}"), Some(body))));
-        }
+        let mut stripped = current.clone();
+        stripped.perms &= !MOD_PERMS;
+        let role_body = super::role_display::save_body(&current, &current, &stripped);
+        acts.push(run(move |app| {
+            app.ctx.data_mut(|d| d.insert_temp(enable_after_id(g), body));
+            app.api(&tag_everyone_perms(g), Method::PATCH, format!("/guilds/{g}/roles/{g}"), Some(role_body));
+        }));
     }
 
     /// A Community server's channels, language, description, and the way out.
@@ -788,61 +893,51 @@ impl RustCord {
         ui.add_space(20.0);
         let busy = self.guild_saving(g);
         let text = self.ss_guild_channels(g, |k| k == channel_kind::GUILD_TEXT);
-        for (key, label, desc, combo_id) in [
-            ("rules_channel_id", "RULES OR GUIDELINES CHANNEL", "Members see this channel's rules or guidelines.", "ss_community_rules"),
-            ("public_updates_channel_id", "COMMUNITY UPDATES CHANNEL", "Discord sends updates for moderators of Community servers here.", "ss_community_updates"),
+        let edit = &mut st.edit;
+        for (key, label, desc, combo_id, drafted) in [
+            ("rules_channel_id", "RULES OR GUIDELINES CHANNEL", "Members see this channel's rules or guidelines.", "ss_community_rules", &mut edit.rules),
+            ("public_updates_channel_id", "COMMUNITY UPDATES CHANNEL", "Discord sends updates for moderators of Community servers here.", "ss_community_updates", &mut edit.updates),
         ] {
             section(ui, t, tr(label));
             help(ui, t, tr(desc));
             ui.add_space(8.0);
             let current = vid(v, key);
-            let mut pick = current;
+            let mut pick = drafted.unwrap_or(current);
             ui.add_enabled_ui(!busy, |ui| pick_channel(ui, t, combo_id, &mut pick, &text, None));
-            if pick != current {
-                patch_guild(acts, g, json!({ key: super::opt_id(pick) }));
-            }
+            *drafted = (pick != current).then_some(pick);
             ui.add_space(20.0);
         }
 
         divider(ui, t);
-        self.ss_activity_alerts(ui, t, acts, g, v);
+        self.ss_activity_alerts(ui, t, acts, g, v, Some(&mut edit.alerts));
 
         divider(ui, t);
         heading(ui, t, "Primary Language");
         help(ui, t, tr("Server Discovery and Discord's messages to this server use this language."));
         ui.add_space(8.0);
-        let locale = vstr(v, "preferred_locale");
-        let shown = tr(LOCALES.iter().find(|(l, _)| *l == locale).map_or(locale, |(_, n)| *n));
+        let saved_locale = vstr(v, "preferred_locale");
+        let mut locale = edit.locale.clone().unwrap_or_else(|| saved_locale.to_string());
+        let shown = tr(LOCALES.iter().find(|(l, _)| *l == locale).map_or(locale.as_str(), |(_, n)| *n)).to_string();
         ui.add_enabled_ui(!busy, |ui| {
             combo(ui, "ss_community_locale", 320.0, WidgetText::from(shown), |ui| {
                 for &(l, name) in LOCALES {
-                    if crate::ui::select::option(ui, l == locale, tr(name)).clicked() && l != locale {
-                        patch_guild(acts, g, json!({ "preferred_locale": l }));
+                    if crate::ui::select::option(ui, l == locale, tr(name)).clicked() {
+                        locale = l.to_string();
                     }
                 }
             });
         });
+        edit.locale = (locale != saved_locale).then_some(locale);
 
         divider(ui, t);
         heading(ui, t, "Server Description");
-        help(ui, t, tr("How did your server get started? Why should people join? Shown in Server Discovery and invites."));
+        help(ui, t, tr("How did your server get started? Why should people join?"));
         ui.add_space(8.0);
         let saved = vstr(v, "description");
-        let draft = st.description.get_or_insert_with(|| saved.to_string());
+        let mut draft = edit.description.clone().unwrap_or_else(|| saved.to_string());
         let w = ui.available_width();
-        input(ui, t, egui::Id::new(("ss_community_description", g.0)), draft, tr("Tell people what your server is about"), 3, 120, w);
-        if draft.trim() != saved {
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if btn(ui, t, Btn::Positive, if busy { tr("Saving…") } else { tr("Save Changes") }, !busy).clicked() {
-                    let d = draft.trim();
-                    patch_guild(acts, g, json!({ "description": if d.is_empty() { Value::Null } else { json!(d) } }));
-                }
-                if link(ui, tr("Reset"), t.text_normal).clicked() {
-                    *draft = saved.to_string();
-                }
-            });
-        }
+        input(ui, t, egui::Id::new(("ss_community_description", g.0)), &mut draft, tr("Tell people what your server is about"), 3, 120, w);
+        edit.description = (draft != saved).then_some(draft);
 
         divider(ui, t);
         heading(ui, t, "Disable Community");
@@ -877,11 +972,23 @@ impl RustCord {
                     }
                 },
             );
-            if confirm {
-                patch_guild(acts, g, json!({ "features": features_with(v, &[], &["COMMUNITY", "DISCOVERABLE"]) }));
+            if let Some(body) = overview_body(v, &st.edit, true).filter(|_| confirm) {
+                st.edit = OverviewEdit::default();
+                patch_guild(acts, g, body);
             }
             if close || confirm {
                 st.confirm_disable = false;
+            }
+        }
+
+        let body = overview_body(v, &st.edit, false);
+        if body != overview_body(v, &OverviewEdit::default(), false) {
+            ui.add_space(80.0);
+            let (save, reset) = save_bar(ui, t, busy);
+            if reset {
+                st.edit = OverviewEdit::default();
+            } else if let Some(body) = body.filter(|_| save) {
+                patch_guild(acts, g, body);
             }
         }
     }
@@ -944,18 +1051,18 @@ impl RustCord {
     /// charts stay on discord.com.
     pub(super) fn ss_insights(&self, ui: &mut Ui, t: &Theme, acts: &mut Vec<Act>, g: Id) {
         title(ui, t, tr("Server Insights"));
-        let (tag, path) = (format!("ss:insights:{g}"), format!("/guilds/{g}?with_counts=true"));
-        if first_frame(ui, "insights", g) {
-            let (tag, path) = (tag.clone(), path.clone());
-            acts.push(run(move |app| app.api(&tag, Method::GET, path, None)));
-        }
+        // Web never asks for the server with counts: its profile has them.
+        let (tag, path) = (super::tag_profile(g), format!("/guilds/{g}/profile"));
+        self.ss_want(acts, tag.clone(), path.clone());
         let Some(v) = self.ss_loaded(ui, t, &tag, &path, acts) else { return };
-        let boosts = vu64(v, "premium_subscription_count");
+        let Some(gs) = self.store.guilds.get(&g) else { return };
+        let boosts = u64::from(gs.guild.premium_subscription_count.unwrap_or(0));
+        let tier = gs.guild.premium_tier.unwrap_or(0);
         let created = crate::dates::local((g.timestamp_ms() / 1000) as i64).map(|d| crate::dates::format(&d, crate::dates::Format::ShortMonthDate)).unwrap_or_default();
         let tiles = [
-            ("MEMBERS", crate::ui::popups::group_digits(vu64(v, "approximate_member_count"))),
-            ("ONLINE", crate::ui::popups::group_digits(vu64(v, "approximate_presence_count"))),
-            ("BOOSTS", trf("{boosts} (Level {level})", &[("boosts", &crate::ui::popups::group_digits(boosts)), ("level", &vu64(v, "premium_tier"))])),
+            ("MEMBERS", crate::ui::popups::group_digits(vu64(v, "member_count"))),
+            ("ONLINE", crate::ui::popups::group_digits(vu64(v, "online_count"))),
+            ("BOOSTS", trf("{boosts} (Level {level})", &[("boosts", &crate::ui::popups::group_digits(boosts)), ("level", &tier)])),
             ("CREATED", created),
         ];
         ui.columns(tiles.len(), |cols| {
@@ -969,19 +1076,15 @@ impl RustCord {
             }
         });
         ui.add_space(20.0);
-        let partnered = vbool(v, "partnered") || has_feature(v, "PARTNERED");
-        notice(
-            ui,
-            t,
-            if partnered {
-                tr("Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet. Partner program stats are there too.")
-            } else {
-                tr("Growth, engagement and audience charts come from Discord's analytics, which RustCord doesn't show yet.")
-            },
-        );
+        // Discord's own client has no charts either: its button goes to the same place.
+        notice(ui, t, tr("Server Insights is hosted on a separate website so that it’s easier to share links and browse cross platform."));
+        if gs.guild.has_feature("PARTNERED") {
+            ui.add_space(8.0);
+            help(ui, t, tr("For more details, go to the Partner Program tab in Server Insights."));
+        }
         ui.add_space(16.0);
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-            if btn(ui, t, Btn::Primary, tr("Open full Insights on discord.com"), true).clicked() {
+            if btn(ui, t, Btn::Primary, tr("Go to Server Insights"), true).clicked() {
                 acts.push(run(move |app| open_on_web(app, g)));
             }
         });
@@ -991,6 +1094,32 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_community_save_sends_all_six_from_what_discord_has() {
+        let v = json!({ "features": ["COMMUNITY", "NEWS", "PREVIEW_ENABLED"], "description": "d", "preferred_locale": "fr", "rules_channel_id": "2", "public_updates_channel_id": "3", "safety_alerts_channel_id": null });
+        assert_eq!(overview_body(&json!({}), &OverviewEdit::default(), false), None, "nothing is sent before the server is known");
+        assert_eq!(
+            overview_body(&v, &OverviewEdit::default(), false).unwrap().to_string(),
+            r#"{"description":"d","features":["COMMUNITY","NEWS","PREVIEW_ENABLED"],"preferred_locale":"fr","rules_channel_id":"2","public_updates_channel_id":"3","safety_alerts_channel_id":null}"#
+        );
+        assert_eq!(
+            overview_body(&v, &OverviewEdit::default(), true).unwrap().to_string(),
+            r#"{"description":"d","features":["NEWS"],"preferred_locale":"fr","rules_channel_id":null,"public_updates_channel_id":null,"safety_alerts_channel_id":null}"#
+        );
+    }
+
+    #[test]
+    fn enabling_community_names_only_what_changes() {
+        let v = json!({ "features": ["NEWS"], "verification_level": 0, "default_message_notifications": 1, "explicit_content_filter": 2 });
+        assert_eq!(enable_body(&v, CREATE, Id(3), true).to_string(), r#"{"features":["NEWS","COMMUNITY"],"verification_level":1,"rules_channel_id":"1","public_updates_channel_id":"3"}"#);
+    }
+
+    #[test]
+    fn discoverable_keeps_what_discovery_shows() {
+        let v = json!({ "features": ["COMMUNITY", "MEMBER_VERIFICATION_MANUAL_APPROVAL"], "description": null, "preferred_locale": "fr", "discovery_splash": "abc" });
+        assert_eq!(discoverable_body(&v).to_string(), r#"{"description":null,"features":["COMMUNITY","DISCOVERABLE"],"preferred_locale":"fr","discovery_splash":"abc"}"#);
+    }
 
     #[test]
     fn numbers_group_by_thousands() {
@@ -1013,7 +1142,7 @@ mod tests {
         assert_eq!(access_plan(&v, &saved, &d), Err("Add a non-server rules question to enable Apply to Join."));
         d.questions.push(Question::new(FIRST_QUESTION));
         let (features, body) = access_plan(&v, &saved, &d).unwrap();
-        assert_eq!(features, Some(json!(["COMMUNITY"])));
+        assert_eq!(features, Some(json!({ "features": ["COMMUNITY"] })));
         let body = body.unwrap();
         assert_eq!(body["enabled"], true);
         assert_eq!(body["form_fields"][0]["field_type"], "TERMS");

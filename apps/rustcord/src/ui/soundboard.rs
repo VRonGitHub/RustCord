@@ -15,7 +15,7 @@ use discord::model::Id;
 use rencord::plugins::mic_soundboard::{self as mic, Blocked, Facts, Route};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Margin, Order, Rect, Sense, Stroke, TextEdit, Ui};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// Segoe Fluent "Audio" (a speaker with waves): the soundboard button.
@@ -42,6 +42,21 @@ pub struct Sound {
     /// `None` for Discord's default sounds.
     pub guild: Option<Id>,
     pub available: bool,
+    /// As Discord sent it: Server Settings also shows who uploaded it.
+    pub raw: Value,
+}
+
+/// Web module 316747: `custom` is the emoji's name when only its id came with
+/// the sound.
+fn send_body(sound: &Sound, custom: Option<&str>) -> Value {
+    let mut body = serde_json::json!({ "sound_id": sound.id.to_string(), "emoji_id": sound.emoji_id.map(|id| id.to_string()) });
+    if let Some(name) = sound.emoji_name.as_deref().or(custom) {
+        body["emoji_name"] = Value::String(name.to_string());
+    }
+    if let Some(g) = sound.guild {
+        body["source_guild_id"] = Value::String(g.to_string());
+    }
+    body
 }
 
 impl Sound {
@@ -54,12 +69,41 @@ impl Sound {
             emoji_name: v["emoji_name"].as_str().filter(|s| !s.is_empty()).map(String::from),
             guild: guild.or_else(|| Id::from_value(&v["guild_id"])),
             available: v["available"].as_bool().unwrap_or(true),
+            raw: v.clone(),
         })
     }
 
     pub fn url(id: Id) -> String {
         format!("https://cdn.discordapp.com/soundboard-sounds/{id}")
     }
+
+    /// The token a Soundmoji is written as (web module 937862).
+    fn token(&self) -> String {
+        format!("<sound:{}:{}>", self.guild.unwrap_or(Id(0)), self.id)
+    }
+
+    /// Its emoji's picture: a server's own, or Twemoji's.
+    pub fn emoji_url(&self) -> Option<String> {
+        match (self.emoji_id, &self.emoji_name) {
+            (Some(e), _) => Some(format!("https://cdn.discordapp.com/emojis/{e}.webp?size=48")),
+            (None, Some(e)) => Some(crate::emoji::twemoji_url(e)),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Whether a sound may go into a message of `channel_guild` (web module 69945):
+/// Discord's own and that server's always; others with Nitro, and in a server
+/// also with Use External Sounds.
+fn soundmoji_usable(sound: &Sound, channel_guild: Option<Id>, nitro: bool, external: bool) -> bool {
+    let here = sound.guild.is_none_or(|g| g == Id(0) || Some(g) == channel_guild);
+    sound.available && (here || nitro && (channel_guild.is_none() || external))
+}
+
+/// A Soundmoji's sound as the message (or what it forwards) carries it.
+fn message_sound(message: &discord::model::Message, id: Id) -> Option<Sound> {
+    let forwarded = message.message_snapshots.iter().flat_map(|s| &s.message.soundboard_sounds);
+    message.soundboard_sounds.iter().chain(forwarded).find(|v| Id::from_value(&v["sound_id"]) == Some(id)).and_then(|v| Sound::parse(v, None))
 }
 
 /// A downloaded sound keeps its sender and call until it is actually played.
@@ -89,7 +133,8 @@ pub struct Soundboard {
     pub search: String,
     /// Each server's sounds (SOUNDBOARD_SOUNDS), once asked for.
     pub guild_sounds: HashMap<Id, Vec<Sound>>,
-    pub requested: bool,
+    /// The servers whose sounds have been asked for.
+    pub requested: HashSet<Id>,
     /// Downloads to play when they land: URL → sounds with their sender and call.
     pending: HashMap<String, Vec<PendingSound>>,
     /// Downloads to send through your mic when they land (MicSoundboard):
@@ -113,6 +158,8 @@ pub struct Soundboard {
     /// The picker is choosing an entrance sound for this server (0: All
     /// Servers) instead of playing one.
     choose_for: Option<Id>,
+    /// The picker is writing a Soundmoji into this channel's message box.
+    insert_into: Option<Id>,
     /// The other applications playing sound, for MicSoundboard's app picker.
     pub mic_apps: MicApps,
     /// The last live application audio state sent to the backend: call gen,
@@ -225,17 +272,45 @@ impl RustCord {
             return;
         }
         self.soundboard.choose_for = None;
+        self.soundboard.insert_into = None;
+        self.show_sounds(anchor);
+    }
+
+    fn show_sounds(&mut self, anchor: Rect) {
         self.soundboard.open = Some((anchor, self.ctx.cumulative_pass_nr()));
         self.soundboard.search.clear();
         self.api_get_once("soundboard-defaults", "/soundboard-default-sounds");
         self.request_guild_sounds();
     }
 
-    /// Ask Discord for every server's sounds (gateway op 31), once.
-    fn request_guild_sounds(&mut self) {
-        if !self.soundboard.requested {
-            self.soundboard.requested = true;
-            let ids: Vec<String> = self.store.guilds.keys().map(|g| g.to_string()).collect();
+    /// The expression picker's Soundmoji tab: the sounds, to write into `channel`.
+    pub fn open_soundmoji_picker(&mut self, channel: Id, anchor: Rect) {
+        self.soundboard.choose_for = None;
+        self.soundboard.insert_into = Some(channel);
+        self.show_sounds(anchor);
+    }
+
+    /// The sound a message's Soundmoji stands for, if it can be told.
+    pub(crate) fn soundmoji(&self, message: &discord::model::Message, guild: Id, id: Id) -> Option<Sound> {
+        message_sound(message, id).or_else(|| {
+            if guild == Id(0) {
+                find_sound(&self.default_sounds(), &self.soundboard.guild_sounds, id, guild).cloned()
+            } else {
+                self.soundboard.guild_sounds.get(&guild)?.iter().find(|s| s.id == id).cloned()
+            }
+        })
+    }
+
+    /// A new session: what changed meanwhile, or an answer that never came,
+    /// is asked for again the next time the sounds are needed.
+    pub(crate) fn sounds_reconnected(&mut self) {
+        self.soundboard.requested.clear();
+    }
+
+    /// Ask Discord for the sounds of servers not asked about yet (gateway op 31).
+    pub(super) fn request_guild_sounds(&mut self) {
+        let ids: Vec<String> = self.store.guilds.keys().filter(|g| self.soundboard.requested.insert(**g)).map(|g| g.to_string()).collect();
+        if !ids.is_empty() {
             self.backend.send(crate::backend::Command::GatewaySend(serde_json::json!({ "op": 31, "d": { "guild_ids": ids } })));
         }
     }
@@ -313,9 +388,32 @@ impl RustCord {
         }
     }
 
+    /// The overlay's sounds: those of the call's server, then Discord's own. Asks for them
+    /// the first time.
+    pub(crate) fn overlay_sounds(&mut self) -> Vec<Sound> {
+        const MOST: usize = 60;
+        let Some(guild) = self.voice.as_ref().filter(|v| v.connected).and_then(|v| v.guild) else { return Vec::new() };
+        self.api_get_once("soundboard-defaults", "/soundboard-default-sounds");
+        self.request_guild_sounds();
+        let own = self.soundboard.guild_sounds.get(&guild).into_iter().flatten().filter(|s| s.available).cloned();
+        own.chain(self.default_sounds()).take(MOST).collect()
+    }
+
+    /// Changes when [`overlay_sounds`](Self::overlay_sounds) would: a cheap look, each frame.
+    pub(crate) fn overlay_sound_count(&self) -> (usize, bool) {
+        let own = self.voice.as_ref().and_then(|v| self.soundboard.guild_sounds.get(&v.guild?)).map_or(0, |s| s.len());
+        (own, matches!(self.api_result("soundboard-defaults"), Some(Ok(_))))
+    }
+
+    pub(crate) fn play_overlay_sound(&mut self, id: Id) {
+        if let Some(sound) = self.overlay_sounds().into_iter().find(|s| s.id == id) {
+            self.send_sound(&sound);
+        }
+    }
+
     /// Save the entrance sound for a server (0: All Servers) to your Discord
     /// settings, or take it away.
-    fn set_entrance_sound(&mut self, guild: Id, sound: Option<(Id, Id)>) {
+    pub(super) fn set_entrance_sound(&mut self, guild: Id, sound: Option<(Id, Id)>) {
         match self.account_proto.set_join_sound(guild, sound) {
             Ok(patch) => {
                 self.apply_proto_settings();
@@ -504,6 +602,12 @@ impl RustCord {
         self.play_sound_from(id, volume, None);
     }
 
+    /// A Soundmoji plays at its own volume and the output's: the soundboard
+    /// slider is for calls.
+    pub(crate) fn play_soundmoji(&mut self, id: Id, volume: f32) {
+        self.fetch_and_play(id, volume.clamp(0.0, 1.0) * crate::audio::slider_gain(self.voice_ui.prefs.output_volume), None);
+    }
+
     /// The call you're in, as [`PendingSound`] keeps it.
     fn sound_call(&self) -> Option<(Id, Option<Instant>)> {
         self.voice.as_ref().map(|v| (v.channel, v.connected_at))
@@ -511,7 +615,11 @@ impl RustCord {
 
     /// `user`: who played it in the call you're in (`None`: a preview).
     fn play_sound_from(&mut self, id: Id, volume: f32, user: Option<Id>) {
-        let gain = volume.clamp(0.0, 1.0) * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
+        let gain = volume.clamp(0.0, 1.0) * crate::audio::slider_gain(self.voice_ui.prefs.soundboard_volume) * crate::audio::slider_gain(self.voice_ui.prefs.output_volume);
+        self.fetch_and_play(id, gain, user);
+    }
+
+    fn fetch_and_play(&mut self, id: Id, gain: f32, user: Option<Id>) {
         let url = Sound::url(id);
         match self.audio.cache.get(&url).cloned() {
             Some(bytes) => self.audio.play_user_effect(bytes, gain, user.map(|u| u.0)),
@@ -595,7 +703,7 @@ impl RustCord {
     /// You hear it through the normal soundboard playback, not this.
     fn sound_to_mic(&mut self, sound: &Sound, o: &mic::Options) {
         let Some(call) = self.mic_call() else { return };
-        let gain = o.gain(sound.volume, self.voice_ui.prefs.soundboard_volume);
+        let gain = o.gain(sound.volume, crate::audio::slider_gain(self.voice_ui.prefs.soundboard_volume) * 100.0);
         if gain <= 0.0 {
             return;
         }
@@ -667,10 +775,8 @@ impl RustCord {
             }
             Route::Mic => {}
             Route::Discord => {
-                let mut body = serde_json::json!({ "sound_id": sound.id.to_string() });
-                if let Some(g) = sound.guild {
-                    body["source_guild_id"] = Value::String(g.to_string());
-                }
+                let custom = sound.emoji_id.and_then(|id| self.store.guilds.values().flat_map(|g| &g.guild.emojis).find(|e| e.id == Some(id)));
+                let body = send_body(sound, custom.and_then(|e| e.name.as_deref()));
                 let path = format!("/channels/{channel}/send-soundboard-sound");
                 if plugin.is_some() {
                     // (Its status tells a refusal, which the mic takes over, from other failures.)
@@ -751,7 +857,8 @@ impl RustCord {
         let Some((anchor, opened)) = self.soundboard.open else { return };
         // Choosing an entrance sound (Settings) needs no call.
         let choosing = self.soundboard.choose_for;
-        if self.voice.is_none() && choosing.is_none() {
+        let inserting = self.soundboard.insert_into.filter(|_| choosing.is_none());
+        if self.voice.is_none() && choosing.is_none() && inserting.is_none() {
             self.soundboard.open = None;
             return;
         }
@@ -760,7 +867,13 @@ impl RustCord {
             Some(Ok(Value::Array(list))) => list.iter().filter_map(|s| Sound::parse(s, None)).collect(),
             _ => Vec::new(),
         };
-        let call_guild = if choosing.is_some() { None } else { self.voice.as_ref().and_then(|v| v.guild) };
+        let channel = inserting.and_then(|c| self.store.channels.get(&c));
+        let external = channel.is_some_and(|c| self.store.channel_perms(c).is_none_or(|p| p & USE_EXTERNAL_SOUNDS != 0));
+        let call_guild = match inserting {
+            _ if choosing.is_some() => None,
+            Some(_) => channel.and_then(|c| c.guild_id),
+            None => self.voice.as_ref().and_then(|v| v.guild),
+        };
         let nitro = self.store.me.as_ref().and_then(|m| m.premium_type).is_some_and(|p| p > 0);
         let entrance_nitro = self.can_use_entrance_sounds();
         // Sections: the call's server first, then the rest by name.
@@ -779,7 +892,7 @@ impl RustCord {
         let all_available = self.fake_nitro().is_some();
         // MicSoundboard makes every sound usable: those Discord's soundboard
         // won't play here go through your mic, and say so.
-        let plugin = self.mic_soundboard().filter(|_| choosing.is_none());
+        let plugin = self.mic_soundboard().filter(|_| choosing.is_none() && inserting.is_none());
         let facts = plugin.as_ref().and_then(|_| self.call_facts());
         let through_mic = |s: &Sound| match (&plugin, facts) {
             (Some(o), Some(f)) => o.always_mic || !mic::discord_allows(&for_sound(f, s, call_guild)),
@@ -788,6 +901,7 @@ impl RustCord {
         // (An entrance sound can come from any server, with Nitro; Discord
         // hides the sounds you couldn't play there.)
         let usable = |s: &Sound| match choosing {
+            _ if inserting.is_some() => soundmoji_usable(s, call_guild, nitro, external),
             Some(_) => s.available && entrance_nitro,
             None if plugin.is_some() => true,
             None => (s.available || all_available) && (s.guild.is_none() || s.guild == call_guild || nitro),
@@ -814,6 +928,7 @@ impl RustCord {
         let can_favourite = self.compose.frecency.is_some() && !self.api_busy("expr:fav");
         let mut fav_click: Option<(Id, bool)> = None;
 
+        let editable: HashSet<Id> = self.soundboard.guild_sounds.iter().flat_map(|(g, l)| l.iter().filter(|s| self.can_edit_sound(*g, &s.raw))).map(|s| s.id).collect();
         let mut send: Option<Sound> = None;
         let mut preview: Option<Sound> = None;
         let mut search = std::mem::take(&mut self.soundboard.search);
@@ -990,6 +1105,12 @@ impl RustCord {
                                     } else {
                                         resp.on_hover_text(crate::i18n::tr("Get Nitro to use sounds from other servers"))
                                     };
+                                    super::expression_favorites::context_click(&resp, || super::expression_favorites::FavTarget::Sound {
+                                        id: s.id,
+                                        guild: s.guild.filter(|g| *g != Id(0)),
+                                        edit: editable.contains(&s.id),
+                                        entrance: s.available && entrance_nitro && inserting.is_none() && choosing.is_none(),
+                                    });
                                     if resp.clicked() && ok && !previewed {
                                         send = Some((*s).clone());
                                     }
@@ -1052,15 +1173,22 @@ impl RustCord {
             return;
         }
         if let Some(s) = send {
-            self.send_sound(&s);
+            match inserting {
+                Some(channel) => {
+                    self.insert_into_composer(channel, &s.token());
+                    self.soundboard.open = None;
+                }
+                None => self.send_sound(&s),
+            }
         }
         if let Some((id, add)) = fav_click {
             self.edit_favorites(super::expression_favorites::FavEdit::Sound(id, add), false);
         }
         let rect = area.response.rect;
         let frame = ctx.cumulative_pass_nr();
-        let outside = frame > opened && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !anchor.contains(p)));
-        if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let menu = super::expression_favorites::menu_open(ctx);
+        let outside = frame > opened && !menu && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !anchor.contains(p)));
+        if outside || !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.soundboard.open = None;
         }
     }
@@ -1112,6 +1240,28 @@ mod mute_tests {
     use super::*;
 
     #[test]
+    fn a_soundmoji_from_elsewhere_takes_nitro_and_use_external_sounds() {
+        let sound = |guild: Option<u64>| Sound::parse(&serde_json::json!({ "sound_id": "9", "name": "a" }), guild.map(Id)).unwrap();
+        let (default, here, other) = (sound(None), sound(Some(1)), sound(Some(2)));
+        for s in [&default, &here] {
+            assert!(soundmoji_usable(s, Some(Id(1)), false, false));
+        }
+        assert!(!soundmoji_usable(&other, Some(Id(1)), false, true), "no Nitro");
+        assert!(!soundmoji_usable(&other, Some(Id(1)), true, false), "not allowed here");
+        assert!(soundmoji_usable(&other, Some(Id(1)), true, true));
+        assert!(soundmoji_usable(&other, None, true, false), "a DM asks no permission");
+        assert_eq!(here.token(), "<sound:1:9>");
+        assert_eq!(default.token(), "<sound:0:9>");
+    }
+
+    #[test]
+    fn a_soundmoji_is_found_in_its_message() {
+        let message: discord::model::Message = serde_json::from_value(serde_json::json!({ "soundboard_sounds": [{ "sound_id": "7", "name": "quack", "guild_id": "3" }] })).unwrap();
+        assert_eq!(message_sound(&message, Id(7)).map(|s| (s.name, s.guild)), Some(("quack".to_string(), Some(Id(3)))));
+        assert!(message_sound(&message, Id(8)).is_none());
+    }
+
+    #[test]
     fn cancelling_one_sender_preserves_other_senders_of_the_same_sound() {
         let mut board = Soundboard::default();
         let sound = |user| PendingSound { gain: 1.0, user: Some(Id(user)), call: Some((Id(10), None)) };
@@ -1138,5 +1288,14 @@ mod mute_tests {
         assert!(!sound.allowed(Some((Id(10), Some(joined + Duration::from_secs(5)))), false, false));
         let preview = PendingSound { gain: 1.0, user: None, call: None };
         assert!(preview.allowed(None, true, true), "local picker previews are independent of call playback");
+    }
+
+    #[test]
+    fn a_sound_is_sent_as_discord_writes_it() {
+        let default = Sound { id: Id(1), name: "quack".into(), volume: 1.0, emoji_id: None, emoji_name: Some("🦆".into()), guild: None, available: true, raw: Value::Null };
+        assert_eq!(send_body(&default, None).to_string(), r#"{"sound_id":"1","emoji_id":null,"emoji_name":"🦆"}"#);
+        let custom = Sound { emoji_id: Some(Id(7)), emoji_name: None, guild: Some(Id(9)), ..default };
+        assert_eq!(send_body(&custom, Some("blob")).to_string(), r#"{"sound_id":"1","emoji_id":"7","emoji_name":"blob","source_guild_id":"9"}"#);
+        assert_eq!(send_body(&custom, None).to_string(), r#"{"sound_id":"1","emoji_id":"7","source_guild_id":"9"}"#);
     }
 }

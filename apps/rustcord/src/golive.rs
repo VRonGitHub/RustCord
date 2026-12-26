@@ -145,6 +145,8 @@ pub struct GoLive {
     requested_at: Instant,
     /// Your own picture on your tile.
     preview: LivePicture,
+    /// When the picture others see is posted next.
+    pub upload: crate::golive_upload::PreviewUpload,
 }
 
 impl GoLive {
@@ -209,7 +211,7 @@ impl Watching {
         if self.muted {
             0.0
         } else {
-            self.volume
+            crate::audio::slider_gain(self.volume * 100.0)
         }
     }
 }
@@ -241,13 +243,42 @@ impl StreamCard {
 /// How long the "Streaming Now" card stays once the pointer is off both its row and the card.
 const CARD_GRACE: f64 = 0.3;
 
+/// One stream's preview picture and when to ask for it again (web's store).
+#[derive(Default)]
+pub struct StreamPreview {
+    due: Option<Instant>,
+    url: Option<String>,
+    failures: u32,
+}
+
+impl StreamPreview {
+    fn wants_fetch(&self, now: Instant) -> bool {
+        self.due.is_none_or(|due| now >= due)
+    }
+
+    /// A picture's address lasts 120 s; after a failure the old one is kept and the wait grows by 10 s each time.
+    fn answered(&mut self, url: Option<String>, now: Instant) {
+        match url {
+            Some(url) => {
+                self.url = Some(url);
+                self.failures = 0;
+                self.due = Some(now + Duration::from_secs(120));
+            }
+            None => {
+                self.failures = self.failures.saturating_add(1);
+                self.due = Some(now + Duration::from_secs(10) * self.failures);
+            }
+        }
+    }
+}
+
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
     /// The channel list's "Streaming Now" card.
     pub card: Option<StreamCard>,
-    /// Stream preview pictures by stream key: (asked at, picture URL).
-    pub previews: HashMap<String, (Instant, Option<String>)>,
+    /// Stream preview pictures by stream key.
+    pub previews: HashMap<String, StreamPreview>,
     /// Watch this person once the call you're joining is up.
     pub pending_watch: Option<(Id, Id)>,
     /// The voice channel's text chat is open beside the call.
@@ -329,7 +360,7 @@ impl MessagePreviews {
     const MAX: usize = 3;
     const LINGER: Duration = Duration::from_secs(10);
 
-    pub fn push(&mut self, m: &discord::model::Message, text: String) {
+    pub fn push(&mut self, m: &discord::model::Message, avatar: String, text: String) {
         if self.channel != Some(m.channel_id) {
             self.shown.clear();
             self.channel = Some(m.channel_id);
@@ -337,7 +368,7 @@ impl MessagePreviews {
         if self.shown.len() == Self::MAX {
             self.shown.remove(0);
         }
-        self.shown.push((m.id, m.author.avatar_or_default(64), text));
+        self.shown.push((m.id, avatar, text));
         self.until = Some(Instant::now() + Self::LINGER);
     }
 
@@ -730,6 +761,7 @@ impl RustCord {
             viewers: Vec::new(),
             requested_at: Instant::now(),
             preview: LivePicture::default(),
+            upload: Default::default(),
         });
     }
 
@@ -1231,6 +1263,7 @@ impl RustCord {
         }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
+            self.stream_preview_upload_tick();
             // Every 10 s: what's flowing (for diagnosing quality reports).
             static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
             let due = LAST.lock().map(|mut l| {
@@ -1496,8 +1529,9 @@ impl RustCord {
     /// `streamer`'s stream volume (0–2), applied at once; remembered for that
     /// streamer and saved when `save` (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
+        let max_vol = self.volume_booster_max() / 100.0;
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, max_vol);
         if let Some(h) = &w.handle {
             h.set_volume(w.playback_volume());
         }
@@ -1703,24 +1737,23 @@ impl RustCord {
         }
     }
 
-    /// The picture Discord shows for a live stream (refreshed every minute while
-    /// something shows it): `GET /streams/<key>/preview` → `{ "url": … }`.
+    /// The picture Discord shows for a live stream (refreshed every two minutes
+    /// while something shows it): `GET /streams/<key>/preview` → `{ "url": … }`.
     pub fn stream_preview(&mut self, key: &str) -> Option<String> {
         let tag = format!("stream_preview:{key}");
         if let Some(r) = self.api_take(&tag) {
+            if let Err(e) = &r {
+                log::info!("stream preview: {e}");
+            }
             let url = r.ok().and_then(|v| v["url"].as_str().map(String::from));
-            let at = self.golive_ui.previews.get(key).map(|(at, _)| *at).unwrap_or_else(Instant::now);
-            let keep = url.or_else(|| self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone()));
-            self.golive_ui.previews.insert(key.to_string(), (at, keep));
+            self.golive_ui.previews.entry(key.to_string()).or_default().answered(url, Instant::now());
         }
-        let stale = self.golive_ui.previews.get(key).is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60));
+        let stale = self.golive_ui.previews.get(key).is_none_or(|p| p.wants_fetch(Instant::now()));
         if stale && !self.api_busy(&tag) {
-            let old = self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone());
-            self.golive_ui.previews.insert(key.to_string(), (Instant::now(), old));
             let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             self.api(&tag, reqwest::Method::GET, format!("/streams/{key}/preview?version={version}"), None);
         }
-        self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone())
+        self.golive_ui.previews.get(key).and_then(|p| p.url.clone())
     }
 
     /// What `user` is doing, for stream cards and the stream header:
@@ -2596,6 +2629,21 @@ fn ids(v: &Value) -> Vec<Id> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stream_preview_waits_longer_after_each_failure() {
+        let start = Instant::now();
+        let mut p = StreamPreview::default();
+        assert!(p.wants_fetch(start));
+        p.answered(Some("a".into()), start);
+        assert!(!p.wants_fetch(start + Duration::from_secs(119)));
+        assert!(p.wants_fetch(start + Duration::from_secs(120)));
+        p.answered(None, start);
+        p.answered(None, start);
+        assert!(!p.wants_fetch(start + Duration::from_secs(19)));
+        assert!(p.wants_fetch(start + Duration::from_secs(20)));
+        assert_eq!(p.url.as_deref(), Some("a"));
+    }
 
     #[test]
     fn a_dropped_stream_connection_is_opened_again() {

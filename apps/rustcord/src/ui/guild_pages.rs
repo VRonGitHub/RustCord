@@ -5,10 +5,14 @@
 //! Event flow.
 
 use super::button::Look;
+use super::members_bulk::{self, Filters};
 use super::paint_avatar;
 use crate::app::RustCord;
+use super::event_series::Ask;
+use crate::event_series::{self, Change, Occurrence};
 use crate::store::{ScheduledEvent, Store};
 use crate::style::{bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW, Theme};
+use std::collections::BTreeSet;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
 use discord::model::{channel_kind, permissions, Guild, Id, Role, User};
 use eframe::egui::{
@@ -45,7 +49,7 @@ pub(super) const BANNER_H: f32 = 130.0;
 /// Boosts each level needs, in total (Discord's thresholds).
 pub const LEVELS: [u32; 3] = [2, 7, 14];
 // Segoe Fluent glyphs.
-const G_CALENDAR: &str = "\u{E787}";
+pub(super) const G_CALENDAR: &str = "\u{E787}";
 const G_PIN: &str = "\u{E707}";
 const G_LINK: &str = "\u{E71B}";
 const G_LEFT: &str = "\u{E76B}";
@@ -115,6 +119,8 @@ pub struct EventsPopup {
     confirm: Option<(Id, bool)>,
     /// Cancel Event, waiting for its "are you sure".
     cancel: Option<Id>,
+    /// What is asked about an event that repeats.
+    pub(super) series: Option<super::event_series::Ask>,
     /// The cards, the server's name and icon, and the (events version, day)
     /// they were made for.
     cards: Vec<EventCard>,
@@ -136,10 +142,17 @@ impl EventsPopup {
             copied: None,
             confirm: None,
             cancel: None,
+            series: None,
             cards: Vec::new(),
             guild_info: (String::new(), None),
             cards_for: None,
         }
+    }
+
+    /// Edit Event, for this one.
+    pub(super) fn edit(&mut self, e: &ScheduledEvent) {
+        self.detail = None;
+        self.create = Some(EventDraft::of(e));
     }
 }
 
@@ -266,6 +279,7 @@ impl Repeat {
             "frequency": 3,
             "interval": 1,
             "by_weekday": null,
+            "by_n_weekday": null,
             "by_month": null,
             "by_month_day": null,
             "by_year_day": null,
@@ -289,6 +303,10 @@ impl Repeat {
             }
             Repeat::Daily => {}
             Repeat::Weekdays => rule["by_weekday"] = json!(weekdays_rule(start)),
+        }
+        // (The key is only there for a monthly rule; its place in the order is web's.)
+        if let Some(rule) = rule.as_object_mut() {
+            rule.retain(|k, v| k != "by_n_weekday" || !v.is_null());
         }
         rule
     }
@@ -366,15 +384,11 @@ impl EventDraft {
         d.location = e.location.clone();
         d.name = e.name.clone();
         d.description = e.description.clone();
-        let at = |t: DateTime<Utc>| {
-            let l = t.with_timezone(&Local);
-            (l.date_naive(), l.hour() * 60 + l.minute())
-        };
         if let Some(s) = e.start {
-            (d.start_date, d.start_min) = at(s);
+            (d.start_date, d.start_min) = local_day(s);
         }
         if let Some(end) = e.end {
-            (d.end_date, d.end_min) = at(end);
+            (d.end_date, d.end_min) = local_day(end);
         }
         if let (Some(rule), Some(start)) = (&e.recurrence, d.start()) {
             d.repeat = Repeat::of(rule, start);
@@ -417,28 +431,32 @@ impl EventDraft {
         None
     }
 
-    /// POST /guilds/{id}/scheduled-events body.
+    /// The body of POST /guilds/{id}/scheduled-events, and of the PATCH when
+    /// editing, which also nulls what the event's kind doesn't have.
     fn body(&self) -> Option<Value> {
         let iso = |t: DateTime<Local>| t.with_timezone(&Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let mut body = json!({
-            "name": self.name.trim(),
-            "privacy_level": 2,
-            "entity_type": self.kind,
-            "scheduled_start_time": iso(self.start()?),
-        });
-        if !self.description.trim().is_empty() {
-            body["description"] = json!(self.description.trim());
-        }
-        if self.kind == 3 {
-            body["entity_metadata"] = json!({ "location": self.location.trim() });
-            body["scheduled_end_time"] = json!(iso(self.end()?));
-        } else {
-            body["channel_id"] = json!(self.channel?.to_string());
-        }
+        let external = self.kind == 3;
+        let mut body = json!({ "name": self.name.trim(), "description": self.description.trim() });
         match &self.cover {
             Cover::New { data_uri, .. } => body["image"] = json!(data_uri),
             Cover::Removed => body["image"] = Value::Null,
             Cover::Keep => {}
+        }
+        body["privacy_level"] = json!(2);
+        body["scheduled_start_time"] = json!(iso(self.start()?));
+        if external {
+            body["scheduled_end_time"] = json!(iso(self.end()?));
+        }
+        body["entity_type"] = json!(self.kind);
+        if !external {
+            body["channel_id"] = json!(self.channel?.to_string());
+        } else if self.editing.is_some() {
+            body["channel_id"] = Value::Null;
+        }
+        if external {
+            body["entity_metadata"] = json!({ "location": self.location.trim() });
+        } else if self.editing.is_some() {
+            body["entity_metadata"] = Value::Null;
         }
         // (Always there, null when it doesn't repeat, as Discord web sends it.)
         body["recurrence_rule"] = self.repeat.rule(self.start()?);
@@ -455,7 +473,7 @@ pub struct MembersPage {
     /// The search the rows are for.
     pub query: String,
     /// Discord's member sort: 1 newest members, 2 oldest members, 3 newest
-    /// accounts, 4 oldest accounts.
+    /// accounts, 4 oldest accounts; 0 until one is picked (newest first).
     pub sort: u8,
     pub page: usize,
     pub per_page: usize,
@@ -472,6 +490,14 @@ pub struct MembersPage {
     pub retry_at: Option<Instant>,
     /// Showing members RustCord already knew (member search failed).
     pub fallback: bool,
+    /// What the column headings filter by, and what the rows are for.
+    pub filters: Filters,
+    pub sent: Filters,
+    /// Ticked for a bulk action.
+    pub selected: BTreeSet<Id>,
+    /// The server's invite codes, for the Join Method filter (asked for when
+    /// it first opens).
+    pub invites: Option<Result<Vec<String>, String>>,
 }
 
 impl MembersPage {
@@ -481,7 +507,7 @@ impl MembersPage {
             search: String::new(),
             edited: None,
             query: String::new(),
-            sort: 1,
+            sort: 0,
             page: 0,
             per_page: 12,
             rows: Vec::new(),
@@ -493,7 +519,21 @@ impl MembersPage {
             error: None,
             retry_at: None,
             fallback: false,
+            filters: Filters::default(),
+            sent: Filters::default(),
+            selected: BTreeSet::new(),
+            invites: None,
         }
+    }
+
+    /// Take out members who are gone from the server.
+    pub(super) fn drop_members(&mut self, gone: &[Id]) {
+        let before = self.rows.len();
+        self.rows.retain(|r| !gone.contains(&r.user.id));
+        let removed = (before - self.rows.len()) as u64;
+        self.total = self.total.map(|t| t.saturating_sub(removed));
+        self.selected.retain(|u| !gone.contains(u));
+        self.page = self.page.min(self.rows.len().saturating_sub(1) / self.per_page);
     }
 }
 
@@ -506,6 +546,10 @@ pub struct MemberRow {
     pub invite: Option<String>,
     /// Discord's join source type (bot, discovery, invite, vanity URL…).
     pub source: Option<u64>,
+    /// The Signals column: timeout end, unusual DM activity mark, member flags.
+    pub timeout_until: Option<DateTime<Utc>>,
+    pub unusual_dm: Option<DateTime<Utc>>,
+    pub flags: u64,
 }
 
 /// A scheduled event, as the Events popup shows it.
@@ -532,10 +576,19 @@ struct EventCard {
     /// it's on or in a server you only preview).
     rsvp: Option<bool>,
     image: Option<String>,
-    /// Who made it, their name here, and their role colour.
-    creator: Option<(User, String, Option<Color32>)>,
+    /// Who made it, their server avatar, name, and role colour.
+    creator: Option<(Id, String, String, Option<Color32>)>,
     /// "Repeats every Tuesday", under the time, for a recurring event.
     repeats: Option<String>,
+    /// The one of a series this shows.
+    one: Option<Occurrence>,
+}
+
+impl EventCard {
+    /// This one doesn't take place.
+    fn canceled(&self) -> bool {
+        self.one.as_ref().is_some_and(|o| o.canceled)
+    }
 }
 
 // ---- small helpers ------------------------------------------------------
@@ -544,8 +597,14 @@ fn parse_time(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
 
-fn local_at(date: NaiveDate, minutes: u32) -> Option<DateTime<Local>> {
+pub(super) fn local_at(date: NaiveDate, minutes: u32) -> Option<DateTime<Local>> {
     date.and_hms_opt(minutes / 60, minutes % 60, 0).and_then(|n| Local.from_local_datetime(&n).earliest())
+}
+
+/// The local day and minute of `t`, as the form's fields hold them.
+pub(super) fn local_day(t: DateTime<Utc>) -> (NaiveDate, u32) {
+    let l = t.with_timezone(&Local);
+    (l.date_naive(), l.hour() * 60 + l.minute())
 }
 
 fn clock(minutes: u32) -> String {
@@ -567,9 +626,40 @@ fn ago(secs: i64) -> String {
     crate::i18n::trf(if n == 1 { one } else { many }, &[("n", &n)])
 }
 
+/// A date and a time side by side (Create Event's Start and End).
+pub(super) fn date_time_row(ui: &mut Ui, t: &Theme, [label_d, label_t]: [&str; 2], date: &mut NaiveDate, mins: &mut u32, salt: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let half = (ui.available_width() - 12.0) / 2.0;
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            field_label(ui, t, label_d, true);
+            ui.scope(|ui| {
+                input_look(ui, t);
+                ui.add_sized(
+                    vec2(half, 38.0),
+                    egui_extras::DatePickerButton::new(date).id_salt(&format!("{salt}_date")).calendar_week(false).show_icon(false).format("%-d %b %Y"),
+                );
+            });
+        });
+        ui.vertical(|ui| {
+            ui.set_width(half);
+            field_label(ui, t, label_t, true);
+            ui.scope(|ui| {
+                input_look(ui, t);
+                crate::ui::select::Select::from_id_salt(format!("{salt}_time")).width(half - 24.0).height(260.0).selected_text(RichText::new(clock(*mins)).size(14.5)).show_ui(ui, |ui| {
+                    for m in (0..1440).step_by(15) {
+                        crate::ui::select::option_value(ui, mins, m, clock(m));
+                    }
+                });
+            });
+        });
+    });
+}
+
 /// "Today at 7:00 PM", "Tomorrow at …" (Discord's calendar words), else
 /// "Sat, Nov 8 · 7:00 PM".
-fn event_when(start: DateTime<Utc>) -> String {
+pub(super) fn event_when(start: DateTime<Utc>) -> String {
     let l = start.with_timezone(&Local);
     crate::dates::day_words(&l).unwrap_or_else(|| {
         format!("{} · {}", crate::dates::format(&l, crate::dates::Format::ShortWeekdayDate), crate::dates::format(&l, crate::dates::Format::Time))
@@ -877,8 +967,15 @@ fn event_cards(store: &Store, guild: Id) -> Vec<EventCard> {
                 2 => (icon::SPEAK, channel.unwrap_or_else(|| crate::i18n::tr("Voice channel").into())),
                 _ => (G_PIN, e.location.clone()),
             };
+            // (Of a series, the next one, wherever that was moved to.)
+            let one = event_series::next(e);
+            let (start, end) = one.as_ref().map_or((e.start, e.end), |o| (Some(o.start), o.end));
+            let mut when = start.map(event_when).unwrap_or_default();
+            if one.as_ref().is_some_and(|o| o.canceled) {
+                when = format!("{when}, {}", crate::i18n::tr("Canceled"));
+            }
             // Discord: only the time when it ends the day it starts.
-            let ends = match (e.start, e.end) {
+            let ends = match (start, end) {
                 (Some(s), Some(end)) if s.with_timezone(&Local).date_naive() == end.with_timezone(&Local).date_naive() => {
                     crate::dates::format(&end.with_timezone(&Local), crate::dates::Format::Time)
                 }
@@ -892,28 +989,30 @@ fn event_cards(store: &Store, guild: Id) -> Vec<EventCard> {
             };
             let creator = e.creator_id.and_then(|u| store.users.get(&u)).map(|u| {
                 let color = store.members.get(&(guild, u.id)).and_then(|m| store.role_color(Some(guild), &m.roles)).map(rgb);
-                (u.clone(), store.name_in(Some(guild), None, u), color)
+                let look = store.members.get(&(guild, u.id)).and_then(|m| m.look.as_deref());
+                (u.id, super::avatar_uri_in(Some(guild), look, u, 64, false), store.name_in(Some(guild), None, u), color)
             });
             EventCard {
                 id: Some(e.id),
                 kind: e.entity_type,
                 live: e.live(),
-                start: e.start,
+                start,
                 name: e.name.clone(),
                 description: e.description.clone(),
                 blurb,
-                when: e.start.map(event_when).unwrap_or_default(),
+                when,
                 ends,
                 place_glyph,
                 place,
                 interested: store.event_counts.get(&e.id).copied(),
-                rsvp: (!e.live() && !store.lurking.contains(&guild)).then(|| store.my_rsvps.contains(&e.id)),
+                rsvp: (!e.live() && !store.lurking.contains(&guild)).then(|| store.interested_in(e.id, one.as_ref().map(|o| o.id))),
                 image: e.image.as_ref().map(|h| format!("https://cdn.discordapp.com/guild-events/{}/{h}.png?size=512", e.id)),
                 creator,
                 repeats: e.recurrence.as_ref().zip(e.start).and_then(|(rule, s)| {
                     let s = s.with_timezone(&Local);
                     Repeat::of(rule, s).repeats(s)
                 }),
+                one,
             }
         })
         .collect()
@@ -1042,6 +1141,14 @@ enum EventMenuAct {
     Start,
     CopyLink,
     CopyId,
+    Report,
+    /// Of a series, only the one shown: move it, call it off, put it back,
+    /// its own link; or the dates still to come.
+    EditOne,
+    CancelOne,
+    RestoreOne,
+    LinkOne,
+    Future,
 }
 
 /// An event's button, `h` tall and right-aligned at `right` on the line at
@@ -1159,7 +1266,7 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool, c
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     // When, and who made it and how many are interested.
                     let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
-                    let (text, c) = if e.live { (live_label(e.kind), GREEN) } else { (e.when.as_str(), t.text_muted) };
+                    let (text, c) = if e.live { (live_label(e.kind), GREEN) } else { (e.when.as_str(), if e.canceled() { t.danger } else { t.text_muted }) };
                     ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(16.0), c);
                     ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, text, bold_font(13.0), c);
                     if let Some(repeats) = &e.repeats {
@@ -1175,9 +1282,9 @@ fn event_card(ui: &mut Ui, t: &Theme, e: &EventCard, width: f32, manage: bool, c
                         ui.painter().galley(pos2(pill.right() - 8.0 - g.size().x, r.center().y - g.size().y / 2.0), g, t.text_normal);
                         x = pill.left() - 6.0;
                     }
-                    if let Some((u, name, _)) = &e.creator {
+                    if let Some((_, avatar, name, _)) = &e.creator {
                         let av = Rect::from_center_size(pos2(x - 9.0, r.center().y), vec2(18.0, 18.0));
-                        paint_avatar(ui, av, Some(u.avatar_or_default(64)), name);
+                        paint_avatar(ui, av, Some(avatar.clone()), name);
                     }
                     ui.add_space(12.0);
                     let g = ui.painter().layout(e.name.clone(), crate::style::medium(19.0), t.header_primary, iw);
@@ -1236,25 +1343,36 @@ fn confirm_event(ctx: &egui::Context, t: &Theme, start: bool, name: &str) -> Opt
     }
 }
 
-/// Body of POST /guilds/{id}/members-search (see the report for what is
-/// assumed about it).
-fn members_search_body(query: &str, sort: u8, limit: u32, cursor: Option<&MemberRow>) -> Value {
-    let mut body = json!({ "limit": limit, "sort": sort, "or_query": {}, "and_query": {} });
+/// One letter doesn't filter results. Don't repeat the unfiltered request as typing starts.
+pub(super) fn member_query(query: &str) -> &str {
     let q = query.trim();
-    if !q.is_empty() {
-        if q.len() >= 15 && q.chars().all(|c| c.is_ascii_digit()) {
-            body["and_query"] = json!({ "user_id": { "or_query": [q] } });
-        } else {
-            body["and_query"] = json!({ "usernames": { "or_query": [q] } });
+    if q.chars().nth(1).is_some() { q } else { "" }
+}
+
+/// Body of POST /guilds/{id}/members-search. `sort` 0: none picked yet;
+/// `cursor`: the last row held, to ask for what follows it.
+pub(super) fn members_search_body(query: &str, sort: u8, limit: u32, cursor: Option<&MemberRow>) -> Value {
+    let mut and_query = serde_json::Map::new();
+    let query = member_query(query);
+    if !query.is_empty() {
+        let (ids, names): (Vec<&str>, Vec<&str>) = query.split(',').map(str::trim).filter(|p| !p.is_empty()).partition(|p| p.len() >= 15 && p.chars().all(|c| c.is_ascii_digit()));
+        if !names.is_empty() {
+            and_query.insert("usernames".into(), json!({ "or_query": names }));
+        }
+        if !ids.is_empty() {
+            and_query.insert("user_id".into(), json!({ "or_query": ids }));
         }
     }
-    if let (Some(last), true) = (cursor, sort <= 2) {
-        let at = json!({
+    let mut body = json!({ "or_query": {}, "and_query": and_query });
+    if sort > 0 {
+        body["sort"] = json!(sort);
+    }
+    body["limit"] = json!(limit);
+    if let Some(last) = cursor {
+        body["after"] = json!({
             "guild_joined_at": last.joined.map(|j| j.timestamp_millis()).unwrap_or(0),
             "user_id": last.user.id.to_string(),
         });
-        // Newest first: the next page joined before the last row.
-        body[if sort == 2 { "after" } else { "before" }] = at;
     }
     body
 }
@@ -1274,6 +1392,9 @@ fn parse_member_rows(v: &Value) -> Vec<MemberRow> {
                 joined: mem["joined_at"].as_str().and_then(parse_time),
                 invite: m["source_invite_code"].as_str().filter(|s| !s.is_empty()).map(String::from),
                 source: m["join_source_type"].as_u64(),
+                timeout_until: mem["communication_disabled_until"].as_str().and_then(parse_time),
+                unusual_dm: mem["unusual_dm_activity_until"].as_str().and_then(parse_time),
+                flags: mem["flags"].as_u64().unwrap_or(0),
             })
         })
         .collect()
@@ -1285,13 +1406,14 @@ fn join_method(row: &MemberRow) -> (Option<&'static str>, String) {
         return (Some(G_LINK), code.clone());
     }
     let text = match row.source {
-        Some(1) => "Bot",
+        Some(1) => "Bot Invite",
         Some(2) => "Integration",
         Some(3) => "Server Discovery",
         Some(4) => "Student Hub",
-        Some(5) => "Invite",
+        Some(5) => "Server Invite",
         Some(6) => "Vanity URL",
-        Some(7) => "Manual approval",
+        Some(7) => "Manual Verification",
+        Some(8) => "Linked Channel",
         _ => "Unknown",
     };
     (None, crate::i18n::tr(text).to_string())
@@ -1345,7 +1467,7 @@ pub(super) fn modal_frame_on(ctx: &egui::Context, t: &Theme, id: &str, order: Or
     let dim = egui::Area::new(egui::Id::new((id, "dim"))).order(order).fixed_pos(screen.min).show(ctx, |ui| {
         let (_, r) = ui.allocate_exact_size(screen.size(), Sense::click());
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(170));
-        r.clicked()
+        r.clicked() && !ctx.memory(|m| m.any_popup_open())
     });
     let area = egui::Area::new(egui::Id::new(id)).order(order).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
         Frame::none()
@@ -1412,7 +1534,7 @@ impl RustCord {
             GuildPage::Shop => {
                 let tag = format!("gp:shop:{guild}");
                 if !self.api_busy(&tag) {
-                    self.api(&tag, Method::GET, format!("/guilds/{guild}/products"), None);
+                    self.api(&tag, Method::GET, format!("/guilds/{guild}/products/listings"), None);
                 }
             }
             GuildPage::Members => {
@@ -1610,8 +1732,12 @@ impl RustCord {
         if shop && header_row(ui, t, Some(icon::SHOP), "Server Shop", shown == Some(GuildPage::Shop)).clicked() {
             open = Some(Some(GuildPage::Shop));
         }
-        if members && header_row(ui, t, Some(icon::PEOPLE), "Members", shown == Some(GuildPage::Members)).clicked() {
-            open = Some(Some(GuildPage::Members));
+        if members {
+            let row = header_row(ui, t, Some(icon::PEOPLE), "Members", shown == Some(GuildPage::Members));
+            super::sidebar::mention_badge(ui, pos2(row.rect.right() - 24.0, row.rect.center().y), self.applications_waiting(gid) as u32);
+            if row.clicked() {
+                open = Some(Some(GuildPage::Members));
+            }
         }
         if header_row(ui, t, Some(icon::BOOST), "Server Boosts", shown == Some(GuildPage::Boosts)).clicked() {
             open = Some(Some(GuildPage::Boosts));
@@ -1648,17 +1774,18 @@ impl RustCord {
     /// Ask Discord's member search for the current query (or the next page).
     fn members_fetch(&mut self, append: bool) {
         let Some(m) = self.guild_pages.members.as_mut() else { return };
-        // Sorting by account age can't page by join date: ask for more at once.
-        let (limit, cursor) = match (append, m.sort <= 2) {
-            (true, true) => (250, m.rows.last().cloned()),
-            (true, false) => ((m.rows.len() as u32 + 250).min(1000), None),
-            (false, _) => (250, None),
-        };
-        let append = append && cursor.is_some();
+        let cursor = if append { m.rows.last().cloned() } else { None };
+        let append = cursor.is_some();
         m.seq += 1;
         let tag = format!("gp:members:{}", m.seq);
-        let body = members_search_body(&m.search, m.sort, limit, cursor.as_ref());
-        m.query = m.search.trim().to_string();
+        let mut body = members_search_body(&m.search, m.sort, 250, cursor.as_ref());
+        m.filters.apply(&mut body, Utc::now());
+        // A new search starts with nothing ticked: a bulk action only takes who was seen.
+        if !append && (m.query != member_query(&m.search) || m.sent != m.filters) {
+            m.selected.clear();
+        }
+        m.sent = m.filters.clone();
+        m.query = member_query(&m.search).to_string();
         m.edited = None;
         m.loading = true;
         m.append = append;
@@ -1669,6 +1796,18 @@ impl RustCord {
         let path = format!("/guilds/{}/members-search", m.guild);
         self.api_results.retain(|k, _| !k.starts_with("gp:members:") || *k == tag);
         self.api(&tag, Method::POST, path, Some(body));
+    }
+
+    fn members_ask_invites(&mut self, gid: Id) {
+        self.api_get_once(&format!("gp:invites:{gid}"), format!("/guilds/{gid}/invites"));
+    }
+
+    fn members_take_invites(&mut self, gid: Id) {
+        let Some(result) = self.api_take(&format!("gp:invites:{gid}")) else { return };
+        let codes = result.map(|v| v.as_array().into_iter().flatten().filter_map(|i| i["code"].as_str().map(String::from)).collect());
+        if let Some(m) = self.guild_pages.members.as_mut() {
+            m.invites = Some(codes);
+        }
     }
 
     /// Pick up member search answers.
@@ -1733,6 +1872,7 @@ impl RustCord {
                 // Member search refused or unknown: show the members RustCord
                 // has already seen in this server instead.
                 let q = self.guild_pages.members.as_ref().map(|m| m.query.to_lowercase()).unwrap_or_default();
+                let unfiltered = self.guild_pages.members.as_ref().is_some_and(|m| m.sent == Filters::default());
                 let mut rows: Vec<MemberRow> = self
                     .store
                     .members
@@ -1740,8 +1880,10 @@ impl RustCord {
                     .filter(|((g, _), _)| *g == gid)
                     .filter_map(|((_, u), info)| {
                         let user = self.store.users.get(u)?.clone();
-                        Some(MemberRow { user, nick: info.nick.clone(), roles: info.roles.clone(), joined: None, invite: None, source: None })
+                        Some(MemberRow { user, nick: info.nick.clone(), roles: info.roles.clone(), joined: None, invite: None, source: None, timeout_until: None, unusual_dm: None, flags: 0 })
                     })
+                    // Filters can't be checked against what RustCord has seen.
+                    .filter(|_| unfiltered)
                     .filter(|r| {
                         q.is_empty()
                             || r.user.id.to_string() == q
@@ -1771,6 +1913,10 @@ impl RustCord {
         }
         self.members_poll(ui.ctx());
         page_header(ui, &t, "gp_members_header", "Members", Some(icon::PEOPLE), |_| {});
+        self.raid_card(ui, gid);
+        if self.applications_page(ui, gid) {
+            return;
+        }
         // A member's Mod View, beside the table (Discord's sidebar).
         if self.mod_view_shown() {
             egui::SidePanel::right("gp_mod_view")
@@ -1786,11 +1932,20 @@ impl RustCord {
         }
         let mut action = MembersAction::None;
         let now = Utc::now();
+        let can_ban = members_bulk::can_ban(self.store.guild_perms(gid));
+        // Who can be ticked: those you may ban.
+        let bannable: BTreeSet<Id> = match self.guild_pages.members.as_ref() {
+            Some(m) => m.rows.iter().map(|r| r.user.id).filter(|&u| can_ban && self.mod_outranks(gid, u)).collect(),
+            None => return,
+        };
+        let dated = self.store.has_perm(gid, 1 << 5);
+        let mut ask_invites = false;
+        CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
+        self.bulk_bar(ui, &t, gid);
         {
             let store = &self.store;
             let Some(m) = self.guild_pages.members.as_mut() else { return };
             let roles: &[Role] = store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
-            CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
                 crate::ui::scroll::vertical().id_salt("gp_members_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(16.0);
@@ -1803,7 +1958,7 @@ impl RustCord {
                     // Title, search, sort.
                     ui.allocate_ui_with_layout(vec2(full, 60.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(32.0);
-                        let title = if m.query.is_empty() && m.sort == 1 { "Recent Members" } else { "Members" };
+                        let title = if m.query.is_empty() && m.sort <= 1 && m.filters == Filters::default() { "Recent Members" } else { "Members" };
                         ui.label(RichText::new(crate::i18n::tr(title)).font(bold_font(16.0)).color(t.header_primary));
                         if let Some(n) = m.total {
                             ui.add_space(6.0);
@@ -1820,7 +1975,7 @@ impl RustCord {
                                     3 => "Newest accounts",
                                     _ => "Oldest accounts",
                                 };
-                                crate::ui::select::Select::from_id_salt("gp_members_sort").width(190.0).field_height(32.0).selected_text(RichText::new(crate::i18n::trf("Sort: {sort}", &[("sort", &crate::i18n::tr(label(m.sort)))])).size(13.0)).show_ui(ui, |ui| {
+                                crate::ui::select::Select::from_id_salt("gp_members_sort").width(190.0).field_height(32.0).selected_text(RichText::new(crate::i18n::trf("Sort: {sort}", &[("sort", &crate::i18n::tr(label(m.sort.max(1))))])).size(13.0)).show_ui(ui, |ui| {
                                     for s in 1..=4u8 {
                                         crate::ui::select::option_value(ui, &mut m.sort, s, crate::i18n::tr(label(s)));
                                     }
@@ -1870,26 +2025,76 @@ impl RustCord {
                     }
 
                     // Column headings.
-                    let inner_l = left + 16.0;
-                    let inner_w = w - 32.0;
-                    let fr = [0.0, 0.30, 0.44, 0.58, 0.74, 1.0];
+                    let tick = if can_ban { 32.0 } else { 0.0 };
+                    let inner_l = left + 16.0 + tick;
+                    let inner_w = w - 32.0 - tick;
+                    let fr = [0.0, 0.26, 0.38, 0.50, 0.66, 0.87, 1.0];
                     let col = |i: usize| inner_l + inner_w * fr[i];
                     let (hr, _) = ui.allocate_exact_size(vec2(full, 36.0), Sense::hover());
-                    for (i, label) in ["Name", "Member Since", "Joined Discord", "Join Method", "Roles"].iter().enumerate() {
-                        ui.painter().text(pos2(col(i) + if i == 0 { 8.0 } else { 0.0 }, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr(label), bold_font(12.5), t.header_secondary);
-                    }
-                    ui.painter().hline(inner_l..=(inner_l + inner_w), hr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-
-                    // Rows of this page.
                     let start = m.page * m.per_page;
                     let page_rows: Vec<MemberRow> = m.rows.iter().skip(start).take(m.per_page).cloned().collect();
+                    let tickable: Vec<Id> = page_rows.iter().map(|r| r.user.id).filter(|u| bannable.contains(u)).collect();
+                    if can_ban {
+                        let all = !tickable.is_empty() && tickable.iter().all(|u| m.selected.contains(u));
+                        let at = Rect::from_center_size(pos2(left + 26.0, hr.center().y), vec2(18.0, 18.0));
+                        super::guild_menu::paint_check(ui, &t, at, all);
+                        let hit = ui.interact(at.expand(6.0), egui::Id::new("gp_members_all"), Sense::click());
+                        if tickable.is_empty() {
+                            hit.on_hover_text(crate::i18n::tr("There are no actionable members"));
+                        } else if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if all {
+                                m.selected.clear();
+                            } else {
+                                m.selected.extend(tickable.iter().copied());
+                            }
+                        }
+                    }
+                    let heading = |i: usize| Rect::from_x_y_ranges((col(i) + if i == 0 { 8.0 } else { 0.0 })..=col(i + 1), hr.y_range());
+                    let plain = |ui: &mut Ui, i: usize, label: &str| {
+                        ui.painter().text(heading(i).left_center(), Align2::LEFT_CENTER, crate::i18n::tr(label), bold_font(12.5), t.header_secondary);
+                    };
+                    let before = m.filters.clone();
+                    let f = &mut m.filters;
+                    plain(ui, 0, "Name");
+                    if dated {
+                        let mut typed = false;
+                        let on = f.joined.is_some();
+                        members_bulk::filter_heading(ui, &t, heading(1), "Member Since", on, |ui| typed |= members_bulk::since_menu(ui, &t, &mut f.joined));
+                        let on = f.age.is_some();
+                        members_bulk::filter_heading(ui, &t, heading(2), "Joined Discord", on, |ui| typed |= members_bulk::since_menu(ui, &t, &mut f.age));
+                        let on = !f.invite.is_empty() || f.source.is_some();
+                        let invites = m.invites.as_ref();
+                        members_bulk::filter_heading(ui, &t, heading(3), "Join Method", on, |ui| {
+                            ask_invites = invites.is_none();
+                            typed |= members_bulk::join_menu(ui, &t, invites, f);
+                        });
+                        if typed {
+                            m.edited = Some(Instant::now());
+                            ui.ctx().request_repaint_after(Duration::from_millis(360));
+                        }
+                    } else {
+                        plain(ui, 1, "Member Since");
+                        plain(ui, 2, "Joined Discord");
+                        plain(ui, 3, "Join Method");
+                    }
+                    let on = !f.roles.is_empty();
+                    members_bulk::filter_heading(ui, &t, heading(4), "Roles", on, |ui| members_bulk::roles_menu(ui, &t, roles, gid, f));
+                    let on = f.unusual_dm || f.timed_out || f.unusual_account || f.quarantined;
+                    members_bulk::filter_heading(ui, &t, heading(5), "Signals", on, |ui| members_bulk::signals_menu(ui, &t, f));
+                    // Typing a code or date waits; ticks search at once.
+                    if m.filters != before && m.edited.is_none() {
+                        action = MembersAction::Refetch;
+                    }
+                    ui.painter().hline((left + 16.0)..=(inner_l + inner_w), hr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
+
+                    // Rows of this page.
                     if page_rows.is_empty() {
                         let (r, _) = ui.allocate_exact_size(vec2(full, 120.0), Sense::hover());
                         if m.loading || m.retry_at.is_some() {
                             let text = crate::i18n::tr(if m.retry_at.is_some() { "Discord is still indexing this server's members…" } else { "Loading members…" });
                             ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                         } else {
-                            let text = crate::i18n::tr(if m.query.is_empty() { "No members to show." } else { "No members match that search." });
+                            let text = crate::i18n::tr(if m.query.is_empty() && m.filters == Filters::default() { "No members to show." } else { "No members match these search results." });
                             ui.painter().text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, bold_font(15.0), t.header_primary);
                             ui.painter().text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::tr("Search by username, display name or user ID."), FontId::proportional(13.0), t.text_muted);
                         }
@@ -1906,10 +2111,23 @@ impl RustCord {
                         }
                         ui.painter().hline(rr.x_range(), rr.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                         let cy = r.center().y;
+                        if can_ban {
+                            let on = m.selected.contains(&row.user.id);
+                            let can = bannable.contains(&row.user.id);
+                            let at = Rect::from_center_size(pos2(left + 26.0, cy), vec2(18.0, 18.0));
+                            super::guild_menu::paint_check(ui, &t, at, on);
+                            let hit = ui.interact(at.expand(7.0), egui::Id::new(("gp_member_tick", row.user.id.0)), Sense::click());
+                            if !can {
+                                ui.painter().rect_filled(at, 4.0, t.bg_secondary.gamma_multiply(0.7));
+                                hit.on_hover_text(crate::i18n::tr("Cannot action this member"));
+                            } else if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !m.selected.remove(&row.user.id) {
+                                m.selected.insert(row.user.id);
+                            }
+                        }
                         // Name: avatar, display name in the role colour, username.
                         let display = row.nick.clone().unwrap_or_else(|| crate::streamer::name(&row.user).into_owned());
                         let av = Rect::from_center_size(pos2(col(0) + 24.0, cy), vec2(32.0, 32.0));
-                        paint_avatar(ui, av, Some(row.user.avatar_or_default(64)), &display);
+                        paint_avatar(ui, av, Some(super::avatar_uri_in(Some(gid), store.members.get(&(gid, row.user.id)).and_then(|m| m.look.as_deref()), &row.user, 64, false)), &display);
                         let color = roles.iter().filter(|r| r.color != 0 && row.roles.contains(&r.id)).max_by_key(|r| r.position).map(|r| rgb(r.color)).unwrap_or(t.header_primary);
                         let np = ui.painter_at(Rect::from_x_y_ranges((av.right() + 8.0)..=(col(1) - 10.0), r.y_range()));
                         let nr = np.text(pos2(av.right() + 10.0, cy - 8.0), Align2::LEFT_CENTER, &display, bold_font(14.0), color);
@@ -1951,7 +2169,7 @@ impl RustCord {
                         // Roles: the highest one, then "+N".
                         let mut mine: Vec<&Role> = roles.iter().filter(|r| r.id != gid && row.roles.contains(&r.id)).collect();
                         mine.sort_by_key(|r| std::cmp::Reverse(r.position));
-                        let cell = Rect::from_x_y_ranges(col(4)..=(col(5)), r.y_range());
+                        let cell = Rect::from_x_y_ranges(col(4)..=(col(5) - 8.0), r.y_range());
                         let cp = ui.painter_at(cell);
                         let mut x = cell.left();
                         if let Some(top) = mine.first() {
@@ -1972,6 +2190,19 @@ impl RustCord {
                             cp.galley(pos2(chip.left() + 7.0, cy - g.size().y / 2.0), g, t.interactive_normal);
                             let names: Vec<String> = mine.iter().skip(1).map(|r| r.name.clone()).collect();
                             ui.interact(chip, egui::Id::new(("gp_member_roles", row.user.id.0)), Sense::hover()).on_hover_text(names.join("\n"));
+                        }
+                        // Signals.
+                        let spammer = row.user.public_flags & (1 << 20) != 0;
+                        for (n, (glyph, text, urgent)) in members_bulk::signals(row.unusual_dm, row.timeout_until, spammer, row.flags, now).into_iter().enumerate() {
+                            let at = Rect::from_center_size(pos2(col(5) + 10.0 + 24.0 * n as f32, cy), vec2(20.0, 20.0));
+                            ui.painter().text(at.center(), Align2::CENTER_CENTER, glyph, icon_font(14.0), if urgent { t.danger } else { t.text_muted });
+                            let tip = ui.interact(at, egui::Id::new(("gp_member_signal", row.user.id.0, n)), Sense::hover());
+                            tip.on_hover_ui(|ui| {
+                                ui.label(crate::i18n::tr(text));
+                                if let Some(until) = row.timeout_until.filter(|_| text == "Timed out for") {
+                                    ui.label(&*crate::dates::cached(until.timestamp(), crate::dates::Shown::Format(crate::dates::Format::ShortMonthDateTime)));
+                                }
+                            });
                         }
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             action = MembersAction::Open(Box::new(row.user.clone()), pos2(col(1), r.top()));
@@ -2082,14 +2313,18 @@ impl RustCord {
                     ui.painter().rect_stroke(card, 10.0, Stroke::new(1.0_f32, t.border_subtle));
                     ui.add_space(40.0);
                 });
-            });
         }
+        });
+        if ask_invites {
+            self.members_ask_invites(gid);
+        }
+        self.members_take_invites(gid);
         // Search as you type (debounced), and retries while Discord indexes.
         if let Some(m) = self.guild_pages.members.as_mut() {
             if let Some(at) = m.edited {
                 let left = Duration::from_millis(350).saturating_sub(at.elapsed());
                 if left.is_zero() {
-                    if m.search.trim() != m.query {
+                    if member_query(&m.search) != m.query || m.filters != m.sent {
                         action = MembersAction::Refetch;
                     } else {
                         m.edited = None;
@@ -2322,9 +2557,12 @@ impl RustCord {
         }
         // Your own RSVPs in this server, asked once per connection.
         if let Some(Ok(v)) = self.api_take(&format!("gp:my-rsvps:{gid}")) {
-            for r in v.as_array().into_iter().flatten().filter(|r| r["guild_scheduled_event_exception_id"].is_null() && r["response"].as_u64() == Some(1)) {
-                if let Some(e) = Id::from_value(&r["guild_scheduled_event_id"]) {
-                    self.store.my_rsvps.insert(e);
+            for r in v.as_array().into_iter().flatten() {
+                let (Some(e), interested) = (Id::from_value(&r["guild_scheduled_event_id"]), r["response"].as_u64() == Some(1)) else { continue };
+                match Id::from_value(&r["guild_scheduled_event_exception_id"]) {
+                    Some(one) => self.store.set_my_rsvp_to_one(e, one, Some(interested)),
+                    None if interested => drop(self.store.my_rsvps.insert(e)),
+                    None => {}
                 }
             }
             self.store.events_version += 1;
@@ -2368,16 +2606,16 @@ impl RustCord {
         let can_roles = self.store.has_perm(gid, permissions::MANAGE_ROLES);
         // Discord: MANAGE_EVENTS, or CREATE_EVENTS for your own events.
         let (manage_all, create_own, me) = (self.store.has_perm(gid, MANAGE_EVENTS), self.store.has_perm(gid, CREATE_EVENTS), self.store.me_id());
-        let may_manage = |e: &EventCard| manage_all || (create_own && e.creator.as_ref().map(|c| c.0.id) == me);
+        let may_manage = |e: &EventCard| manage_all || (create_own && e.creator.as_ref().map(|c| c.0) == me);
         let chans = if pop.create.is_some() { self.event_channels(gid) } else { Vec::new() };
         let default_draft = if can_create && pop.create.is_none() { Some(self.new_event_draft(gid)) } else { None };
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && pop.menu.is_none() && pop.confirm.is_none() && pop.cancel.is_none();
+        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && pop.menu.is_none() && pop.confirm.is_none() && pop.cancel.is_none() && pop.series.is_none();
         let mut submit: Option<Value> = None;
         // Cover Image: pick one (true) or take it off (false).
         let mut cover_act: Option<bool> = None;
         let mut open_settings = false;
         let mut card_act: Option<CardAct> = None;
-        let mut show_interested = false;
+        let (mut show_interested, mut show_future) = (false, None);
         let copied = pop.copied.map(|(id, _)| id);
         let detail = pop.detail.and_then(|id| pop.cards.iter().find(|c| c.id == Some(id)));
         let width = if pop.create.is_some() {
@@ -2440,7 +2678,7 @@ impl RustCord {
                             ui.add_space(29.0);
                             // When: Happening Now / Live Now — Ends …, or the start.
                             let (r, _) = ui.allocate_exact_size(vec2(iw, 20.0), Sense::hover());
-                            let c = if e.live { GREEN } else { t.text_muted };
+                            let c = if e.live { GREEN } else if e.canceled() { t.danger } else { t.text_muted };
                             ui.painter().text(pos2(r.left() + 9.0, r.center().y), Align2::CENTER_CENTER, G_CALENDAR, icon_font(16.0), c);
                             let lead = if e.live { live_label(e.kind) } else { e.when.as_str() };
                             if e.live && !e.ends.is_empty() {
@@ -2458,7 +2696,13 @@ impl RustCord {
                             }
                             if let Some(repeats) = &e.repeats {
                                 let (r, _) = ui.allocate_exact_size(vec2(iw, 16.0), Sense::hover());
-                                ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, repeats, FontId::proportional(12.0), t.text_normal);
+                                let said = ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, repeats, FontId::proportional(12.0), t.text_normal);
+                                let g = ui.painter().layout_no_wrap(crate::i18n::tr("View Future Events").to_owned(), FontId::proportional(12.0), t.text_link);
+                                let at = Rect::from_min_size(pos2(said.right() + 10.0, r.center().y - g.size().y / 2.0), g.size());
+                                ui.painter().galley(at.min, g, t.text_link);
+                                if ui.interact(at, egui::Id::new(("event_future", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    show_future = Some(id);
+                                }
                             }
                             ui.add_space(16.0);
                             let g = ui.painter().layout(e.name.clone(), bold_font(18.0), t.header_primary, iw);
@@ -2502,9 +2746,9 @@ impl RustCord {
                                     show_interested = true;
                                 }
                             }
-                            if let Some((u, name, color)) = &e.creator {
+                            if let Some((_, avatar, name, color)) = &e.creator {
                                 let r = row(ui);
-                                paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), Some(u.avatar_or_default(64)), name);
+                                paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), Some(avatar.clone()), name);
                                 // "Created by {name}", the name in its role colour.
                                 let line = crate::i18n::tr("Created by {name}");
                                 let (pre, post) = line.split_once("{name}").unwrap_or((line, ""));
@@ -2540,7 +2784,7 @@ impl RustCord {
                                         ui.spacing_mut().item_spacing.y = 0.0;
                                         for (u, name) in list {
                                             let (r, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
-                                            paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(32.0, 32.0)), Some(u.avatar_or_default(64)), name);
+                                            paint_avatar(ui, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(32.0, 32.0)), Some(self.avatar_in(Some(gid), u, 64, false)), name);
                                             let g = ui.painter().text(pos2(r.left() + 44.0, r.center().y), Align2::LEFT_CENTER, name, bold_font(15.0), t.header_primary);
                                             ui.painter().text(pos2(g.right() + 6.0, r.center().y), Align2::LEFT_CENTER, crate::streamer::username(u), FontId::proportional(13.0), t.text_muted);
                                         }
@@ -2692,39 +2936,10 @@ impl RustCord {
                             field_label(ui, &t, "Event Topic", true);
                             form_input(ui, &t, &mut d.name, "What's your event?", 100, egui::Id::new("event_name"), false);
                             ui.add_space(16.0);
-                            let date_time = |ui: &mut Ui, label_d: &str, label_t: &str, date: &mut NaiveDate, mins: &mut u32, salt: &str| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 12.0;
-                                    let half = (ui.available_width() - 12.0) / 2.0;
-                                    ui.vertical(|ui| {
-                                        ui.set_width(half);
-                                        field_label(ui, &t, label_d, true);
-                                        ui.scope(|ui| {
-                                            input_look(ui, &t);
-                                            ui.add_sized(
-                                                vec2(half, 38.0),
-                                                egui_extras::DatePickerButton::new(date).id_salt(&format!("{salt}_date")).calendar_week(false).show_icon(false).format("%-d %b %Y"),
-                                            );
-                                        });
-                                    });
-                                    ui.vertical(|ui| {
-                                        ui.set_width(half);
-                                        field_label(ui, &t, label_t, true);
-                                        ui.scope(|ui| {
-                                            input_look(ui, &t);
-                                            crate::ui::select::Select::from_id_salt(format!("{salt}_time")).width(half - 24.0).height(260.0).selected_text(RichText::new(clock(*mins)).size(14.5)).show_ui(ui, |ui| {
-                                                for m in (0..1440).step_by(15) {
-                                                    crate::ui::select::option_value(ui, mins, m, clock(m));
-                                                }
-                                            });
-                                        });
-                                    });
-                                });
-                            };
-                            date_time(ui, "Start Date", "Start Time", &mut d.start_date, &mut d.start_min, "event_start");
+                            date_time_row(ui, &t, ["Start Date", "Start Time"], &mut d.start_date, &mut d.start_min, "event_start");
                             if d.kind == 3 {
                                 ui.add_space(14.0);
-                                date_time(ui, "End Date", "End Time", &mut d.end_date, &mut d.end_min, "event_end");
+                                date_time_row(ui, &t, ["End Date", "End Time"], &mut d.end_date, &mut d.end_min, "event_end");
                             }
                             // Event Frequency: its labels follow the start ("Weekly on Tuesday"),
                             // and a start moved to a weekend drops "Every weekday".
@@ -2839,6 +3054,9 @@ impl RustCord {
         if show_interested {
             self.show_event_interested(&mut pop);
         }
+        if let Some(event) = show_future {
+            pop.series = Some(Ask::Future { event });
+        }
         match card_act {
             Some(CardAct::CopyLink(id)) => {
                 self.ctx.copy_text(format!("https://discord.com/events/{gid}/{id}"));
@@ -2853,16 +3071,10 @@ impl RustCord {
                 self.fetch_event_counts(gid, Some(id));
             }
             Some(CardAct::Rsvp(id, on)) => {
-                // Discord web's create / deleteRsvpForGuildEvent (shown at once;
-                // the gateway's USER_ADD / _REMOVE moves the count).
-                if on {
-                    self.store.my_rsvps.insert(id);
-                    self.api("gp:event-rsvp", Method::PUT, format!("/guilds/{gid}/scheduled-events/{id}/users/@me"), Some(json!({ "response": 1 })));
-                } else {
-                    self.store.my_rsvps.remove(&id);
-                    self.api("gp:event-rsvp", Method::DELETE, format!("/guilds/{gid}/scheduled-events/{id}/users/@me"), None);
+                match pop.cards.iter().find(|c| c.id == Some(id)).and_then(|c| c.one.clone()) {
+                    Some(one) => pop.series = self.answer_series(gid, id, &one),
+                    None => self.rsvp(gid, id, None, on.then_some(true)),
                 }
-                self.store.events_version += 1;
             }
             Some(CardAct::More(id, at)) => {
                 let again = pop.menu.is_some_and(|(m, ..)| m == id);
@@ -2871,6 +3083,8 @@ impl RustCord {
             None => {}
         }
         self.event_menu_ui(ctx, &t, &mut pop);
+        let manages = manage_all || pop.series.is_some() && pop.cards.iter().any(|c| pop.series.as_ref().map(Ask::event) == c.id && may_manage(c));
+        self.event_series_ui(ctx, &t, &mut pop, manages);
         if let Some((id, start)) = pop.confirm {
             let name = pop.cards.iter().find(|c| c.id == Some(id)).map_or("", |c| c.name.as_str());
             match confirm_event(ctx, &t, start, name) {
@@ -2889,7 +3103,11 @@ impl RustCord {
                 .subtitle(crate::i18n::tr("Are you sure you want to cancel this event?"))
                 .cancel("Never Mind")
                 .order(egui::Order::Tooltip)
-                .show(ctx, &t, |_| {});
+                .show(ctx, &t, |ui| {
+                    if pop.cards.iter().any(|c| c.id == Some(id) && c.one.is_some()) {
+                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Canceling this event will also cancel all events in this series.")).size(14.0).color(t.text_normal)).wrap());
+                    }
+                });
             if answer.confirm {
                 // Discord web's deleteGuildEvent; GUILD_SCHEDULED_EVENT_DELETE follows.
                 self.api("gp:event-status", Method::DELETE, format!("/guilds/{gid}/scheduled-events/{id}"), None);
@@ -2898,7 +3116,7 @@ impl RustCord {
                 pop.cancel = None;
             }
         }
-        if dim && pop.create.is_none() && pop.confirm.is_none() && pop.cancel.is_none() && ctx.cumulative_pass_nr() > pop.opened_frame + 1 {
+        if dim && pop.create.is_none() && pop.confirm.is_none() && pop.cancel.is_none() && pop.series.is_none() && ctx.cumulative_pass_nr() > pop.opened_frame + 1 {
             close = true;
         }
         // Event Details opened from the list closes back to it.
@@ -2930,10 +3148,6 @@ impl RustCord {
             match pop.create.as_ref().and_then(|d| d.editing) {
                 // Discord web's saveEvent: the same fields, PATCHed.
                 Some(id) => {
-                    let mut body = body;
-                    if body.get("description").is_none() {
-                        body["description"] = json!("");
-                    }
                     self.api("gp:event-create", Method::PATCH, format!("/guilds/{gid}/scheduled-events/{id}"), Some(body));
                 }
                 None => self.api("gp:event-create", Method::POST, format!("/guilds/{gid}/scheduled-events"), Some(body)),
@@ -2974,7 +3188,7 @@ impl RustCord {
             return;
         };
         let manage = self.store.has_perm(pop.guild, MANAGE_EVENTS)
-            || (self.store.has_perm(pop.guild, CREATE_EVENTS) && e.creator.as_ref().map(|c| c.0.id) == self.store.me_id());
+            || (self.store.has_perm(pop.guild, CREATE_EVENTS) && e.creator.as_ref().map(|c| c.0) == self.store.me_id());
         let mut rows = Vec::new();
         if !e.live {
             let sub = vec![item(None, "Add to Google Calendar", EventMenuAct::Calendar(0)), item(None, "Download ICS file", EventMenuAct::Calendar(1)), item(None, "Add to Yahoo", EventMenuAct::Calendar(2)), item(None, "Add to Outlook", EventMenuAct::Calendar(3))];
@@ -2983,8 +3197,14 @@ impl RustCord {
         if manage && e.kind != 1 && !e.live && may_start(e) {
             rows.push(item(None, "Start Event", EventMenuAct::Start));
         }
+        if e.one.is_some() {
+            rows.push(item(None, "View Future Events", EventMenuAct::Future));
+        }
         if manage {
-            rows.push(item(None, "Edit Event", EventMenuAct::Edit));
+            if e.one.is_some() && !e.live && !e.canceled() {
+                rows.push(item(None, "Edit this Event", EventMenuAct::EditOne));
+            }
+            rows.push(item(None, if e.one.is_some() { "Edit all Events in this Series" } else { "Edit Event" }, EventMenuAct::Edit));
         }
         // (Ending one somewhere else is the card's End Event; a stage ends
         // with its stage.)
@@ -2992,9 +3212,24 @@ impl RustCord {
             rows.push(Row::Item { glyph: None, label: "End Event".into(), sub: None, act: EventMenuAct::End, danger: true, enabled: true });
         }
         if manage && !e.live {
-            rows.push(Row::Item { glyph: None, label: "Cancel Event".into(), sub: None, act: EventMenuAct::Cancel, danger: true, enabled: true });
+            let whole = if e.one.is_some() { "Cancel all Events in this Series" } else { "Cancel Event" };
+            if e.canceled() {
+                rows.push(item(None, "Restore Event", EventMenuAct::RestoreOne));
+            } else if e.one.is_some() {
+                rows.push(Row::Item { glyph: None, label: "Cancel this Event".into(), sub: None, act: EventMenuAct::CancelOne, danger: true, enabled: true });
+            }
+            rows.push(Row::Item { glyph: None, label: whole.into(), sub: None, act: EventMenuAct::Cancel, danger: true, enabled: true });
         }
-        rows.push(item(Some(icon::LINK), "Copy Event Link", EventMenuAct::CopyLink));
+        if e.creator.as_ref().map(|c| c.0) != self.store.me_id() {
+            rows.push(Row::Item { glyph: None, label: "Report Event".into(), sub: None, act: EventMenuAct::Report, danger: true, enabled: true });
+        }
+        if e.one.is_some() {
+            rows.push(item(Some(icon::LINK), "Copy Link for Only this Event", EventMenuAct::LinkOne));
+            rows.push(item(Some(icon::LINK), "Copy Link for all Events", EventMenuAct::CopyLink));
+        } else {
+            rows.push(item(Some(icon::LINK), "Copy Event Link", EventMenuAct::CopyLink));
+        }
+        let one = e.one.clone();
         rows.push(Row::Sep);
         rows.push(item(Some(icon::ID), "Copy Event ID", EventMenuAct::CopyId));
         let mut picked = None;
@@ -3010,10 +3245,24 @@ impl RustCord {
             Some(EventMenuAct::Start) => pop.confirm = Some((id, true)),
             Some(EventMenuAct::End) => pop.confirm = Some((id, false)),
             Some(EventMenuAct::Cancel) => pop.cancel = Some(id),
+            Some(EventMenuAct::Edit) if one.is_some() => pop.series = Some(Ask::EditAll { event: id }),
             Some(EventMenuAct::Edit) => {
                 if let Some(e) = &event {
-                    pop.detail = None;
-                    pop.create = Some(EventDraft::of(e));
+                    pop.edit(e);
+                }
+            }
+            Some(EventMenuAct::Future) => pop.series = Some(Ask::Future { event: id }),
+            Some(EventMenuAct::EditOne) => pop.series = one.map(|one| Ask::edit(id, one)),
+            Some(EventMenuAct::CancelOne) => pop.series = one.map(|one| Ask::Cancel { event: id, one }),
+            Some(EventMenuAct::RestoreOne) => {
+                if let (Some(e), Some(one)) = (&event, &one) {
+                    self.change_occurrence(pop.guild, e, one, Change::Restore);
+                }
+            }
+            Some(EventMenuAct::LinkOne) => {
+                if let Some(one) = &one {
+                    self.ctx.copy_text(format!("https://discord.com/events/{}/{id}/{}", pop.guild, one.id));
+                    self.toast_success(crate::i18n::tr("Link Copied!"));
                 }
             }
             Some(EventMenuAct::Calendar(which)) => {
@@ -3026,6 +3275,7 @@ impl RustCord {
                 self.toast_success(crate::i18n::tr("Link Copied!"));
             }
             Some(EventMenuAct::CopyId) => self.ctx.copy_text(id.to_string()),
+            Some(EventMenuAct::Report) => self.open_report(super::report::Target::Event { guild: pop.guild, event: id }),
             None => {}
         }
     }
@@ -3078,6 +3328,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn members_continue_after_the_last_row_under_every_sort() {
+        let page = json!({"members": [{"member": {"user": {"id": "123"}, "joined_at": "2024-01-01T00:00:00Z"}}]});
+        let rows = parse_member_rows(&page);
+        assert_eq!(rows.len(), 1);
+        for sort in 0..=4 {
+            let body = members_search_body("", sort, 250, rows.last());
+            assert_eq!(body["after"], json!({"guild_joined_at": 1704067200000_i64, "user_id": "123"}));
+            assert!(body.get("before").is_none());
+        }
+        assert_eq!(member_query("  x "), "");
+        assert_eq!(member_query("  abc "), "abc");
+    }
+
+    #[test]
     fn each_event_frequency_reads_back_as_itself() {
         // A Tuesday and a Saturday, at noon local time.
         for day in [15, 19] {
@@ -3108,5 +3372,28 @@ mod tests {
         // Saturday: no "Every weekday".
         let saturday = Local.with_ymd_and_hms(2026, 12, 19, 12, 0, 0).single().expect("a local noon");
         assert!(!Repeat::options(saturday).iter().any(|(r, _)| *r == Repeat::Weekdays));
+    }
+
+    #[test]
+    fn a_member_search_is_written_as_web_does() {
+        assert_eq!(members_search_body("a", 0, 250, None).to_string(), r#"{"or_query":{},"and_query":{},"limit":250}"#);
+        assert_eq!(
+            members_search_body("bo, 123456789012345678", 3, 250, None).to_string(),
+            r#"{"or_query":{},"and_query":{"usernames":{"or_query":["bo"]},"user_id":{"or_query":["123456789012345678"]}},"sort":3,"limit":250}"#
+        );
+    }
+
+    #[test]
+    fn an_events_fields_are_in_webs_order() {
+        let mut d = EventDraft::new(3, None);
+        d.name = "n".into();
+        d.location = "l".into();
+        let body = d.body().expect("the default times are valid");
+        let keys = |b: &Value| b.as_object().expect("an object").keys().cloned().collect::<Vec<_>>().join(",");
+        assert_eq!(keys(&body), "name,description,privacy_level,scheduled_start_time,scheduled_end_time,entity_type,entity_metadata,recurrence_rule");
+        d.editing = Some(Id(1));
+        let body = d.body().expect("the default times are valid");
+        assert_eq!(keys(&body), "name,description,privacy_level,scheduled_start_time,scheduled_end_time,entity_type,channel_id,entity_metadata,recurrence_rule");
+        assert_eq!(body["channel_id"], Value::Null);
     }
 }

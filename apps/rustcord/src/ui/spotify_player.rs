@@ -46,6 +46,18 @@ pub struct SpotifyPanel {
     volume_drag: Option<u8>,
 }
 
+/// Centers the 5 transport buttons (shuffle, prev, play, next, repeat) inside
+/// `left..(right - 40.0)`, clamping their spacing so Repeat stays clear of the
+/// Volume button at `right - 22.0` on narrow sidebars.
+fn transport_xs(left: f32, right: f32) -> [f32; 5] {
+    let zone_right = (right - 40.0).max(left);
+    let cx = (left + zone_right) * 0.5;
+    let max_outer = ((zone_right - left) * 0.5 - 14.0).max(0.0);
+    let outer = max_outer.min(84.0);
+    let inner = outer * (44.0 / 84.0);
+    [cx - outer, cx - inner, cx, cx + inner, cx + outer]
+}
+
 fn time(ms: u64) -> String {
     let s = ms / 1000;
     format!("{}:{:02}", s / 60, s % 60)
@@ -200,15 +212,16 @@ impl RustCord {
 
         // ---- shuffle, previous, play / pause, next, repeat ----
         let cy = rect.top() + 68.0;
-        let cx = rect.center().x;
+        let [shuffle_x, prev_x, play_x, next_x, repeat_x] = transport_xs(rect.left(), rect.right());
+        let shuffle_at = pos2(shuffle_x, cy);
         let active = |on: bool| if on { GREEN } else { t.interactive_normal };
-        if icon_button(ui, pos2(cx - 84.0, cy), SHUFFLE, "sp-shuffle", active(p.shuffle), if p.shuffle { GREEN } else { t.header_primary }, if p.shuffle { "Shuffle: on" } else { "Shuffle: off" }) {
+        if icon_button(ui, shuffle_at, SHUFFLE, "sp-shuffle", active(p.shuffle), if p.shuffle { GREEN } else { t.header_primary }, if p.shuffle { "Shuffle: on" } else { "Shuffle: off" }) {
             act = Some(Sp::Shuffle(!p.shuffle));
         }
-        if icon_button(ui, pos2(cx - 44.0, cy), PREVIOUS, "sp-prev", t.interactive_normal, t.header_primary, "Previous") {
+        if icon_button(ui, pos2(prev_x, cy), PREVIOUS, "sp-prev", t.interactive_normal, t.header_primary, "Previous") {
             act = Some(Sp::Previous);
         }
-        let play = Rect::from_center_size(pos2(cx, cy), vec2(32.0, 32.0));
+        let play = Rect::from_center_size(pos2(play_x, cy), vec2(32.0, 32.0));
         let resp = ui.interact(play, egui::Id::new("spotify_play"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().circle_filled(play.center(), if resp.hovered() { 17.0 } else { 16.0 }, Color32::WHITE);
         let glyph = if p.playing { (PAUSE, "sp-pause") } else { (PLAY, "sp-play") };
@@ -216,7 +229,7 @@ impl RustCord {
         if resp.on_hover_text(crate::i18n::tr(if p.playing { "Pause" } else { "Play" })).clicked() {
             act = Some(if p.playing { Sp::Pause } else { Sp::Play });
         }
-        if icon_button(ui, pos2(cx + 44.0, cy), NEXT, "sp-next", t.interactive_normal, t.header_primary, "Next") {
+        if icon_button(ui, pos2(next_x, cy), NEXT, "sp-next", t.interactive_normal, t.header_primary, "Next") {
             act = Some(Sp::Next);
         }
         let repeat_tip = match p.repeat.as_str() {
@@ -224,7 +237,7 @@ impl RustCord {
             "track" => "Repeat: this song",
             _ => "Repeat: off",
         };
-        let repeat_at = pos2(cx + 84.0, cy);
+        let repeat_at = pos2(repeat_x, cy);
         if icon_button(ui, repeat_at, REPEAT, "sp-repeat", active(p.repeat != "off"), if p.repeat != "off" { GREEN } else { t.header_primary }, repeat_tip) {
             // Spotify's order: off → the playlist → this song → off.
             let next = match p.repeat.as_str() {
@@ -237,7 +250,7 @@ impl RustCord {
         if p.repeat == "track" {
             ui.painter().text(repeat_at + vec2(8.0, -8.0), Align2::CENTER_CENTER, "1", bold_font(9.0), GREEN);
         }
-        for (on, at) in [(p.shuffle, pos2(cx - 84.0, cy)), (p.repeat != "off", repeat_at)] {
+        for (on, at) in [(p.shuffle, shuffle_at), (p.repeat != "off", repeat_at)] {
             if on {
                 ui.painter().circle_filled(at + vec2(0.0, 13.0), 1.5, GREEN);
             }
@@ -456,6 +469,26 @@ impl RustCord {
         }
         if close {
             self.spotify_panel.playlists_open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_buttons_clear_volume_on_narrow_sidebars() {
+        for width in [200.0_f32, 248.0, 264.0, 340.0] {
+            let left = 72.0;
+            let right = left + width;
+            let xs = transport_xs(left, right);
+            assert!(xs.windows(2).all(|w| w[0] < w[1]), "width={width}: {xs:?}");
+            assert!(xs[0] - 14.0 >= left - 0.01, "shuffle clips left at width={width}");
+            let volume_left = right - 22.0 - 12.0;
+            assert!(xs[4] + 14.0 <= volume_left, "repeat overlaps volume at width={width}: {} > {volume_left}", xs[4] + 14.0);
+            assert!(xs[1] - xs[0] >= 28.0 && xs[4] - xs[3] >= 28.0, "outer buttons overlap at width={width}");
+            assert!(xs[2] - xs[1] >= 30.0 && xs[3] - xs[2] >= 30.0, "inner buttons overlap play at width={width}");
         }
     }
 }

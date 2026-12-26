@@ -255,6 +255,7 @@ fn describe(kind: Kind) -> (&'static str, &'static str, &'static str) {
         Kind::QuickActions => (icon::BOLT, tr("Quick Actions"), tr("Mute, deafen and more")),
         Kind::Notifications => (icon::BELL, tr("Notifications"), tr("Messages, calls and invites")),
         Kind::Chat => (icon::CHAT, tr("Chat"), tr("Chat without leaving your game")),
+        Kind::Soundboard => (crate::ui::soundboard::SOUNDBOARD, tr("Soundboard"), tr("Play sounds to your call")),
     }
 }
 
@@ -280,6 +281,7 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
         Kind::Notifications => unlocked || !shown_notices(state, input).is_empty(),
         // Discord shows its chat only while the overlay is unlocked.
         Kind::Chat => unlocked && input.model.chat.is_some(),
+        Kind::Soundboard => input.model.voice.as_ref().is_some_and(|v| v.connected && !v.sounds.is_empty()),
     };
     if !has_content {
         return;
@@ -306,6 +308,7 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
             Kind::QuickActions => quick_actions(ui, input, out),
             Kind::Notifications => notifications(ui, state, input, out),
             Kind::Chat => chat(ui, state, input, out),
+            Kind::Soundboard => soundboard(ui, input, out),
         });
         if hovered {
             dashed_outline(ui, inner.response.rect.shrink(1.0), 21.0, Stroke::new(2.0_f32, WHITE_16));
@@ -554,6 +557,40 @@ fn quick_actions(ui: &mut Ui, input: &Input, out: &mut Output) {
                     out.actions.push(Action::Disconnect);
                 }
             }
+        });
+    });
+}
+
+/// The call's sounds, three to a row; those past the widget's height are scrolled to.
+fn soundboard(ui: &mut Ui, input: &Input, out: &mut Output) {
+    const SOUND: Vec2 = vec2(104.0, 32.0);
+    let Some(v) = &input.model.voice else { return };
+    egui::Frame::none().fill(SHADE).stroke(Stroke::new(1.0_f32, BORDER)).rounding(16.0).inner_margin(8.0).show(ui, |ui| {
+        ui.set_width(3.0 * SOUND.x + 2.0 * 6.0 + 8.0);
+        crate::ui::scroll::vertical().id_salt("overlay_sounds").max_height(5.0 * SOUND.y + 4.0 * 6.0).show(ui, |ui| {
+            egui::Grid::new("overlay_sound_grid").spacing(vec2(6.0, 6.0)).min_col_width(0.0).show(ui, |ui| {
+                for (i, sound) in v.sounds.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(SOUND, Sense::click());
+                    crate::ui::a11y(&resp, egui::WidgetType::Button, &sound.name);
+                    ui.painter().rect_filled(r, 8.0, if resp.hovered() { WHITE_16 } else { WHITE_8 });
+                    let mut left = r.left() + 8.0;
+                    if let Some(picture) = sound.emoji.and_then(|k| (input.image)(k)) {
+                        let at = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
+                        ui.painter().image(picture, at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                        left += 22.0;
+                    }
+                    let mut name = egui::text::LayoutJob::simple_singleline(sound.name.clone(), medium(12.0), TEXT_STRONG);
+                    name.wrap = egui::text::TextWrapping::truncate_at_width(r.right() - 8.0 - left);
+                    let name = ui.fonts(|f| f.layout_job(name));
+                    ui.painter().galley(pos2(left, r.center().y - name.size().y / 2.0), name, TEXT_STRONG);
+                    if resp.on_hover_text(&sound.name).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        out.actions.push(Action::Sound(sound.id));
+                    }
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
+                }
+            });
         });
     });
 }

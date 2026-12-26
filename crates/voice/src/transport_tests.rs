@@ -194,7 +194,7 @@ async fn local_voice_exchange(guild: bool) {
         if guild {
             text(
                 &mut ws,
-                json!({"op":5,"seq":4,"d":{"user_id":"4","ssrc":44,"speaking":1}}),
+                json!({"op":5,"seq":4,"d":{"user_id":"4","ssrc":44,"speaking":5}}),
             )
             .await;
         }
@@ -237,6 +237,12 @@ async fn local_voice_exchange(guild: bool) {
             960
         );
         assert!(out.iter().any(|s| s.abs() > 0.01));
+        // A receiver report on it: a quarter was lost.
+        let mut report = [0; 24];
+        report[3] = 42;
+        report[4] = 64;
+        let report = transport.seal_rtcp(&[0x81, 201, 0, 7, 0, 0, 0, 1], &report).unwrap();
+        udp.send_to(&report, client).await.unwrap();
         captured_tx.send(()).unwrap();
         let mut encoder = Encoder::new(48_000, Channels::Mono, Application::Voip).unwrap();
         let mut encoded = [0; 1275];
@@ -301,6 +307,7 @@ async fn local_voice_exchange(guild: bool) {
                     .is_err()
             );
         }
+        bob.session.voice_privacy_code().unwrap().to_string()
     });
     let (capture_tx, capture) = std::sync::mpsc::sync_channel(8);
     capture_tx.try_send([0.25; 960]).unwrap();
@@ -403,10 +410,14 @@ async fn local_voice_exchange(guild: bool) {
         assert!(task.await.unwrap().is_ok());
         done_tx.send(()).unwrap();
     }
-    server.await.unwrap();
+    let code = server.await.unwrap();
     while let Ok(status) = status_rx.try_recv() {
         seen.push(status);
     }
+    // The code to compare is the one the other person sees, and what was lost is told.
+    let said = seen.iter().rev().find_map(|s| if let Status::PrivacyCode(Some(code)) = s { Some(code) } else { None }).unwrap();
+    assert_eq!(said.map(|group| format!("{group:05}")).concat(), code);
+    assert!(seen.contains(&Status::Loss(64)));
     // Progress order up to the first readiness.
     let progress: Vec<_> = seen
         .iter()
@@ -447,6 +458,8 @@ async fn local_voice_exchange(guild: bool) {
             user: 4,
             speaking: true
         }));
+        let priority: Vec<_> = seen.iter().filter(|s| matches!(s, Status::Priority { .. })).collect();
+        assert_eq!(priority, [&Status::Priority { user: 4, on: true }]);
     }
 }
 

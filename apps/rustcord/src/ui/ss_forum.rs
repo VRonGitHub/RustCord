@@ -392,6 +392,19 @@ impl RustCord {
             content_visibility(ui, t, d);
             ui.add_space(8.0);
             hide_after(ui, t, d, true);
+            if ch.kind == channel_kind::GUILD_MEDIA {
+                ui.add_space(24.0);
+                let mut offered = d.flags & Channel::FLAG_HIDE_MEDIA_DOWNLOADS == 0;
+                if super::switch_row(
+                    ui,
+                    t,
+                    "Show Option to Save and Copy Embedded Media",
+                    Some("Allows members to save, copy, and share media attachments uploaded to this channel. However, files that cannot be embedded can still be downloaded."),
+                    &mut offered,
+                ) {
+                    d.flags ^= Channel::FLAG_HIDE_MEDIA_DOWNLOADS;
+                }
+            }
         }
         if open_tag.is_some() {
             st.modal = open_tag.map(Modal::ForumTag);
@@ -593,6 +606,10 @@ pub(super) fn hide_after(ui: &mut Ui, t: &Theme, d: &mut ChanDraft, posts: bool)
 /// Applies an emoji picked for one of this screen's fields.
 pub(super) fn take_emoji(ctx: &egui::Context, st: &mut Ss) {
     let Some((slot, pick)) = ctx.data(|d| d.get_temp::<(EmojiSlot, PickedEmoji)>(EmojiSlot::pick_id())) else { return };
+    // (The Onboarding and Server Web Page pages take their own.)
+    if matches!(slot, EmojiSlot::Onboarding | EmojiSlot::WebPage) {
+        return;
+    }
     ctx.data_mut(|d| d.remove::<(EmojiSlot, PickedEmoji)>(EmojiSlot::pick_id()));
     match slot {
         EmojiSlot::Tag => {
@@ -625,5 +642,29 @@ pub(super) fn take_emoji(ctx: &egui::Context, st: &mut Ss) {
             }
         }
         EmojiSlot::RoleIcon => super::role_display::take_icon_emoji(ctx, st, pick),
+        EmojiSlot::Onboarding | EmojiSlot::WebPage => {}
+    }
+}
+
+/// A forum tag as web saves it: a custom emoji goes by its id alone.
+pub(super) fn tag_body(name: &str, emoji_id: Option<Id>, emoji_name: Option<String>, moderated: bool) -> Value {
+    let mut b = Map::new();
+    b.insert("name".into(), json!(name));
+    b.insert("emoji_id".into(), opt_id(emoji_id));
+    if emoji_id.is_none() {
+        b.insert("emoji_name".into(), json!(emoji_name));
+    }
+    b.insert("moderated".into(), json!(moderated));
+    Value::Object(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_with_a_custom_emoji_leaves_the_name_out() {
+        assert_eq!(tag_body("bug", Some(Id(3)), None, false).to_string(), r#"{"name":"bug","emoji_id":"3","moderated":false}"#);
+        assert_eq!(tag_body("bug", None, None, true).to_string(), r#"{"name":"bug","emoji_id":null,"emoji_name":null,"moderated":true}"#);
     }
 }

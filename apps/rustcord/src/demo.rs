@@ -26,6 +26,8 @@ const SYSTEM: u64 = 1005;
 const SUGGESTED: u64 = 1006;
 /// Someone you blocked: their messages fold into one row.
 const BLOCKED: u64 = 1007;
+/// Someone you ignore.
+const IGNORED: u64 = 1008;
 
 const G_RUST: u64 = 10;
 const C_RUST_TEXT: u64 = 11;
@@ -49,12 +51,26 @@ const C_THEMES: u64 = 23;
 const C_MOD_ONLY: u64 = 24;
 /// A voice channel you see but can't join.
 const C_STAFF_VOICE: u64 = 25;
+/// The second server's long "Plugins" category (from this id on), with a
+/// ping in its last channel: the "New Mention" pill over the list.
+const C_PLUGINS: u64 = 2000;
+const PLUGIN_CHANNELS: u64 = 28;
+
+/// Gifts in every state, and every box they come in.
+const C_GIFTS: u64 = 2100;
+/// Discord's system messages, one of each type.
+const C_NOTICES: u64 = 2101;
+const C_ENDINGS: u64 = 2102;
+const C_ADULTS: u64 = 2103;
+/// A stage, only with RUSTCORD_DEV_CALL.
+const C_STAGE: u64 = 2104;
 
 const DM_FERRIS: u64 = 30;
 const DM_GROUP: u64 = 31;
 const DM_CLIPPY: u64 = 32;
 const DM_SYSTEM: u64 = 33;
 const DM_REQUEST: u64 = 34;
+const DM_SPAM: u64 = 35;
 
 fn iso(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(ms as i64)
@@ -83,6 +99,7 @@ fn user(id: u64) -> Value {
         SYSTEM => ("discord", "Discord", false, "0000"),
         SUGGESTED => ("gopher", "Gopher", false, "0002"),
         BLOCKED => ("garbage-collector", "Garbage Collector", false, "0001"),
+        IGNORED => ("null-pointer", "Null Pointer", false, "0002"),
         _ => ("someone", "Someone", false, "0"),
     };
     // Server tags (the chip after the name).
@@ -152,13 +169,32 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
             "profile_effect": (user_id == ME).then(|| json!({ "id": EFFECT, "sku_id": EFFECT })),
             "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),
         },
+        "guild_member_profile": guild.filter(|_| user_id == FERRIS).map(|_| json!({ "bio": "Keeper of the Rust Lounge.", "accent_color": 0x2b8a3e })),
         "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })),
         "badges": [],
+        // Boards: your own to edit, and Ferris's to look at.
+        "widgets": match user_id {
+            ME => json!([
+                { "id": "9001", "data": { "type": "favorite_games", "games": [{ "game_id": "1402418491272986635", "comment": "Blocks all the way down", "tags": ["expert", "open_to_play"] }] } },
+                { "id": "9002", "data": { "type": "played_games", "games": [{ "game_id": "1410791091501928458", "comment": null, "tags": null }, { "game_id": "1124352351269048370", "comment": null, "tags": null }] } },
+            ]),
+            FERRIS => json!([{ "id": "9003", "data": { "type": "favorite_games", "games": [{ "game_id": "1402418491272986635", "comment": "Crabs would love it", "tags": ["love_it"] }] } }]),
+            _ => json!([]),
+        },
+        "wishlist_settings": if user_id == ME || user_id == FERRIS { json!({ "3000": {} }) } else { json!({}) },
         "mutual_guilds": [{ "id": G_RUST.to_string() }, { "id": G_VEN.to_string() }],
         // A Nitro subscriber since September 2025 (Nitro Platinum).
         "premium_since": (user_id == ME && demo_nitro().as_deref() == Some("2")).then_some("2025-09-03T18:00:00+00:00"),
     })
 }
+
+/// The demo's games: id, name, icon and what they're played on.
+const GAMES: [(u64, &str, &str, &[&str]); 4] = [
+    (1402418491272986635, "Minecraft", "166fbad351ecdd02d11a3b464748f66b", &["desktop", "mobile", "console"]),
+    (1554947773751627928, "Minecraft Dungeons II", "02ed9486e57a3ba7a7fd4933258ee357", &["desktop", "console"]),
+    (1410791091501928458, "Minecraft: Java Edition", "f6276125dd550f11bcd5f79fd283026c", &["desktop", "console"]),
+    (1124352351269048370, "Minecraft Dungeons", "ad4a3e3a4e267728b7476a80261399f1", &["desktop", "console"]),
+];
 
 /// Coloured roles: (Rust Lounge id, Vencord Refugees id, name, colour, position, role icon)
 const ROLES: &[(u64, u64, &str, u32, i32, Option<&str>)] = &[
@@ -175,7 +211,21 @@ fn roles_json(guild: u64) -> Value {
         let id = if guild == G_RUST { rust } else { ven };
         roles.push(json!({ "id": id.to_string(), "name": name, "color": color, "position": pos, "permissions": "0", "unicode_emoji": emoji }));
     }
+    // (RUSTCORD_DEV_LINKED: Rust Lounge has two Linked Roles.)
+    if guild == G_RUST && crate::diagnostics::dev_var_os("RUSTCORD_DEV_LINKED").is_some() {
+        roles.push(json!({ "id": "811", "name": "Steam Crabs", "color": 0x66C0F4, "position": 1, "permissions": "0", "description": "For people with a big library.", "tags": { "guild_connections": null } }));
+        roles.push(json!({ "id": "812", "name": "Reddit Regulars", "color": 0xFF4500, "position": 1, "permissions": "0", "tags": { "guild_connections": null } }));
+    }
     Value::Array(roles)
+}
+
+/// What the demo's Linked Roles ask for, as their rules are kept.
+fn linked_rules(role: &str) -> Value {
+    match role {
+        "811" => json!([[{ "connection_type": "steam" }, { "connection_type": "steam", "connection_metadata_field": "game_count", "operator": 4, "value": "99" }], [{ "connection_type": "github" }]]),
+        "812" => json!([[{ "connection_type": "reddit" }, { "connection_type": "reddit", "connection_metadata_field": "total_karma", "operator": 4, "value": "499" }]]),
+        _ => json!([]),
+    }
 }
 
 fn member_roles(author: u64, guild: u64) -> Vec<String> {
@@ -219,8 +269,42 @@ fn guild_of(channel: u64) -> Option<u64> {
     match channel {
         11..=16 => Some(G_RUST),
         21..=24 => Some(G_VEN),
+        C_PLUGINS..=2100 => Some(G_VEN),
         _ => None,
     }
+}
+
+/// What a search tab keeps of the hits, with a made-up link and file so that
+/// those tabs have rows.
+fn demo_search_tab(tab: discord::http::SearchTab, hits: &mut Vec<Message>) {
+    use discord::http::SearchTab;
+    let shared = |content: &str, attachments: Value| {
+        let author = hits.first().map(|m| (m.author.id, m.author.username.clone(), m.channel_id));
+        author.and_then(|(id, name, channel)| {
+            serde_json::from_value::<Message>(json!({
+                "id": "1500000000000000100", "channel_id": channel.to_string(), "author": { "id": id.to_string(), "username": name },
+                "content": content, "attachments": attachments, "timestamp": "2026-12-20T12:00:00Z",
+            }))
+            .ok()
+        })
+    };
+    let extra = match tab {
+        SearchTab::Links => shared("The notes are at https://example.org/release-notes", json!([])),
+        SearchTab::Files => shared("", json!([{ "id": "1", "filename": "release-notes.pdf", "url": "https://example.org/release-notes.pdf", "proxy_url": "", "size": 184_320, "content_type": "application/pdf" }])),
+        SearchTab::Pins => shared("Release checklist: tag, build, write the notes.", json!([])).map(|mut m| {
+            m.pinned = true;
+            m
+        }),
+        _ => None,
+    };
+    match tab {
+        SearchTab::Messages => {}
+        SearchTab::Media => hits.retain(|m| !m.attachments.is_empty() || m.embeds.iter().any(|e| e.image.is_some())),
+        SearchTab::Links => hits.retain(|m| m.content.contains("http")),
+        SearchTab::Files => hits.retain(|m| m.attachments.iter().any(|a| !a.is_image())),
+        SearchTab::Pins => hits.retain(|m| m.pinned),
+    }
+    hits.extend(extra);
 }
 
 /// Dev aid for applications: `RUSTCORD_DEV_APPLICATION=SUBMITTED` (or
@@ -232,6 +316,41 @@ fn demo_applications() -> Value {
         "guild_id": G_APPLIED.to_string(), "user_id": ME.to_string(), "join_request_id": "31",
         "application_status": status, "rejection_reason": "Tell us a bit more about yourself.", "last_seen": null,
     }])
+}
+
+/// Made-up answers to the requests of My Account's pages and Server Profile.
+fn account_answer(method: &reqwest::Method, path: &str) -> Option<Value> {
+    crate::ui::security::demo_answer(method, path)
+        .or_else(|| crate::ui::account_windows::demo_answer(method, path))
+        .or_else(|| crate::ui::required::demo_answer(method, path))
+        .or_else(|| crate::ui::age::demo_answer(method, path))
+        .or_else(|| crate::ui::family::demo_answer(method, path))
+        .or_else(|| crate::ui::app_directory::demo_answer(method, path))
+        .or_else(|| server_answer(method, path))
+}
+
+/// `GET /guilds/{id}` and `GET /guilds/{id}/profile`.
+fn server_answer(method: &reqwest::Method, path: &str) -> Option<Value> {
+    let rest = path.strip_prefix("/guilds/").filter(|_| method == reqwest::Method::GET)?;
+    let (id, page) = rest.split_once('/').map_or((rest, None), |(id, page)| (id, Some(page)));
+    let id: u64 = id.parse().ok()?;
+    match page {
+        None => Some(json!({
+            "id": id.to_string(), "name": "Rust Lounge", "icon": null, "description": "All things Rust.", "owner_id": ME.to_string(),
+            "features": if crate::diagnostics::dev_var_os("RUSTCORD_DEV_COMMUNITY").is_some() { rust_lounge_features() } else { json!(["COMMUNITY"]) },
+            "verification_level": 1, "default_message_notifications": 1, "explicit_content_filter": 2,
+            "afk_timeout": 300, "system_channel_flags": 0, "roles": [], "emojis": [], "stickers": [], "preferred_locale": "en-US",
+        })),
+        Some("profile") => Some(json!({
+            "id": id.to_string(), "name": "Rust Lounge", "icon_hash": null, "description": "All things Rust.", "member_count": 1234, "online_count": 321,
+            "brand_color_primary": "#e86e1d", "custom_banner_hash": null, "visibility": 1, "features": ["COMMUNITY"], "game_application_ids": [],
+            "traits": [
+                { "position": 0, "label": "crabs", "emoji_name": "🦀", "emoji_id": null, "emoji_animated": false },
+                { "position": 1, "label": "borrow checker", "emoji_name": "🔒", "emoji_id": null, "emoji_animated": false },
+            ],
+        })),
+        Some(_) => None,
+    }
 }
 
 /// Discord's default soundboard sounds (GET /soundboard-default-sounds).
@@ -282,6 +401,10 @@ fn demo_nitro() -> Option<String> {
 fn billing_api(path: &str) -> Value {
     let plan = |id: &str, interval: u8, price: u32| json!({ "id": id, "interval": interval, "interval_count": 1, "price": price, "currency": "usd" });
     let dev = demo_nitro();
+    // `RUSTCORD_DEV_NITRO=squad`: the owner of a shared plan.
+    if path.starts_with("/users/@me/billing/subscriptions") && dev.as_deref() == Some("squad") {
+        return json!([{ "id": "1", "type": 1, "status": 1, "current_period_end": "2027-01-20T00:00:00+00:00", "items": [{ "id": "1", "plan_id": "1432523012455792640", "quantity": 1 }] }]);
+    }
     if path.starts_with("/users/@me/billing/subscriptions") && dev.as_deref() == Some("2") {
         return json!([{ "id": "1", "type": 1, "status": 1, "items": [{ "id": "1", "plan_id": "511651880837840896", "quantity": 1 }] }]);
     }
@@ -328,6 +451,72 @@ fn sticker_api(path: &str) -> Result<Value, String> {
     }
 }
 
+/// The `n`th GIF of the demo's picker, as Discord lists them (public Giphy
+/// clips, with their real sizes).
+fn demo_gif(n: usize) -> Value {
+    const CLIPS: [(&str, u32, u32); 10] = [
+        ("xT9IgG50Fb7Mi0prBC", 400, 200),
+        ("JIX9t2j0ZTN9S", 480, 480),
+        ("13CoXDiaCcCoyk", 400, 332),
+        ("3oEjI6SIIHBdRxXI40", 256, 256),
+        ("l0MYt5jPR6QX5pnqM", 370, 208),
+        ("mlvseq9yvZhba", 200, 200),
+        ("26ufdipQqU2lhNA4g", 200, 200),
+        ("3o7abKhOpu0NwenH3O", 480, 270),
+        ("11sBLVxNs7v6WA", 480, 216),
+        ("3oriO0OEd9QIDdllqo", 330, 328),
+    ];
+    let (id, w, h) = CLIPS[n % CLIPS.len()];
+    json!({
+        "url": format!("https://giphy.com/gifs/{id}#{n}"),
+        "src": format!("https://media.giphy.com/media/{id}/giphy.mp4"),
+        "preview": format!("https://media.giphy.com/media/{id}/giphy_s.gif"),
+        "width": w, "height": h,
+    })
+}
+
+/// A small made-up picture: coloured bands, wider than tall.
+fn demo_picture() -> Vec<u8> {
+    let picture = image::RgbaImage::from_fn(640, 400, |x, y| image::Rgba([(x / 3) as u8, (y / 2) as u8, if (x / 80 + y / 80) % 2 == 0 { 220 } else { 90 }, 255]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    if let Err(e) = picture.write_to(&mut out, image::ImageFormat::Png) {
+        log::warn!("demo: no picture: {e}");
+    }
+    out.into_inner()
+}
+
+/// Made-up Checkpoint answers. (`RUSTCORD_DEV_CHECKPOINT=global` is an
+/// account whose privacy settings leave it no stats of its own.)
+fn demo_recap() -> Value {
+    let guild = |id: u64, name: &str| json!({ "id": id.to_string(), "name": name, "icon": null });
+    let game = |id: u64, name: &str| json!({ "game": { "id": id.to_string(), "name": name }, "num_sessions": 40 + id });
+    let stats = json!({
+        "voice": { "total_voice_minutes": 5230, "total_voice_minutes_percentile": 84 },
+        "messages": { "num_messages_sent": 8412, "num_messages_sent_percentile": 96 },
+        "guilds": { "guilds": [
+            { "guild": guild(G_RUST, "Rust Lounge"), "num_messages_sent": 3120, "num_voice_minutes": 2400, "num_days_interacted": 212, "num_days_interacted_percentile": 73 },
+            { "guild": guild(61, "Ferris Fans"), "num_messages_sent": 900, "num_voice_minutes": 310, "num_days_interacted": 88 },
+        ] },
+        "emojis": { "num_emojis_sent": 977, "num_emojis_sent_percentile": 61, "emojis": [{ "id": null, "name": "🦀" }, { "id": null, "name": "🔥" }, { "id": null, "name": "😂" }] },
+        "games": { "total_games_played": 23, "total_games_played_percentile": 45, "games": [game(1, "Factorio"), game(2, "Celeste")], "total_days_played": 141, "total_days_played_percentile": 72 },
+        "sidekick": { "user": user(FERRIS), "num_messages_sent": 1204, "num_voice_minutes": 640 },
+        "users": [{ "user": user(FERRIS) }, { "user": user(CORRO) }, { "user": user(CLIPPY) }],
+        "power": { "power_level": 9001, "power_level_percentile": 88 },
+    });
+    let own = crate::diagnostics::dev_var("RUSTCORD_DEV_CHECKPOINT").as_deref() != Ok("global");
+    json!({
+        "stats": if own { stats } else { Value::Null },
+        "global_stats": {
+            "voice": { "peak_hour_utc": 19 },
+            "messages": { "num_words_sent": 412_000_000_000u64 },
+            "guilds": { "guilds_by_members": [{ "guild": guild(61, "Ferris Fans") }] },
+            "emojis": { "num_emojis_sent": 9_800_000_000u64, "emojis": [{ "emoji": { "id": null, "name": "😂" } }, { "emoji": { "id": null, "name": "💀" } }] },
+            "games": { "games_by_players": [game(1, "Factorio")], "new_games_by_players": [game(2, "Celeste")], "num_users_played_every_day": 1_200_000 },
+        },
+        "character": null,
+    })
+}
+
 fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
     let mut v = scripted_message(id, channel, author, content);
     // Discord's scanner has looked at every picture (the sensitive content
@@ -359,6 +548,15 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         }]);
         return v;
     }
+    if content == "[[clip]]" {
+        let mut v = message(id, channel, author, "");
+        v["attachments"] = json!([{
+            "id": "880000000000000001", "filename": "clip.mp4", "content_type": "video/mp4", "size": 4_200_000, "width": 1280, "height": 720, "flags": 1,
+            "url": "https://cdn.discordapp.com/attachments/1/1/clip.mp4", "title": "Shell yeah: the last corner", "application": { "id": "9", "name": "Crab Rave Racing" },
+            "clip_created_at": "2026-12-05T17:51:00Z", "clip_participants": [{ "id": FERRIS.to_string(), "username": "ferris" }, { "id": CLIPPY.to_string(), "username": "clippy" }],
+        }]);
+        return v;
+    }
     // Someone joining the server, with the button to wave at them.
     if content == "[[join]]" {
         let mut v = message(id, channel, author, "");
@@ -371,6 +569,14 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         v["type"] = json!(19);
         v["message_reference"] = json!({ "channel_id": channel.to_string(), "message_id": (id - 1).to_string(), "guild_id": G_RUST.to_string() });
         v["referenced_message"] = message(id - 1, channel, FERRIS, "both <:cry:1126160979865120818><a:partyblob:392938283556143104>\nand 🦀 too");
+        return v;
+    }
+    // "[[replyto:user]] text": a reply to the message before, by that person.
+    if let Some((to, text)) = content.strip_prefix("[[replyto:").and_then(|r| r.split_once("]] ")) {
+        let mut v = message(id, channel, author, text);
+        v["type"] = json!(19);
+        v["message_reference"] = json!({ "channel_id": channel.to_string(), "message_id": (id - 1).to_string(), "guild_id": G_RUST.to_string() });
+        v["referenced_message"] = message(id - 1, channel, to.parse().unwrap_or(FERRIS), "you shouldn't be able to read this quote");
         return v;
     }
     // "[[sticker:id:format:name]]": a sticker message (Discord's own Lottie
@@ -496,6 +702,42 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         let old = history_chain(C_GENERAL).get(120).and_then(|m| m["id"].as_str().map(str::to_string)).unwrap_or_default();
         return message(id, channel, author, &format!("found the thread from last month https://discord.com/channels/{G_RUST}/{C_GENERAL}/{old}"));
     }
+    if content == "[[theme]]" {
+        let mut v = message(id, channel, author, "Check out this cute theme I made");
+        v["shared_client_theme"] = json!({ "colors": ["FF6B35", "7B2CBF", "00B4D8"], "gradient_angle": 135, "base_mix": 40, "base_theme": 1 });
+        return v;
+    }
+    // One of Discord's system messages, by its type: `[[type:9]]text`.
+    if let Some((kind, text)) = content.strip_prefix("[[type:").and_then(|r| r.split_once("]]")) {
+        let mut v = message(id, channel, author, text);
+        v["type"] = json!(kind.parse::<u8>().unwrap_or(0));
+        v["mentions"] = json!([user(CLIPPY)]);
+        v["application"] = json!({ "id": "7000", "name": "Dice Bot" });
+        v["message_reference"] = json!({ "type": 0, "guild_id": G_RUST.to_string(), "channel_id": C_HANGOUT.to_string() });
+        match v["type"].as_u64() {
+            // A thread's first message, for the one it came from.
+            Some(21) => v["referenced_message"] = message(id - 1, C_GENERAL, FERRIS, "The message this **thread** was started from."),
+            // AutoMod's alert about a raid.
+            Some(24) => v["embeds"] = json!([{ "type": "auto_moderation_notification", "fields": [{ "name": "notification_type", "value": "raid" }, { "name": "raid_type", "value": "JOIN_RAID" },
+                { "name": "join_attempts", "value": "214" }, { "name": "raid_datetime", "value": iso(Id(id).timestamp_ms()) }] }]),
+            Some(25) => v["role_subscription_data"] = json!({ "tier_name": "Golden Crab", "total_months_subscribed": 3, "is_renewal": true }),
+            Some(44) => v["purchase_notification"] = json!({ "type": 0, "guild_product_purchase": { "listing_id": "1", "product_name": "Shell Pack" } }),
+            Some(65) => v["call"] = json!({ "participants": [author.to_string(), CLIPPY.to_string(), CORRO.to_string()], "ended_timestamp": iso(Id(id).timestamp_ms() + 1_500_000) }),
+            Some(69) => v["guild_space_data"] = json!({ "leaderboard": { "event": 3, "stat": 2, "user_id": author.to_string(), "secondary_user_id": CLIPPY.to_string(), "value": 4, "secondary_value": 7_500_000 } }),
+            _ => {}
+        }
+        return v;
+    }
+    // Discord's gift message (type 41), in the box style named: `[[gift:4]]note`.
+    if let Some((style, note)) = content.strip_prefix("[[gift:").and_then(|r| r.split_once("]]")) {
+        let mut v = message(id, channel, author, note);
+        v["type"] = json!(41);
+        v["embeds"] = json!([{ "type": "gift", "url": format!("https://discord.gift/DemoBox{style}") }]);
+        if style == "4" {
+            v["gift_info"] = json!({ "emoji": { "id": null, "name": "🦀" }, "sound": null });
+        }
+        return v;
+    }
     if content.starts_with("[[listen]]") {
         let mut v = message(id, channel, author, "");
         v["activity"] = json!({ "type": 3, "party_id": format!("spotify:{author}") });
@@ -593,6 +835,22 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
               "proxy_url": "https://rustacean.net/assets/rustacean-flat-happy.png",
               "content_type": "image/png", "width": 1200, "height": 800 },
         ]);
+        return v;
+    }
+    if content.starts_with("[[checkpoint]]") {
+        // A shared Checkpoint card.
+        let mut v = message(id, channel, author, "");
+        v["components"] = json!([{ "type": 20, "id": 1, "checkpoint_data": {
+            "version": 1,
+            "character": { "base": 4, "shoes": 1, "outfit": 2, "face": 1, "hat": 1, "wearable": 1, "aura": 0 },
+            "stats": demo_recap()["stats"].as_object().map(|_| json!({
+                "total_voice_minutes": 5230, "num_messages_sent": 8412, "num_emojis_sent": 977, "total_days_played": 141,
+                "top_emoji": { "emoji_name": "🦀" }, "top_guild": { "guild_id": G_RUST.to_string(), "guild_name": "Rust Lounge" },
+                "top_guild_num_days_interacted": 212, "top_game": { "application_id": "1", "application_name": "Factorio" },
+                "power_level": 9001, "power_level_percentile": 88,
+            })),
+            "card_color_palette": 2,
+        } }]);
         return v;
     }
     if content.starts_with("[[token]]") {
@@ -695,9 +953,25 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
     })
 }
 
+/// `v` with some fields more.
+fn with(mut v: Value, more: Value) -> Value {
+    if let (Some(v), Value::Object(more)) = (v.as_object_mut(), more) {
+        v.extend(more);
+    }
+    v
+}
+
+/// Adds the stage, with RUSTCORD_DEV_CALL.
+fn with_stage(mut channels: Value) -> Value {
+    if let (Some(list), Some(_)) = (channels.as_array_mut(), crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL")) {
+        list.push(chan(C_STAGE, 13, "Town Hall", Some(C_RUST_VOICE_CAT), 1));
+    }
+    channels
+}
+
 fn chan(id: u64, kind: u8, name: &str, parent: Option<u64>, position: i32) -> Value {
     // A couple of channels start with unread messages.
-    let last = matches!(id, C_RENCORD | C_VEN_CHAT).then(|| Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string());
+    let last = (matches!(id, C_RENCORD | C_VEN_CHAT) || id == C_PLUGINS + PLUGIN_CHANNELS).then(|| Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string());
     json!({
         "id": id.to_string(), "type": kind, "name": name, "position": position,
         "parent_id": parent.map(|p| p.to_string()), "permission_overwrites": [],
@@ -719,7 +993,34 @@ fn ready() -> Value {
             members.push(json!([{ "user_id": ME.to_string(), "roles": [], "flags": 8, "pending": true, "joined_at": iso(crate::app::now_ms() - 60_000) }]));
         }
     }
+    let big = crate::diagnostics::dev_var_os("RUSTCORD_DEV_BIG").and_then(|n| n.to_str()?.parse().ok()).unwrap_or(0);
+    if let (1.., Some(guilds)) = (big, v["guilds"].as_array_mut()) {
+        guilds.extend((0..big).map(big_guild));
+        if let Some(members) = v["merged_members"].as_array_mut() {
+            members.extend((0..big).map(|_| json!([{ "user_id": ME.to_string(), "roles": [], "joined_at": iso(crate::app::now_ms() - 60_000) }])));
+        }
+    }
     v
+}
+
+/// Dev aid (`RUSTCORD_DEV_BIG=100`): that many servers the size of a real
+/// large one, to measure memory and CPU with.
+fn big_guild(n: u64) -> Value {
+    let base = 7_000_000 + n * 10_000;
+    let id = base.to_string();
+    let overwrites = |i: u64| -> Vec<Value> { (0..6).map(|r| json!({ "id": (base + 1 + (i + r) % 80).to_string(), "type": 0, "allow": "1024", "deny": "2048" })).collect() };
+    let channels: Vec<Value> = (0..150)
+        .map(|i| {
+            let (kind, parent) = if i < 15 { (4, None) } else { (if i % 7 == 0 { 2 } else { 0 }, Some((base + 1000 + i % 15).to_string())) };
+            json!({ "id": (base + 1000 + i).to_string(), "type": kind, "name": format!("channel-number-{i}"), "position": i, "parent_id": parent, "permission_overwrites": overwrites(i),
+                "topic": "What this channel is for, in a sentence or two, as most big servers have it.", "last_message_id": (base + 5000 + i).to_string() })
+        })
+        .collect();
+    let mut roles = vec![json!({ "id": id, "name": "@everyone", "permissions": "3072", "position": 0 })];
+    roles.extend((1..80).map(|i| json!({ "id": (base + i).to_string(), "name": format!("Role {i}"), "color": i * 99_991, "position": i, "permissions": "0" })));
+    let emojis: Vec<Value> = (0..150).map(|i| json!({ "id": (base + 2000 + i).to_string(), "name": format!("emoji_{i}"), "animated": i % 3 == 0, "available": true, "roles": [] })).collect();
+    let stickers: Vec<Value> = (0..30).map(|i| json!({ "id": (base + 3000 + i).to_string(), "name": format!("Sticker {i}"), "tags": "crab", "format_type": 1, "available": true })).collect();
+    json!({ "id": id, "name": format!("Big Server {n}"), "icon": null, "owner_id": FERRIS.to_string(), "features": ["COMMUNITY"], "member_count": 50_000, "roles": roles, "channels": channels, "emojis": emojis, "stickers": stickers, "threads": [] })
 }
 
 /// Dev aid (`RUSTCORD_DEV_ONBOARDING=1`): "Crab Club", a Community server
@@ -727,6 +1028,8 @@ fn ready() -> Value {
 /// to do, answered here as Discord would. `=fail` fails its first fetch,
 /// which leaves the "You must complete onboarding" page.
 const G_ONBOARD: u64 = 80;
+/// The app of the demo's Integrations page.
+const DEMO_APP: &str = "1460000000000000000";
 
 fn onboarding_demo() -> bool {
     crate::diagnostics::dev_var_os("RUSTCORD_DEV_ONBOARDING").is_some()
@@ -746,6 +1049,38 @@ fn onboarding_guild() -> Value {
             { "id": "87", "name": "Learner", "color": 3_447_003, "position": 2, "permissions": "0" },
         ],
         "channels": [c(81, 4, "Welcome", None, 0), c(82, 0, "rules", Some(81), 0), c(83, 0, "general", Some(81), 1), c(84, 0, "rust-help", Some(81), 2), c(85, 0, "show-and-tell", Some(81), 3)],
+    })
+}
+
+/// (RUSTCORD_DEV_COMMUNITY makes Rust Lounge a Community server, for its
+/// Community settings pages.)
+fn rust_lounge_features() -> Value {
+    let mut features = vec!["SUMMARIES_ENABLED_GA", "SUMMARIES_ENABLED_BY_USER"];
+    if crate::diagnostics::dev_var_os("RUSTCORD_DEV_COMMUNITY").is_some() {
+        features.extend(["COMMUNITY", "NEWS", "MEMBER_VERIFICATION_GATE_ENABLED", "MEMBER_VERIFICATION_MANUAL_APPROVAL", "DISCOVERABLE"]);
+    }
+    json!(features)
+}
+
+/// Rust Lounge's Onboarding as its settings page loads it.
+fn rust_guide() -> Value {
+    json!({
+        "guild_id": G_RUST.to_string(), "enabled": false,
+        "welcome_message": { "author_ids": [FERRIS.to_string()], "message": "Welcome, [@username]! Say hello and show us what you're building." },
+        "new_member_actions": [{ "channel_id": C_GENERAL.to_string(), "action_type": 1, "title": "Introduce yourself", "description": "", "emoji": { "id": null, "name": "👋", "animated": false } }],
+        "resource_channels": [],
+    })
+}
+
+fn rust_onboarding() -> Value {
+    let channel = C_GENERAL.to_string();
+    let answer = |id: &str, title: &str, emoji: &str| {
+        json!({ "id": id, "title": title, "description": "", "channel_ids": [channel], "role_ids": [], "emoji": { "id": null, "name": emoji, "animated": false } })
+    };
+    json!({
+        "guild_id": G_RUST.to_string(), "enabled": false, "mode": 0, "default_channel_ids": [channel],
+        "prompts": [{ "id": "900", "type": 0, "title": "What brings you here?", "single_select": false, "required": true, "in_onboarding": true,
+            "options": [answer("901", "Learning Rust", "🦀"), answer("902", "Showing my projects", "🛠️")] }],
     })
 }
 
@@ -794,11 +1129,29 @@ fn demo_ready() -> Value {
     // A user limit, for Discord's "people / limit" pill on the row.
     let mut hangout = chan(C_HANGOUT, 2, "Hangout", Some(C_RUST_VOICE_CAT), 0);
     hangout["user_limit"] = json!(5);
+    let mut ven_channels = vec![
+        chan(C_VEN_CAT, 4, "Chat", None, 0),
+        chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
+        chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
+        mod_only,
+        staff_voice,
+        chan(C_PLUGINS, 4, "Plugins", None, 1),
+    ];
+    ven_channels.extend((1..=PLUGIN_CHANNELS).map(|i| chan(C_PLUGINS + i, if i == 1 { 5 } else { 0 }, &if i == 1 { "releases".into() } else { format!("plugin-help-{i}") }, Some(C_PLUGINS), i as i32)));
 
     // Dev aid: RUSTCORD_DEV_NITRO=2 makes you a Nitro subscriber, in the
     // experiments Discord had a Nitro account in (2026-12-12).
     let mut me = user(ME);
     let mut apex = Vec::new();
+    if safety_warnings()[0]["type"].as_u64().is_some_and(|kind| kind < 4) {
+        me["nsfw_allowed"] = json!(false);
+    }
+    if demo_nitro().as_deref() == Some("squad-member") {
+        // Account facts are only read from a user that says whether it is verified.
+        me["verified"] = json!(true);
+        me["email"] = json!("you@example.com");
+        me["premium_state"] = json!({ "premium_subscription_group_role": 2 });
+    }
     if demo_nitro().as_deref() == Some("2") {
         me["premium_type"] = json!(2);
         let names = [
@@ -813,6 +1166,8 @@ fn demo_ready() -> Value {
         ];
         apex = names.iter().map(|n| json!([crate::store::murmur3(n.as_bytes()), 1, 0, 1, 1, null])).collect();
     }
+    // Checkpoint 2026 is on for everyone while it runs.
+    apex.extend(["2026-09-build-a-bear", "2026-11-checkpoint-intro"].iter().map(|n| json!([crate::store::murmur3(n.as_bytes()), 1, 0, 1, 1, null])));
     json!({
         "v": 9,
         "user": me,
@@ -822,43 +1177,54 @@ fn demo_ready() -> Value {
         "guilds": [
             {
                 "id": G_RUST.to_string(), "name": "Rust Lounge", "icon": null, "owner_id": ME.to_string(),
+                "features": rust_lounge_features(),
+                "incidents_data": incident(),
                 "roles": roles_json(G_RUST),
                 "voice_states": hangout_voice(),
-                "channels": [
+                "guild_scheduled_events": [
+                    { "id": "1500000000000000801", "guild_id": G_RUST.to_string(), "channel_id": C_HANGOUT.to_string(), "creator_id": FERRIS.to_string(), "name": "Weekly crab rave", "description": "Bring your own claws.",
+                      "status": 1, "entity_type": 2, "privacy_level": 2, "scheduled_start_time": event_day(2).1, "scheduled_end_time": null,
+                      "recurrence_rule": { "start": event_day(2).1, "end": null, "frequency": 2, "interval": 1, "by_weekday": [chrono::Datelike::weekday(&(chrono::Utc::now() + chrono::Duration::days(2))).num_days_from_monday()] },
+                      "guild_scheduled_event_exceptions": [{ "event_id": "1500000000000000801", "guild_id": G_RUST.to_string(), "event_exception_id": event_day(16).0, "scheduled_start_time": null, "scheduled_end_time": null, "is_canceled": true }] },
+                    { "id": "1500000000000000802", "guild_id": G_RUST.to_string(), "channel_id": null, "creator_id": CORRO.to_string(), "name": "Beach clean-up", "description": "Gloves provided.", "status": 1, "entity_type": 3, "privacy_level": 2,
+                      "entity_metadata": { "location": "North shore" }, "scheduled_start_time": event_day(5).1, "scheduled_end_time": event_day(6).1, "recurrence_rule": null, "guild_scheduled_event_exceptions": [] }
+                ],
+                "activity_instances": [{ "application_id": activity_app(), "location": { "channel_id": C_HANGOUT.to_string() }, "participants": [{ "user_id": CLIPPY.to_string() }] }],
+                "channels": with_stage(json!([
                     chan(C_RUST_TEXT, 4, "Text Channels", None, 0),
-                    chan(C_GENERAL, 0, "general", Some(C_RUST_TEXT), 0),
+                    with_pin(chan(C_GENERAL, 0, "general", Some(C_RUST_TEXT), 0)),
                     chan(C_RENCORD, 0, "rencord-dev", Some(C_RUST_TEXT), 1),
                     chan(C_LINKS, 0, "🔗・links", Some(C_RUST_TEXT), 2),
                     chan(C_GIFS, 0, "gifs", Some(C_RUST_TEXT), 3),
                     chan(C_STICKERS, 0, "stickers", Some(C_RUST_TEXT), 4),
                     chan(C_IDEAS, 15, "ideas", Some(C_RUST_TEXT), 5),
+                    chan(C_GIFTS, 0, "gifts", Some(C_RUST_TEXT), 6),
+                    chan(C_NOTICES, 0, "notices", Some(C_RUST_TEXT), 7),
+                    with(chan(C_ENDINGS, 0, "endings", Some(C_RUST_TEXT), 8), json!({ "flags": 1 << 21, "topic": "How every book, film and game ends" })),
+                    with(chan(C_ADULTS, 0, "after-hours", Some(C_RUST_TEXT), 9), json!({ "nsfw": true })),
                     chan(C_RUST_VOICE_CAT, 4, "Voice Channels", None, 1),
                     hangout,
-                ],
+                ])),
             },
             {
                 "id": G_VEN.to_string(), "name": "Vencord Refugees", "icon": null, "owner_id": FERRIS.to_string(),
                 // A Community server (Discord's house badge before its name).
                 "features": ["COMMUNITY"],
                 "roles": roles_json(G_VEN),
-                "channels": [
-                    chan(C_VEN_CAT, 4, "Chat", None, 0),
-                    chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
-                    chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
-                    mod_only,
-                    staff_voice,
-                ],
+                "channels": ven_channels,
             },
         ],
         "private_channels": [
             { "id": DM_FERRIS.to_string(), "type": 1, "recipients": [user(FERRIS)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 60_000).0.to_string() },
             { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "recipients": group_recipients(),
               "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 120_000).0.to_string() },
-            { "id": DM_CLIPPY.to_string(), "type": 1, "recipients": [user(CLIPPY)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 600_000).0.to_string() },
+            { "id": DM_CLIPPY.to_string(), "type": 1, "recipients": [user(CLIPPY)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 600_000).0.to_string(), "safety_warnings": safety_warnings() },
             { "id": DM_SYSTEM.to_string(), "type": 1, "recipients": [user(SYSTEM)], "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 86_400_000).0.to_string() },
             // A message request (someone you don't share a server with).
             { "id": DM_REQUEST.to_string(), "type": 1, "recipients": [user(CORRO)], "is_message_request": true,
               "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 300_000).0.to_string() },
+            { "id": DM_SPAM.to_string(), "type": 1, "recipients": [user(SUGGESTED)], "is_message_request": true, "is_spam": true,
+              "last_message_id": Id::from_timestamp_ms(crate::app::now_ms() - 900_000).0.to_string() },
         ],
         "merged_members": [
             [{ "user_id": ME.to_string(), "roles": [] }],
@@ -869,6 +1235,7 @@ fn demo_ready() -> Value {
         "read_state": [
             { "id": C_RENCORD.to_string(), "last_message_id": "1", "mention_count": 2 },
             { "id": DM_GROUP.to_string(), "last_message_id": "1", "mention_count": 1 },
+            { "id": (C_PLUGINS + PLUGIN_CHANNELS).to_string(), "last_message_id": "1", "mention_count": 1 },
         ],
         "presences": [
             { "user": { "id": FERRIS.to_string() }, "status": "online", "activities": [
@@ -882,14 +1249,21 @@ fn demo_ready() -> Value {
             { "id": CLIPPY.to_string(), "type": 1, "user": user(CLIPPY) },
             { "id": CORRO.to_string(), "type": 3, "user": user(CORRO) },
             { "id": BLOCKED.to_string(), "type": 2, "user": user(BLOCKED) },
+            { "id": IGNORED.to_string(), "type": 0, "user_ignored": true, "user": user(IGNORED) },
         ],
         "friend_suggestion_count": 1,
         "sessions": [{ "session_id": "all", "status": "online" }],
     })
 }
 
+/// A channel with something newly pinned in it.
+fn with_pin(mut channel: Value) -> Value {
+    channel["last_pin_timestamp"] = json!("2026-12-20T12:00:00+00:00");
+    channel
+}
+
 /// The member list Discord would stream for a server (grouped by hoisted role).
-fn member_list(guild: u64) -> Value {
+fn member_list(guild: u64, rows: &Value) -> Value {
     if let Some(v) = big::member_list(guild) {
         return v;
     }
@@ -901,7 +1275,7 @@ fn member_list(guild: u64) -> Value {
     } });
     let group = |id: String, count: u32| json!({ "group": { "id": id, "count": count } });
     let role = |i: usize| (if guild == G_RUST { ROLES[i].0 } else { ROLES[i].1 }).to_string();
-    let items = json!([
+    let mut items = vec![
         group(role(0), 1),
         member(FERRIS, "online", json!([{ "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }])),
         group(role(1), 1),
@@ -912,11 +1286,37 @@ fn member_list(guild: u64) -> Value {
         member(BOT, "online", json!([{ "type": 0, "name": "with crabs" }])),
         group("online".into(), 1),
         member(ME, "online", json!([{ "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }])),
-    ]);
+    ];
+    // Everyone else is offline, as many as the dev aid asks for.
+    let offline = demo_offline_members();
+    if offline > 0 {
+        items.push(group("offline".into(), offline));
+        items.extend((1..=u64::from(offline)).map(|n| json!({ "member": {
+            "user": { "id": (900_000 + n).to_string(), "username": format!("member{n}"), "global_name": format!("Member {n}"), "avatar": null, "discriminator": "0" },
+            "roles": [], "presence": presence(900_000 + n, "offline", json!([])),
+        } })));
+    }
+    let groups: Vec<&Value> = items.iter().map(|i| &i["group"]).filter(|g| g.is_object()).collect();
+    let ops: Vec<Value> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let first = r[0].as_u64()? as usize;
+            let part = items.get(first..items.len().min(r[1].as_u64()? as usize + 1))?;
+            Some(json!({ "op": "SYNC", "range": r, "items": part }))
+        })
+        .collect();
     json!({
-        "guild_id": guild.to_string(), "id": "everyone", "member_count": 5, "online_count": 5,
-        "ops": [{ "op": "SYNC", "range": [0, 99], "items": items }],
+        "guild_id": guild.to_string(), "id": "everyone", "member_count": 5 + offline, "online_count": 5,
+        "groups": groups, "ops": ops,
     })
+}
+
+/// Dev aid (`RUSTCORD_DEMO_MEMBERS=5000`): that many offline members in the
+/// demo's servers, for a member list to scroll.
+fn demo_offline_members() -> u32 {
+    crate::diagnostics::dev_var("RUSTCORD_DEMO_MEMBERS").ok().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 /// Dev aid (`RUSTCORD_DEMO_BLANK=1`): an account with nothing in it but
@@ -976,6 +1376,7 @@ fn blank_member_list(guild: u64) -> Value {
     let me = json!({ "member": { "user": blank_me(), "roles": [], "presence": { "user": { "id": ME.to_string() }, "status": "online", "activities": [] } } });
     json!({
         "guild_id": guild.to_string(), "id": "everyone", "member_count": 1, "online_count": 1,
+        "groups": [{ "id": "online", "count": 1 }],
         "ops": [{ "op": "SYNC", "range": [0, 99], "items": [{ "group": { "id": "online", "count": 1 } }, me] }],
     })
 }
@@ -1024,7 +1425,7 @@ fn clippy_spotify() -> Value {
 /// game invite in #links is for), on desktop, Xbox, PlayStation and phones.
 fn corro_game() -> Value {
     json!({ "type": 0, "name": "Crab Rave Racing", "application_id": "1400000000000000001", "details": "Desert Circuit",
-        "party": { "id": "crab-party", "size": [2, 4] }, "timestamps": { "start": crate::app::now_ms() - 1_500_000 },
+        "party": { "id": "crab-party", "size": [2, 4] }, "flags": 2, "session_id": "corro-session", "timestamps": { "start": crate::app::now_ms() - 1_500_000 },
         "supported_platforms": ["desktop", "xbox", "ps5", "android", "ios"] })
 }
 
@@ -1055,6 +1456,9 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CLIPPY, "A plugin that panics gets disabled instead of crashing the client."),
             (BLOCKED, "have you considered a garbage collector"),
             (BLOCKED, "it would make all of this so much simpler"),
+            (CLIPPY, "[[replyto:1007]] It looks like you're arguing with someone who isn't here."),
+            (IGNORED, "@everyone segfaults build character"),
+            (CORRO, "[[replyto:1008]] they do not"),
             (FERRIS, "[[fwd]] Welcome to **RustCord** 🦀 a native Discord client written in Rust."),
         ],
         C_LINKS => &[
@@ -1064,6 +1468,7 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (FERRIS, "[[embed:link]]"),
             (CLIPPY, "[[embed:article]]"),
             (CORRO, "[[embed:components]]"),
+            (CLIPPY, "[[checkpoint]]"),
             (BOT, "[[embed:gallery]]"),
             (CORRO, "[[embed:spoiler]]"),
             (FERRIS, "[[video]]"),
@@ -1085,6 +1490,7 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (FERRIS, "come hang out with us https://discord.gg/crab-club"),
             (CORRO, "our own server: discord.gg/rust-lounge"),
             (CLIPPY, "voice tonight https://discord.com/invite/voice-nook and the group chat https://discord.gg/crab-rave"),
+            (CLIPPY, "race me! https://discord.gg/crab-races"),
             (FERRIS, "this one's old https://discord.gg/expired-invite"),
             // Activity invites: Clippy's Spotify (still on), Ferris's (over),
             // Ferris's game invite that has expired and Corro's (still on).
@@ -1096,6 +1502,72 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (FERRIS, "[[gamemention]]"),
             (CORRO, "[[emojireply]]"),
             (CLIPPY, "[[join]]"),
+        ],
+        C_NOTICES => &[
+            (FERRIS, "[[type:21]]"),
+            (FERRIS, "[[type:7]]"),
+            (CORRO, "[[type:7]]"),
+            (CORRO, "[[type:8]]"),
+            (CORRO, "[[type:10]]3"),
+            (FERRIS, "[[type:4]]crab-talk"),
+            (FERRIS, "[[type:12]]Rust Blog #releases"),
+            (CORRO, "[[type:13]]"),
+            (FERRIS, "[[type:14]]"),
+            (FERRIS, "[[type:16]]"),
+            (FERRIS, "[[type:15]]"),
+            (CORRO, "[[type:25]]"),
+            (FERRIS, "[[type:27]]Crabs, live"),
+            (CORRO, "[[type:29]]"),
+            (CORRO, "[[type:30]]"),
+            (FERRIS, "[[type:31]]Shells and how to grow them"),
+            (FERRIS, "[[type:28]]Crabs, live"),
+            (FERRIS, "[[type:32]]"),
+            (FERRIS, "[[type:33]]"),
+            (FERRIS, "[[type:34]]"),
+            (FERRIS, "[[type:36]]2026-12-24T22:00:00+00:00"),
+            (FERRIS, "[[type:37]]"),
+            (FERRIS, "[[type:38]]"),
+            (CORRO, "[[type:44]]"),
+            (FERRIS, "[[type:48]]Your free trial has started."),
+            (FERRIS, "[[type:49]]"),
+            (CORRO, "[[type:51]]"),
+            (FERRIS, "[[type:52]]"),
+            (FERRIS, "[[type:53]]"),
+            (FERRIS, "[[type:58]]"),
+            (FERRIS, "[[type:59]]"),
+            (FERRIS, "[[type:60]]"),
+            (FERRIS, "[[type:61]]"),
+            (FERRIS, "[[type:62]]"),
+            (CORRO, "[[type:64]]"),
+            (CORRO, "[[type:65]]"),
+            (FERRIS, "[[type:69]]"),
+            (FERRIS, "[[type:250]]"),
+            (BOT, "[[type:24]]"),
+            (CORRO, "[[theme]]"),
+        ],
+        C_GIFTS => &[
+            (CLIPPY, "[[gift:1]]"),
+            (CLIPPY, "[[gift:2]]"),
+            (CLIPPY, "[[gift:3]]"),
+            (CORRO, "[[gift:5]]cake day!"),
+            (CORRO, "[[gift:6]]"),
+            (CORRO, "[[gift:7]]"),
+            (FERRIS, "[[gift:8]]"),
+            (FERRIS, "[[gift:9]]"),
+            (FERRIS, "[[gift:10]]"),
+            (CLIPPY, "[[gift:11]]"),
+            (CLIPPY, "[[gift:12]]"),
+            (FERRIS, "this one is gone https://discord.gift/DemoDead"),
+            (ME, "mine, never claimed: https://discord.gift/DemoMineOld"),
+            (CORRO, "no answer for https://discord.gift/DemoSilent"),
+            (CLIPPY, "https://promos.discord.gg/DemoPromo"),
+            (FERRIS, "a game: https://discord.gift/DemoGame"),
+            (CORRO, "too late https://discord.gift/DemoTaken and mine https://discord.gift/DemoRedeemed"),
+            (ME, "https://discord.gift/DemoMine"),
+            (FERRIS, "first come, first served! https://discord.gift/DemoGiveaway"),
+            (CORRO, "try to claim it https://discord.gift/DemoBeaten"),
+            (CLIPPY, "happy holidays! https://discord.gift/DemoNitro"),
+            (FERRIS, "[[gift:4]]You're awesome, just like this gift. Enjoy!"),
         ],
         C_GIFS => &[
             (FERRIS, "[[gifv:xT9IgG50Fb7Mi0prBC]]"),
@@ -1139,9 +1611,14 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
         DM_CLIPPY => &[
             (CLIPPY, "It looks like you're writing a Discord client. Need a hand?"),
             (CLIPPY, "[[video]]"),
+            (CLIPPY, "[[clip]]"),
+            (CLIPPY, "A little something for you: https://discord.gift/DemoNitro"),
         ],
         DM_REQUEST => &[
             (CORRO, "hey, saw your crate on crates.io, got a minute?"),
+        ],
+        DM_SPAM => &[
+            (SUGGESTED, "You have been picked for a free gift, click here to claim it"),
         ],
         DM_SYSTEM => &[
             (SYSTEM, "**Welcome to Discord!** This is where official notifications about your account show up."),
@@ -1190,6 +1667,62 @@ async fn group_call(em: Emitter) {
     }
 }
 
+/// `RUSTCORD_DEV_SAFETY=<type>`: Discord warns you about the DM with Clippy (1 to 3 are for teens).
+fn safety_warnings() -> Value {
+    match crate::diagnostics::dev_var_os("RUSTCORD_DEV_SAFETY").and_then(|v| v.to_str()?.parse::<u8>().ok()) {
+        Some(kind) => json!([{ "id": "1", "type": kind, "expiry": null }]),
+        None => json!([]),
+    }
+}
+
+/// `RUSTCORD_DEV_RAID=1`: Discord just noticed a raid on Rust Lounge; `=2`: invites and DMs are paused there.
+fn incident() -> Value {
+    let at = |minutes: i64| (chrono::Utc::now() + chrono::Duration::minutes(minutes)).to_rfc3339();
+    match crate::diagnostics::dev_var_os("RUSTCORD_DEV_RAID").as_deref().and_then(|v| v.to_str()) {
+        Some("1") => json!({ "raid_detected_at": at(-10) }),
+        Some("2") => json!({ "invites_disabled_until": at(110), "dms_disabled_until": at(110) }),
+        _ => Value::Null,
+    }
+}
+
+/// Who wants to join Rust Lounge, newest first.
+fn applicants() -> Vec<Value> {
+    let one = |id: u64, name: &str, status: &str, why: &str, days: i64| {
+        let decided = status != "SUBMITTED";
+        json!({ "join_request_id": event_day(-days).0, "guild_id": G_RUST.to_string(), "user_id": id.to_string(), "user": { "id": id.to_string(), "username": name.to_lowercase(), "global_name": name, "avatar": null }, "application_status": status,
+            "created_at": event_day(-days).1, "actioned_at": decided.then(|| event_day(1 - days).0), "actioned_by_user": if decided { user(FERRIS) } else { Value::Null }, "rejection_reason": (status == "REJECTED").then_some("Not a crab."),
+            "form_responses": [{ "field_type": "TERMS", "label": "Read and agree to the server rules", "values": ["Be kind to every crab.", "No spoilers."], "response": true },
+                { "field_type": "MULTIPLE_CHOICE", "label": "Which edition do you use?", "choices": ["2021", "2024"], "response": 1 }, { "field_type": "PARAGRAPH", "label": "Why do you want to join?", "response": why }] })
+    };
+    vec![
+        one(190000000000000001, "Hermit", "SUBMITTED", "I outgrew my last shell and heard this one is roomy.", 1),
+        one(210000000000000002, "Shrimpy", "SUBMITTED", "A friend sent me!", 3),
+        one(230000000000000003, "Seagull", "REJECTED", "I like crabs. A lot.", 6),
+        one(230000000000000003, "Seagull", "REJECTED", "Just looking.", 20),
+        one(250000000000000004, "Barnacle", "APPROVED", "I'm very attached to this community.", 9),
+    ]
+}
+
+/// Six in the evening, `days` from now: as a snowflake, and as text.
+fn event_day(days: i64) -> (String, String) {
+    let day = (chrono::Utc::now() + chrono::Duration::days(days)).date_naive().and_hms_opt(18, 0, 0).unwrap_or_default().and_utc();
+    (Id::from_timestamp_ms(day.timestamp_millis() as u64).to_string(), crate::event_series::iso(day))
+}
+
+/// The Activity in Hangout. Its page is made up too, so it can't be opened:
+/// RUSTCORD_DEV_ACTIVITY names a real app whose page is (without an account).
+fn activity_app() -> String {
+    crate::diagnostics::dev_var("RUSTCORD_DEV_ACTIVITY").unwrap_or_else(|_| "1500000000000000002".into())
+}
+
+/// You join (or leave) it, as the gateway tells it.
+fn in_activity(channel: &str, me: bool) -> Value {
+    let people: Vec<Value> = [(CLIPPY, "other")].into_iter().chain(me.then_some((ME, "demo"))).map(|(u, session)| json!({ "user_id": u.to_string(), "session_id": session, "nonce": "" })).collect();
+    let guild = channel.parse().is_ok_and(|c: u64| c < 3000).then(|| G_RUST.to_string());
+    json!({ "instance": { "application_id": activity_app(), "launch_id": "1500000000000000777", "composite_instance_id": format!("i-1500000000000000777-gc-{G_RUST}-{channel}"),
+        "location": { "id": format!("gc-{G_RUST}-{channel}"), "kind": "gc", "channel_id": channel, "guild_id": guild }, "participants": people } })
+}
+
 /// Who's in Hangout: Clippy, and with RUSTCORD_DEV_CALL (a pretend call, for
 /// looking at a fuller one) Ferris (muted), Corro (deafened) and the bot too.
 fn hangout_voice() -> Value {
@@ -1198,6 +1731,9 @@ fn hangout_voice() -> Value {
     people[0]["self_stream"] = crate::diagnostics::dev_var_os("RUSTCORD_DEV_STREAM").is_some().into();
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
         people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BLOCKED, false, false)]);
+        // On the stage: you speak, somebody listens with a hand up.
+        people.push(json!({ "user_id": ME.to_string(), "channel_id": C_STAGE.to_string(), "suppress": false }));
+        people.push(json!({ "user_id": SUGGESTED.to_string(), "channel_id": C_STAGE.to_string(), "suppress": true, "request_to_speak_timestamp": iso(crate::app::now_ms()), "member": { "user": user(SUGGESTED), "roles": [] } }));
     }
     Value::Array(people)
 }
@@ -1297,7 +1833,17 @@ fn history(channel: u64, before: Option<u64>) -> Vec<Value> {
             };
             message(id, channel, author, text)
         })
+        .chain(squad_invite(channel, before, end))
         .collect()
+}
+
+/// With a shared-plan `demo_nitro`, Ferris's invite in his DM.
+fn squad_invite(channel: u64, before: Option<u64>, end: u64) -> Option<Value> {
+    (channel == DM_FERRIS && before.is_none() && demo_nitro().is_some_and(|d| d.starts_with("squad"))).then(|| {
+        let mut m = message(Id::from_timestamp_ms(end).0 + 999, channel, FERRIS, "900000000000000001");
+        m["type"] = json!(crate::system_messages::NITRO_PLAN_INVITE);
+        m
+    })
 }
 
 /// "form": the bot answers with a form, as an app's modal arrives
@@ -1313,6 +1859,45 @@ fn demo_form(channel: Id) -> Value {
             { "type": 18, "id": 5, "label": "Pictures", "component": { "type": 19, "id": 6, "custom_id": "pictures", "min_values": 0, "max_values": 3, "required": false, "file_types": ["image"] } },
         ],
     })
+}
+
+/// What Discord would answer to looking up the demo's gifts: (status, body).
+fn gift_lookup(code: &str) -> (u16, Value) {
+    let mut v = json!({
+        "code": code, "sku_id": "521847234246082599", "application_id": "521842831262875670", "uses": 0, "max_uses": 1, "expires_at": null, "redeemed": false, "flags": 0,
+        "user": user(CLIPPY), "store_listing": { "id": "1", "sku": { "id": "521847234246082599", "name": "Nitro" } },
+        "subscription_plan": { "id": "511651880837840896", "name": "Nitro Monthly", "interval": 1, "interval_count": 1, "sku_id": "521847234246082599" },
+    });
+    if let Some(style) = code.strip_prefix("DemoBox").and_then(|s| s.parse::<u8>().ok()) {
+        v["gift_style"] = json!(style);
+        v["user"] = user(if style == 4 || (8..=10).contains(&style) { FERRIS } else if style >= 5 { CORRO } else { CLIPPY });
+        // (One opened box, to see it stay open.)
+        v["redeemed"] = json!(style == 6);
+        v["uses"] = json!(u8::from(style == 6));
+        return (200, v);
+    }
+    match code {
+        "DemoNitro" => {}
+        "DemoMine" => v["user"] = user(ME),
+        "DemoGiveaway" => {
+            v["user"] = user(FERRIS);
+            (v["uses"], v["max_uses"]) = (json!(3), json!(10));
+            v["expires_at"] = json!(iso(crate::app::now_ms() + 47 * 3_600_000 + 60_000));
+            v["subscription_plan"]["interval"] = json!(2);
+        }
+        "DemoTaken" => v["uses"] = json!(1),
+        "DemoRedeemed" => (v["uses"], v["redeemed"]) = (json!(1), json!(true)),
+        "DemoGame" => {
+            v["subscription_plan"] = Value::Null;
+            (v["sku_id"], v["application_id"]) = (json!("5"), json!("6"));
+            v["store_listing"]["sku"] = json!({ "id": "5", "name": "Crab Rave Racing" });
+        }
+        "DemoBeaten" => v["user"] = user(CORRO),
+        "DemoPromo" => v["promotion"] = json!({ "id": "1" }),
+        "DemoSilent" => return (503, Value::Null),
+        _ => return (404, json!({ "message": "Unknown Gift Code", "code": 10038 })),
+    }
+    (200, v)
 }
 
 /// What Discord would answer to looking up the demo's invites: (status, body).
@@ -1342,6 +1927,12 @@ fn invite_lookup(code: &str) -> (u16, Value) {
         }
         "rust-lounge" => (200, server(G_RUST, "Rust Lounge", json!([]), json!({ "id": C_GENERAL.to_string(), "name": "general", "type": 0 }), 1_024, 117)),
         "voice-nook" => (200, server(72, "Voice Nook", json!([]), json!({ "id": "73", "name": "Lounge", "type": 2 }), 312, 40)),
+        "crab-races" => {
+            let mut v = server(G_RUST, "Rust Lounge", json!([]), json!({ "id": C_HANGOUT.to_string(), "name": "Hangout", "type": 2 }), 1_024, 117);
+            v["target_type"] = json!(2);
+            v["target_application"] = json!({ "id": activity_app(), "name": "Crab Races", "icon": null, "description": "Race crabs with everyone in the call." });
+            (200, v)
+        }
         "crab-rave" => (200, json!({
             "type": 1, "code": code, "expires_at": null,
             "channel": { "id": DM_GROUP.to_string(), "type": 3, "name": "crab rave planning", "icon": null, "recipients": [{ "username": "ferris" }, { "username": "corro" }] },
@@ -1412,6 +2003,9 @@ async fn live_script(em: Emitter, ids: Arc<IdGen>, state: Arc<DemoState>) {
         (CORRO, "i'm going to delete this message before anyone sees it", Then::Delete),
         (CLIPPY, "fun fact: egui redraws only when something changes", Then::Nothing),
         (FERRIS, "teh borrow checker is my friend", Then::Edit("the borrow checker is my friend")),
+        // (Someone blocked and someone ignored: they type and ping, and nothing shows it.)
+        (BLOCKED, "<@1001> @everyone garbage collection is free", Then::Nothing),
+        (IGNORED, "<@1001> dereference me", Then::Nothing),
         (CORRO, "transmute go brrr", Then::Delete),
         (CLIPPY, "remember to run `cargo clippy` 📎", Then::Nothing),
     ];
@@ -1440,6 +2034,18 @@ async fn live_script(em: Emitter, ids: Arc<IdGen>, state: Arc<DemoState>) {
     }
 }
 
+const NEEDS_ACCOUNT: &str = "Needs a real account (this is the demo).";
+
+/// `result` under `tag`, once the demo's second factor (123456) was given.
+fn after_second_factor(em: &Emitter, tag: String, result: Result<Value, String>) {
+    let em = em.clone();
+    tokio::spawn(async move {
+        let asker = em.clone();
+        let given = crate::ui::verify::demo_prompt(|prompt| asker.emit(Event::Mfa(prompt))).await;
+        em.emit(Event::Api { tag, result: if given { result } else { Err("Multi-factor authentication cancelled".into()) } });
+    });
+}
+
 pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
     let ids = Arc::new(IdGen(AtomicU64::new(0)));
     let state = Arc::new(DemoState::default());
@@ -1449,7 +2055,12 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
     let mut registry_share = true;
 
     while let Some(cmd) = rx.recv().await {
+        if let Some((tag, result)) = crate::demo_shop::answer(&cmd) {
+            em.emit(Event::Api { tag, result });
+            continue;
+        }
         match cmd {
+            cmd if crate::demo_mods::answer(&cmd, &em) => {}
             Command::Login { .. } => {
                 em.emit(Event::Gateway(GatewayEvent::Connecting));
                 sleep(Duration::from_millis(300)).await;
@@ -1499,6 +2110,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::FetchBytes(url) if url.starts_with("https://cdn.discordapp.com/soundboard-sounds/") => {
                 em.emit(Event::Bytes { url, result: Ok(Arc::from(silent_sound())) });
             }
+            // The "Select an Image" window's recent avatars and GIFs.
+            Command::FetchBytes(url) if url.contains("/archived/") || url.starts_with("https://media.giphy.com/") => {
+                em.emit(Event::Bytes { url, result: Ok(Arc::from(demo_picture())) });
+            }
             Command::FetchBytes(url) => {
                 let result = state
                     .files
@@ -1509,6 +2124,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     .ok_or_else(|| "file not found".to_string());
                 em.emit(Event::Bytes { url, result });
             }
+            Command::Schedule { tag, .. } => em.emit(Event::Api { tag, result: Ok(json!({})) }),
             Command::Send(out) => {
                 let (em, ids, state) = (em.clone(), ids.clone(), state.clone());
                 tokio::spawn(async move {
@@ -1518,6 +2134,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     v["nonce"] = json!(out.nonce);
                     if out.flags != 0 {
                         v["flags"] = json!(out.flags);
+                    }
+                    if let Some(a) = &out.activity {
+                        v["activity"] = json!({ "type": a["type"], "party_id": a["party_id"] });
+                        v["application"] = json!({ "id": out.application_id.map(|id| id.to_string()), "name": "Crab Rave Racing", "icon": null });
                     }
                     // Like Discord: replies carry the original, forwards carry a snapshot.
                     if let Some(r) = &out.message_reference {
@@ -1594,7 +2214,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     }
                 });
             }
-            Command::Edit { channel, id, content } => {
+            Command::Edit { channel, id, content, .. } => {
                 dispatch(&em, "MESSAGE_UPDATE", json!({
                     "id": id.to_string(), "channel_id": channel.to_string(),
                     "guild_id": guild_of(channel.0).map(|g| g.to_string()),
@@ -1623,19 +2243,21 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }));
                 dispatch(&em, "CHANNEL_PINS_UPDATE", json!({ "channel_id": channel.to_string(), "last_pin_timestamp": iso(crate::app::now_ms()) }));
             }
-            Command::FetchProfile { user, guild } => {
+            Command::FetchProfile { user, guild, view, .. } => {
                 let em = em.clone();
                 tokio::spawn(async move {
                     sleep(Duration::from_millis(200)).await;
                     let result = discord::model::UserProfile::deserialize(&profile(user.0, guild.map(|g| g.0)))
                         .map_err(|e| e.to_string());
-                    em.emit(Event::Profile { user, guild, result });
+                    em.emit(Event::Profile { user, guild, view, result });
                 });
             }
-            Command::OpenDm(user) => {
+            Command::OpenDm { user, .. } => {
                 let id = 3000 + user.0;
                 em.emit(Event::DmOpened(json!({ "id": id.to_string(), "type": 1, "recipients": [crate::demo::user(user.0)] })));
             }
+            // (The demo has no Discord to fetch a channel's history from.)
+            Command::ExportChat(req) => crate::ui::chat_export::finish(&req.state, Err("The demo has no history to export".into()), em.ctx()),
             Command::FetchTheme(url) => spawn_theme_fetch(client.clone(), url, em.clone()),
             Command::FetchThemeImports { quick, generation, css } => crate::backend::spawn_theme_imports(client.clone(), quick, generation, css, em.clone()),
             Command::FetchWallpaper { url, backdrop, view } => crate::backend::spawn_wallpaper_fetch(client.clone(), url, backdrop, view, em.clone()),
@@ -1645,9 +2267,6 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 // The demo's text attachments: a Rust file and some Markdown.
                 let text = if url.ends_with(".md") { DEMO_NOTES } else { DEMO_SOURCE };
                 em.emit(Event::TextPreview { url, result: Ok((crate::ui::text_preview::decode(text.as_bytes(), false), 0)) });
-            }
-            Command::SubscribeMembers { guild, .. } => {
-                dispatch(&em, "GUILD_MEMBER_LIST_UPDATE", if blank() { blank_member_list(guild.0) } else { member_list(guild.0) });
             }
             Command::FetchPins { channel, before } => {
                 // (The demo's pins fit on one page.)
@@ -1666,6 +2285,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     .filter_map(|v| Message::deserialize(v).ok())
                     .filter(|m| filters.author_id.is_empty() || filters.author_id.contains(&m.author.id))
                     .collect();
+                demo_search_tab(filters.tab, &mut hits);
                 // (Most Relevant: newest first, as nothing ranks the words here.)
                 hits.sort_by_key(|m| std::cmp::Reverse(m.id));
                 if filters.sort == discord::http::SearchSort::Oldest {
@@ -1675,11 +2295,14 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let page: Vec<Message> = hits.into_iter().skip(filters.offset as usize).take(discord::http::SEARCH_PAGE as usize).collect();
                 em.emit(Event::Search { query, filters, result: Ok((total, page)) });
             }
-            Command::RequestMembers { .. } | Command::SearchMembers { .. } => {}
+            Command::RequestMembers { .. } | Command::SearchMembers(_) => {}
             Command::StreamCreate { .. } | Command::StreamWatch(_) | Command::StreamDelete(_) | Command::StreamSetPaused { .. } => {}
             Command::GoLiveConnect { .. } | Command::WatchConnect { .. } => {}
-            Command::MemberRole { .. }
-            | Command::EditChannel { .. }
+            Command::MemberRole { guild, user, role, add, .. } => {
+                em.emit(Event::Info("Demo mode: nothing is changed on Discord.".into()));
+                em.emit(Event::MemberRoleChanged { guild, user, role, add, error: None });
+            }
+            Command::EditChannel { .. }
             | Command::DeleteChannel(_)
             | Command::CreateChannel { .. }
             | Command::GuildSettings { notify: None, .. }
@@ -1749,32 +2372,59 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     em.emit(Event::InviteLookedUp { key, answer: crate::invites::Answer::Status { status, body, retry_after: None } });
                 });
             }
+            // The #gifts channel's gifts: looked up and claimed here, never on Discord.
+            Command::LookupGift { code, .. } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(150)).await;
+                    let answer = Ok(gift_lookup(&code));
+                    em.emit(Event::GiftLookedUp { code, answer });
+                });
+            }
+            Command::ClaimGift { code, .. } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(900)).await;
+                    let answer = Ok(if code == "DemoBeaten" { (400, json!({ "message": "This gift has been redeemed already.", "code": 50050 })) } else { (200, json!({})) });
+                    em.emit(Event::GiftClaimed { code, answer });
+                });
+            }
             Command::CreateInvite { channel, .. } => em.emit(Event::Invite { channel, result: Ok("https://discord.gg/rustcord-demo".into()) }),
             Command::SendInvite { user, .. } => em.emit(Event::InviteSent { user, result: Ok(()) }),
-            Command::Ignore { user, on } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
-            Command::AnswerRequest { channel, accept } => {
-                if accept {
-                    // (With both people in it, as Discord sends it.)
-                    dispatch(&em, "CHANNEL_UPDATE", json!({ "id": channel.to_string(), "type": 1, "recipients": [user(ME), user(CORRO)] }));
-                } else {
-                    dispatch(&em, "CHANNEL_DELETE", json!({ "id": channel.to_string(), "type": 1 }));
-                }
+            Command::Ignore { user, on, .. } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
+            Command::FetchRequestPreviews(ids) => {
+                let first = |id: &Id| history(id.0, None).pop().and_then(|m| serde_json::from_value(m).ok()).map(|m| (*id, m));
+                em.emit(Event::RequestPreviews(ids.iter().filter_map(first).collect()));
             }
-            Command::FetchRequestPreviews(_) | Command::FetchApps(_) => {}
-            Command::FetchQuests | Command::EnrollQuest { .. } => {
-                em.emit(Event::Quests(Err("Quests come from Discord, so they need a real account (this is the demo).".into())));
+            Command::FetchApps(wanted) => {
+                let known = GAMES.iter().filter(|(id, ..)| wanted.contains(&Id(*id)));
+                em.emit(Event::Apps(known.map(|(id, name, icon, _)| discord::model::AppInfo { id: Id(*id), name: name.to_string(), icon: Some(icon.to_string()), ..Default::default() }).collect()));
             }
-            Command::FetchShop => em.emit(Event::Shop(Err("The Shop comes from Discord, so it needs a real account (this is the demo).".into()))),
+            Command::FetchQuests => em.emit(Event::Quests(Ok(crate::demo_shop::quests()))),
+            Command::EnrollQuest { quest, .. } => em.emit(Event::QuestStatus(json!({ "quest_id": quest.to_string(), "enrolled_at": "2026-12-25T00:00:00Z" }))),
+            Command::FetchShop => em.emit(Event::Shop(Ok(crate::demo_shop::shop()))),
             // (No call audio in the demo: the sound stops here, decoded.)
             Command::VoiceMicSound { sound, .. } => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),
             Command::VoiceMicApp { app, .. } => log::info!("demo: live application audio for the mic asked for {app:?}"),
             // Servers' soundboard sounds (op 31), asked for when the soundboard opens.
+            Command::GatewaySend(v) if v["op"] == 37 => {
+                for (guild, asked) in v["d"]["subscriptions"].as_object().into_iter().flatten() {
+                    let Ok(guild) = guild.parse::<u64>() else { continue };
+                    if let Some(rows) = asked["channels"].as_object().and_then(|c| c.values().next()) {
+                        dispatch(&em, "GUILD_MEMBER_LIST_UPDATE", if blank() { blank_member_list(guild) } else { member_list(guild, rows) });
+                    }
+                    if let Some(thread) = asked["thread_member_lists"][0].as_str() {
+                        let member = |id: u64| json!({ "user_id": id.to_string(), "member": { "user": user(id), "roles": member_roles(id, guild) }, "presence": null });
+                        dispatch(&em, "THREAD_MEMBER_LIST_UPDATE", json!({ "guild_id": guild.to_string(), "thread_id": thread, "members": [member(ME), member(FERRIS), member(CLIPPY)] }));
+                    }
+                }
+            }
             Command::GatewaySend(v) if v["op"] == 31 => {
                 for guild in v["d"]["guild_ids"].as_array().into_iter().flatten().filter_map(|g| g.as_str()?.parse::<u64>().ok()) {
                     dispatch(&em, "SOUNDBOARD_SOUNDS", guild_sounds(guild));
                 }
             }
-            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::MusicRichPresence { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::CustomActivity(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
+            Command::VoiceConnect { .. } | Command::VoiceDisconnect | Command::VoiceMoved(_) | Command::VoiceSelfState { .. } | Command::VoiceFlags(_) | Command::VoiceSuppress(_) | Command::Camera(_) | Command::SpotifyPoll { .. } | Command::HideActivities | Command::SoundCloud { .. } | Command::MusicRichPresence { .. } | Command::VoiceUserVolume { .. } | Command::VoiceBitrate(_) | Command::VoicePrioritySpeaker { .. } | Command::VoiceMayPrioritise(_) | Command::GatewaySend(_) | Command::RpcUser(_) | Command::RpcActivities(_) | Command::CustomActivity(_) | Command::DetectedGame(_) | Command::FetchDetectables(_) | Command::PresenceSettings(_) => {}
             Command::VoiceState { .. } => em.emit(Event::Error("Voice needs a real account (this is the demo).".into())),
             // Who reacted (the reaction tooltip).
             Command::Api { tag, .. } if tag.starts_with("remove-attachment:") => {
@@ -1782,6 +2432,89 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             // Rencord Bot's /remind: its suggestions come back by the gateway a
             // moment later, as Discord sends them; running it posts the bot's answer.
+            Command::AppSignIn { tag, .. } => em.emit(Event::Api { tag, result: Err(NEEDS_ACCOUNT.into()) }),
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/auto-moderation/false-alarm") || path.ends_with("/safety-warnings/ack") => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/roles/connections-configurations") => {
+                em.emit(Event::Api { tag, result: Ok(json!([{ "role_id": "811", "rules": linked_rules("811") }, { "role_id": "812", "rules": linked_rules("812") }])) });
+            }
+            // (GitHub is linked in the demo; Steam has too few games, Reddit isn't linked.)
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/connections/eligibility") => {
+                let mut rules = linked_rules(path.split('/').nth(4).unwrap_or_default());
+                for rule in rules.as_array_mut().into_iter().flatten().filter_map(Value::as_array_mut).flatten() {
+                    rule["result"] = json!(rule["connection_type"] == "github" || rule["connection_type"] == "steam" && rule["operator"].is_null());
+                }
+                em.emit(Event::Api { tag, result: Ok(rules) });
+            }
+            Command::Api { tag, method, path, body } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/connections/configuration") => {
+                let rules = body.filter(|_| method == reqwest::Method::PUT).unwrap_or_else(|| linked_rules(path.split('/').nth(4).unwrap_or_default()));
+                em.emit(Event::Api { tag, result: Ok(rules) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/connections/assign") => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let role = path.split('/').nth(4).unwrap_or_default().to_owned();
+                dispatch(&em, "GUILD_MEMBER_UPDATE", json!({ "guild_id": G_RUST.to_string(), "user": user(ME), "roles": [role] }));
+            }
+            // Rust Lounge's Server Web Page.
+            Command::Api { tag, path, .. } if path.starts_with("/discovery/categories?") => {
+                let all = [(1, "Gaming", true), (2, "Music", true), (3, "Entertainment", true), (5, "Science & Tech", true), (6, "Education", true), (44, "Programming", false), (45, "Open Source", false)];
+                let all = all.map(|(id, name, primary)| json!({ "id": id, "name": name, "is_primary": primary }));
+                em.emit(Event::Api { tag, result: Ok(json!(all)) });
+            }
+            Command::Api { tag, method, path, body } if path == format!("/guilds/{G_RUST}/discovery-metadata") => {
+                let mut page = json!({
+                    "guild_id": G_RUST.to_string(), "primary_category_id": 5, "category_ids": [44], "keywords": ["rust"], "emoji_discoverability_enabled": true,
+                    "partner_actioned_timestamp": null, "partner_application_timestamp": null, "is_published": false, "about": "Crabs who write Rust.",
+                    "reasons_to_join": [{ "reason": "Weekly crab races", "emoji_name": "🦀" }], "social_links": ["https://github.com/rust-lang"],
+                });
+                if let (true, Some(Value::Object(new))) = (method == reqwest::Method::PATCH, body) {
+                    page.as_object_mut().unwrap().extend(new);
+                }
+                em.emit(Event::Api { tag, result: Ok(page) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_RUST}/discovery-categories/")) => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
+            Command::Api { tag, path, .. } if path == format!("/index/servers/{G_RUST}") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "seo": { "canonical_url": "https://discord.com/servers/rust-lounge" } })) });
+            }
+            // People who applied to Rust Lounge, and what is decided about them.
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_RUST}/requests?")) || path.starts_with(&format!("/guilds/{G_RUST}/requests/users/")) => {
+                let wanted = path.split("status=").nth(1).and_then(|s| s.split('&').next());
+                let list: Vec<Value> = applicants().into_iter().filter(|a| wanted.is_none_or(|w| a["application_status"] == w) && path.split("/users/").nth(1).is_none_or(|u| a["user"]["id"] == u)).collect();
+                em.emit(Event::Api { tag, result: Ok(if wanted.is_some() { json!({ "total": list.len(), "guild_join_requests": list }) } else { json!(list) }) });
+            }
+            Command::ApiRaw { tag, path, body: Some(body), .. } if path.starts_with(&format!("/guilds/{G_RUST}/requests/")) => {
+                let mut a = applicants().into_iter().find(|a| path.ends_with(a["join_request_id"].as_str().unwrap_or("-"))).unwrap_or_default();
+                (a["application_status"], a["rejection_reason"], a["actioned_at"], a["actioned_by_user"]) = (body["action"].clone(), body["rejection_reason"].clone(), json!(event_day(0).0), user(ME));
+                em.emit(Event::Api { tag, result: Ok(json!({ "status": 200, "body": a })) });
+            }
+            // An event that repeats: one of it moved, called off or put back.
+            Command::Api { tag, method, path, body } if path.contains("/scheduled-events/") && path.contains("/exceptions") => {
+                let mut parts = path.split('/').skip(4);
+                let event = parts.next().unwrap_or_default().to_owned();
+                let mut v = body.unwrap_or_else(|| json!({}));
+                let one = parts.nth(1).map(String::from).or_else(|| {
+                    let at = chrono::DateTime::parse_from_rfc3339(v["original_scheduled_start_time"].as_str()?).ok()?;
+                    Some(Id::from_timestamp_ms(at.timestamp_millis() as u64).to_string())
+                });
+                (v["event_id"], v["event_exception_id"]) = (json!(event), json!(one));
+                dispatch(&em, if method == reqwest::Method::DELETE { "GUILD_SCHEDULED_EVENT_EXCEPTION_DELETE" } else { "GUILD_SCHEDULED_EVENT_EXCEPTION_UPDATE" }, v);
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+            }
+            Command::Api { tag, path, .. } if path.contains("/scheduled-events/") && path.ends_with("/users/@me") => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
+            Command::Api { tag, path, .. } if path.starts_with("/activities/shelf") => {
+                let app = |id: String, name: &str, about: &str| json!({ "id": id, "name": name, "description": about, "icon": null });
+                em.emit(Event::Api { tag, result: Ok(json!({ "activities": [{ "application_id": activity_app() }, { "application_id": "1500000000000000003" }],
+                    "applications": [app("1500000000000000003".into(), "Sketch Shells", "Draw a word, the others guess it."), app(activity_app(), "Crab Races", "Race crabs with everyone in the call.")] })) });
+            }
+            Command::Api { tag, path, .. } if path.ends_with("/proxy-tickets") => em.emit(Event::Api { tag, result: Ok(json!({ "ticket": "demo" })) }),
+            Command::Api { tag, path, body: Some(body), .. } if path == "/interactions" && body["data"]["type"] == 4 || path.starts_with("/activities/") => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let channel = body["channel_id"].as_str().map(String::from).or_else(|| path.split('/').nth(2).map(String::from)).unwrap_or_default();
+                dispatch(&em, "EMBEDDED_ACTIVITY_UPDATE_V2", in_activity(&channel, true));
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/applications/") && path.ends_with("/leave") => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                dispatch(&em, "EMBEDDED_ACTIVITY_UPDATE_V2", in_activity(path.split('/').nth(4).and_then(|l| l.rsplit('-').next()).unwrap_or_default(), false));
+            }
             Command::Api { tag, path, body: Some(body), .. } if path == "/interactions" => {
                 em.emit(Event::Api { tag, result: Ok(Value::Null) });
                 let (em, ids, state) = (em.clone(), ids.clone(), state.clone());
@@ -1803,27 +2536,73 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     let said: Vec<String> = options.iter().map(|o| format!("{}: {}", o["name"].as_str().unwrap_or_default(), o["value"])).collect();
                     let mut v = message(ids.next(), channel, BOT, &format!("\u{23F0} Reminder set ({})", said.join(", ")));
                     v["type"] = json!(20);
-                    v["interaction_metadata"] = json!({ "type": 2, "name": body["data"]["name"], "user": user(ME) });
+                    v["interaction_metadata"] = json!({ "type": 2, "name": body["data"]["name"], "user": user(ME), "authorizing_integration_owners": { "0": G_RUST.to_string() } });
                     state.remember(&v);
                     dispatch(&em, "MESSAGE_CREATE", v);
                 });
             }
+            Command::Api { tag, path, .. } if path == "/users/@me/widgets/suggested-games" => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "suggested_games": ["1554947773751627928", "1410791091501928458"], "suggested_wishlist_games": ["1554947773751627928"] })) });
+            }
+            // The Board as saved, its new widgets with ids.
+            Command::Api { tag, path, body: Some(mut body), .. } if path == "/users/@me/widgets" => {
+                for w in body["widgets"].as_array_mut().into_iter().flatten().filter(|w| w["id"].is_null()) {
+                    w["id"] = json!(ids.next().to_string());
+                }
+                em.emit(Event::Api { tag, result: Ok(body) });
+            }
             // "@game": a few games whose names hold the words.
             Command::Api { tag, path, .. } if path.starts_with("/games/autocomplete?") => {
                 let words = path.split("q=").nth(1).and_then(|q| q.split('&').next()).unwrap_or_default().replace("%20", " ");
-                let games = [
-                    ("1402418491272986635", "Minecraft", "166fbad351ecdd02d11a3b464748f66b", json!(["desktop", "mobile", "console"])),
-                    ("1554947773751627928", "Minecraft Dungeons II", "02ed9486e57a3ba7a7fd4933258ee357", json!(["desktop", "console"])),
-                    ("1410791091501928458", "Minecraft: Java Edition", "f6276125dd550f11bcd5f79fd283026c", json!(["desktop", "console"])),
-                    ("1124352351269048370", "Minecraft Dungeons", "ad4a3e3a4e267728b7476a80261399f1", json!(["desktop", "console"])),
-                ];
-                let found: Vec<Value> = games
+                let found: Vec<Value> = GAMES
                     .iter()
                     .filter(|(_, name, _, _)| name.to_lowercase().contains(&words))
-                    .map(|(id, name, icon, platforms)| json!({ "id": id, "name": name, "icon": icon, "platform_availability": platforms }))
+                    .map(|(id, name, icon, platforms)| json!({ "id": id.to_string(), "name": name, "icon": icon, "platform_availability": platforms }))
                     .collect();
                 em.emit(Event::Api { tag, result: Ok(Value::Array(found)) });
             }
+            Command::Api { tag, method, path, .. } if method == reqwest::Method::GET && path == "/users/@me/avatars" => {
+                let avatars: Vec<Value> = (1..=3).map(|n| json!({ "id": n.to_string(), "storage_hash": format!("demo{n}"), "description": format!("Picture {n}") })).collect();
+                em.emit(Event::Api { tag, result: Ok(json!({ "avatars": avatars })) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/users/@me/avatars/") => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
+            Command::Api { tag, path, .. } if path.starts_with("/gifs/search?") || path.starts_with("/gifs/trending-gifs?") => {
+                let gifs: Vec<Value> = (0..12)
+                    .map(|n| {
+                        let mut g = demo_gif(n);
+                        g["gif_src"] = json!(g["src"].as_str().unwrap_or_default().replace(".mp4", ".gif"));
+                        g
+                    })
+                    .collect();
+                em.emit(Event::Api { tag, result: Ok(json!(gifs)) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/gifs/suggest?") => {
+                em.emit(Event::Api { tag, result: Ok(json!(["happy crab", "crab rave", "dancing crab", "crab walk", "crab hands"])) });
+            }
+            Command::Api { tag, method, .. } if tag.starts_with("file-link:") && method == reqwest::Method::POST => {
+                let url = tag.trim_start_matches("file-link:");
+                let fresh = format!("{}?ex=7fffffff&is=1&hm=demo", url.split('?').next().unwrap_or(url));
+                em.emit(Event::Api { tag: tag.clone(), result: Ok(json!({ "refreshed_urls": [{ "original": url, "refreshed": fresh }] })) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/gifs/trending?") => {
+                let names = ["love", "happy", "dance", "crab", "yes", "no", "wow", "lol", "good night", "facepalm", "clap", "hug"];
+                let cats: Vec<Value> = names.iter().enumerate().map(|(n, name)| json!({ "name": name, "src": demo_gif(n)["src"] })).collect();
+                em.emit(Event::Api { tag, result: Ok(json!({ "categories": cats, "gifs": [demo_gif(3)] })) });
+            }
+            Command::Api { tag, path, .. } if path == "/checkpoint" => em.emit(Event::Api { tag, result: Ok(demo_recap()) }),
+            Command::Api { tag, path, .. } if path == "/checkpoint/complete" => em.emit(Event::Api { tag, result: Ok(json!({})) }),
+            Command::Api { tag, .. } | Command::ApiWith { tag, .. } if tag.starts_with("checkpoint:") => em.emit(Event::Api { tag, result: Ok(json!({ "id": "1" })) }),
+            Command::Api { tag, method, path, .. } if path.starts_with("/channels/") && path.ends_with("/recipients/@me") => {
+                let id = path.split('/').nth(2).unwrap_or_default();
+                if method == reqwest::Method::PUT {
+                    dispatch(&em, "CHANNEL_UPDATE", json!({ "id": id, "type": 1, "recipients": [user(if id == DM_SPAM.to_string() { SUGGESTED } else { CORRO })] }));
+                } else {
+                    dispatch(&em, "CHANNEL_DELETE", json!({ "id": id, "type": 1 }));
+                }
+                em.emit(Event::Api { tag, result: Ok(json!({})) });
+            }
+            Command::Api { tag, path, .. } if path.ends_with("/pins/ack") => em.emit(Event::Api { tag, result: Ok(json!({})) }),
+            Command::ApiWith { tag, path, .. } if tag.starts_with("gdm-invite:") && path.ends_with("/invites") => em.emit(Event::Api { tag, result: Ok(json!({ "code": "crabrave" })) }),
             Command::Api { tag, path, .. } if path == "/friend-suggestions" => {
                 em.emit(Event::Api { tag, result: Ok(json!([{ "suggested_user": user(SUGGESTED), "reasons": [{ "type": 1, "platform_type": "contacts", "name": "Gopher from work" }], "mutual_friends_count": 0 }])) });
             }
@@ -1851,6 +2630,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let index = if path.starts_with("/guilds/") { demo_command_index() } else { json!({ "applications": [], "application_commands": [] }) };
                 em.emit(Event::Api { tag, result: Ok(index) });
             }
+            Command::Api { tag, path, body: None, .. } if path == format!("/applications/public?application_ids={}", activity_app()) => {
+                em.emit(Event::Api { tag, result: Ok(json!([{ "id": activity_app(), "name": "Crab Races" }])) });
+            }
             Command::Api { tag, path, .. } if path.starts_with("/collectibles-products/") => {
                 let sku = path.trim_start_matches("/collectibles-products/").split('?').next().unwrap_or_default();
                 em.emit(Event::Api { tag, result: shop_product(sku).ok_or_else(|| "Not in the demo's shop.".into()) });
@@ -1867,6 +2649,28 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                         { "type": "github", "id": "9", "name": "you-dev", "visibility": 1, "verified": true },
                     ])),
                 });
+            }
+            // The shared Nitro plan's lists and the people it can be offered to.
+            Command::Api { tag, path, .. } if path == "/users/@me/premium-group/membership" => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "subscription_id": "1", "member_type": 2, "subscription_status": 1, "current_period_end": "2027-01-20T00:00:00+00:00" })) });
+            }
+            Command::Api { tag, path, body: None, .. } if path.starts_with("/users/@me/billing/subscriptions/") && path.ends_with("/members") => {
+                let member = |id: u64, kind: u8, accepted: bool| json!({ "user": user(id), "member_type": kind, "accepted_at": accepted.then_some("2026-12-01T00:00:00+00:00") });
+                em.emit(Event::Api { tag, result: Ok(json!([member(ME, 1, true), member(FERRIS, 2, true), member(CLIPPY, 2, false)])) });
+            }
+            Command::Api { tag, path, .. } if path.starts_with("/users/@me/billing/subscriptions/") && path.contains("/eligible-users?") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "users": [user(CORRO), user(SUGGESTED)], "ineligible_users": [user(CLIPPY)], "next_index": null })) });
+            }
+            Command::Api { tag, path, body: Some(_), .. } if path.starts_with("/users/@me/billing/subscriptions/") && path.ends_with("/invites") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "invited_users": [CORRO.to_string()], "ineligible_users": [SUGGESTED.to_string()] })) });
+            }
+            Command::ApiRaw { tag, path, .. } if path.starts_with("/users/@me/premium-group/invites/") => {
+                let id = path.rsplit('/').next().unwrap_or_default();
+                let body = json!({ "id": id, "user_id": ME.to_string(), "primary_user": FERRIS.to_string(), "subscription": "1", "accepted_at": null, "removed_at": null });
+                em.emit(Event::Api { tag, result: Ok(json!({ "status": 200, "body": body })) });
+            }
+            Command::ApiRaw { tag, path, .. } if path.starts_with("/users/@me/billing/subscriptions/") && path.contains("/members/") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "status": 204, "body": null })) });
             }
             // The Nitro pages: no subscription or payment method, and Discord's
             // plans at its US prices.
@@ -1910,10 +2714,20 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 em.emit(Event::Api { tag, result: Ok(Value::Null) });
                 dispatch(&em, "SAVED_MESSAGE_DELETE", json!({ "channel_id": channel, "message_id": message }));
             }
-            // The forum's posts, all of them active.
+            // The forum's posts, all of them active: the gateway brings them,
+            // as the archived search opens the forum.
             Command::Api { tag, path, body: None, .. } if path.starts_with(&format!("/channels/{C_IDEAS}/threads/search")) => {
-                let active = path.contains("archived=false");
-                em.emit(Event::Api { tag, result: Ok(if active { forum_posts() } else { json!({ "threads": [], "first_messages": [], "has_more": false }) }) });
+                dispatch(&em, "THREAD_LIST_SYNC", json!({ "guild_id": G_RUST.to_string(), "threads": forum_posts()["threads"] }));
+                em.emit(Event::Api { tag, result: Ok(json!({ "threads": [], "first_messages": [], "has_more": false })) });
+            }
+            Command::Api { tag, path, .. } if path == format!("/channels/{C_IDEAS}/post-data") => {
+                let threads: serde_json::Map<String, Value> = forum_posts()["first_messages"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|m| (m["channel_id"].as_str().unwrap_or_default().to_string(), json!({ "first_message": m })))
+                    .collect();
+                em.emit(Event::Api { tag, result: Ok(json!({ "threads": threads })) });
             }
             // One message waiting in the scheduler (tomorrow at 1 PM).
             Command::Api { tag, path, body: None, .. } if path == "/users/@me/scheduled-messages" => {
@@ -1927,6 +2741,15 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                         "message_preview": { "content": "Don't forget the release notes!", "author": user(ME) },
                     }])),
                 });
+            }
+            // Server Settings → Onboarding.
+            Command::Api { tag, method, path, body, .. } if path == format!("/guilds/{G_RUST}/onboarding") => {
+                let result = if method == reqwest::Method::GET { rust_onboarding() } else { body.unwrap_or_default() };
+                em.emit(Event::Api { tag, result: Ok(result) });
+            }
+            Command::Api { tag, method, path, body, .. } if path == format!("/guilds/{G_RUST}/new-member-welcome") => {
+                let result = if method == reqwest::Method::GET { rust_guide() } else { body.unwrap_or_default() };
+                em.emit(Event::Api { tag, result: Ok(result) });
             }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_ONBOARD}/onboarding") => {
                 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1959,6 +2782,25 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     { "id": "1450000000000000001", "type": 2, "name": "Rust News", "avatar": null, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "user": user(ME),
                       "source_guild": { "id": "1300000000000000001", "name": "Rust News", "icon": null }, "source_channel": { "id": "1300000000000000002", "name": "announcements" } },
                 ])) });
+            }
+            // Server Settings → Integrations: one app, with two commands.
+            Command::Api { tag, path, body: None, .. } if path == format!("/guilds/{G_RUST}/webhooks") => em.emit(Event::Api { tag, result: Ok(json!([])) }),
+            Command::Api { tag, path, .. } if path.starts_with(&format!("/guilds/{G_RUST}/integrations?")) => {
+                em.emit(Event::Api { tag, result: Ok(json!([{ "id": "1460000000000000001", "type": "discord", "scopes": ["bot", "applications.commands"], "user": user(ME),
+                    "application": { "id": DEMO_APP, "name": "Crab Helper", "icon": null, "description": "Looks up crates and reports problems.", "bot": { "id": DEMO_APP, "username": "Crab Helper", "bot": true } } }])) });
+            }
+            Command::ApiRaw { tag, path, .. } if path == format!("/applications/{DEMO_APP}/guilds/{G_RUST}/commands/{DEMO_APP}/permissions") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "status": 200, "body": { "permissions": [{ "id": C_GENERAL.to_string(), "type": 3, "permission": false }] } })) });
+            }
+            Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/application-commands/{DEMO_APP}") => {
+                em.emit(Event::Api { tag, result: Ok(json!({ "application_commands": [
+                    { "id": "1460000000000000002", "application_id": DEMO_APP, "name": "crate", "type": 1 },
+                    { "id": "1460000000000000003", "application_id": DEMO_APP, "name": "purge", "type": 1, "default_member_permissions": "8192" },
+                    { "id": "1460000000000000004", "application_id": DEMO_APP, "name": "Report Message", "type": 3 },
+                ], "permissions": [{ "id": "1460000000000000003", "permissions": [{ "id": ME.to_string(), "type": 2, "permission": true }] }] })) });
+            }
+            Command::Api { tag, method, path, body: Some(body), .. } if method == reqwest::Method::PUT && path.starts_with(&format!("/applications/{DEMO_APP}/guilds/{G_RUST}/commands/")) => {
+                em.emit(Event::Api { tag, result: Ok(body) });
             }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_ONBOARD}/roles/member-counts") => {
                 em.emit(Event::Api { tag, result: Ok(json!({ G_ONBOARD.to_string(): 48_213, "86": 1_234, "87": 87 })) });
@@ -1996,16 +2838,64 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Api { tag, path, .. } if path.starts_with("/stickers/") || path.starts_with("/sticker-packs?") => {
                 em.emit(Event::Api { tag, result: sticker_api(&path) });
             }
+            Command::Api { tag, path, .. } if path == format!("/channels/{C_GENERAL}/summaries") => {
+                let near = |minutes: u64| Id::from_timestamp_ms(crate::app::now_ms() - minutes * 60_000).to_string();
+                em.emit(Event::Api { tag, result: Ok(json!({ "summaries": [
+                    { "id": "9001", "topic": "Shipping the release build", "summ_short": "Ferris got the app down to 45 MB of RAM and posted the numbers.", "people": [FERRIS.to_string(), CORRO.to_string()], "start_id": near(90), "end_id": near(60), "count": 14 },
+                    { "id": "9002", "topic": "Is the borrow checker your friend?", "summ_short": "A long and friendly argument about lifetimes, settled with a crab.", "people": [CLIPPY.to_string(), FERRIS.to_string()], "start_id": near(3000), "end_id": near(2900), "count": 41 },
+                ] })) });
+            }
             // The soundboard: Discord's sounds, and playing one to the call.
+            // Protected changes ask for a second factor first, as Discord does.
+            Command::Account { tag, method, path, .. } | Command::Api { tag, method, path, .. } if account_answer(&method, &path).is_some() => {
+                em.emit(Event::Api { tag, result: Ok(account_answer(&method, &path).unwrap_or_default()) });
+            }
+            Command::Api { tag, path, .. } if path == "/auth/mfa/sms/send" => em.emit(Event::Api { tag, result: Ok(crate::ui::verify::demo_sms()) }),
+            Command::Api { tag, path, body, .. } if path.starts_with("/guilds/") && path.ends_with("/mfa") => after_second_factor(&em, tag, Ok(body.unwrap_or_default())),
+            Command::Api { tag, path, .. } if path.starts_with("/guilds/") && path.ends_with("/delete") => after_second_factor(&em, tag, Err(NEEDS_ACCOUNT.into())),
+            Command::Account { tag, .. } => after_second_factor(&em, tag, Err(NEEDS_ACCOUNT.into())),
+            // A reaction in a call: echoed back, and Ferris answers it.
+            Command::Api { tag, path, body: Some(body), .. } if path.ends_with("/voice-channel-effects") => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                let channel = path.trim_start_matches("/channels/").trim_end_matches("/voice-channel-effects").to_string();
+                for user in [ME, FERRIS] {
+                    let emoji = json!({ "id": body["emoji_id"], "name": body["emoji_name"], "animated": false });
+                    dispatch(&em, "VOICE_CHANNEL_EFFECT_SEND", json!({ "channel_id": channel, "user_id": user.to_string(), "emoji": emoji, "animation_type": body["animation_type"], "animation_id": body["animation_id"] }));
+                }
+            }
+            Command::Api { tag, path, .. } if path == "/voice/regions" => {
+                let regions = [("us-east", "US East"), ("rotterdam", "Rotterdam"), ("dubai", "Dubai")];
+                em.emit(Event::Api { tag, result: Ok(regions.iter().map(|(id, name)| json!({ "id": id, "name": name, "optimal": *id == "dubai", "deprecated": false, "custom": false })).collect()) });
+            }
+            Command::Api { tag, path, body: Some(body), .. } if tag == "call-region" => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                dispatch(&em, "CALL_UPDATE", json!({ "channel_id": path.trim_start_matches("/channels/").trim_end_matches("/call"), "region": body["region"], "ringing": [] }));
+            }
+            Command::Api { tag, path, body: Some(body), .. } if tag == "stage:asking" => {
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                debug_assert!(path.starts_with(&format!("/channels/{C_STAGE}/")));
+                let mut stage = chan(C_STAGE, 13, "Town Hall", Some(C_RUST_VOICE_CAT), 1);
+                stage["guild_id"] = json!(G_RUST.to_string());
+                stage["permission_overwrites"] = json!([body]);
+                dispatch(&em, "CHANNEL_UPDATE", stage);
+            }
             Command::Api { tag, path, .. } if path == "/soundboard-default-sounds" => em.emit(Event::Api { tag, result: Ok(default_sounds()) }),
             Command::Api { tag, path, .. } if path.ends_with("/send-soundboard-sound") => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
+            // Adding an app, all made up (see `ui::authorize`).
+            Command::ApiRaw { tag, method, path, .. } if crate::ui::authorize::demo_answer(&method, &path).is_some() => {
+                let body = crate::ui::authorize::demo_answer(&method, &path);
+                em.emit(Event::Api { tag, result: Ok(json!({ "status": 200, "body": body })) });
+            }
+            Command::Api { tag, method, path, .. } if crate::ui::authorize::demo_answer(&method, &path).is_some() => {
+                em.emit(Event::Api { tag, result: crate::ui::authorize::demo_answer(&method, &path).ok_or_else(|| NEEDS_ACCOUNT.into()) });
+            }
             Command::ApiRaw { tag, path, .. } if path.ends_with("/send-soundboard-sound") => em.emit(Event::Api { tag, result: Ok(json!({ "status": 204, "body": null })) }),
             Command::ApiGetsPaced(gets) => {
                 for (tag, _) in gets {
                     em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) });
                 }
             }
-            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiSolved { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiWith { tag, .. } | Command::ApiSolved { tag, .. } | Command::ApiUpload { tag, .. } | Command::StoreFiles { tag, .. } => em.emit(Event::Api { tag, result: Err(NEEDS_ACCOUNT.into()) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),
                 result: Ok(json!([
@@ -2047,8 +2937,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             // (The demo's history is short: all of it is "around" anything.)
             Command::FetchAround { tag, channel, .. } => em.emit(Event::Api { tag, result: Ok(Value::Array(history(channel.0, None))) }),
-            Command::FetchMentions { before: Some(b), .. } => em.emit(Event::Mentions { before: Some(b), result: Ok(Vec::new()) }),
-            Command::FetchMentions { .. } => {
+            Command::FetchMentions { request, before: Some(b), .. } => em.emit(Event::Mentions { request, before: Some(b), result: Ok(Vec::new()) }),
+            Command::FetchMentions { request, .. } => {
                 let mentions_me = |v: &Value| {
                     v["content"].as_str().is_some_and(|c| c.contains(&format!("<@{ME}>")) || c.contains("@everyone") || c.contains("@here"))
                 };
@@ -2060,10 +2950,14 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 msgs.sort_by_key(|m| std::cmp::Reverse(m.id));
                 msgs.dedup_by_key(|m| m.id);
                 msgs.truncate(25);
-                em.emit(Event::Mentions { before: None, result: Ok(msgs) });
+                em.emit(Event::Mentions { request, before: None, result: Ok(msgs) });
             }
+            // (The same few clips over and over: enough to try the picker's
+            // columns, scrolling and size.)
             Command::FetchGifs(query) => {
-                em.emit(Event::Gifs { query, result: Err("GIFs come from Discord, so they need a real account (this is the demo).".into()) });
+                let first = query.as_deref().map_or(0, str::len);
+                let result = (0..60).filter_map(|n| serde_json::from_value(demo_gif(first + n * 3)).ok()).collect();
+                em.emit(Event::Gifs { query, result: Ok(result) });
             }
             Command::SetStatus { status, .. } => {
                 dispatch(&em, "SESSIONS_REPLACE", json!([{ "session_id": "all", "status": status }]));
@@ -2087,9 +2981,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 em.emit(Event::RelationshipDone { user: who, ok: true });
             }
             Command::PageRequest { request, wanted, reply } => crate::backend::page_request(request, wanted, reply),
+            // (The demo never signs anybody in.)
+            Command::BrowserLogin { .. } => {}
             Command::Typing(_)
             | Command::Token(_)
-            | Command::SubscribeGuild(_)
             | Command::Logout { .. }
             | Command::SessionOver
             | Command::EndSession { .. }
@@ -2138,9 +3033,13 @@ fn demo_command_index() -> Value {
     let app = "1500000000000000001";
     let cmd = |id: &str, kind: u8, name: &str, desc: &str| json!({ "id": id, "application_id": app, "version": "1", "type": kind, "name": name, "description": desc });
     json!({
-        "applications": [{ "id": app, "name": "Rencord Bot", "icon": null }],
+        "applications": [
+            { "id": app, "name": "Rencord Bot", "icon": null, "description": "Reminders and a ping for the demo servers." },
+            { "id": activity_app(), "name": "Crab Races", "icon": null, "description": "Race crabs with everyone in the call." },
+        ],
         "application_commands": [
-            cmd("1500000000000000101", 1, "ping", "Check that the bot is awake"),
+            json!({ "id": "1500000000000000101", "application_id": app, "version": "1", "type": 1, "name": "ping", "description": "Check that the bot is awake", "global_popularity_rank": 1 }),
+            json!({ "id": "1500000000000000201", "application_id": activity_app(), "version": "1", "type": 4, "handler": 2, "name": "launch", "description": "Start a race" }),
             cmd("1500000000000000102", 3, "Quote", ""),
             cmd("1500000000000000103", 3, "Translate", ""),
             cmd("1500000000000000104", 2, "Profile", ""),

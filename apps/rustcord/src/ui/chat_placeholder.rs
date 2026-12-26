@@ -234,6 +234,21 @@ pub fn user_rows(ui: &mut Ui, seed: u64, ink: Color32, avatar: f32, heading: boo
     paint_blobs(ui, shapes, r.left(), r.width(), shine_clock(ui));
 }
 
+/// Stand-in rows like [`user_rows`]' for people in a long list that are on
+/// their way: `rows` say where, each with its place in the list.
+pub fn user_rows_at(ui: &Ui, rows: &[(usize, Rect)], ink: Color32, avatar: f32) {
+    let Some((_, first)) = rows.first() else { return };
+    let mut shapes = Vec::with_capacity(rows.len() * 2);
+    for (place, r) in rows {
+        let mut rng = Rng(*place as u64 + 1);
+        shapes.push(Shape::circle_filled(pos2(r.left() + 16.0 + avatar / 2.0, r.center().y), avatar / 2.0, ink.gamma_multiply(0.08)));
+        let x = r.left() + 16.0 + avatar + 12.0;
+        let w = rng.float(0.35, 0.75) * (r.right() - 16.0 - x);
+        shapes.push(Shape::rect_filled(Rect::from_min_size(pos2(x, r.center().y - 7.0), vec2(w, 14.0)), 8.0, ink.gamma_multiply(rng.float(0.08, 0.14))));
+    }
+    paint_blobs(ui, shapes, first.left(), first.width(), shine_clock(ui));
+}
+
 /// `rows` stand-in lines of text, 28 px apart (a settings page, a dialog or
 /// a profile tab whose data is on its way).
 pub fn text_rows(ui: &mut Ui, seed: u64, ink: Color32, rows: usize) {

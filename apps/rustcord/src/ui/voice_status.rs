@@ -28,6 +28,9 @@ const MAX_LEN: usize = 500;
 /// Discord shows how many characters are left once this many are used.
 const SHOW_LEFT_AFTER: usize = 250;
 
+/// Clearing it from the channel's menu.
+const CLEAR: &str = "voice-status-clear";
+
 fn tag(channel: Id) -> String {
     format!("voice-status:{channel}")
 }
@@ -40,6 +43,12 @@ impl RustCord {
         let placeholder = crate::i18n::trf("Status for {name}", &[("name", &crate::store::Store::channel_label(c))]);
         self.api_results.remove(&tag(channel));
         self.voice_status = Some(VoiceStatusEditor { channel, placeholder, value, error: None, opened: self.ctx.cumulative_pass_nr() });
+    }
+
+    /// "Clear Channel Status" in the channel's menu: an empty status, without
+    /// the dialog.
+    pub(super) fn clear_voice_status(&mut self, channel: Id) {
+        self.api(CLEAR, reqwest::Method::PUT, format!("/channels/{channel}/voice-status"), Some(json!({ "status": "" })));
     }
 
     /// The dialog, laid out like the base's other Discord dialogs (see
@@ -139,6 +148,9 @@ impl RustCord {
     /// Discord's answer to Set Status: the dialog closes (the gateway's
     /// VOICE_CHANNEL_STATUS_UPDATE shows the new status), or says why not.
     fn voice_status_results(&mut self) {
+        if let Some(Err(e)) = self.api_take(CLEAR) {
+            self.toast(e, true);
+        }
         let Some(channel) = self.voice_status.as_ref().map(|d| d.channel) else { return };
         match self.api_take(&tag(channel)) {
             Some(Ok(_)) => self.voice_status = None,

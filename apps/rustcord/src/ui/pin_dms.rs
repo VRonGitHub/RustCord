@@ -1,327 +1,449 @@
-//! Rencord's PinDMs in the DM list: your own groups above "Direct Messages",
-//! each under a header in its colour that opens and closes it. What's in them
-//! is kept by the plugin (`rencord::plugins::pin_dms`).
+//! PinDMs' local categories and native DM menu actions.
+//! Local settings use `categories` JSON (`userBasedCategoryList`); native Discord pins stay untouched.
 
-use super::button::{Alert, Button};
-use super::guild_menu::{draw_menu, Row};
-use super::server_settings::{swatch, ROLE_COLORS};
 use crate::app::RustCord;
-use crate::i18n::tr;
-use crate::style::{icon, icon_font, medium, Theme};
+use crate::style::{bold_font, icon, icon_font, medium, rgb};
+use crate::ui::button::{Alert, Button};
+use crate::ui::guild_menu::{draw_menu, item, Row};
 use discord::model::Id;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, TextEdit, Ui};
-use rencord::plugins::pin_dms::{self, Group};
-use std::collections::HashMap;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Margin, Rect, Response, Sense, Stroke, Ui};
+use rencord::plugins::pin_dms::{Category, DmRow, Pins, CATEGORIES, DM_COLLAPSED};
+use rencord::SettingValue;
 
-const MAX_NAME: usize = 40;
-
-/// One thing in the DM list, from the top.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Entry {
-    /// A group's header.
-    Group(usize),
-    /// The "Direct Messages" header, over everything in no group.
-    DirectMessages,
-    Dm(Id),
+pub enum DmAction {
+    Native(u16),
+    Pin(usize),
+    PinNew,
+    Unpin,
+    Move(usize, usize, usize),
+    Edit(usize),
+    MoveCategory(usize, isize),
+    Delete(usize),
 }
 
-/// What of it is open.
-#[derive(Default)]
-pub struct PinDms {
-    /// A group's right-click menu: which, where, and the frame it opened on.
-    menu: Option<(usize, Pos2, u64)>,
-    dialog: Option<Dialog>,
+impl Clone for DmAction {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
-/// "New group" or "Edit group".
-struct Dialog {
-    /// The group being edited; None for a new one.
-    group: Option<usize>,
-    /// The direct message a new group starts with.
-    first: Option<Id>,
+impl Copy for DmAction {}
+
+fn tag(account: Id) -> egui::Id {
+    egui::Id::new(("pin_dms_draft", account.0))
+}
+
+fn delete_tag(account: Id) -> egui::Id {
+    egui::Id::new(("pin_dms_delete_cat", account.0))
+}
+
+fn new_id() -> String {
+    let mut id = rand::random::<u128>();
+    id = (id & !(0xf << 76)) | (0x4 << 76);
+    id = (id & !(0x3 << 62)) | (0x2 << 62);
+    format!("{id:032x}")
+}
+
+fn dismiss(ctx: &egui::Context, opened: u64, rects: &[Rect]) -> bool {
+    let now = ctx.cumulative_pass_nr();
+    let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r| r.contains(p))));
+    outside || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Per-account edit dialog kept in egui temp memory (no new app fields).
+#[derive(Clone, Default)]
+struct Draft {
+    category: Option<usize>,
+    channel: Option<Id>,
     name: String,
     color: u32,
+    opened: u64,
 }
 
-/// The DM menu's rows of this plugin.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum DmAct {
-    New,
-    Into(usize),
-    Out,
-    Up,
-    Down,
-    Import,
+fn draft(ctx: &egui::Context) -> Option<Draft> {
+    let me = ctx.data(|d| d.get_temp::<Id>(egui::Id::new("pin_dms_me"))).unwrap_or_default();
+    ctx.data(|d| d.get_temp::<Draft>(tag(me)))
 }
 
-#[derive(Clone, Copy)]
-enum GroupAct {
-    Edit,
-    Up,
-    Down,
-    Delete,
+fn set_draft(ctx: &egui::Context, draft: Option<Draft>) {
+    let me = ctx.data(|d| d.get_temp::<Id>(egui::Id::new("pin_dms_me"))).unwrap_or_default();
+    let id = tag(me);
+    match draft {
+        Some(d) => ctx.data_mut(|m| m.insert_temp(id, d)),
+        None => ctx.data_mut(|m| {
+            m.remove_temp::<Draft>(id);
+        }),
+    }
 }
 
-/// The list's entries: each group with its messages (`shown_closed` picks the
-/// ones a closed group still shows), then everything else. `list` is every
-/// direct message, newest first; `own_order` keeps the order in the groups.
-fn entries(groups: &[Group], list: &[Id], own_order: bool, shown_closed: impl Fn(Id) -> bool) -> Vec<Entry> {
-    let mut out = Vec::with_capacity(list.len() + groups.len() + 1);
-    // Where each grouped message is: which group, and its place in it.
-    let mut places: HashMap<Id, (usize, usize)> = HashMap::new();
-    for (i, g) in groups.iter().enumerate() {
-        for (at, c) in g.channels.iter().enumerate() {
-            places.entry(*c).or_insert((i, at));
+const DEFAULT_COLOR: u32 = 10070709;
+const SWATCHES: [u32; 20] = [
+    1752220, 3066993, 3447003, 10181046, 15277667, 15844367, 15105570, 15158332, 9807270, 6323595,
+    1146986, 2067276, 2123412, 7419530, 11342935, 12745742, 11027200, 10038562, 9936031, 5533306,
+];
+
+pub(super) fn color(c: u32) -> Color32 {
+    rgb(c)
+}
+
+const MENU: &str = "pin_category_menu_state";
+
+/// The sidebar hands a right-clicked category header to [`RustCord::category_menu`].
+pub(super) fn open_category_menu(ctx: &egui::Context, index: usize, at: egui::Pos2) {
+    // (Asked before the lock: inside `data_mut` it would wait for itself for ever.)
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU), (index, at, now)));
+}
+
+/// The DM menu's Pin DMs submenu (Vencord: categories or Add Category, then Unpin, and Move Up/Down in Custom order).
+pub(super) fn pin_menu(pins: &Pins, channel: Id) -> Row<DmAction> {
+    let mut rows = Vec::new();
+    match pins.categories.iter().position(|c| c.channels.contains(&channel)) {
+        None => {
+            rows.push(item(None, crate::i18n::tr("Add Category"), DmAction::PinNew));
+            if !pins.categories.is_empty() {
+                rows.push(Row::Sep);
+            }
+            rows.extend(pins.categories.iter().enumerate().map(|(i, c)| item(None, &c.name, DmAction::Pin(i))));
+        }
+        Some(i) => {
+            rows.push(item(None, crate::i18n::tr("Unpin DM"), DmAction::Unpin));
+            if pins.custom {
+                let channels = &pins.categories[i].channels;
+                let from = channels.iter().position(|&c| c == channel).unwrap_or(0);
+                if from > 0 {
+                    rows.push(item(None, crate::i18n::tr("Move Up"), DmAction::Move(i, from, from - 1)));
+                }
+                if from + 1 < channels.len() {
+                    rows.push(item(None, crate::i18n::tr("Move Down"), DmAction::Move(i, from, from + 1)));
+                }
+            }
         }
     }
-    let mut inside: Vec<Vec<(usize, Id)>> = vec![Vec::new(); groups.len()];
-    let mut rest = Vec::new();
-    for c in list {
-        match places.get(c) {
-            Some(&(i, at)) if !groups[i].collapsed || shown_closed(*c) => inside[i].push((at, *c)),
-            Some(_) => {}
-            None => rest.push(Entry::Dm(*c)),
-        }
-    }
-    for (i, mut dms) in inside.into_iter().enumerate() {
-        if own_order {
-            dms.sort_unstable_by_key(|(at, _)| *at);
-        }
-        out.push(Entry::Group(i));
-        out.extend(dms.into_iter().map(|(_, c)| Entry::Dm(c)));
-    }
-    out.push(Entry::DirectMessages);
-    out.append(&mut rest);
-    out
+    Row::Sub { glyph: Some(icon::PIN), label: crate::i18n::tr("Pin DMs").into(), sub: None, rows }
+}
+
+/// Draw a category heading (Discord header spacing); click toggles collapse.
+pub(super) fn header(ui: &mut Ui, id_salt: impl std::hash::Hash, rect: Rect, label: &str, color: Color32, collapsed: bool) -> Response {
+    let resp = ui.interact(rect, ui.id().with(("pin_header", id_salt)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, label);
+    let font = medium(14.0);
+    let mut job = egui::text::LayoutJob::single_section(label.to_string(), egui::TextFormat { font_id: font, color, ..Default::default() });
+    job.wrap.max_width = (rect.width() - 40.0).max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let y = rect.center().y;
+    let p = ui.painter_at(rect);
+    p.galley(pos2(rect.left() + 16.0, y - galley.size().y / 2.0), galley.clone(), color);
+    let chevron = if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
+    let x = (rect.left() + 16.0 + galley.size().x + 8.0).min(rect.right() - 16.0);
+    p.text(pos2(x, y), Align2::LEFT_CENTER, chevron, icon_font(12.0), color);
+    resp
 }
 
 impl RustCord {
-    /// Your groups, or None with the plugin off.
-    pub(super) fn dm_groups(&self) -> Option<Vec<Group>> {
-        let plugin = self.rencord.enabled(pin_dms::ID)?;
-        Some(pin_dms::groups(&plugin.settings, self.store.me_id()?))
+    pub(super) fn dm_pins(&self) -> Option<Pins> {
+        let me = self.store.me_id()?;
+        let e = self.rencord.enabled("PinDMs")?;
+        match Pins::load(&e.settings, me) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                log::warn!("{e}");
+                None
+            }
+        }
     }
 
-    fn save_dm_groups(&mut self, groups: &[Group]) {
-        let Some(me) = self.store.me_id() else { return };
-        let Some(index) = self.rencord.entries().iter().position(|e| e.meta.id == pin_dms::ID) else { return };
-        let (key, value) = pin_dms::stored(me, groups);
-        self.rencord.set_setting(index, &key, value);
-    }
-
-    /// The DM list in order: Discord's pinned ones first under "Direct
-    /// Messages", as without the plugin.
-    pub(super) fn dm_entries(&self, groups: &[Group]) -> Vec<Entry> {
-        let mut list = self.store.dm_list().to_vec();
-        list.sort_by_key(|id| !self.store.pinned_dms.contains(id));
-        let own_order = self.rencord.enabled(pin_dms::ID).is_some_and(|p| pin_dms::own_order(&p.settings));
+    /// The DM list from the top. A collapsed category still shows the DM
+    /// that's open and those with new messages.
+    pub(super) fn dm_rows(&self, pins: &Pins) -> Vec<DmRow> {
         let open = self.current_channel.filter(|_| !self.friends_open);
-        entries(groups, &list, own_order, |c| Some(c) == open || self.store.mentions(c) > 0)
+        pins.rows(self.store.dm_list().to_vec(), &self.store.pinned_dms, |c| Some(c) == open || self.store.mentions(c) > 0)
     }
 
-    /// The direct messages the list shows, from the top.
+    /// The DMs the list shows, from the top.
     pub(super) fn dms_shown(&self) -> Vec<Id> {
-        let entries = self.dm_entries(&self.dm_groups().unwrap_or_default());
-        entries.into_iter().filter_map(|e| if let Entry::Dm(id) = e { Some(id) } else { None }).collect()
+        let rows = self.dm_rows(&self.dm_pins().unwrap_or_default());
+        rows.into_iter().filter_map(|r| if let DmRow::Channel(id) = r { Some(id) } else { None }).collect()
     }
 
-    /// Group `i`'s header. A click opens or closes it, a right-click has its menu.
-    pub(super) fn dm_group_header(&mut self, ui: &mut Ui, t: &Theme, i: usize, groups: &[Group]) {
-        let Some(g) = groups.get(i) else { return };
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        super::a11y(&resp, egui::WidgetType::CollapsingHeader, &g.name);
-        let color = if g.color == 0 { t.channel_default } else { Color32::from_rgb((g.color >> 16) as u8, (g.color >> 8) as u8, g.color as u8) };
-        let color = if resp.hovered() { color.lerp_to_gamma(t.header_primary, 0.35) } else { color };
-        let y = rect.center().y + 2.0;
-        let arrow = if g.collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
-        ui.painter().text(pos2(rect.right() - 24.0, y), Align2::CENTER_CENTER, arrow, icon_font(12.0), color);
-        let name = super::elide_text_emoji(ui, &g.name, &medium(14.0), rect.width() - 16.0 - 40.0);
-        super::paint_text_emoji(ui, ui.painter(), pos2(rect.left() + 16.0, y), &name, medium(14.0), color);
-        if resp.secondary_clicked() {
-            let at = resp.interact_pointer_pos().unwrap_or(rect.center());
-            self.dm_menu = None;
-            self.pin_dms.menu = Some((i, at, ui.ctx().cumulative_pass_nr()));
-        } else if resp.clicked() {
-            let mut groups = groups.to_vec();
-            groups[i].collapsed ^= true;
-            self.save_dm_groups(&groups);
-        }
-    }
-
-    /// The DM menu's "Pin DMs" row for `channel`; None with the plugin off.
-    pub(super) fn dm_group_rows<A: Copy>(&self, channel: Id, act: impl Fn(DmAct) -> A) -> Option<Row<A>> {
-        let groups = self.dm_groups()?;
-        let row = |label: String, what: DmAct, enabled: bool| Row::Item { glyph: None, label, sub: None, act: act(what), danger: false, enabled };
-        let mut rows = vec![row(tr("New Group").into(), DmAct::New, true)];
-        let inside = pin_dms::group_of(&groups, channel);
-        rows.extend(groups.iter().enumerate().map(|(i, g)| row(g.name.clone(), DmAct::Into(i), Some(i) != inside)));
-        if let Some(i) = inside {
-            rows.push(Row::Sep);
-            if self.rencord.enabled(pin_dms::ID).is_some_and(|p| pin_dms::own_order(&p.settings)) {
-                let at = groups[i].channels.iter().position(|c| *c == channel).unwrap_or(0);
-                rows.push(row(tr("Move Up").into(), DmAct::Up, at > 0));
-                rows.push(row(tr("Move Down").into(), DmAct::Down, at + 1 < groups[i].channels.len()));
-            }
-            rows.push(row(tr("Remove From Group").into(), DmAct::Out, true));
-        }
-        if groups.is_empty() {
-            rows.push(Row::Sep);
-            rows.push(row(tr("Import from Vencord…").into(), DmAct::Import, true));
-        }
-        Some(Row::Sub { glyph: None, label: tr("Pin DMs").into(), sub: None, rows })
-    }
-
-    pub(super) fn dm_group_act(&mut self, channel: Id, act: DmAct) {
-        let Some(mut groups) = self.dm_groups() else { return };
-        match act {
-            DmAct::New => {
-                self.pin_dms.dialog = Some(Dialog { group: None, first: Some(channel), name: String::new(), color: pin_dms::COLORS[groups.len() % pin_dms::COLORS.len()] });
-                return;
-            }
-            DmAct::Import => return self.import_dm_groups(),
-            DmAct::Into(i) => pin_dms::put(&mut groups, channel, Some(i)),
-            DmAct::Out => pin_dms::put(&mut groups, channel, None),
-            DmAct::Up | DmAct::Down => {
-                let Some(g) = pin_dms::group_of(&groups, channel).map(|i| &mut groups[i]) else { return };
-                let at = g.channels.iter().position(|c| *c == channel).unwrap_or(0);
-                pin_dms::shift(&mut g.channels, at, act == DmAct::Up);
-            }
-        }
-        self.save_dm_groups(&groups);
-    }
-
-    /// Take the groups over from Vencord's settings (its backup file).
-    fn import_dm_groups(&mut self) {
+    pub(super) fn save_dm_pins(&mut self, pins: Pins) {
         let Some(me) = self.store.me_id() else { return };
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Import from Vencord…")).add_filter("JSON", &["json"]).pick_file() else { return };
-        let groups = std::fs::read_to_string(&path).ok().and_then(|text| pin_dms::from_vencord(&text, me));
-        match groups {
-            Some(groups) => {
-                self.save_dm_groups(&groups);
-                self.toast_success(tr("Imported your pinned DMs.").to_owned());
-            }
-            None => self.toast(tr("That file has no pinned DMs from Vencord."), true),
-        }
-    }
-
-    /// A group's menu and its dialog.
-    pub(super) fn pin_dms_ui(&mut self, ctx: &egui::Context) {
-        if self.pin_dms.menu.is_none() && self.pin_dms.dialog.is_none() {
+        let Some(e) = self.rencord.enabled("PinDMs") else { return };
+        if Pins::load(&e.settings, me).is_err() {
+            log::warn!("PinDMs: refusing to overwrite unreadable category data");
             return;
         }
-        let Some(mut groups) = self.dm_groups() else {
-            self.pin_dms = PinDms::default();
+        match pins.encode() {
+            Ok(value) => {
+                let Some(i) = self.rencord.entries().iter().position(|e| e.meta.id == "PinDMs") else { return };
+                self.rencord.set_setting(i, CATEGORIES, value);
+            }
+            Err(e) => log::warn!("PinDMs: couldn't encode categories: {e}"),
+        }
+    }
+
+    pub(super) fn toggle_dm_section(&mut self, collapsed: bool) {
+        let Some(i) = self.rencord.entries().iter().position(|e| e.meta.id == "PinDMs") else { return };
+        self.rencord.set_setting(i, DM_COLLAPSED, SettingValue::Bool(!collapsed));
+    }
+
+    pub fn category_ui(&mut self, ctx: &egui::Context) {
+        let Some(me) = self.store.me_id() else { return };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("pin_dms_me"), me));
+        let Some(mut draft) = draft(ctx).filter(|_| self.dm_pins().is_some()) else { return };
+        let t = self.theme.clone();
+        let mut close = !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut confirm = false;
+        const W: f32 = 440.0;
+        let edit = draft.category.is_some();
+        let title = if edit { "Edit Category" } else { "New Category" };
+        let action = if edit { "Save" } else { "Create" };
+        close |= super::guild_pages::modal_frame(ctx, &t, "pin_dms_category", W, |ui| {
+            ui.set_width(W);
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                ui.label(egui::RichText::new(crate::i18n::tr(title)).font(bold_font(22.0)).color(t.header_primary));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(20.0);
+                    let (cr, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    close |= super::guild_pages::close_button(ui, &t, cr.center(), "pin_dms_category_close");
+                });
+            });
+            ui.add_space(18.0);
+            let margin = Margin::symmetric(20.0, 0.0);
+            egui::Frame::none().inner_margin(margin).show(ui, |ui| {
+                ui.label(egui::RichText::new(crate::i18n::tr("Name")).font(medium(14.0)).color(t.text_muted));
+                ui.add_space(8.0);
+                egui::Frame::none().fill(t.input_bg).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 8.0)).show(ui, |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut draft.name).id(egui::Id::new("pin_dms_category_name")).frame(false).char_limit(100).desired_width(f32::INFINITY).font(FontId::proportional(16.0)).text_color(t.text_normal));
+                    if ctx.cumulative_pass_nr() <= draft.opened + 1 {
+                        r.request_focus();
+                    }
+                    confirm |= r.lost_focus() && ctx.input(|i| i.key_pressed(egui::Key::Enter));
+                });
+                ui.add_space(16.0);
+                ui.label(egui::RichText::new(crate::i18n::tr("Color")).font(medium(14.0)).color(t.text_muted));
+                ui.add_space(8.0);
+                for row in SWATCHES.chunks(10) {
+                    ui.horizontal(|ui| {
+                        for &c in row {
+                            let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                            let r = r.on_hover_cursor(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(rect, 4.0, color(c));
+                            if draft.color == c {
+                                let luma = ((c >> 16) & 0xff) * 299 + ((c >> 8) & 0xff) * 587 + (c & 0xff) * 114;
+                                let check = if luma > 160_000 { Color32::BLACK } else { Color32::WHITE };
+                                ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(16.0), check);
+                            }
+                            if r.clicked() {
+                                draft.color = c;
+                            }
+                        }
+                    });
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let c = draft.color;
+                    ui.label(egui::RichText::new(format!("#{c:06x}")).font(FontId::monospace(13.0)).color(t.text_muted));
+                    let mut srgb = [((c >> 16) as u8), ((c >> 8) as u8), (c as u8)];
+                    if egui::color_picker::color_edit_button_srgb(ui, &mut srgb).changed() {
+                        draft.color = u32::from(srgb[0]) << 16 | u32::from(srgb[1]) << 8 | u32::from(srgb[2]);
+                    }
+                });
+                ui.add_space(24.0);
+                let can = !draft.name.trim().is_empty();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let bw = ((ui.available_width() - 8.0) / 2.0).max(0.0);
+                    if Button::secondary(crate::i18n::tr("Cancel")).width(bw).show(ui, &t).clicked() {
+                        close = true;
+                    }
+                    confirm |= Button::primary(crate::i18n::tr(action)).enabled(can).width(bw).show(ui, &t).clicked();
+                });
+                ui.add_space(20.0);
+            });
+        });
+        if ctx.cumulative_pass_nr() <= draft.opened + 1 {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::new("pin_dms_category_name")));
+        }
+        if confirm && !draft.name.trim().is_empty() {
+            if let Some(mut pins) = self.dm_pins() {
+                let name = draft.name.trim().to_string();
+                if let Some(i) = draft.category.filter(|&i| i < pins.categories.len()) {
+                    pins.categories[i].name = name;
+                    pins.categories[i].color = draft.color;
+                } else {
+                    let mut channels = Vec::new();
+                    if let Some(channel) = draft.channel {
+                        pins.pin(channel, None);
+                        channels.push(channel);
+                    }
+                    pins.categories.push(Category { id: new_id(), name, color: draft.color, channels, collapsed: false });
+                }
+                self.save_dm_pins(pins);
+            }
+            close = true;
+        }
+        if close {
+            set_draft(ctx, None);
+        } else {
+            set_draft(ctx, Some(draft));
+        }
+    }
+
+    /// Right-clicked category header; the sidebar records the anchor in temp memory.
+    pub fn category_menu(&mut self, ctx: &egui::Context) {
+        self.delete_category_confirm(ctx);
+        let menu_id = egui::Id::new(MENU);
+        let Some((index, at, opened)) = ctx.data(|d| d.get_temp::<(usize, egui::Pos2, u64)>(menu_id)) else { return };
+        let Some(pins) = self.dm_pins() else {
+            ctx.data_mut(|d| {
+                d.remove_temp::<(usize, egui::Pos2, u64)>(menu_id);
+            });
+            return;
+        };
+        if index >= pins.categories.len() {
+            ctx.data_mut(|d| {
+                d.remove_temp::<(usize, egui::Pos2, u64)>(menu_id);
+            });
+            return;
+        }
+        let t = self.theme.clone();
+        let mut rows = vec![item(None, crate::i18n::tr("Edit Category"), DmAction::Edit(index))];
+        if index > 0 {
+            rows.push(item(None, crate::i18n::tr("Move Up"), DmAction::MoveCategory(index, -1)));
+        }
+        if index + 1 < pins.categories.len() {
+            rows.push(item(None, crate::i18n::tr("Move Down"), DmAction::MoveCategory(index, 1)));
+        }
+        rows.push(Row::Sep);
+        rows.push(Row::Item { glyph: None, label: crate::i18n::tr("Delete Category").into(), sub: None, act: DmAction::Delete(index), danger: true, enabled: true });
+        let mut pick = None;
+        let mut rects = Vec::new();
+        draw_menu(ctx, &t, egui::Id::new("pin_category_menu"), at, &rows, 0, &mut pick, &mut rects);
+        if let Some(action) = pick {
+            ctx.data_mut(|d| {
+                d.remove_temp::<(usize, egui::Pos2, u64)>(menu_id);
+            });
+            match action {
+                DmAction::Delete(i) => {
+                    if let Some(me) = self.store.me_id() {
+                        ctx.data_mut(|d| d.insert_temp(delete_tag(me), i));
+                    }
+                }
+                a => self.pin_dm_action(pins, Id::default(), a),
+            }
+        } else if dismiss(ctx, opened, &rects) {
+            ctx.data_mut(|d| {
+                d.remove_temp::<(usize, egui::Pos2, u64)>(menu_id);
+            });
+        }
+    }
+
+    fn delete_category_confirm(&mut self, ctx: &egui::Context) {
+        let Some(me) = self.store.me_id() else { return };
+        let id = delete_tag(me);
+        let Some(index) = ctx.data(|d| d.get_temp::<usize>(id)) else { return };
+        let Some(cat_name) = self.dm_pins().and_then(|p| p.categories.get(index).map(|c| c.name.clone())) else {
+            ctx.data_mut(|d| {
+                d.remove_temp::<usize>(id);
+            });
             return;
         };
         let t = self.theme.clone();
-        if let Some((i, at, opened)) = self.pin_dms.menu.filter(|(i, ..)| *i < groups.len()) {
-            let row = |label: &str, act: GroupAct, danger: bool, enabled: bool| Row::Item { glyph: None, label: tr(label).into(), sub: None, act, danger, enabled };
-            let rows = [
-                row("Edit Group", GroupAct::Edit, false, true),
-                row("Move Up", GroupAct::Up, false, i > 0),
-                row("Move Down", GroupAct::Down, false, i + 1 < groups.len()),
-                Row::Sep,
-                row("Delete Group", GroupAct::Delete, true, true),
-            ];
-            let (mut pick, mut rects) = (None, Vec::new());
-            draw_menu(ctx, &t, egui::Id::new("pin_dms_menu"), at, &rows, 0, &mut pick, &mut rects);
-            let outside = ctx.cumulative_pass_nr() > opened + 1 && ctx.input(|input| input.pointer.any_pressed() && input.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
-            if pick.is_some() || outside || ctx.input(|input| input.key_pressed(Key::Escape)) {
-                self.pin_dms.menu = None;
-            }
-            match pick {
-                Some(GroupAct::Edit) => self.pin_dms.dialog = Some(Dialog { group: Some(i), first: None, name: groups[i].name.clone(), color: groups[i].color }),
-                Some(act @ (GroupAct::Up | GroupAct::Down)) => {
-                    pin_dms::shift(&mut groups, i, matches!(act, GroupAct::Up));
-                    self.save_dm_groups(&groups);
+        let answer = Alert::new("pin_dms_delete", crate::i18n::tr("Delete Category?"), Button::critical("Delete")).order(egui::Order::Tooltip).show(ctx, &t, |ui| {
+            ui.label(egui::RichText::new(format!("Delete \"{cat_name}\"? Its DMs will return to Direct Messages.")).color(t.text_normal));
+        });
+        if answer.confirm {
+            if let Some(mut pins) = self.dm_pins() {
+                if index < pins.categories.len() {
+                    pins.categories.remove(index);
+                    self.save_dm_pins(pins);
                 }
-                // (Its messages go back to the rest of the list.)
-                Some(GroupAct::Delete) => {
-                    groups.remove(i);
-                    self.save_dm_groups(&groups);
-                }
-                None => {}
             }
         }
-        self.dm_group_dialog(ctx, &t, groups);
+        if answer.confirm || answer.cancel {
+            ctx.data_mut(|d| {
+                d.remove_temp::<usize>(id);
+            });
+        }
     }
 
-    fn dm_group_dialog(&mut self, ctx: &egui::Context, t: &Theme, mut groups: Vec<Group>) {
-        let Some(dialog) = self.pin_dms.dialog.as_mut() else { return };
-        let title = tr(if dialog.group.is_some() { "Edit Group" } else { "New Group" });
-        let field_id = egui::Id::new("pin_dms_name");
-        let mut entered = false;
-        let named = !dialog.name.trim().is_empty();
-        let answer = Alert::new("pin_dms_dialog", title, Button::primary(if dialog.group.is_some() { "Save" } else { "Create" }).enabled(named)).show(ctx, t, |ui| {
-            ui.add_space(8.0);
-            let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-            let fresh = ui.data(|d| d.get_temp::<bool>(field_id)).is_none();
-            let focused = ui.memory(|m| m.has_focus(field_id));
-            ui.painter().rect(field, 8.0, t.input_bg, Stroke::new(1.0_f32, if focused { t.text_link } else { t.border_subtle }));
-            let edit = TextEdit::singleline(&mut dialog.name).id(field_id).frame(false).margin(egui::Margin::ZERO).hint_text(tr("Group Name")).char_limit(MAX_NAME).font(FontId::proportional(16.0)).text_color(t.text_normal).vertical_align(egui::Align::Center);
-            let resp = ui.put(field.shrink2(vec2(12.0, 1.0)), edit);
-            if fresh {
-                resp.request_focus();
-                ui.data_mut(|d| d.insert_temp(field_id, true));
-            }
-            entered = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            ui.add_space(12.0);
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for row in ROLE_COLORS.chunks(10) {
-                ui.horizontal(|ui| {
-                    for &c in row {
-                        if swatch(ui, c, vec2(26.0, 26.0), dialog.color == c).clicked() {
-                            dialog.color = c;
-                        }
-                    }
-                });
-            }
-            ui.add_space(8.0);
-        });
-        if !(answer.cancel || (named && (answer.confirm || entered))) {
-            return;
+    pub(super) fn pin_dm_action(&mut self, mut pins: Pins, id: Id, action: DmAction) {
+        if let Some(me) = self.store.me_id() {
+            self.ctx.data_mut(|d| d.insert_temp(egui::Id::new("pin_dms_me"), me));
         }
-        ctx.data_mut(|d| d.remove::<bool>(field_id));
-        let Some(dialog) = self.pin_dms.dialog.take().filter(|_| !answer.cancel) else { return };
-        let name = dialog.name.trim().to_owned();
-        match dialog.group.and_then(|i| groups.get_mut(i)) {
-            Some(g) => (g.name, g.color) = (name, dialog.color),
-            None => {
-                groups.push(Group { name, color: dialog.color, ..Default::default() });
-                if let Some(channel) = dialog.first {
-                    let last = groups.len() - 1;
-                    pin_dms::put(&mut groups, channel, Some(last));
+        match action {
+            DmAction::Native(_) => {}
+            DmAction::Pin(category) => { pins.pin(id, Some(category)); self.save_dm_pins(pins); }
+            DmAction::PinNew => set_draft(&self.ctx, Some(Draft { category: None, channel: Some(id), name: format!("Pin Category {}", pins.categories.len() + 1), color: DEFAULT_COLOR, opened: self.ctx.cumulative_pass_nr() })),
+            DmAction::Unpin => { pins.pin(id, None); self.save_dm_pins(pins); }
+            DmAction::Move(category, from, to) => {
+                if category < pins.categories.len() && from < pins.categories[category].channels.len() && to < pins.categories[category].channels.len() {
+                    pins.categories[category].channels.swap(from, to);
+                    self.save_dm_pins(pins);
+                }
+            }
+            DmAction::Edit(category) => {
+                if let Some(c) = pins.categories.get(category) {
+                    set_draft(&self.ctx, Some(Draft { category: Some(category), channel: None, name: c.name.clone(), color: c.color, opened: self.ctx.cumulative_pass_nr() }));
+                }
+            }
+            DmAction::MoveCategory(category, dir) => {
+                let to = category as isize + dir;
+                if to >= 0 && (to as usize) < pins.categories.len() {
+                    pins.categories.swap(category, to as usize);
+                    self.save_dm_pins(pins);
+                }
+            }
+            DmAction::Delete(category) => {
+                if category < pins.categories.len() {
+                    pins.categories.remove(category);
+                    self.save_dm_pins(pins);
                 }
             }
         }
-        self.save_dm_groups(&groups);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rencord::PluginSettings;
 
-    fn group(channels: &[u64], collapsed: bool) -> Group {
-        Group { name: "Friends".into(), channels: channels.iter().map(|c| Id(*c)).collect(), collapsed, ..Default::default() }
+    /// Right-clicking a category froze RustCord: egui's lock was asked for by
+    /// whoever already held it.
+    #[test]
+    fn a_right_clicked_category_gets_its_menu() {
+        let ctx = egui::Context::default();
+        let (done, opened) = std::sync::mpsc::channel();
+        let theirs = ctx.clone();
+        std::thread::spawn(move || {
+            open_category_menu(&theirs, 2, pos2(5.0, 6.0));
+            let _ = done.send(());
+        });
+        opened.recv_timeout(std::time::Duration::from_secs(5)).expect("the menu never opened: RustCord hangs");
+        assert_eq!(ctx.data(|d| d.get_temp::<(usize, egui::Pos2, u64)>(egui::Id::new(MENU))), Some((2, pos2(5.0, 6.0), 0)));
     }
 
     #[test]
-    fn groups_come_first_and_nothing_is_listed_twice() {
-        let list = [Id(1), Id(2), Id(3), Id(4)];
-        // (9 is a direct message that has been closed.)
-        let groups = [group(&[4, 9, 2], false)];
-        use Entry::*;
-        assert_eq!(entries(&groups, &list, false, |_| false), [Group(0), Dm(Id(2)), Dm(Id(4)), DirectMessages, Dm(Id(1)), Dm(Id(3))]);
-        assert_eq!(entries(&groups, &list, true, |_| false)[1..3], [Dm(Id(4)), Dm(Id(2))]);
-        assert_eq!(entries(&[], &list, false, |_| false).len(), 5);
-    }
-
-    #[test]
-    fn a_closed_group_still_shows_what_needs_you() {
-        let list = [Id(1), Id(2)];
-        use Entry::*;
-        assert_eq!(entries(&[group(&[1, 2], true)], &list, false, |c| c == Id(2)), [Group(0), Dm(Id(2)), DirectMessages]);
+    fn custom_menu_swaps_the_right_dm_and_last_message_hides_move_actions() {
+        let mut settings = PluginSettings::default();
+        settings.set(CATEGORIES, SettingValue::Text(r#"{"1":[{"id":"x","name":"Team","color":42,"channels":["5","6"]}]}"#.into()));
+        let mut pins = Pins::load(&settings, Id(1)).unwrap();
+        let actions = |pins: &Pins| {
+            let Row::Sub { rows, .. } = pin_menu(pins, Id(6)) else { panic!() };
+            rows.into_iter().filter_map(|r| match r {
+                Row::Item { act: DmAction::Move(c, from, to), .. } => Some((c, from, to)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        assert!(actions(&pins).is_empty());
+        pins.custom = true;
+        assert_eq!(actions(&pins), [(0, 1, 0)]);
     }
 }

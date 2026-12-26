@@ -125,7 +125,8 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
     let mut filters: Vec<(&str, Option<Decided<Backdrop>>)> = Vec::new();
     let warnings = &mut t.warnings;
     each_rule(css, |selector, body| {
-        if !["background", "backdrop-filter", "z-index", "filter"].iter().any(|p| body.contains(p)) {
+        let has = |p: &[u8]| body.as_bytes().windows(p.len()).any(|w| w.eq_ignore_ascii_case(p));
+        if !["background", "backdrop-filter", "z-index", "filter"].iter().any(|p| has(p.as_bytes())) {
             return;
         }
         let matched: Vec<(&str, Vec<Target>)> = split_top(selector, |c| c == ',').into_iter().map(str::trim).map(|alt| (alt, targets(alt, theme, &modules))).filter(|(_, t)| !t.is_empty()).collect();
@@ -703,5 +704,14 @@ mod tests {
         // Without the z-index, `.bg_` lies inside the `.app_`s: nothing over it.
         let t = super::super::translate(&css.replace("z-index: -1", ""));
         assert_eq!(t.palette.get("bg_secondary"), Some(CLEAR));
+    }
+
+    #[test]
+    fn uppercase_surface_properties_are_not_skipped() {
+        let css = ".bg_Fd0FEH { BACKGROUND-IMAGE: url(https://example.com/bg.jpg); } .sidebar_pog62O { BACKGROUND: #123456; BACKDROP-FILTER: blur(8px); }";
+        let t = super::super::translate(css);
+        assert_eq!(t.wallpaper.as_deref(), Some("https://example.com/bg.jpg"));
+        assert_eq!(t.palette.get("bg_secondary"), Some([0x12, 0x34, 0x56, 255]));
+        assert_eq!(t.backdrop.blur, 8.0);
     }
 }

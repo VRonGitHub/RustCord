@@ -58,7 +58,7 @@ use crate::i18n::{tr, trf};
 use crate::voice_call::OverlayGame;
 use discord::model::{Id, User};
 use eframe::egui;
-use model::{Action, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
+use model::{Action, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Sound, Voice};
 use std::collections::{HashMap, VecDeque};
 use thread::{Cmd, Config, Event};
 use std::hash::{Hash, Hasher};
@@ -455,6 +455,7 @@ impl RustCord {
             Action::Mute => self.toggle_self_mute(),
             Action::Deafen => self.toggle_self_deaf(),
             Action::Camera => self.toggle_camera(),
+            Action::Sound(id) => self.play_overlay_sound(id),
             Action::GoLive => {
                 if self.go_live.is_some() {
                     self.stop_go_live();
@@ -523,7 +524,10 @@ impl RustCord {
         }
         let content = self.expand_shortcodes(&text, channel);
         let content = self.resolve_mentions(&content, channel);
+        // (An overlay reply goes now, whatever time the message box has set.)
+        let held = self.compose.schedule.take();
         self.send_prepared(channel, content, Some(Vec::new()), None);
+        self.compose.schedule = held;
     }
 
     /// Opens a channel in RustCord's window (the overlay locks).
@@ -619,7 +623,7 @@ impl RustCord {
             n.id.hash(&mut h);
         }
         if let Some(v) = &self.voice {
-            (v.channel, v.connected, v.rejoin.is_some(), self.can_go_live()).hash(&mut h);
+            (v.channel, v.connected, v.rejoin.is_some(), self.can_go_live(), self.overlay_sound_count()).hash(&mut h);
             if let Some(c) = self.store.channels.get(&v.channel) {
                 c.name.hash(&mut h);
             }
@@ -693,6 +697,8 @@ impl RustCord {
             for (m, url) in members.iter_mut().zip(urls) {
                 m.avatar = url.map(|u| self.overlay_image(u, AVATAR_PX, true));
             }
+            let sounds = if self.voice_ui.prefs.overlay_widgets.soundboard.on { self.overlay_sounds() } else { Vec::new() };
+            let sounds = sounds.into_iter().map(|s| Sound { id: s.id, emoji: s.emoji_url().map(|u| self.overlay_image(u, 32, false)), name: s.name }).collect();
             let guild_state = guild.and_then(|g| self.store.guilds.get(&g));
             let guild_name = guild_state.map(|g| g.guild.name.clone());
             let icon_url = guild_state.and_then(|g| g.guild.icon_url(64));
@@ -714,6 +720,7 @@ impl RustCord {
                 live: self.go_live.is_some(),
                 can_go_live: self.can_go_live(),
                 status: status.to_string(),
+                sounds,
                 connected,
             });
         }
@@ -855,6 +862,7 @@ mod tests {
             camera: false,
             live: false,
             can_go_live: true,
+            sounds: ["quack", "airhorn", "cricket", "golf clap", "sad horn", "ba dum tss", "a rather long sound name"].iter().enumerate().map(|(i, name)| Sound { id: Id(i as u64 + 1), name: (*name).into(), emoji: None }).collect(),
             status: "Voice Connected".into(),
             connected: true,
         };
