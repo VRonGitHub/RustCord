@@ -4672,8 +4672,11 @@ impl RustCord {
         // 288 px wide, a 32 px emoji and the text 12 px after it; centred
         // above the reaction.
         let ctx = chip.ctx.clone();
+        // The chat only receives wheel input when it's the top layer under the pointer.
+        let scrolling = ctx.input(|i| i.raw_scroll_delta.y != 0.0 || i.smooth_scroll_delta.y != 0.0);
         let area = egui::Area::new(tip_id)
             .order(egui::Order::Tooltip)
+            .interactable(!scrolling)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(chip.rect.center_top() - vec2(0.0, 8.0))
             .constrain(true)
