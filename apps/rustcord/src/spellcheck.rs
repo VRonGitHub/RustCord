@@ -8,7 +8,7 @@
 //! wants it. Either way the UI only reads a cache.
 
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
@@ -19,6 +19,8 @@ enum Job {
     Check(String),
     Suggest(String),
     Add(String),
+    #[cfg(target_os = "linux")]
+    Remove(String),
 }
 
 #[derive(Default)]
@@ -26,6 +28,11 @@ struct Cache {
     /// word → misspelled? (`None`: asked, no answer yet).
     words: HashMap<String, Option<bool>>,
     suggestions: HashMap<String, Vec<String>>,
+    /// Words whose corrections were asked for (the menu asks each frame).
+    asked: HashSet<String>,
+    #[cfg(target_os = "linux")]
+    personal: HashSet<String>,
+    error: Option<String>,
 }
 
 struct Shared {
@@ -50,12 +57,15 @@ pub fn install(ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel::<Job>();
         *shared().jobs.lock().unwrap() = Some(tx);
         let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("spellcheck".into()).spawn(move || {
+        if let Err(e) = std::thread::Builder::new().name("spellcheck".into()).spawn(move || {
             #[cfg(windows)]
             win::run(rx, ctx);
             #[cfg(target_os = "linux")]
             linux::run(rx, ctx);
-        });
+        }) {
+            *shared().jobs.lock().unwrap() = None;
+            report_error(e);
+        }
     }
     #[cfg(target_os = "macos")]
     let _ = mac::CTX.set(ctx.clone());
@@ -69,9 +79,23 @@ fn send(job: Job) {
         mac::answer(job);
         return;
     }
-    if let Some(tx) = shared().jobs.lock().unwrap().as_ref() {
-        let _ = tx.send(job);
+    let mut jobs = shared().jobs.lock().unwrap();
+    if jobs.as_ref().is_some_and(|tx| tx.send(job).is_err()) {
+        // (Said once: with no worker left, nothing more is asked of it.)
+        *jobs = None;
+        drop(jobs);
+        report_error("it stopped working");
     }
+}
+
+fn report_error(error: impl std::fmt::Display) {
+    log::warn!("spellcheck: {error}");
+    shared().cache.lock().unwrap().error = Some(error.to_string());
+}
+
+/// What went wrong since the last call, for the app to show.
+pub fn take_error() -> Option<String> {
+    shared().cache.lock().unwrap().error.take()
 }
 
 /// Byte ranges of the words in `text` worth checking: letters (with inner
@@ -159,6 +183,7 @@ pub fn misspelled(text: &str, caret: Option<usize>) -> Vec<Range<usize>> {
         if cache.words.len() > 20_000 {
             cache.words.clear();
             cache.suggestions.clear();
+            cache.asked.clear();
         }
     }
     for word in ask {
@@ -167,15 +192,55 @@ pub fn misspelled(text: &str, caret: Option<usize>) -> Vec<Range<usize>> {
     out
 }
 
+/// The word a right-click at `at` (a byte offset) landed on, asked about if
+/// it wasn't yet: also the one under the caret, which [`misspelled`] skips.
+pub fn menu_word(text: &str, at: usize) -> Option<Range<usize>> {
+    if !ENABLED.load(Relaxed) {
+        return None;
+    }
+    let range = words(text).into_iter().find(|r| at >= r.start && at <= r.end)?;
+    let word = &text[range.clone()];
+    if word.chars().nth(1).is_none() {
+        return None;
+    }
+    if !shared().cache.lock().unwrap().words.contains_key(word) {
+        send(Job::Check(word.to_string()));
+    }
+    Some(range)
+}
+
+/// The checker has answered that `word` is misspelled.
+pub fn flagged(word: &str) -> bool {
+    shared().cache.lock().unwrap().words.get(word) == Some(&Some(true))
+}
+
+/// `word` is one the user added themselves (known on Linux, where RustCord
+/// keeps the list; Windows and macOS manage theirs).
+pub fn personal(word: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    return shared().cache.lock().unwrap().personal.contains(word);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = word;
+        false
+    }
+}
+
+/// "Remove from Dictionary", the way back from "Add to Dictionary".
+#[cfg(target_os = "linux")]
+pub fn remove_from_dictionary(word: &str) {
+    send(Job::Remove(word.to_string()));
+}
+
 /// Corrections for a misspelled word: `None` until the checker has answered.
 pub fn suggestions(word: &str) -> Option<Vec<String>> {
     let cache = shared().cache.lock().unwrap();
     cache.suggestions.get(word).cloned()
 }
 
-/// Ask for a word's corrections (the answer lands in [`suggestions`]).
+/// Ask for a word's corrections, once (the answer lands in [`suggestions`]).
 pub fn request_suggestions(word: &str) {
-    if shared().cache.lock().unwrap().suggestions.contains_key(word) {
+    if !shared().cache.lock().unwrap().asked.insert(word.to_string()) {
         return;
     }
     send(Job::Suggest(word.to_string()));
@@ -185,6 +250,7 @@ pub fn request_suggestions(word: &str) {
 /// the Mac's own, shared with every app that uses its spell checker; on Linux
 /// RustCord's personal list in its config folder).
 pub fn add_to_dictionary(word: &str) {
+    #[cfg(not(target_os = "linux"))]
     shared().cache.lock().unwrap().words.insert(word.to_string(), Some(false));
     send(Job::Add(word.to_string()));
 }
@@ -308,11 +374,6 @@ mod win {
     }
 }
 
-/// Linux: the system's Hunspell dictionaries, through `spellbook`. Looks for
-/// dictionaries for the system language (then one English one) in the usual
-/// places (`$DICPATH`, `$XDG_DATA_HOME`, `$XDG_DATA_DIRS`, `/usr/share/hunspell`,
-/// `/usr/share/myspell`); "Add to Dictionary" appends to a personal list in
-/// RustCord's config folder.
 /// macOS: AppKit's `NSSpellChecker`, the checker every Mac app shares: the
 /// languages set in System Settings (it picks the one a word is in), and
 /// "Learn Spelling" for "Add to Dictionary". Called on the UI thread, as
@@ -350,20 +411,19 @@ mod mac {
     }
 }
 
+/// The system's Hunspell dictionaries plus RustCord's personal list.
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{shared, Job};
     use eframe::egui;
     use spellbook::Dictionary;
-    use std::io::Write;
+    use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::Receiver;
 
     struct Checker {
         /// The system language first, then English if there is one.
         dicts: Vec<Dictionary>,
-        /// Words the user added, kept in RustCord's config folder.
-        personal: Option<PathBuf>,
     }
 
     /// Where distributions put Hunspell dictionaries (and `DICPATH`, which
@@ -434,13 +494,49 @@ mod linux {
         crate::paths::config_dir().map(|dir| dir.join("dictionary.txt"))
     }
 
-    /// The file, when it is text no bigger than `max`.
-    fn read_capped(path: &Path, max: u64) -> Option<String> {
-        if std::fs::metadata(path).ok()?.len() > max {
-            log::warn!("spellcheck: skipped {} (too big)", path.display());
-            return None;
+    fn read_capped(path: &Path, max: u64) -> io::Result<String> {
+        let mut text = String::new();
+        std::fs::File::open(path)?.take(max + 1).read_to_string(&mut text)?;
+        if text.len() as u64 > max {
+            return Err(io::Error::other("Dictionary too large"));
         }
-        std::fs::read_to_string(path).ok()
+        Ok(text)
+    }
+
+    fn edit_personal(path: &Path, word: &str, add: bool) -> io::Result<()> {
+        if !personal_word(word) {
+            return Err(io::Error::other("Invalid dictionary word"));
+        }
+        let mut text = match read_capped(path, MAX_PERSONAL) {
+            Err(e) if add && e.kind() == io::ErrorKind::NotFound => String::new(),
+            result => result?,
+        };
+        if add {
+            if text.lines().any(|line| line.trim() == word) {
+                return Ok(());
+            }
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(word);
+            text.push('\n');
+            if text.len() as u64 > MAX_PERSONAL {
+                return Err(io::Error::other("Personal dictionary full"));
+            }
+        } else {
+            let kept: String = text.split_inclusive('\n').filter(|line| line.trim() != word).collect();
+            if kept.len() == text.len() {
+                return Err(io::Error::other("Word missing from personal dictionary"));
+            }
+            text = kept;
+        }
+        let dir = path.parent().ok_or_else(|| io::Error::other("Missing dictionary directory"))?;
+        std::fs::create_dir_all(dir)?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        temp.write_all(text.as_bytes())?;
+        temp.as_file().sync_all()?;
+        temp.persist(path).map_err(|e| e.error)?;
+        Ok(())
     }
 
     /// A word worth keeping in the personal list.
@@ -467,8 +563,12 @@ mod linux {
                     (aff.is_file() && dic.is_file()).then_some((aff, dic))
                 });
                 let Some((aff_path, dic_path)) = pair else { continue };
-                let (Some(aff), Some(dic)) = (read_capped(&aff_path, MAX_DICTIONARY), read_capped(&dic_path, MAX_DICTIONARY)) else {
-                    continue;
+                let (aff, dic) = match (read_capped(&aff_path, MAX_DICTIONARY), read_capped(&dic_path, MAX_DICTIONARY)) {
+                    (Ok(aff), Ok(dic)) => (aff, dic),
+                    (Err(e), _) | (_, Err(e)) => {
+                        log::warn!("spellcheck: couldn't read {name}: {e}");
+                        continue;
+                    }
                 };
                 match Dictionary::new(&aff, &dic) {
                     Ok(dict) => {
@@ -479,21 +579,29 @@ mod linux {
                     Err(e) => log::warn!("spellcheck: couldn't load {name}: {e}"),
                 }
             }
-            let personal = personal_file();
-            if let Some(first) = dicts.first_mut() {
-                if let Some(path) = &personal {
-                    for word in read_capped(path, MAX_PERSONAL).unwrap_or_default().lines() {
-                        let word = word.trim();
-                        if personal_word(word) {
-                            let _ = first.add(word);
+            let mut personal = std::collections::HashSet::new();
+            if let Some(path) = personal_file() {
+                match read_capped(&path, MAX_PERSONAL) {
+                    Ok(text) => {
+                        for word in text.lines().map(str::trim).filter(|w| personal_word(w)) {
+                            if let Some(first) = dicts.first_mut() {
+                                if let Err(e) = first.add(word) {
+                                    super::report_error(e);
+                                    continue;
+                                }
+                            }
+                            personal.insert(word.to_string());
                         }
                     }
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => super::report_error(e),
                 }
             }
+            shared().cache.lock().unwrap().personal = personal;
             if dicts.is_empty() {
                 log::info!("spellcheck: no Hunspell dictionary found (install hunspell-fr, hunspell-en_us…)");
             }
-            Self { dicts, personal }
+            Self { dicts }
         }
 
         /// Misspelled in every dictionary (the main language, and English).
@@ -518,22 +626,54 @@ mod linux {
             out
         }
 
-        fn add(&mut self, word: &str) {
-            let Some(first) = self.dicts.first_mut().filter(|_| personal_word(word)) else { return };
-            if let Err(e) = first.add(word) {
-                log::warn!("spellcheck: couldn't add \"{word}\": {e}");
+        fn edit(&mut self, word: &str, add: bool) {
+            let result = personal_file().ok_or_else(|| io::Error::other("No configuration directory"))
+                .and_then(|path| edit_personal(&path, word, add));
+            if let Err(e) = result {
+                super::report_error(e);
                 return;
             }
-            let Some(path) = &self.personal else { return };
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
+            // Reload on the worker so forgetting a word never removes a system dictionary entry.
+            *self = Self::load();
+            let mut cache = shared().cache.lock().unwrap();
+            cache.words.clear();
+            cache.suggestions.clear();
+            cache.asked.clear();
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn dictionary_edits_preserve_empty_unreadable_and_oversized_files() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("dictionary.txt");
+            assert!(edit_personal(&path, "missing", false).is_err());
+            assert!(!path.exists());
+            for data in [vec![], vec![0xff], vec![b'x'; MAX_PERSONAL as usize + 1], b"Keep\n".to_vec()] {
+                std::fs::write(&path, &data).unwrap();
+                assert!(edit_personal(&path, "missing", false).is_err());
+                assert!(edit_personal(&path, "", true).is_err());
+                assert_eq!(std::fs::read(&path).unwrap(), data);
             }
-            match std::fs::OpenOptions::new().create(true).append(true).open(path) {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "{word}");
-                }
-                Err(e) => log::warn!("spellcheck: couldn't save a word: {e}"),
+        }
+
+        #[test]
+        fn dictionary_removal_only_forgets_the_chosen_word() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("dictionary.txt");
+            std::fs::write(&path, "RustCord\r\nRust\r\nRustCord\nRustcord").unwrap();
+            edit_personal(&path, "RustCord", false).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "Rust\r\nRustcord");
+            edit_personal(&path, "l’été", true).unwrap();
+            edit_personal(&path, "l’été", true).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "Rust\r\nRustcord\nl’été\n");
+            for word in ["Rust", "Rustcord", "l’été"] {
+                edit_personal(&path, word, false).unwrap();
             }
+            assert!(std::fs::read(&path).unwrap().is_empty());
         }
     }
 
@@ -552,7 +692,8 @@ mod linux {
                     let list = checker.suggest(&word);
                     shared().cache.lock().unwrap().suggestions.insert(word, list);
                 }
-                Job::Add(word) => checker.add(&word),
+                Job::Add(word) => checker.edit(&word, true),
+                Job::Remove(word) => checker.edit(&word, false),
             }
             ctx.request_repaint();
         }
@@ -561,7 +702,7 @@ mod linux {
 
 #[cfg(test)]
 mod tests {
-    use super::words;
+    use super::{menu_word, words};
 
     fn list(text: &str) -> Vec<&str> {
         words(text).into_iter().map(|r| &text[r]).collect()
@@ -571,6 +712,14 @@ mod tests {
     fn splits_words_and_keeps_apostrophes() {
         assert_eq!(list("I've never, (ever) been half-done."), ["I've", "never", "ever", "been", "half", "done"]);
         assert_eq!(list("rock 'n' roll"), ["rock", "n", "roll"]);
+    }
+
+    #[test]
+    fn the_menu_takes_the_word_clicked_on() {
+        assert_eq!(menu_word("well, RustCord it is", 8), Some(6..14));
+        assert_eq!(menu_word("well, RustCord it is", 14), Some(6..14), "its end counts, where the caret sits after typing");
+        assert_eq!(menu_word("see https://example.com/teh", 12), None);
+        assert_eq!(menu_word("a word", 0), None, "single letters aren't checked");
     }
 
     #[test]

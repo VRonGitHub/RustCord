@@ -3,236 +3,280 @@
 use super::{format_timestamp, paint_avatar, paint_status_dot};
 use crate::app::RustCord;
 use crate::features::{OlderThreads, OLDER_THREADS_TAG};
-use crate::store::{ListItem, Store};
+use crate::store::{ListMember, Shunned, Store};
 use crate::style::{bold, bold_font, icon, icon_font, rgb, POPOUT_SHADOW};
-use discord::http::SearchSort;
+use crate::subscriptions::rows_in_view;
+use discord::http::{SearchSort, SearchTab};
 use discord::model::{Channel, Id, Message, User};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Order, Rect, RichText, Sense, Stroke, Ui,
 };
+use std::time::{Duration, Instant};
 
 /// The boost gem's pink (Discord's GUILD_BOOSTING_PINK).
 const BOOST_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 
+/// A group's heading in the member list: 20 px above it, 18 of its own and 4
+/// below. Rencord's MemberCount line on top of the list is 30.
+const GROUP_HEADING: f32 = 42.0;
+const COUNT_LINE: f32 = 30.0;
+
+/// More rows than this can't be told apart in height any more (`f32`).
+const MOST_ROWS: usize = 350_000;
+
+/// Which of a group's `count` rows, each `height` tall, show between `top`
+/// and `bottom`, both measured from the first one.
+fn rows_between(top: f64, bottom: f64, height: f32, count: usize) -> std::ops::Range<usize> {
+    let row = |y: f64| (y / f64::from(height)).max(0.0);
+    let to = (row(bottom).ceil() as usize).min(count);
+    (row(top) as usize).min(to)..to
+}
+
+/// Rencord's MemberCount over the member list: those online, and everyone.
+fn member_count_line(ui: &Ui, r: Rect, online: u64, total: u64, t: &crate::style::Theme) {
+    let p = ui.painter_at(r.with_max_x(r.right() - 8.0));
+    let mut x = r.left() + 16.0;
+    let mut part = |n: u64, text: &str, dot: Color32| {
+        p.circle_filled(pos2(x + 3.5, r.center().y), 3.5, dot);
+        let g = p.layout_no_wrap(crate::i18n::trf(text, &[("n", &super::popups::group_digits(n))]), crate::style::medium(12.0), t.text_muted);
+        let w = g.size().x;
+        p.galley(pos2(x + 10.0, r.center().y - g.size().y / 2.0), g, t.text_muted);
+        x += 10.0 + w + 10.0;
+    };
+    if online > 0 {
+        part(online, "{n} Online", super::status_color("online"));
+    }
+    part(total, "{n} Members", t.text_muted);
+}
+
 impl RustCord {
+    /// The member list: every group and everyone in it, as in Discord, with
+    /// stand-ins for those Discord hasn't sent yet. Only what's in view is
+    /// drawn, and asked for (see `follow_member_rows`).
     pub fn member_list_ui(&mut self, ui: &mut Ui) {
         let t = self.theme.clone();
         let Some(ch) = self.current_channel.map(|c| self.store.member_list_channel(c)) else { return };
         let Some((gid, list_id)) = self.store.list_id_for(ch) else { return };
+        let panel = ui.available_rect_before_wrap();
+        let row_height = super::dense(44.0);
+        let area = crate::ui::scroll::vertical().id_salt(("members", ch.0)).auto_shrink([false, false]);
         // Borrowed, not cloned: this runs every frame.
-        let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
-        let role_name = |id: &str| -> String {
+        let Some(list) = self.store.member_lists.get(&(gid, list_id)).filter(|l| !l.groups.is_empty()) else {
+            // Discord's stand-in rows until the list arrives.
+            area.show(ui, |ui| super::chat_placeholder::user_rows(ui, gid.0, t.text_normal, 32.0, true));
+            return;
+        };
+        let group_name = |id: &str| -> String {
             match id {
                 "online" => crate::i18n::tr("Online").into(),
                 "offline" => crate::i18n::tr("Offline").into(),
-                other => roles.iter().find(|r| r.id.to_string() == other).map(|r| r.name.clone()).unwrap_or_else(|| other.into()),
+                other => other.parse().ok().and_then(|r| self.store.role_name(Some(gid), Id(r))).unwrap_or_else(|| other.into()),
             }
         };
-        let name_color = |member_roles: &[Id]| -> Color32 {
-            roles
-                .iter()
-                .filter(|r| r.shown_color() != 0 && member_roles.contains(&r.id))
-                .max_by_key(|r| r.position)
-                .map(|r| rgb(r.shown_color()))
-                // (Accessibility → Role Colours: only "in names" colours the list.)
-                .filter(|_| super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0)
-                .unwrap_or(t.interactive_normal)
+        let everyone = Some(list.member_count as u64)
+            .filter(|n| *n > 0)
+            .or_else(|| self.store.guilds.get(&gid).and_then(|g| g.guild.member_count))
+            .filter(|_| self.rencord.enabled("MemberCount").is_some_and(|e| e.settings.bool("memberList")));
+        let crowned = if self.rencord.enabled(rencord::plugins::force_owner_crown::ID).is_some() {
+            self.store.guilds.get(&gid).and_then(|g| g.guild.owner_id)
+        } else {
+            self.store.crowned_owner(gid)
         };
-
-        let list = self.store.member_lists.get(&(gid, list_id));
-        let show_member_count = self.rencord.enabled("MemberCount").is_some_and(|e| e.settings.bool("memberList"));
-        let platform_cfg = self
-            .rencord
-            .enabled("PlatformIndicators")
-            .filter(|e| e.settings.bool("list"))
-            .map(|e| e.settings.bool("colorMobileIndicator"));
-        let crowned = self.store.crowned_owner(gid);
+        let mut left = MOST_ROWS;
+        let groups: Vec<(&str, u32, usize)> = list
+            .groups
+            .iter()
+            .map(|(id, count)| {
+                let shown = (*count as usize).min(left);
+                left -= shown;
+                (id.as_str(), *count, shown)
+            })
+            .collect();
+        let above = if everyone.is_some() { COUNT_LINE } else { 0.0 };
+        let height = above + groups.iter().map(|(_, _, shown)| GROUP_HEADING + *shown as f32 * row_height).sum::<f32>() + super::USER_PANEL_SPACE / 2.0;
         let mut open: Option<(User, egui::Pos2)> = None;
         // Right-click: the member menu (moderation.rs).
         let mut menu: Option<(User, egui::Pos2)> = None;
-        let mut need_more = false;
-        let mut loaded_items = 0;
-        crate::ui::scroll::vertical().id_salt(("members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
-            // Discord: rows exactly 44 px apart, each group heading 20 px below.
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let Some(list) = list else {
-                // Discord's stand-in rows until the list arrives.
-                super::chat_placeholder::user_rows(ui, gid.0, t.text_normal, 32.0, true);
-                return;
-            };
-            if show_member_count {
-                let online = list.online_count as u64;
-                let total = Some(list.member_count as u64)
-                    .filter(|n| *n > 0)
-                    .or_else(|| self.store.guilds.get(&gid).and_then(|g| g.guild.member_count))
-                    .unwrap_or(0);
-                if total > 0 {
-                    ui.add_space(10.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-                    let p = ui.painter_at(r.with_max_x(r.right() - 8.0));
-                    let mut cx = r.left() + 16.0;
-                    let cy = r.center().y;
-                    if online > 0 {
-                        p.circle_filled(pos2(cx + 3.5, cy), 3.5, super::status_color("online"));
-                        cx += 10.0;
-                        let g = p.layout_no_wrap(crate::i18n::trf("{n} Online", &[("n", &super::popups::group_digits(online))]), crate::style::medium(12.0), t.text_muted);
-                        let w = g.size().x;
-                        p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
-                        cx += w + 10.0;
-                    }
-                    p.circle_filled(pos2(cx + 3.5, cy), 3.5, t.text_muted);
-                    cx += 10.0;
-                    let g = p.layout_no_wrap(crate::i18n::trf("{n} Members", &[("n", &super::popups::group_digits(total))]), crate::style::medium(12.0), t.text_muted);
-                    p.galley(pos2(cx, cy - g.size().y / 2.0), g, t.text_muted);
-                }
+        let out = area.show_viewport(ui, |ui, view| {
+            ui.set_height(height);
+            let (top, bottom) = (f64::from(view.min.y), f64::from(view.max.y));
+            let width = ui.max_rect().width();
+            let line = |y: f64, height: f32| Rect::from_min_size(pos2(panel.left(), panel.top() + (y - top) as f32), vec2(width, height));
+            if let Some(total) = everyone.filter(|_| top < f64::from(COUNT_LINE)) {
+                member_count_line(ui, line(10.0, 20.0), u64::from(list.online_count), total, &t);
             }
-            let mut offline = false;
-            for item in list.items.iter() {
-                match item {
-                    Some(ListItem::Group { id, count }) => {
-                        offline = id == "offline";
-                        // The real size comes from the update's `groups` list.
-                        let count = list.group_counts.get(id).copied().unwrap_or(*count);
-                        // "Bot Developer — 1": 14 px medium, 16 px in.
-                        ui.add_space(20.0);
-                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-                        let p = ui.painter_at(r.with_max_x(r.right() - 8.0));
-                        p.text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("{} — {}", role_name(id), count), crate::style::medium(14.0), t.channel_default);
-                        ui.add_space(4.0);
+            let mut on_their_way = Vec::new();
+            // Where the group starts, in the list's rows and on screen.
+            let (mut at, mut y) = (0, f64::from(above));
+            for (id, count, shown) in &groups {
+                let people = y + f64::from(GROUP_HEADING);
+                if y < bottom && people > top {
+                    // "Bot Developer — 1": 14 px medium, 16 px in.
+                    let r = line(y + 20.0, 18.0);
+                    ui.painter_at(r.with_max_x(r.right() - 8.0)).text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, format!("{} — {count}", group_name(id)), crate::style::medium(14.0), t.channel_default);
+                }
+                for i in rows_between(top - people, bottom - people, row_height, *shown) {
+                    let rect = line(people + i as f64 * f64::from(row_height), row_height);
+                    let Some(m) = list.row(at + 1 + i) else {
+                        on_their_way.push((at + 1 + i, rect));
+                        continue;
+                    };
+                    let resp = self.member_row(ui, rect, gid, m, *id == "offline", crowned == Some(m.user.id), &t);
+                    if resp.clicked() {
+                        open = Some((m.user.clone(), rect.left_top()));
                     }
-                    Some(ListItem::Member { user, nick, roles: member_roles, presence, boosting_since, .. }) => {
-                        let styled = self.user_in(user, Some(gid));
-                        let user: &discord::model::User = &styled;
-                        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if !ui.is_rect_visible(rect) {
-                            continue;
-                        }
-                        let inner = rect.shrink2(vec2(8.0, 1.0));
-                        // Nameplate under the row; filled in once the name's width is known.
-                        let plate_slot = ui.painter().add(egui::Shape::Noop);
-                        if resp.hovered() {
-                            ui.painter().rect_filled(inner, 6.0, t.bg_hover);
-                        }
-                        if super::pressed_with_mouse(&resp) {
-                            self.profiles_wanted.borrow_mut().push((user.id, Some(gid)));
-                        }
-                        // Discord: an offline member's whole row (avatar, name, tags)
-                        // is drawn at 30 % opacity, back to full while hovered.
-                        let dim = offline && !resp.hovered();
-                        let opacity = ui.opacity();
-                        if dim {
-                            ui.multiply_opacity(0.3);
-                        }
-                        let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
-                        let name = nick.clone().unwrap_or_else(|| crate::streamer::name(user).into_owned());
-                        paint_avatar(ui, av, Some(super::avatar_uri(user, 64, resp.hovered())), &name);
-                        if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
-                            egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
-                        }
-                        if !dim {
-                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
-                        }
-                        let sub = super::SubLine::of(presence);
-                        let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
-                        let font = super::name_font(user, crate::style::medium(16.0));
-                        let has_role_color = self.store.role_color(Some(gid), member_roles).is_some();
-                        let style_color = super::name_style_colors(user).and_then(|c| c.first().copied()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-                        let color = if has_role_color { name_color(member_roles) } else { style_color.unwrap_or_else(|| name_color(member_roles)) };
-                        let y = if sub.is_some() { inner.center().y - 8.0 } else { inner.center().y };
-                        let galley = painter.layout_no_wrap(name, font, color);
-                        let name_w = galley.size().x;
-                        let name_pos = pos2(av.right() + 12.0, y - galley.size().y / 2.0);
-                        // A gradient role colour slides and glows while the row is hovered, as in Discord.
-                        let gradient = if super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0 { self.store.role_gradient(Some(gid), member_roles) } else { None };
-                        match gradient.and_then(|c| super::role_style::RoleGradient::new(c, t.light)) {
-                            Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
-                            None => painter.galley(name_pos, galley, color),
-                        }
-                        // After the name, as Discord orders them: the server tag,
-                        // then the APP tag, the owner's crown and the boost gem.
-                        let mut x = av.right() + 12.0 + name_w;
-                        if let Some((tag, badge)) = user.server_tag() {
-                            x += 4.0 + super::paint_tag_chip(ui, &painter, x + 4.0, y, &tag, badge.as_deref(), &t);
-                        }
-                        if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, &t) {
-                            x = right;
-                        }
-                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
-                        if staff.is_some() || crowned == Some(user.id) {
-                            let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
-                            let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
-                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
-                            let hit = crown.intersect(painter.clip_rect());
-                            if hit.is_positive() && ui.rect_contains_pointer(hit) {
-                                resp.clone().on_hover_text(label);
-                            }
-                            x = crown.right();
-                        }
-                        if let Some(since) = boosting_since {
-                            let gem = Rect::from_min_size(pos2(x + 3.0, y - 6.0), vec2(14.0, 14.0));
-                            painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), BOOST_PINK);
-                            let hit = gem.intersect(painter.clip_rect());
-                            if hit.is_positive() && ui.rect_contains_pointer(hit) {
-                                let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
-                                resp.clone().on_hover_text(crate::i18n::trf("Server boosting since {date}", &[("date", &date)]));
-                            }
-                            x = gem.right();
-                        }
-                        if let Some(color_by_status) = platform_cfg {
-                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
-                            if w > 0.0 {
-                                x += 5.0 + w;
-                            }
-                        }
-                        if !dim {
-                            let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(x));
-                            ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
-                        }
-                        if let Some(sub) = &sub {
-                            sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
-                        }
-                        ui.set_opacity(opacity);
-                        if resp.clicked() {
-                            open = Some((user.clone(), rect.left_top()));
-                        }
-                        if resp.secondary_clicked() {
-                            menu = Some((user.clone(), resp.interact_pointer_pos().unwrap_or(rect.center())));
-                        }
-                    }
-                    None => {
-                        // Not loaded yet (outside the subscribed range).
-                        ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::hover());
+                    if resp.secondary_clicked() {
+                        menu = Some((m.user.clone(), resp.interact_pointer_pos().unwrap_or(rect.center())));
                     }
                 }
+                at += 1 + *count as usize;
+                y = people + *shown as f64 * f64::from(row_height);
             }
-            // Near the end of what RustCord has: ask Discord for the next 100.
-            let loaded = list.items.len();
-            loaded_items = loaded;
-            let total = (list.member_count as usize).max(loaded);
-            if loaded > 0 && loaded < total && ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(1.0, 1.0))) {
-                need_more = true;
-            }
-            ui.add_space(super::USER_PANEL_SPACE / 2.0);
+            super::chat_placeholder::user_rows_at(ui, &on_their_way, t.text_normal, 32.0);
         });
-        // Only once the windows RustCord asked for are full: in a private channel
-        // Discord's member_count is the whole server's, so "fewer than the
-        // total" stayed true and this asked for a window more every frame —
-        // and Discord ends the session (4002) when a subscription has more
-        // ranges than it accepts, then again after every reconnect.
-        if need_more {
-            let w = self.member_windows.entry(ch).or_insert(1);
-            if *w < crate::backend::MAX_MEMBER_WINDOWS && loaded_items >= *w * 100 {
-                *w += 1;
-                self.subscribe_members(ch);
-            }
-        }
+        self.follow_member_rows(gid, ch, out.state.offset.y - above, out.inner_rect.height());
         if let Some((user, at)) = open {
-            self.open_profile(user, Some(gid), at - vec2(352.0, 0.0));
+            self.open_profile(user, Some(gid), self.beside_member_list(at));
         }
         if let Some((user, at)) = menu {
             self.open_member_menu(gid, user, at);
         }
+    }
+
+    /// Someone in the member list.
+    #[allow(clippy::too_many_arguments)]
+    fn member_row(&self, ui: &mut Ui, rect: Rect, gid: Id, m: &ListMember, offline: bool, crowned: bool, t: &crate::style::Theme) -> egui::Response {
+        let ListMember { nick, roles, presence, .. } = m;
+        let styled = self.user_in(&m.user, Some(gid));
+        let user: &User = &styled;
+        let resp = ui.interact(rect, ui.id().with(("member", user.id.0)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        super::sections::offer(&resp, super::sections::Section::Members, false);
+        let inner = rect.shrink2(vec2(8.0, 1.0));
+        // Nameplate under the row; filled in once the name's width is known.
+        let plate_slot = ui.painter().add(egui::Shape::Noop);
+        if resp.hovered() {
+            ui.painter().rect_filled(inner, 6.0, t.bg_hover);
+        }
+        if super::pressed_with_mouse(&resp) {
+            self.profiles_wanted.borrow_mut().push((user.id, Some(gid)));
+        }
+        // Discord: an offline member's whole row (avatar, name, tags)
+        // is drawn at 30 % opacity, back to full while hovered.
+        let dim = offline && !resp.hovered();
+        let opacity = ui.opacity();
+        if dim {
+            ui.multiply_opacity(0.3);
+        }
+        let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
+        let name = nick.clone().unwrap_or_else(|| crate::streamer::name(user).into_owned());
+        paint_avatar(ui, av, Some(self.avatar_in(Some(gid), user, 64, resp.hovered())), &name);
+        if let Some(deco) = self.decoration_in(Some(gid), user, resp.hovered()) {
+            egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
+        }
+        if !dim {
+            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
+        }
+        let sub = super::SubLine::of(presence);
+        let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));
+        let font = super::name_font(user, crate::style::medium(16.0));
+        // (Accessibility → Role Colours: only "in names" colours the list.)
+        let coloured = super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0;
+        let role_color = self.store.role_color(Some(gid), roles);
+        let style_color = super::name_style_colors(user).and_then(|c| c.first().copied()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+        let color = match role_color {
+            Some(c) if coloured => rgb(c),
+            Some(_) => t.interactive_normal,
+            None => style_color.unwrap_or(t.interactive_normal),
+        };
+        let y = if sub.is_some() { inner.center().y - 8.0 } else { inner.center().y };
+        // What stands after the name keeps its room: a long name ends in "…"
+        // before it, as in Discord.
+        let server_tag = user.server_tag();
+        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, roles);
+        let platforms = self.rencord.enabled("PlatformIndicators").filter(|e| e.settings.bool("list")).map(|e| e.settings.bool("colorMobileIndicator"));
+        let after = server_tag.as_ref().map_or(0.0, |(tag, badge)| 8.0 + super::tag_chip_width(&painter, tag, badge.is_some()))
+            + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
+            + if staff.is_some() || crowned { 18.0 } else { 0.0 }
+            + if m.boosting_since.is_some() { 17.0 } else { 0.0 }
+            + if platforms.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 };
+        let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
+        let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
+        let name_w = galley.size().x;
+        let name_pos = pos2(av.right() + 12.0, y - galley.size().y / 2.0);
+        // A gradient role colour slides and glows while the row is hovered, as in Discord.
+        let gradient = if coloured { self.store.role_gradient(Some(gid), roles) } else { None };
+        match gradient.and_then(|c| super::role_style::RoleGradient::new(c, t.light)) {
+            Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
+            None => painter.galley(name_pos, galley, color),
+        }
+        // After the name, as Discord orders them: the server tag,
+        // then the APP tag, the owner's crown and the boost gem.
+        let mut x = av.right() + 12.0 + name_w;
+        if let Some((tag, badge)) = server_tag {
+            x += 4.0 + super::paint_tag_chip(ui, &painter, x + 4.0, y, &tag, badge.as_deref(), t);
+        }
+        if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, t) {
+            x = right;
+        }
+        if staff.is_some() || crowned {
+            let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
+            let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
+            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
+            let hit = crown.intersect(painter.clip_rect());
+            if hit.is_positive() && ui.rect_contains_pointer(hit) {
+                resp.clone().on_hover_text(label);
+            }
+            x = crown.right();
+        }
+        if let Some(since) = &m.boosting_since {
+            let gem = Rect::from_min_size(pos2(x + 3.0, y - 6.0), vec2(14.0, 14.0));
+            painter.text(gem.center(), Align2::CENTER_CENTER, icon::BOOST, icon_font(14.0), BOOST_PINK);
+            let hit = gem.intersect(painter.clip_rect());
+            if hit.is_positive() && ui.rect_contains_pointer(hit) {
+                let date = chrono::DateTime::parse_from_rfc3339(since).map(|d| super::popups::long_date(d.timestamp_millis() as u64)).unwrap_or_default();
+                resp.clone().on_hover_text(crate::i18n::trf("Server boosting since {date}", &[("date", &date)]));
+            }
+            x = gem.right();
+        }
+        if let Some(color_by_status) = platforms {
+            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+            if w > 0.0 {
+                x += 5.0 + w;
+            }
+        }
+        if !dim {
+            let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(x));
+            ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
+        }
+        if let Some(sub) = &sub {
+            sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted);
+        }
+        ui.set_opacity(opacity);
+        resp
+    }
+
+    /// Ask Discord for the rows of a member list now in view, once they've
+    /// stayed in view a moment: none for those you only fly past.
+    fn follow_member_rows(&mut self, guild: Id, channel: Id, y: f32, height: f32) {
+        const REST: Duration = Duration::from_millis(200);
+        let rows = rows_in_view(y.max(0.0), height, super::dense(44.0));
+        if self.subs.rows(guild, channel).is_none_or(|asked| *asked == rows) {
+            self.member_rows_next = None;
+            return;
+        }
+        let now = Instant::now();
+        let due = match &self.member_rows_next {
+            Some((next, due)) if *next == rows => *due,
+            _ => now + REST,
+        };
+        if now < due {
+            self.member_rows_next = Some((rows, due));
+            self.ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.member_rows_next = None;
+        let new = self.subs.show_rows(guild, channel, rows);
+        self.subscribe(new);
     }
 
     /// Opens the header's Threads popout. Like Discord web's thread browser,
@@ -433,6 +477,14 @@ impl RustCord {
         self.pins_opened = self.ctx.cumulative_pass_nr();
         (self.pins_next, self.pins_loading) = (None, false);
         self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: None });
+        self.see_pins(ch);
+    }
+
+    /// Tell Discord the pins there have been seen, if any were new.
+    pub(crate) fn see_pins(&mut self, ch: Id) {
+        if self.store.see_pins(ch) {
+            self.api(&format!("pins-ack:{ch}"), reqwest::Method::POST, format!("/channels/{ch}/pins/ack"), None);
+        }
     }
 
     /// Discord's pins popout: 420 wide, at most 80 % of the window tall; each
@@ -454,6 +506,7 @@ impl RustCord {
         let mut actions = Vec::new();
         let mut jump: Option<(Id, Id)> = None;
         let mut unpin: Option<Message> = None;
+        let hide = self.hide_shunned();
         // More pins than the page shows: Discord's next page loads 250 px from
         // the bottom, or from "Load more messages" under the list.
         let next = self.pins_next.clone();
@@ -494,13 +547,13 @@ impl RustCord {
                                     ui.add(egui::Label::new(RichText::new(e).size(14.0).color(t.danger)).wrap());
                                 });
                             }
-                            Some(Ok(list)) if list.is_empty() => pins_empty(ui, &t, in_dm),
+                            Some(Ok(list)) if next.is_none() && list.iter().all(|m| self.store.hides(m, hide)) => pins_empty(ui, &t, in_dm),
                             Some(Ok(list)) => {
                                 // (min_scrolled_height: the popout's own remembered
                                 // size must not keep a long list short.)
                                 let scrolled = crate::ui::scroll::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
                                     ui.add_space(8.0);
-                                    for m in list {
+                                    for m in list.iter().filter(|m| !self.store.hides(m, hide)) {
                                         let card = ui
                                             .horizontal_top(|ui| {
                                                 ui.add_space(8.0);
@@ -586,8 +639,8 @@ impl RustCord {
                     // Discord: the avatar sits 2 px below the text's top.
                     let (r, _) = ui.allocate_exact_size(vec2(40.0, 42.0), Sense::hover());
                     let av = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(40.0, 40.0));
-                    paint_avatar(ui, av, Some(super::avatar_uri(&m.author, 80, false)), m.display_name());
-                    if let Some(deco) = super::decoration_uri(&m.author, false) {
+                    paint_avatar(ui, av, Some(self.author_avatar(m, 80, false)), m.display_name());
+                    if let Some(deco) = self.author_decoration(m, false) {
                         egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                     }
                     ui.add_space(16.0);
@@ -738,7 +791,7 @@ impl RustCord {
                             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
                             crate::ui::scroll::vertical().id_salt("pin_confirm_preview").max_height(240.0).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.message_card_body(ui, m, &mut actions);
+                                self.message_card_body(ui, m, false, &mut actions);
                             });
                         });
                     });
@@ -781,7 +834,8 @@ impl RustCord {
         }
     }
 
-    /// Compact message preview used by pins and search results.
+    /// A search result: the message with its attachments and embeds, as in
+    /// the chat.
     fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
         let t = &self.theme;
         Frame::none()
@@ -791,27 +845,36 @@ impl RustCord {
             .inner_margin(12.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                self.message_card_body(ui, m, actions);
+                self.message_card_body(ui, m, true, actions);
             })
             .response
     }
 
-    /// What's inside a [`message_card`] (also the pin question's preview).
-    fn message_card_body(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) {
+    /// What's inside a [`message_card`] (also the pin question's preview,
+    /// which counts the attachments instead of showing the `media`).
+    fn message_card_body(&self, ui: &mut Ui, m: &Message, media: bool, actions: &mut Vec<super::chat::UiAction>) {
         let t = &self.theme;
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-            paint_avatar(ui, r, Some(m.author.avatar_or_default(64)), m.display_name());
+            paint_avatar(ui, r, Some(self.author_avatar(m, 64, false)), m.display_name());
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     ui.label(bold(self.author_name(m)).size(15.0).color(t.header_primary));
                     ui.label(RichText::new(&*format_timestamp(&m.timestamp)).size(11.5).color(t.text_muted));
                 });
-                if !m.content.is_empty() {
+                if !m.content.is_empty() && !(media && super::chat::link_only_media(m)) {
                     self.render_markdown_sized(ui, m, &m.content, 14.0, t.text_normal, actions);
                 }
-                if !m.attachments.is_empty() {
+                if media {
+                    // What is wider than the column is cut at the card's
+                    // padding rather than drawn over its edge (as a pin's).
+                    let column = ui.max_rect().x_range();
+                    let clip = ui.clip_rect();
+                    ui.set_clip_rect(Rect::from_x_y_ranges(column, clip.y_range()).intersect(clip));
+                    self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
+                    self.embeds_ui(ui, m, actions);
+                } else if !m.attachments.is_empty() {
                     let label = if m.is_voice_message() { crate::i18n::tr("Voice Message").to_string() } else { crate::i18n::trf("{n} attachment(s)", &[("n", &m.attachments.len())]) };
                     ui.label(RichText::new(label).size(12.0).color(t.text_muted));
                 }
@@ -883,11 +946,20 @@ impl RustCord {
                 });
             });
         });
+        let tab = self.search_sent.as_ref().map(|s| s.filters.tab);
+        let new_tab = tab.and_then(|now| crate::ui::search::tab_bar(ui, &t, now));
+        // Results from people you blocked or ignored stay out until they're
+        // asked for, under the others (and for good with NoBlockedMessages).
+        let hide = self.hide_shunned();
+        let shunned_id = egui::Id::new(("search_shunned", &query));
+        let show_shunned = ui.data(|d| d.get_temp::<bool>(shunned_id)).unwrap_or(false);
+        let shown_result = |m: &Message| !self.store.hides(m, hide) && (show_shunned || self.store.shunned_message(m).is_none());
+        let tab = tab.unwrap_or_default();
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
         // The pager sits under the results (16 px above it, 4 px inside, 28 px buttons with 4 px round them).
         let pager_h = if pages > 1 { 16.0 + 8.0 + 36.0 } else { 0.0 };
         let list_h = (ui.available_height() - pager_h).max(0.0);
-        crate::ui::scroll::vertical().id_salt(("search_results", sort as u8, offset)).max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
+        crate::ui::scroll::vertical().id_salt(("search_results", sort as u8, offset, tab.key())).max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             Frame::none().inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // Discord's notice on the last page it can show.
@@ -905,12 +977,21 @@ impl RustCord {
                     Some(Err(e)) => {
                         ui.colored_label(t.danger, e);
                     }
-                    Some(Ok((_, hits))) if hits.is_empty() => {
+                    Some(Ok((_, hits))) if hits.iter().all(|m| self.store.hides(m, hide)) => {
                         ui.label(RichText::new(crate::i18n::tr("No results. Try a different search.")).color(t.text_muted));
+                    }
+                    Some(Ok((_, hits))) if matches!(tab, SearchTab::Media | SearchTab::Links | SearchTab::Files) => {
+                        let hits: Vec<&Message> = hits.iter().filter(|m| shown_result(m)).collect();
+                        goto = goto.or(self.search_tab_results(ui, tab, &hits, &mut actions));
                     }
                     Some(Ok((_, hits))) => {
                         let mut last_channel = None;
-                        for m in hits {
+                        let mut hidden = false;
+                        for m in hits.iter().filter(|m| shown_result(m)) {
+                            if !self.can_preview(m.channel_id) {
+                                hidden = true;
+                                continue;
+                            }
                             // One heading per run of results from the same channel, as on Discord.
                             if last_channel != Some(m.channel_id) {
                                 last_channel = Some(m.channel_id);
@@ -933,6 +1014,18 @@ impl RustCord {
                             }
                             ui.add_space(10.0);
                         }
+                        if hidden {
+                            ui.label(RichText::new(crate::i18n::tr("Some results are hidden in restricted channels.")).color(t.text_muted));
+                        }
+                    }
+                }
+                let kinds = result.iter().flatten().flat_map(|(_, hits)| hits).filter(|m| !self.store.hides(m, hide)).filter_map(|m| self.store.shunned_message(m));
+                let (blocked, ignored) = kinds.fold((0, 0), |(b, i), who| if who == Shunned::Blocked { (b + 1, i) } else { (b, i + 1) });
+                if let Some(words) = shunned_results(blocked, ignored, show_shunned) {
+                    ui.add_space(8.0);
+                    let line = ui.add(egui::Label::new(RichText::new(words).size(14.0).color(t.text_muted)).selectable(false).sense(Sense::click()));
+                    if line.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        ui.data_mut(|d| d.insert_temp(shunned_id, !show_shunned));
                     }
                 }
             });
@@ -941,7 +1034,12 @@ impl RustCord {
             ui.add_space(16.0);
             go_page = pager(ui, &t, page, pages, total.is_some_and(|n| n > SEARCH_MAX_RESULTS));
         }
-        for a in actions {
+        for mut a in actions {
+            // A provider's player closes when you leave its channel: a
+            // result's belongs to the one the search is open over.
+            if let (super::chat::UiAction::PlayEmbed { channel, .. }, Some(here)) = (&mut a, self.current_channel) {
+                *channel = here;
+            }
             self.apply_action(a);
         }
         self.dm_search_menu(ui.ctx(), &t, cog, in_dm && !close);
@@ -952,9 +1050,9 @@ impl RustCord {
             }
         }
         if close {
-            self.search = None;
-            self.search_sent = None;
-            self.search_filters = None;
+            self.close_search();
+        } else if let Some(tab) = new_tab {
+            self.search_tab(tab);
         } else if let Some(s) = new_sort {
             self.search_again(s, 0);
         } else if let Some(p) = go_page {
@@ -964,6 +1062,22 @@ impl RustCord {
             self.jump_to(c, msg);
         }
     }
+}
+
+/// The line under a page's results about those from people you blocked or
+/// ignored (`open`: they are being shown), if there are any.
+fn shunned_results(blocked: usize, ignored: usize, open: bool) -> Option<String> {
+    let count = blocked + ignored;
+    let key = match (blocked > 0, ignored > 0, open) {
+        (false, false, _) => return None,
+        (true, true, false) => "We’ve hidden {count} messages from users you’ve blocked and ignored.",
+        (true, false, false) => "We’ve hidden {count} results from users you’ve blocked.",
+        (false, true, false) => "We’ve hidden {count} results from users you’ve ignored.",
+        (true, true, true) => "Hide {count} messages from blocked and ignored users",
+        (true, false, true) => "Hide {count} messages from blocked users",
+        (false, true, true) => "Hide {count} messages from ignored users",
+    };
+    Some(crate::i18n::trf(key, &[("count", &count)]))
 }
 
 /// Results on a search page.
@@ -1128,12 +1242,20 @@ fn result_menu_id() -> egui::Id {
 }
 
 /// Right-click on a search result or a pinned message.
-fn open_result_menu(ctx: &egui::Context, m: &Message, at: egui::Pos2) {
+pub(super) fn open_result_menu(ctx: &egui::Context, m: &Message, at: egui::Pos2) {
     let now = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.insert_temp(result_menu_id(), (m.clone(), at, now)));
 }
 
 impl RustCord {
+    /// Before replying to or editing a message whose menu was opened outside
+    /// its chat: go there, or neither would show.
+    pub(super) fn show_menu_message(&mut self, channel: Id, msg: Id) {
+        if self.store.loose.as_ref().is_some_and(|m| m.id == msg) {
+            self.jump_to(channel, msg);
+        }
+    }
+
     /// Discord's menu on a search result or pinned message (called every
     /// frame): pin, Mark Unread, the link, delete, and with Developer Mode
     /// the message's and its author's IDs.
@@ -1141,6 +1263,14 @@ impl RustCord {
         use super::guild_menu::{draw_menu, item, Row};
         let id = result_menu_id();
         let Some((m, at, opened)) = ctx.data(|d| d.get_temp::<(Message, egui::Pos2, u64)>(id)) else { return };
+        // Rencord's FullSearchContext (Vencord's): the menu messages have in chat.
+        if self.rencord.enabled(rencord::plugins::ui_plugins::FULL_SEARCH_CONTEXT_ID).is_some() {
+            ctx.data_mut(|d| d.remove::<(Message, egui::Pos2, u64)>(id));
+            super::claim_menu_media(ctx);
+            self.context_menu = Some(crate::app::ContextMenu { channel: m.channel_id, msg: m.id, pos: at, opened_frame: opened });
+            self.store.loose = Some(m);
+            return;
+        }
         let channel = self.store.channels.get(&m.channel_id);
         let guild = channel.and_then(|c| c.guild_id);
         // (MANAGE_MESSAGES: deleting others' messages.)
@@ -1281,7 +1411,7 @@ impl RustCord {
 
 /// Discord's "Jump" pill at the top-right of a message card (pins, search
 /// results), shown while the card is hovered. True when clicked.
-fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
+pub(super) fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
     if !ui.rect_contains_pointer(card) {
         return false;
     }
@@ -1404,7 +1534,22 @@ impl RustCord {
 
 #[cfg(test)]
 mod tests {
-    use super::{pager_items, PagerItem};
+    use super::{pager_items, rows_between, PagerItem};
+
+    #[test]
+    fn only_the_rows_in_view_are_drawn() {
+        // 5,000 people of 44 px each, 440 px of them in view.
+        let at = |top: f64| rows_between(top, top + 440.0, 44.0, 5000);
+        assert_eq!(at(0.0), 0..10);
+        assert_eq!(at(22.0), 0..11, "the first and the last half in view");
+        assert_eq!(at(44_000.0), 1000..1010);
+        assert_eq!(at(219_780.0), 4995..5000, "the group ends");
+        // The group starts below the view, half in it, or ended above it.
+        assert_eq!(at(-440.0), 0..0);
+        assert_eq!(at(-220.0), 0..5);
+        assert!(at(300_000.0).is_empty());
+        assert_eq!(rows_between(0.0, 440.0, 44.0, 0), 0..0);
+    }
 
     /// Pages as Discord's Paginator lists them: 0 for a gap.
     fn list(page: u32, pages: u32) -> Vec<u32> {

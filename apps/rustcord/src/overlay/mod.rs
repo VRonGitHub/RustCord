@@ -58,7 +58,7 @@ use crate::i18n::{tr, trf};
 use crate::voice_call::OverlayGame;
 use discord::model::{Id, User};
 use eframe::egui;
-use model::{Action, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
+use model::{Action, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Sound, Voice};
 use std::collections::{HashMap, VecDeque};
 use thread::{Cmd, Config, Event};
 use std::hash::{Hash, Hasher};
@@ -143,9 +143,13 @@ impl Overlay {
 pub fn combo_pressed() -> Option<(u32, u32)> {
     use crate::hotkey::pressed;
     let mods = [(0x12, MOD_ALT), (0x11, MOD_CONTROL), (0x10, MOD_SHIFT)].into_iter().filter(|(vk, _)| pressed(*vk)).fold(0, |m, (_, bit)| m | bit);
-    // Keyboard keys only (no mouse buttons), the modifiers and Windows keys aside.
-    let key = (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| pressed(*vk))?;
-    combo(key, mods)
+    combo(key_down(pressed)?, mods)
+}
+
+/// A keyboard key that is `down` (no mouse button), the modifiers and
+/// Windows keys aside.
+pub fn key_down(down: impl Fn(u32) -> bool) -> Option<u32> {
+    (0x08..=0xfe_u32).filter(|vk| !matches!(vk, 0x10..=0x12 | 0x5b | 0x5c | 0xa0..=0xa5)).find(|vk| down(*vk))
 }
 
 /// The same from the keys RustCord's window was given (Linux and macOS,
@@ -162,7 +166,7 @@ pub fn combo_typed(input: &egui::InputState) -> Option<(u32, u32)> {
 }
 
 /// An egui key as Windows' virtual key (as shortcuts are saved).
-fn virtual_key(key: egui::Key) -> Option<u32> {
+pub(crate) fn virtual_key(key: egui::Key) -> Option<u32> {
     use egui::Key as K;
     let name = key.name();
     // A to Z and 0 to 9: their own character.
@@ -214,6 +218,9 @@ fn combo(key: u32, mods: u32) -> Option<(u32, u32)> {
 /// The keys of a shortcut, one keycap each ("SHIFT", "`").
 pub fn shortcut_keys(key: u32, mods: u32) -> Vec<String> {
     let mut keys: Vec<String> = [(MOD_CONTROL, "CTRL"), (MOD_ALT, "ALT"), (MOD_SHIFT, "SHIFT")].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, name)| name.to_string()).collect();
+    // Mouse buttons held with a toggle shortcut's mouse button.
+    use crate::hotkey::{MIDDLE_BUTTON, MOD_MIDDLE, MOD_MOUSE4, MOD_MOUSE5};
+    keys.extend([(MOD_MIDDLE, MIDDLE_BUTTON), (MOD_MOUSE4, 5), (MOD_MOUSE5, 6)].into_iter().filter(|(bit, _)| mods & bit != 0).map(|(_, vk)| crate::hotkey::name(vk).to_uppercase()));
     keys.push(crate::hotkey::name(key).to_uppercase());
     keys
 }
@@ -370,6 +377,21 @@ impl RustCord {
         rules
     }
 
+    /// Whether a Go Live source (`voice::ScreenSource::id`) is a game's window:
+    /// the share then goes on in the window the game replaces it with.
+    pub(crate) fn shares_game(&self, source: &str) -> bool {
+        #[cfg(windows)]
+        {
+            let window = source.strip_prefix("window:").and_then(|id| id.parse::<u64>().ok());
+            window.is_some_and(|w| sys::is_game_window(w as isize, &self.overlay_rules().games))
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = source;
+            false
+        }
+    }
+
     fn overlay_rules_hash(&self) -> u64 {
         let mut h = std::hash::DefaultHasher::new();
         for g in &self.voice_ui.prefs.overlay_off_games {
@@ -404,6 +426,7 @@ impl RustCord {
             Action::Mute => self.toggle_self_mute(),
             Action::Deafen => self.toggle_self_deaf(),
             Action::Camera => self.toggle_camera(),
+            Action::Sound(id) => self.play_overlay_sound(id),
             Action::GoLive => {
                 if self.go_live.is_some() {
                     self.stop_go_live();
@@ -472,7 +495,10 @@ impl RustCord {
         }
         let content = self.expand_shortcodes(&text, channel);
         let content = self.resolve_mentions(&content, channel);
+        // (An overlay reply goes now, whatever time the message box has set.)
+        let held = self.compose.schedule.take();
         self.send_prepared(channel, content, Some(Vec::new()), None);
+        self.compose.schedule = held;
     }
 
     /// Opens a channel in RustCord's window (the overlay locks).
@@ -568,7 +594,7 @@ impl RustCord {
             n.id.hash(&mut h);
         }
         if let Some(v) = &self.voice {
-            (v.channel, v.connected, v.rejoin.is_some(), self.can_go_live()).hash(&mut h);
+            (v.channel, v.connected, v.rejoin.is_some(), self.can_go_live(), self.overlay_sound_count()).hash(&mut h);
             if let Some(c) = self.store.channels.get(&v.channel) {
                 c.name.hash(&mut h);
             }
@@ -642,6 +668,8 @@ impl RustCord {
             for (m, url) in members.iter_mut().zip(urls) {
                 m.avatar = url.map(|u| self.overlay_image(u, AVATAR_PX, true));
             }
+            let sounds = if self.voice_ui.prefs.overlay_widgets.soundboard.on { self.overlay_sounds() } else { Vec::new() };
+            let sounds = sounds.into_iter().map(|s| Sound { id: s.id, emoji: s.emoji_url().map(|u| self.overlay_image(u, 32, false)), name: s.name }).collect();
             let guild_state = guild.and_then(|g| self.store.guilds.get(&g));
             let guild_name = guild_state.map(|g| g.guild.name.clone());
             let icon_url = guild_state.and_then(|g| g.guild.icon_url(64));
@@ -663,6 +691,7 @@ impl RustCord {
                 live: self.go_live.is_some(),
                 can_go_live: self.can_go_live(),
                 status: status.to_string(),
+                sounds,
                 connected,
             });
         }
@@ -790,13 +819,8 @@ mod tests {
         assert_eq!(square.pixels[0].a(), 255);
     }
 
-    /// The overlay's frames as pictures: RUSTCORD_OVERLAY_SHOTS=<folder>
-    /// cargo test overlay_pictures -- --ignored writes PNGs of each state.
-    #[test]
-    #[ignore]
-    fn overlay_pictures() {
-        let Ok(dir) = std::env::var("RUSTCORD_OVERLAY_SHOTS") else { return };
-        let dir = std::path::PathBuf::from(dir);
+    /// A call, a chat and two notifications: every widget has something in it.
+    fn full_model(now: Instant) -> Model {
         let member =
             |id: u64, name: &str, speaking: bool, muted: bool, streaming: bool, me: bool| Member { id: Id(id << 22), name: name.into(), avatar: None, speaking, muted, deafened: false, streaming, me };
         let voice = Voice {
@@ -809,6 +833,7 @@ mod tests {
             camera: false,
             live: false,
             can_go_live: true,
+            sounds: ["quack", "airhorn", "cricket", "golf clap", "sad horn", "ba dum tss", "a rather long sound name"].iter().enumerate().map(|(i, name)| Sound { id: Id(i as u64 + 1), name: (*name).into(), emoji: None }).collect(),
             status: "Voice Connected".into(),
             connected: true,
         };
@@ -822,7 +847,6 @@ mod tests {
             messages: vec![line(1, "Kovanth", "anyone up for a round?", false), line(2, "Kovanth", "lobby's open", true), line(3, "Scynder", "give me five minutes, finishing a match", false)],
             recent: vec![],
         };
-        let now = Instant::now();
         let notices = vec![
             Notice { id: 1, kind: NoticeKind::Welcome, title: "Game Overlay".into(), body: String::new(), avatar: None, at: now },
             Notice {
@@ -834,7 +858,7 @@ mod tests {
                 at: now,
             },
         ];
-        let model = Model {
+        Model {
             keybind: shortcut_keys(0xc0, MOD_SHIFT),
             layout: OverlayLayout::default(),
             names: crate::voice_call::OverlayNames::Always,
@@ -845,7 +869,75 @@ mod tests {
             voice: Some(voice),
             chat: Some(chat),
             notices,
-        };
+        }
+    }
+
+    /// Unlocked, a widget is dragged from anywhere on it that isn't a text box.
+    #[test]
+    fn widgets_are_dragged_from_anywhere_on_them() {
+        use crate::voice_call::OverlayWidget;
+        use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
+        let now = Instant::now();
+        let model = full_model(now);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let mut stuck = Vec::new();
+        for kind in crate::voice_call::OverlayWidgetKind::ALL {
+            let place = |l: &OverlayLayout| -> OverlayWidget { *l.get(kind) };
+            let mut spots = 0;
+            // (One screen per spot: a drag moves the widget away.)
+            let spot = |at: Option<Pos2>| -> (Option<Rect>, bool) {
+                let ctx = egui::Context::default();
+                crate::style::install_fonts(&ctx);
+                ctx.style_mut(|s| s.interaction.selectable_labels = false);
+                let mut state = ui::State::default();
+                let mut moved = false;
+                let run = |events: Vec<Event>, state: &mut ui::State| {
+                    let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+                    let image = |_: ImageKey| None;
+                    let input = ui::Input { model: &model, unlocked: true, image: &image, now, refused: false, fullscreen: false };
+                    let mut out = ui::Output::default();
+                    let _ = ctx.run(raw, |ctx| out = ui::show(ctx, state, &input));
+                    out.actions.iter().any(|a| matches!(a, Action::Layout(l) if place(l) != place(&model.layout)))
+                };
+                for _ in 0..4 {
+                    run(vec![], &mut state);
+                }
+                let rect = ctx.memory(|m| m.area_rect(egui::Id::new(("overlay_widget", kind as u8))));
+                if let Some(p) = at {
+                    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+                    let to = p + vec2(if p.x > 640.0 { -90.0 } else { 90.0 }, 40.0);
+                    run(vec![Event::PointerMoved(p)], &mut state);
+                    run(vec![button(p, true)], &mut state);
+                    run(vec![Event::PointerMoved(p + (to - p) * 0.5)], &mut state);
+                    run(vec![Event::PointerMoved(to)], &mut state);
+                    moved = run(vec![button(to, false)], &mut state);
+                }
+                (rect, moved)
+            };
+            let Some(rect) = spot(None).0 else { panic!("{kind:?} isn't on screen") };
+            for y in 1..8 {
+                for x in 1..8 {
+                    let p = pos2(rect.left() + rect.width() * x as f32 / 8.0, rect.top() + rect.height() * y as f32 / 8.0);
+                    spots += 1;
+                    if !spot(Some(p)).1 {
+                        stuck.push(format!("{kind:?} {x}/8 {y}/8"));
+                    }
+                }
+            }
+            println!("{kind:?} {rect:?}: {spots} spots, {} don't drag", stuck.iter().filter(|s| s.starts_with(&format!("{kind:?}"))).count());
+        }
+        assert!(stuck.is_empty(), "{stuck:?}");
+    }
+
+    /// The overlay's frames as pictures: RUSTCORD_OVERLAY_SHOTS=<folder>
+    /// cargo test overlay_pictures -- --ignored writes PNGs of each state.
+    #[test]
+    #[ignore]
+    fn overlay_pictures() {
+        let Ok(dir) = std::env::var("RUSTCORD_OVERLAY_SHOTS") else { return };
+        let dir = std::path::PathBuf::from(dir);
+        let now = Instant::now();
+        let model = full_model(now);
         let (w, h) = (1280usize, 720usize);
         // ("right": the voice widget dragged to the right edge, its rows lined up there.)
         for (name, unlocked, panel) in [("locked", false, false), ("unlocked", true, false), ("panel", true, true), ("typing", true, false), ("right", true, false)] {

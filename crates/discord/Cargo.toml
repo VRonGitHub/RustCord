@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+mime_guess = "2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 log = "0.4"
 rand = "0.8"
@@ -26,10 +27,13 @@ wreq-util = { version = "0.2.1", default-features = false, features = ["emulatio
 # Upload bodies read from disk while they are sent.
 bytes = "1.9"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+# (preserve_order: request bodies keep the order the code lists their fields
+# in, as Discord web's do, instead of the alphabet's.)
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 tokio = { version = "1", features = ["rt", "macros", "time", "sync", "fs", "io-util"] }
 # Gateway zlib-stream: READY for a big account is several times smaller.
 flate2 = "1"
+md-5 = "0.10"
 
 [dev-dependencies]
 # A gateway on this PC for the tests (the version wreq's WebSockets already use).

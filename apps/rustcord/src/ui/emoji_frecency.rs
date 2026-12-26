@@ -218,6 +218,7 @@ impl RustCord {
                 Ok(v) if v["out_of_date"].as_bool() == Some(true) => {
                     // Changed elsewhere meanwhile: fetch it, RustCord's go on top, try again.
                     log::info!("emoji frecency: changed elsewhere, merging");
+                    self.compose.frecency = None;
                     self.compose.frecency_at = None;
                     self.want_frecency();
                     self.compose.emoji_sync_at = Some(Instant::now() + SYNC_AFTER);
@@ -244,14 +245,14 @@ impl RustCord {
         if self.api_busy("expr:emoji-sync") || self.api_busy("expr:fav") || self.api_busy("expr:frecency") {
             return;
         }
-        let Some(f) = self.compose.frecency.as_ref() else { return };
+        // (A save starts from what Discord has: load it first.)
+        let Some(f) = self.compose.frecency.as_ref() else { return self.want_frecency() };
         self.compose.emoji_sync_at = None;
         // Only the lists that changed.
         let changed = |list: UseList| self.compose.emoji_pending.iter().any(|p| p.list == list);
         let patch = encode_emoji_frecency_patch(changed(UseList::Emoji).then_some(&f.emoji), changed(UseList::Reaction).then_some(&f.reaction_emoji), changed(UseList::Command).then_some(&f.commands));
-        let version = f.version;
         self.compose.emoji_sent = self.compose.emoji_pending.len();
-        self.api("expr:emoji-sync", Method::PATCH, "/users/@me/settings-proto/2", Some(json!({ "settings": patch, "required_data_version": version })));
+        self.api("expr:emoji-sync", Method::PATCH, "/users/@me/settings-proto/2", Some(json!({ "settings": patch })));
     }
 
     /// The server's most used emoji (Discord's "Top Emoji in <server>"),

@@ -1,11 +1,10 @@
 //! The window opens where it was last closed: on the same monitor, at the
 //! same position and size, maximized or not (`window.json` in RustCord's
-//! config folder). Windows only for now; elsewhere it opens at its default
-//! size.
+//! config folder) on Windows and Linux.
 
 use std::path::{Path, PathBuf};
 
-/// The window's restored (not maximized) bounds in screen pixels, and
+/// The window's restored (not maximized) bounds in screen units, and
 /// whether it was maximized.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Placement {
@@ -42,7 +41,7 @@ pub fn save(file: Option<&Path>, place: &Placement) {
 /// Where a window kept at `place` goes on a monitor whose work area is
 /// `work` (left, top, right, bottom): wholly on it, no larger than it, and
 /// in its middle when `place`'s own monitor is gone. (x, y, width, height).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn fit(place: &Placement, work: [i32; 4], unplugged: bool) -> [i32; 4] {
     let [left, top, right, bottom] = work;
     let width = place.width.min(right - left);
@@ -52,6 +51,50 @@ fn fit(place: &Placement, work: [i32; 4], unplugged: bool) -> [i32; 4] {
     } else {
         [place.x.clamp(left, right - width), place.y.clamp(top, bottom - height), width, height]
     }
+}
+
+#[cfg(target_os = "linux")]
+pub fn observe(saved: &mut Option<Placement>, view: &eframe::egui::ViewportInfo, zoom: f32) {
+    if view.minimized == Some(true) || view.fullscreen == Some(true) {
+        return;
+    }
+    let maximized = view.maximized == Some(true);
+    if let Some(place) = saved.as_mut().filter(|_| maximized) {
+        place.maximized = true;
+        return;
+    }
+    let (Some(outer), Some(inner)) = (view.outer_rect, view.inner_rect) else { return };
+    // Winit supplies zoomed points. Restore in desktop units before RustCord applies its own zoom.
+    let pos = outer.min * zoom;
+    let size = inner.size() * zoom;
+    if pos.is_finite() && size.is_finite() && size.x >= 1.0 && size.y >= 1.0 {
+        *saved = Some(Placement {
+            x: pos.x.round() as i32,
+            y: pos.y.round() as i32,
+            width: size.x.round() as i32,
+            height: size.y.round() as i32,
+            maximized,
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn restore(viewport: eframe::egui::ViewportBuilder, demo: bool) -> eframe::egui::ViewportBuilder {
+    use gtk::gdk::{prelude::MonitorExt, Display};
+    let Some(place) = load(file(demo).as_deref()).filter(|p| p.width > 0 && p.height > 0) else { return viewport };
+    let viewport = viewport.with_maximized(place.maximized);
+    let Some(display) = gtk::is_initialized_main_thread().then(Display::default).flatten() else { return viewport };
+    let mut areas = (0..display.n_monitors()).filter_map(|i| display.monitor(i)).map(|m| m.workarea());
+    let active = areas.find(|a| {
+        place.x < a.x() + a.width() && place.x.saturating_add(place.width) > a.x()
+            && place.y < a.y() + a.height() && place.y.saturating_add(place.height) > a.y()
+    });
+    let unplugged = active.is_none();
+    let Some(a) = active.or_else(|| display.primary_monitor().or_else(|| display.monitor(0)).map(|m| m.workarea())) else {
+        return viewport;
+    };
+    let [x, y, w, h] = fit(&place, [a.x(), a.y(), a.x() + a.width(), a.y() + a.height()], unplugged);
+    viewport.with_position([x as f32, y as f32]).with_inner_size([w as f32, h as f32])
 }
 
 #[cfg(windows)]
@@ -149,6 +192,29 @@ mod tests {
     use super::{fit, Placement};
 
     const SECOND: [i32; 4] = [2560, 0, 4480, 1000];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_remembers_restored_bounds_across_maximise_and_minimise() {
+        use eframe::egui::{pos2, vec2, Rect, ViewportInfo};
+        let rect = Rect::from_min_size(pos2(-750.0, 16.0), vec2(600.0, 375.0));
+        let mut view = ViewportInfo { outer_rect: Some(rect), inner_rect: Some(rect), ..Default::default() };
+        let mut saved = None;
+        super::observe(&mut saved, &view, 2.0);
+        let restored = Placement { x: -1500, y: 32, width: 1200, height: 750, maximized: false };
+        assert_eq!(saved, Some(restored));
+        view.maximized = Some(true);
+        view.inner_rect = Some(rect.expand(120.0));
+        super::observe(&mut saved, &view, 2.0);
+        view.minimized = Some(true);
+        view.maximized = Some(false);
+        super::observe(&mut saved, &view, 2.0);
+        assert_eq!(saved, Some(Placement { maximized: true, ..restored }));
+        view.minimized = Some(false);
+        view.inner_rect = Some(Rect::ZERO);
+        super::observe(&mut saved, &view, 2.0);
+        assert_eq!(saved, Some(Placement { maximized: true, ..restored }));
+    }
 
     #[test]
     fn stays_where_it_was() {

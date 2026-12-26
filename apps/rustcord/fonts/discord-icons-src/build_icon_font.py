@@ -54,7 +54,7 @@ EXTRA = {
     0xF102F: 'xbox', 0xF1030: 'playstation', 0xF1031: 'apple', 0xF1032: 'vr_headset', 0xF1033: 'android',
     0xF1034: 'arrows_up_down', 0xF1035: 'chevron_small_left', 0xF1036: 'filters_horizontal',
     0xF1037: 'embed', 0xF1038: 'polls', 0xF1039: 'robot', 0xF103A: 'webhook', 0xF103B: 'user', 0xF103C: 'speaker_low', 0xF103D: 'deny', 0xF103E: 'chat_x', 0xF103F: 'timer', 0xF1040: 'zoom_in', 0xF1041: 'zoom_out', 0xF1042: 'window_launch', 0xF1043: 'download',
-    0xF1044: 'bold', 0xF1045: 'italic', 0xF1046: 'underline', 0xF1047: 'strikethrough', 0xF1048: 'quote', 0xF1049: 'code', 0xF104A: 'hourglass', 0xF104B: 'list_view', 0xF104C: 'x_small_bold', 0xF104D: 'x_small', 0xF104E: 'language',
+    0xF1044: 'bold', 0xF1045: 'italic', 0xF1046: 'underline', 0xF1047: 'strikethrough', 0xF1048: 'quote', 0xF1049: 'code', 0xF104A: 'hourglass', 0xF104B: 'list_view', 0xF104C: 'x_small_bold', 0xF104D: 'x_small', 0xF104E: 'language', 0xF104F: 'image_plus',
 }
 # Segoe code points RustCord still draws with Windows' own icon font. Other
 # systems have no Segoe, so Discord's nearest icons stand in for these, in a
@@ -65,7 +65,11 @@ FALLBACK = {
     0xE8B7: 'folder', 0xE7FC: 'game_controller', 0xE77B: 'user_circle', 0xE768: 'play',
     0xE769: 'pause', 0xE74F: 'speaker_x',
     0xE707: 'pin', 0xE71D: 'apps', 0xE76B: ('chevron_down', 90),
-    0xE7B3: 'eye',
+    0xE7B3: 'eye', 0xE71C: 'filters_horizontal', 0xE8FD: 'polls', 0xED1A: 'eye_slash',
+    0xE823: 'clock', 0xE724: 'send',
+    # Plain shapes of RustCord's own.
+    0xE8A4: 'bookmark', 0xE72C: 'refresh', 0xE740: 'corners_out', 0xE73F: 'corners_in',
+    0xE7C9: 'pointer', 0xE898: 'upload',
 }
 
 

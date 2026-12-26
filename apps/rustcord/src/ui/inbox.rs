@@ -70,12 +70,10 @@ static LAST_TAB: AtomicU8 = AtomicU8::new(1);
 /// The Mentions filter: bit 0 @everyone, bit 1 @roles, bit 2 this server only.
 static MENTION_FILTER: AtomicU8 = AtomicU8::new(0b011);
 
-/// Kinds of unread cards (Discord's: messages, an age-restricted channel's
-/// name only, a forum's new posts).
+/// Restricted channels keep their card header, without a preview.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CardKind {
     Messages,
-    Nsfw,
     Forum,
 }
 
@@ -185,9 +183,6 @@ enum Do {
 pub struct Inbox {
     pub anchor: Pos2,
     pub tab: Tab,
-    pub mentions: Option<Result<Vec<Message>, String>>,
-    mentions_more: bool,
-    mentions_loading: bool,
     unreads: Option<Vec<UnreadCard>>,
     /// The channel whose previews are loading (one at a time).
     unread_loading: Option<Id>,
@@ -203,23 +198,19 @@ pub struct Inbox {
 }
 
 impl Inbox {
-    /// A message shown here, as a mention or an unread.
+    fn next_unread(&self, store: &Store, agreed: &super::channel_gate::Agreed) -> Option<(Id, Id)> {
+        let card = self.unreads.as_ref()?.iter().find(|c| !c.loaded && !c.collapsed && super::channel_gate::preview_allowed(store, agreed, c.channel))?;
+        Some((card.channel, card.oldest_read))
+    }
+
+    /// A message shown here as an unread.
     pub fn message(&self, channel: Id, id: Id) -> Option<&Message> {
         let is = |m: &&Message| m.id == id && m.channel_id == channel;
-        let mentions = match &self.mentions {
-            Some(Ok(list)) => list.as_slice(),
-            _ => &[],
-        };
-        mentions.iter().find(is).or_else(|| self.unreads.iter().flatten().filter(|c| c.channel == channel).flat_map(|c| &c.messages).find(is))
+        self.unreads.iter().flatten().filter(|c| c.channel == channel).flat_map(|c| &c.messages).find(is)
     }
 
     pub fn message_mut(&mut self, channel: Id, id: Id) -> Option<&mut Message> {
         let is = |m: &&mut Message| m.id == id && m.channel_id == channel;
-        if let Some(Ok(list)) = &mut self.mentions {
-            if let Some(m) = list.iter_mut().find(is) {
-                return Some(m);
-            }
-        }
         self.unreads.iter_mut().flatten().filter(|c| c.channel == channel).flat_map(|c| &mut c.messages).find(is)
     }
 
@@ -227,9 +218,6 @@ impl Inbox {
         Self {
             anchor,
             tab,
-            mentions: None,
-            mentions_more: false,
-            mentions_loading: false,
             unreads: None,
             unread_loading: None,
             undo: Vec::new(),
@@ -246,6 +234,172 @@ fn edit_text_id(id: Id) -> egui::Id {
     egui::Id::new(("sched_edit_text", id.0))
 }
 
+/// Web's "system messages you can be mentioned by" (a single kind).
+const SELF_MENTIONABLE_SYSTEM: u8 = 46;
+
+/// Recent mentions, kept for the session as Discord web keeps them: asked for
+/// once, then added to as messages arrive.
+#[derive(Default)]
+pub(crate) struct RecentMentions {
+    list: Option<Result<Vec<Message>, String>>,
+    more: bool,
+    loading: bool,
+    request: u64,
+    /// The one server the list was asked for ("This Server").
+    server: Option<Id>,
+}
+
+impl RecentMentions {
+    fn messages(&self) -> &[Message] {
+        match &self.list {
+            Some(Ok(list)) => list,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn message(&self, channel: Id, id: Id) -> Option<&Message> {
+        self.messages().iter().find(|m| m.id == id && m.channel_id == channel)
+    }
+
+    pub(crate) fn message_mut(&mut self, channel: Id, id: Id) -> Option<&mut Message> {
+        match &mut self.list {
+            Some(Ok(list)) => list.iter_mut().find(|m| m.id == id && m.channel_id == channel),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&Message) -> bool) {
+        if let Some(Ok(list)) = &mut self.list {
+            list.retain(keep);
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: Id) {
+        self.retain(|m| m.id != id);
+    }
+
+    /// Whether it has to be asked for: never answered, or for another server.
+    fn stale(&self, server: Option<Id>) -> bool {
+        self.server != server || (!self.loading && !matches!(self.list, Some(Ok(_))))
+    }
+
+    fn start(&mut self, before: Option<Id>, server: Option<Id>) -> u64 {
+        if before.is_none() {
+            self.list = None;
+            self.more = false;
+            self.server = server;
+        }
+        self.request = self.request.wrapping_add(1);
+        self.loading = true;
+        self.request
+    }
+
+    fn finish(&mut self, request: u64) -> bool {
+        if !self.loading || self.request != request {
+            return false;
+        }
+        self.loading = false;
+        true
+    }
+
+    /// Back to the first page, as web does when the list is left.
+    fn truncate(&mut self) {
+        if let Some(Ok(list)) = &mut self.list {
+            if list.len() > 25 {
+                list.truncate(25);
+                self.more = true;
+            }
+        }
+    }
+
+    fn add(&mut self, m: &Message) {
+        if let Some(Ok(list)) = &mut self.list {
+            if !list.iter().any(|old| old.id == m.id) {
+                list.insert(0, m.clone());
+            }
+        }
+    }
+}
+
+/// Whether a new message belongs in Recent Mentions under these filters.
+fn is_recent_mention(m: &Message, me: Id, my_roles: &[Id], everyone: bool, roles: bool) -> bool {
+    m.author.id != me
+        && (m.kind == SELF_MENTIONABLE_SYSTEM || !crate::system_messages::is_system(m))
+        && (m.mentions.iter().any(|u| u.id == me) || (everyone && m.mention_everyone) || (roles && m.mention_roles.iter().any(|r| my_roles.contains(r))))
+}
+
+/// Discord web saves a folded card or category this long after the first change.
+const FOLD_SAVE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long closing RustCord waits for folds still unsaved.
+const FOLD_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+const FOLD_TAG: &str = "us:proto-folds";
+
+/// Inbox cards and Favorites categories folded here and not yet saved.
+#[derive(Default)]
+pub(crate) struct ProtoFolds {
+    /// (server, or `Id(0)` for DMs; channel) → folded.
+    inbox: std::collections::BTreeMap<(Id, Id), bool>,
+    favorites: std::collections::BTreeMap<Id, bool>,
+    due: Option<std::time::Instant>,
+}
+
+impl ProtoFolds {
+    pub(crate) fn inbox_card(&mut self, guild: Id, channel: Id, collapsed: bool, now: std::time::Instant) {
+        self.inbox.insert((guild, channel), collapsed);
+        self.due.get_or_insert(now + FOLD_SAVE_AFTER);
+    }
+
+    pub(crate) fn category(&mut self, category: Id, collapsed: bool, now: std::time::Instant) {
+        self.favorites.insert(category, collapsed);
+        self.due.get_or_insert(now + FOLD_SAVE_AFTER);
+    }
+
+    /// Fold `raw` as folded here (again, when newer settings replaced it).
+    pub(crate) fn apply(&self, raw: &mut discord::settings_proto::RawSettings) -> Result<(), discord::settings_proto::DecodeError> {
+        if raw.is_empty() {
+            return Ok(());
+        }
+        for (&(guild, channel), &collapsed) in &self.inbox {
+            raw.set_inbox_collapsed(guild, channel, collapsed)?;
+        }
+        for (&category, &collapsed) in &self.favorites {
+            raw.set_favorite_collapsed(Some(category), collapsed)?;
+        }
+        Ok(())
+    }
+
+    /// The one save that carries them all, emptying the list. `None` when
+    /// there's nothing folded, or no settings to write it into: a section made
+    /// from nothing would replace the account's.
+    fn take_patch(&mut self, raw: &mut discord::settings_proto::RawSettings) -> Result<Option<String>, discord::settings_proto::DecodeError> {
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        self.apply(raw)?;
+        let mut wire = Vec::new();
+        // guilds (3) and favorites (15).
+        for (touched, section) in [(!self.inbox.is_empty(), 3), (!self.favorites.is_empty(), 15)] {
+            if touched {
+                if let Some(bytes) = raw.section_wire(section) {
+                    wire.extend(bytes);
+                }
+            }
+        }
+        *self = Self::default();
+        Ok((!wire.is_empty()).then(|| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, wire)))
+    }
+}
+
+/// A bookmark's or reminder's body, in web's order.
+fn saved_body(due: Option<DateTime<Utc>>, source: Source) -> Value {
+    let mut body = serde_json::Map::new();
+    if let Some(d) = due {
+        body.insert("due_at".into(), json!(d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+    }
+    body.insert("source".into(), json!(source.as_str()));
+    Value::Object(body)
+}
+
 fn tab_from(n: u8) -> Tab {
     TABS.get(n as usize).map_or(Tab::Mentions, |(t, _)| *t)
 }
@@ -258,7 +412,7 @@ fn tab_index(tab: Tab) -> u8 {
 pub fn due_text(due: DateTime<Utc>, now: DateTime<Utc>, long: bool) -> (String, bool) {
     let overdue = now > due;
     let secs = (due - now).num_seconds().abs();
-    let d = super::chat::lasted(secs);
+    let d = crate::system_messages::lasted(secs);
     let text = match (overdue, long) {
         (false, false) => crate::i18n::trf("Due in {duration}", &[("duration", &d)]),
         (true, false) => crate::i18n::trf("Due {duration} ago", &[("duration", &d)]),
@@ -326,8 +480,11 @@ impl RustCord {
                 }
             }
             Tab::Mentions => {
-                if ib.mentions.is_none() {
+                let server = self.mention_server();
+                if self.recent_mentions.stale(server) {
                     self.fetch_mentions(None);
+                } else {
+                    self.recent_mentions.truncate();
                 }
             }
             Tab::Bookmarks | Tab::Reminders => {
@@ -344,13 +501,23 @@ impl RustCord {
         }
     }
 
+    /// The server "This Server" means, when that filter is on.
+    fn mention_server(&self) -> Option<Id> {
+        (MENTION_FILTER.load(Ordering::Relaxed) & 4 != 0).then(|| self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id)).flatten()
+    }
+
+    pub(crate) fn refresh_mentions(&mut self) {
+        self.recent_mentions = RecentMentions { request: self.recent_mentions.request, ..Default::default() };
+        if self.inbox.as_ref().is_some_and(|ib| ib.tab == Tab::Mentions) {
+            self.fetch_mentions(None);
+        }
+    }
+
     fn fetch_mentions(&mut self, before: Option<Id>) {
         let f = MENTION_FILTER.load(Ordering::Relaxed);
-        let guild = (f & 4 != 0).then(|| self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id)).flatten();
-        if let Some(ib) = self.inbox.as_mut() {
-            ib.mentions_loading = true;
-        }
-        self.backend.send(crate::backend::Command::FetchMentions { before, guild, roles: f & 2 != 0, everyone: f & 1 != 0 });
+        let guild = self.mention_server();
+        let request = self.recent_mentions.start(before, guild);
+        self.backend.send(crate::backend::Command::FetchMentions { request, before, guild, roles: f & 2 != 0, everyone: f & 1 != 0 });
     }
 
     fn fetch_bookmarks(&mut self) {
@@ -363,20 +530,48 @@ impl RustCord {
     }
 
     /// A page of recent mentions arrived.
-    pub fn mentions_loaded(&mut self, before: Option<Id>, result: Result<Vec<Message>, String>) {
-        let Some(ib) = self.inbox.as_mut() else { return };
-        ib.mentions_loading = false;
+    pub fn mentions_loaded(&mut self, request: u64, before: Option<Id>, result: Result<Vec<Message>, String>) {
+        let recent = &mut self.recent_mentions;
+        if !recent.finish(request) {
+            return;
+        }
         match (before, result) {
             (Some(_), Ok(page)) => {
-                ib.mentions_more = page.len() >= 25;
-                if let Some(Ok(list)) = ib.mentions.as_mut() {
+                recent.more = page.len() >= 25;
+                if let Some(Ok(list)) = recent.list.as_mut() {
                     list.extend(page);
                 }
             }
-            (Some(_), Err(e)) => log::warn!("inbox: more mentions: {e}"),
+            (Some(_), Err(e)) => {
+                recent.more = false;
+                self.toast(crate::i18n::trf("Couldn’t load more mentions: {e}", &[("e", &e)]), true);
+            }
             (None, r) => {
-                ib.mentions_more = r.as_ref().is_ok_and(|p| p.len() >= 25);
-                ib.mentions = Some(r);
+                recent.more = r.as_ref().is_ok_and(|p| p.len() >= 25);
+                recent.list = Some(r);
+            }
+        }
+    }
+
+    /// MESSAGE_CREATE: a mention of you joins the list, if there is one.
+    pub(crate) fn recent_mention_arrived(&mut self, m: &Message) {
+        let Some(me) = self.store.me_id() else { return };
+        if !matches!(self.recent_mentions.list, Some(Ok(_))) {
+            return;
+        }
+        // One-to-one DMs are excluded. Group DMs can mention you.
+        if !self.can_preview(m.channel_id) || self.store.channels.get(&m.channel_id).is_none_or(|c| c.kind == channel_kind::DM) {
+            return;
+        }
+        if self.recent_mentions.server.is_some_and(|s| m.guild_id != Some(s)) || self.store.shunned_message(m).is_some() || self.hides(m) {
+            return;
+        }
+        let f = MENTION_FILTER.load(Ordering::Relaxed);
+        let roles = m.guild_id.and_then(|g| self.store.my_roles.get(&g)).map_or(&[][..], Vec::as_slice);
+        if is_recent_mention(m, me, roles, f & 1 != 0, f & 2 != 0) {
+            self.recent_mentions.add(m);
+            if !self.inbox.as_ref().is_some_and(|ib| ib.tab == Tab::Mentions) {
+                self.recent_mentions.truncate();
             }
         }
     }
@@ -386,10 +581,7 @@ impl RustCord {
     /// Bookmark a message (`due` None) or set its reminder, as Discord web does:
     /// PUT, then the answer (or the gateway's SAVED_MESSAGE_CREATE) shows it.
     pub fn save_message(&mut self, channel: Id, message: Id, due: Option<DateTime<Utc>>, source: Source) {
-        let mut body = json!({ "source": source.as_str() });
-        if let Some(d) = due {
-            body["due_at"] = json!(d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        }
+        let body = saved_body(due, source);
         let tag = crate::saved::tag(crate::saved::PUT_TAG, due.is_some(), channel, message);
         self.api_raw(&tag, Method::PUT, format!("/users/@me/saved-messages/{channel}/{message}"), Some(body));
     }
@@ -499,16 +691,21 @@ impl RustCord {
             return;
         }
         if let Some(ch) = tag.strip_prefix(UNREAD_PAGE).and_then(|s| s.parse().ok()).map(Id) {
+            let allowed = self.can_preview(ch);
+            let hide = self.hide_shunned();
             let Some(ib) = self.inbox.as_mut() else { return };
             if ib.unread_loading == Some(ch) {
                 ib.unread_loading = None;
+            }
+            if !allowed {
+                return;
             }
             let Some(card) = ib.unreads.as_mut().and_then(|c| c.iter_mut().find(|c| c.channel == ch)) else { return };
             card.loaded = true;
             match result {
                 Ok(v) => {
                     let mut msgs: Vec<Message> = serde_json::from_value(v).unwrap_or_default();
-                    msgs.retain(|m| m.id > card.oldest_read && m.id <= card.newest);
+                    msgs.retain(|m| m.id > card.oldest_read && m.id <= card.newest && self.store.shunned_message(m).is_none() && !self.store.hides(m, hide));
                     msgs.sort_by_key(|m| m.id);
                     card.messages = msgs;
                 }
@@ -534,9 +731,13 @@ impl RustCord {
                 continue;
             }
             let guild = self.store.channels.get(&s.channel_id).and_then(|c| c.guild_id);
-            let who = self.store.name_in(guild, Some(s.channel_id), &m.author);
-            let text = self.readable_mentions(guild, s.channel_id, &m.content);
-            let body = if text.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { format!("{who}: {text}") };
+            let body = if self.can_preview(s.channel_id) {
+                let who = self.store.name_in(guild, Some(s.channel_id), &m.author);
+                let text = self.readable_mentions(guild, s.channel_id, &m.content);
+                if text.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { format!("{who}: {text}") }
+            } else {
+                crate::i18n::tr("Open the channel to view this reminder.").to_string()
+            };
             let target = crate::tray::NotificationTarget { account: self.account, guild, channel: s.channel_id };
             crate::tray::notify(crate::tray::Notification { title: crate::i18n::tr("⏰ Reminder Due").to_string(), text: body, avatar: None, target: Some(target) });
         }
@@ -570,7 +771,7 @@ impl RustCord {
     fn unread_cards(&self) -> Vec<UnreadCard> {
         let collapsed: HashSet<Id> = self.account_proto.inbox_collapsed().into_iter().map(|(_, c)| c).collect();
         let mut out = Vec::new();
-        for dm in self.store.dm_list() {
+        for dm in self.store.dm_list().iter().copied() {
             self.unread_card(&mut out, None, dm, &collapsed);
         }
         let mut guilds: Vec<Id> = self.store.folders.iter().flat_map(|f| f.guild_ids.iter().copied()).filter(|g| self.store.guilds.contains_key(g)).collect();
@@ -638,9 +839,7 @@ impl RustCord {
                 _ => 5,
             }
         };
-        let kind = if c.nsfw && !private {
-            CardKind::Nsfw
-        } else if c.kind == channel_kind::GUILD_FORUM || c.kind == channel_kind::GUILD_MEDIA {
+        let kind = if c.kind == channel_kind::GUILD_FORUM || c.kind == channel_kind::GUILD_MEDIA {
             CardKind::Forum
         } else {
             CardKind::Messages
@@ -655,8 +854,7 @@ impl RustCord {
         if ib.unread_loading.is_some() {
             return;
         }
-        let Some(card) = ib.unreads.as_ref().and_then(|c| c.iter().find(|c| !c.loaded && !c.collapsed)) else { return };
-        let (ch, around) = (card.channel, card.oldest_read);
+        let Some((ch, around)) = ib.next_unread(&self.store, &self.prefs.agreed) else { return };
         ib.unread_loading = Some(ch);
         self.api_pending.insert(format!("{UNREAD_PAGE}{ch}"));
         self.backend.send(crate::backend::Command::FetchAround { tag: format!("{UNREAD_PAGE}{ch}"), channel: ch, around, limit: 30 });
@@ -676,6 +874,7 @@ impl RustCord {
     /// your old read marker, with its mentions, as Discord web does).
     fn unread_undo(&mut self) {
         let Some((card, index)) = self.inbox.as_mut().and_then(|ib| ib.undo.pop()) else { return };
+        self.read_markers.forget(card.channel);
         self.store.mark_unread_from(card.channel, Id(card.oldest_read.0 + 1));
         if let Some(rs) = self.store.read_states.get_mut(&card.channel) {
             rs.mentions = card.mentions;
@@ -691,10 +890,64 @@ impl RustCord {
         card.collapsed = !card.collapsed;
         let (guild, ch, collapsed) = (card.guild.unwrap_or(Id(0)), card.channel, card.collapsed);
         // (Kept in your Discord settings, like Discord's.)
+        if !self.proto_ready() {
+            self.toast(crate::i18n::tr("Your Discord settings haven't loaded yet, so this won't be kept."), true);
+            return;
+        }
         match self.account_proto.set_inbox_collapsed(guild, ch, collapsed) {
-            Ok(patch) => self.api("us:proto", Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
+            Ok(_) => self.proto_folds.inbox_card(guild, ch, collapsed, std::time::Instant::now()),
             Err(e) => log::warn!("inbox: couldn't keep the card folded: {e}"),
         }
+    }
+
+    /// Every frame: save the folds once they're due.
+    pub(crate) fn save_proto_folds_when_due(&mut self, ctx: &egui::Context) {
+        if let Some(Err(e)) = self.api_take(FOLD_TAG) {
+            self.toast(crate::i18n::trf("Couldn't save that setting: {e}", &[("e", &e)]), true);
+            self.api_get_once("us:proto-get", "/users/@me/settings-proto/1");
+        }
+        let Some(at) = self.proto_folds.due else { return };
+        let now = std::time::Instant::now();
+        if now < at {
+            ctx.request_repaint_after(at - now);
+        } else if !self.api_busy(FOLD_TAG) {
+            self.flush_proto_folds();
+        }
+    }
+
+    /// Save the folds now (when due, and before leaving the account).
+    pub(crate) fn flush_proto_folds(&mut self) {
+        if self.proto_folds.due.is_none() {
+            return;
+        }
+        match self.proto_folds.take_patch(&mut self.account_proto) {
+            Ok(Some(patch)) if !self.demo => self.api(FOLD_TAG, Method::PATCH, "/users/@me/settings-proto/1", Some(json!({ "settings": patch }))),
+            Ok(_) => {}
+            Err(e) => {
+                self.proto_folds = ProtoFolds::default();
+                log::warn!("inbox: couldn't save what's folded: {e}");
+            }
+        }
+    }
+
+    /// As RustCord closes: the folds still unsaved go out, and are waited for.
+    pub(crate) fn save_proto_folds_on_exit(&mut self) {
+        self.flush_proto_folds();
+        if !self.api_busy(FOLD_TAG) {
+            return;
+        }
+        let until = std::time::Instant::now() + FOLD_EXIT_WAIT;
+        while let Ok((_, event)) = self.backend.rx.recv_timeout(until.saturating_duration_since(std::time::Instant::now())) {
+            if let crate::backend::Event::Api { tag, result } = event {
+                if tag == FOLD_TAG {
+                    if let Err(e) = result {
+                        log::warn!("inbox: what's folded wasn't saved: {e}");
+                    }
+                    return;
+                }
+            }
+        }
+        log::warn!("inbox: no answer to saving what's folded before closing");
     }
 
     // ---- drawing --------------------------------------------------------
@@ -737,7 +990,7 @@ impl RustCord {
         let mut todo: Vec<Do> = Vec::new();
         let brand = t.accent_text();
         let overdue = self.saved.overdue_count();
-        let requests = self.store.relationships.values().filter(|r| r.kind == 3).count() as u32;
+        let requests = self.pending_friend_badge();
         let shift = ctx.input(|i| i.modifiers.shift);
         let mut near_end = false;
         let area = egui::Area::new(egui::Id::new("inbox_popout")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(anchor).constrain(true).show(ctx, |ui| {
@@ -759,7 +1012,7 @@ impl RustCord {
                         x -= 32.0;
                         let r = Rect::from_min_size(pos2(x, mid - 16.0), vec2(32.0, 32.0));
                         x -= 8.0;
-                        let resp = ui.put(r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
+                        let resp = super::put_over(ui, r, |ui: &mut Ui| icon_button(ui, &t, glyph.unwrap_or(""), Size::Sm, tip)).on_hover_text(crate::i18n::tr(tip));
                         (resp, r)
                     };
                     let (fr, rr) = button(ui, Some(icon::FRIENDS), "View Friend Requests");
@@ -839,7 +1092,7 @@ impl RustCord {
             match tab {
                 Tab::Unreads => self.unreads_load_next(),
                 Tab::Mentions => {
-                    if self.inbox.as_ref().is_some_and(|ib| ib.mentions_more && !ib.mentions_loading) {
+                    if self.recent_mentions.more && !self.recent_mentions.loading {
                         todo.push(Do::LoadMoreMentions);
                     }
                 }
@@ -864,13 +1117,17 @@ impl RustCord {
         for d in todo {
             match d {
                 Do::Tab(tab) => self.inbox_show(tab),
-                Do::Jump(c, m) => {
+                Do::Jump(c, m) if self.can_preview(c) => {
                     if !ctx.input(|i| i.modifiers.shift) {
                         close = true;
                     }
                     self.jump_to(c, m);
                 }
-                Do::OpenChannel(c) => {
+                Do::OpenChannel(c) | Do::Jump(c, _) => {
+                    if !self.can_preview(c) && self.channel_gate(c).is_none() {
+                        self.toast(crate::i18n::tr("This channel is unavailable."), true);
+                        continue;
+                    }
                     close = !ctx.input(|i| i.modifiers.shift);
                     let guild = self.store.channels.get(&c).and_then(|c| c.guild_id);
                     self.current_guild = guild;
@@ -897,9 +1154,7 @@ impl RustCord {
                 }
                 Do::MentionRead(id) => {
                     self.backend.send(crate::backend::Command::DeleteMention(id));
-                    if let Some(Some(Ok(list))) = self.inbox.as_mut().map(|ib| ib.mentions.as_mut()) {
-                        list.retain(|m| m.id != id);
-                    }
+                    self.recent_mentions.remove(id);
                 }
                 Do::Unsave(c, m) => self.unsave_message(c, m),
                 Do::Menu(m) => {
@@ -930,11 +1185,15 @@ impl RustCord {
                         ib.editing = None;
                     }
                     let ch = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.channel);
-                    let content = ch.map(|ch| {
+                    let mut content = ch.map_or(text.clone(), |ch| {
                         let c = self.expand_shortcodes(&text, ch);
                         self.resolve_mentions(&c, ch)
                     });
-                    self.api(&format!("{SCHEDULED_EDIT}{id}"), Method::PATCH, format!("/users/@me/scheduled-messages/{id}"), Some(json!({ "content": content.unwrap_or(text), "flags": flags })));
+                    if !self.rencord.before_edit(ch.unwrap_or_default(), &mut content) {
+                        self.toast(crate::i18n::tr("A Rencord plugin blocked this message."), false);
+                        continue;
+                    }
+                    self.api(&format!("{SCHEDULED_EDIT}{id}"), Method::PATCH, format!("/users/@me/scheduled-messages/{id}"), Some(json!({ "content": content, "flags": flags })));
                 }
                 Do::CancelEdit => {
                     if let Some(ib) = self.inbox.as_mut() {
@@ -949,7 +1208,7 @@ impl RustCord {
                 }
                 Do::NotifyMenu(ch, at) => self.open_channel_menu(ch, at),
                 Do::LoadMoreMentions => {
-                    let last = self.inbox.as_ref().and_then(|ib| ib.mentions.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.last()).map(|m| m.id);
+                    let last = self.recent_mentions.messages().last().map(|m| m.id);
                     if let Some(last) = last {
                         self.fetch_mentions(Some(last));
                     }
@@ -1000,9 +1259,6 @@ impl RustCord {
                     };
                     MENTION_FILTER.fetch_xor(bit, Ordering::Relaxed);
                     // A new filter: the list starts over (Discord's keeps the menu open).
-                    if let Some(ib) = self.inbox.as_mut() {
-                        ib.mentions = None;
-                    }
                     self.fetch_mentions(None);
                 }
             }
@@ -1151,7 +1407,7 @@ impl RustCord {
         }
         for (i, (glyph, tip)) in buttons.iter().enumerate() {
             let r = Rect::from_min_size(pos2(h.right() - 12.0 - (buttons.len() - i) as f32 * 40.0 + 8.0, h.center().y - 16.0), vec2(32.0, 32.0));
-            let resp = ui.put(r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
+            let resp = super::put_over(ui, r, |ui: &mut Ui| card_button(ui, t, glyph, tip));
             if glyph.is_empty() {
                 paint_double_check(ui.painter(), r.center(), if resp.hovered() { t.interactive_hover } else { t.interactive_normal });
             }
@@ -1228,14 +1484,13 @@ impl RustCord {
                     Some(_) => todo.push(Do::Collapse(i)),
                     None => {}
                 }
-                if card.collapsed {
+                if card.collapsed || !self.can_preview(card.channel) {
                     return;
                 }
                 match card.kind {
-                    CardKind::Nsfw => {}
                     CardKind::Forum => {
                         // The forum's posts since you last read it.
-                        let mut posts: Vec<&discord::model::Channel> = self.store.channels.values().filter(|p| p.parent_id == Some(card.channel) && channel_kind::is_thread(p.kind) && p.id > card.oldest_read).collect();
+                        let mut posts: Vec<&discord::model::Channel> = self.store.channels.values().filter(|p| p.parent_id == Some(card.channel) && channel_kind::is_thread(p.kind) && p.id > card.oldest_read && self.can_preview(p.id)).collect();
                         posts.sort_by_key(|p| p.id);
                         for p in posts.into_iter().take(CARD_MESSAGES) {
                             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
@@ -1304,8 +1559,8 @@ impl RustCord {
     }
 
     fn mentions_body(&self, ui: &mut Ui, t: &Theme, todo: &mut Vec<Do>, actions: &mut Vec<UiAction>) {
-        let Some(ib) = self.inbox.as_ref() else { return };
-        match &ib.mentions {
+        let recent = &self.recent_mentions;
+        match &recent.list {
             None => super::chat_placeholder::message_block(ui, 0x1b0c5, 440.0, t.text_normal),
             Some(Err(e)) => {
                 ui.colored_label(t.danger, e);
@@ -1327,7 +1582,7 @@ impl RustCord {
                         self.inbox_message(ui, t, m, true, false, actions);
                     });
                 }
-                if ib.mentions_loading {
+                if recent.loading {
                     super::chat_placeholder::message_block(ui, 0x1b0c6, 440.0, t.text_normal);
                 }
             }
@@ -1389,7 +1644,7 @@ impl RustCord {
                     let text = if reminder { "A message you set a reminder for could not be found." } else { "A message you bookmarked could not be found." };
                     ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr(text), bold_font(14.0), t.header_primary);
                     let b = Rect::from_min_size(pos2(r.right() - 44.0, r.center().y - 16.0), vec2(32.0, 32.0));
-                    if ui.put(b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
+                    if super::put_over(ui, b, |ui: &mut Ui| card_button(ui, t, icon::CLOSE, if reminder { "Remove Reminder" } else { "Remove Bookmark" })).clicked() {
                         todo.push(Do::Unsave(s.channel_id, s.message_id));
                     }
                 }
@@ -1444,9 +1699,17 @@ impl RustCord {
                             ui.label(RichText::new(crate::i18n::tr("Scheduled message's channel not found.")).size(14.0).color(t.danger));
                         }
                         let buttons: [(&str, &str); 4] = [(GLYPH_SEND, "Send now"), (icon::EDIT, "Edit message"), (GLYPH_CLOCK, "Edit schedule time"), (icon::CLOSE, "Cancel scheduled message")];
-                        let (head, button) = self.inbox_card_header(ui, t, s.id.0, s.channel, None, 0, &buttons, Some(status));
+                        let preview = self.can_preview(s.channel);
+                        let buttons = if preview { &buttons[..] } else { &buttons[3..] };
+                        let (head, button) = self.inbox_card_header(ui, t, s.id.0, s.channel, None, 0, buttons, Some(status));
                         if head && in_channel {
                             todo.push(Do::OpenChannel(s.channel));
+                        }
+                        if !preview {
+                            if !busy && button.is_some() {
+                                todo.push(Do::CancelScheduled(s.id));
+                            }
+                            return;
                         }
                         if !busy {
                             match button {
@@ -1491,6 +1754,9 @@ impl RustCord {
     /// With `jump`, hovering shows Discord's "Jump" pill. Returns true when
     /// that was clicked.
     fn inbox_message(&self, ui: &mut Ui, t: &Theme, m: &Message, start: bool, jump: bool, actions: &mut Vec<UiAction>) -> bool {
+        if !self.can_preview(m.channel_id) {
+            return false;
+        }
         let top = ui.cursor().top();
         ui.add_space(if start { 2.0 } else { 0.0 });
         ui.horizontal_top(|ui| {
@@ -1498,7 +1764,7 @@ impl RustCord {
             ui.add_space(16.0);
             if start {
                 let (r, _) = ui.allocate_exact_size(vec2(40.0, 42.0), Sense::hover());
-                paint_avatar(ui, Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(40.0, 40.0)), Some(super::avatar_uri(&m.author, 80, false)), m.display_name());
+                paint_avatar(ui, Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(40.0, 40.0)), Some(self.author_avatar(m, 80, false)), m.display_name());
             } else {
                 ui.add_space(40.0);
             }
@@ -1545,5 +1811,103 @@ impl RustCord {
         self.select_guild(None);
         self.select_channel(None);
         self.friends_tab = crate::features::FriendsTab::Pending;
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+    use discord::settings_proto::RawSettings;
+
+    #[test]
+    fn folds_are_saved_once_together_and_never_into_settings_not_loaded() {
+        let now = std::time::Instant::now();
+        let mut folds = ProtoFolds::default();
+        folds.inbox_card(Id(1), Id(2), true, now);
+        folds.inbox_card(Id(1), Id(3), true, now + std::time::Duration::from_secs(4));
+        assert_eq!(folds.due, Some(now + FOLD_SAVE_AFTER), "the first change sets the time");
+        let mut unloaded = RawSettings::default();
+        assert_eq!(folds.take_patch(&mut unloaded).unwrap(), None);
+        assert!(unloaded.is_empty());
+
+        // Section 1 is loaded; the guild settings (3) are still empty.
+        let mut raw = RawSettings::from_wire(&[0x0a, 0x00]).unwrap();
+        let patch = folds.take_patch(&mut raw).unwrap().expect("one save");
+        let sent = RawSettings::from_base64(&patch).unwrap();
+        let mut cards = sent.inbox_collapsed();
+        cards.sort();
+        assert_eq!(cards, vec![(Id(1), Id(2)), (Id(1), Id(3))]);
+        assert!(folds.due.is_none());
+        assert_eq!(folds.take_patch(&mut raw).unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn a_hidden_unread_never_starts_a_fetch_or_blocks_the_next_card() {
+        let mut store = Store::default();
+        let agreed = super::super::channel_gate::Agreed::default();
+        store.upsert_channel(&json!({"id":"10","type":0,"guild_id":"5","nsfw":true}));
+        store.upsert_channel(&json!({"id":"11","type":0,"guild_id":"5","flags":1 << 21}));
+        store.upsert_channel(&json!({"id":"12","type":0,"guild_id":"5"}));
+        let mut inbox = Inbox::new(Pos2::ZERO, Tab::Unreads);
+        inbox.unreads = Some((10..=12).map(|id| UnreadCard {
+            channel: Id(id), guild: Some(Id(5)), oldest_read: Id(20), newest: Id(30),
+            kind: CardKind::Messages, mentions: 1, sort: 2, collapsed: false,
+            messages: Vec::new(), loaded: false, error: false,
+        }).collect());
+        assert_eq!(inbox.next_unread(&store, &agreed), Some((Id(12), Id(20))));
+        store.channels.get_mut(&Id(12)).unwrap().nsfw = true;
+        assert_eq!(inbox.next_unread(&store, &agreed), None);
+    }
+
+    #[test]
+    fn a_late_page_cannot_fill_a_new_mentions_filter() {
+        let mut recent = RecentMentions::default();
+        let old = recent.start(None, Some(Id(1)));
+        assert!(recent.stale(Some(Id(2))));
+        let current = recent.start(None, Some(Id(2)));
+        assert!(!recent.finish(old));
+        assert!(recent.loading);
+        assert!(recent.finish(current));
+        assert!(!recent.loading);
+    }
+
+    #[test]
+    fn only_reminders_have_a_due_date() {
+        assert_eq!(saved_body(None, Source::Inbox), json!({"source": "for_later_list"}));
+        let due = DateTime::<Utc>::from_timestamp(1, 0).unwrap();
+        assert_eq!(saved_body(Some(due), Source::Toolbar), json!({"source":"message_toolbar","due_at":"1970-01-01T00:00:01.000Z"}));
+    }
+
+    #[test]
+    fn new_mentions_are_those_the_filters_allow() {
+        let message = |extra: serde_json::Value| -> Message {
+            let mut m = serde_json::json!({ "id": "10", "channel_id": "20", "author": { "id": "2", "username": "them" }, "content": "hi" });
+            for (k, v) in extra.as_object().unwrap() {
+                m[k] = v.clone();
+            }
+            serde_json::from_value(m).unwrap()
+        };
+        let (me, roles) = (Id(1), [Id(7)]);
+        let direct = message(serde_json::json!({ "mentions": [{ "id": "1", "username": "me" }] }));
+        let everyone = message(serde_json::json!({ "mention_everyone": true }));
+        let role = message(serde_json::json!({ "mention_roles": ["7"] }));
+        assert!(is_recent_mention(&direct, me, &roles, false, false));
+        assert!(is_recent_mention(&everyone, me, &roles, true, false) && !is_recent_mention(&everyone, me, &roles, false, true));
+        assert!(is_recent_mention(&role, me, &roles, false, true) && !is_recent_mention(&role, me, &roles, true, false));
+        assert!(!is_recent_mention(&message(serde_json::json!({})), me, &roles, true, true));
+
+        let mut recent = RecentMentions::default();
+        recent.add(&direct);
+        assert!(recent.stale(None) && recent.messages().is_empty(), "nothing is kept before the list was asked for");
+        recent.list = Some(Ok(Vec::new()));
+        recent.add(&direct);
+        recent.add(&direct);
+        assert_eq!(recent.messages().len(), 1);
+        assert!(!recent.stale(None) && recent.stale(Some(Id(5))));
     }
 }

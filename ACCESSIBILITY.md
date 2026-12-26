@@ -42,9 +42,10 @@ Elsewhere:
   beyond the window. This is the biggest gap. Speak Message can read single messages aloud in the
   meantime.
 - **Keyboard navigation is incomplete.** The shortcuts above work, and in the chat, Tab in the
-  message box starts Discord's message navigation (↑ / ↓, E edit, R reply, + react…), but moving
-  through every button, list and menu with Tab and the arrow keys doesn't yet, so some things
-  still need a mouse.
+  message box starts Discord's message navigation (↑ / ↓, E edit, R reply, + react…). F6 and
+  Shift + F6 go round the servers, the channels, the chat and the members (arrow keys move,
+  Enter opens, Shift + F10 is the right-click menu, Esc goes back). Moving through every
+  button, list and menu that way doesn't work yet, so some things still need a mouse.
 - **Following system settings works on Windows and Linux.** On Windows, Reduced Motion can
   follow "Animation effects", High Contrast can follow Windows' contrast themes, and the theme
   can follow light and dark mode. On Linux, the same three follow the desktop's Settings portal

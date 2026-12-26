@@ -438,6 +438,12 @@ pub fn notice_button(ui: &mut Ui, label: &str, fg: Color32, hover: Color32) -> R
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// How wide [`notice_button`] is with this label.
+pub fn notice_button_width(ui: &Ui, label: &str) -> f32 {
+    let g = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_owned(), crate::style::medium(14.0), Color32::WHITE);
+    (g.size().x + 22.0).round()
+}
+
 /// What happened in an [`Alert`] this frame.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Answer {
@@ -466,6 +472,8 @@ pub struct Alert<'a> {
     enter: bool,
     /// Only the action, across the card (Discord's alerts with one "Okay").
     alone: bool,
+    /// No ✕: only its button answers it.
+    stays: bool,
 }
 
 /// The card's width inside its 1 px edge, and its padding.
@@ -476,12 +484,18 @@ impl<'a> Alert<'a> {
     /// `title` (shown as given: translate it first), with Cancel and
     /// `action` (drawn `Md`, as wide as Cancel).
     pub fn new(id: &'a str, title: &'a str, action: Button<'a>) -> Self {
-        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false }
+        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false, stays: false }
     }
 
     /// No Cancel: the action alone, across the card.
     pub fn alone(mut self) -> Self {
         self.alone = true;
+        self
+    }
+
+    /// It can't be closed: no ✕, and Esc does nothing.
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
         self
     }
 
@@ -528,13 +542,15 @@ impl<'a> Alert<'a> {
             if let Some(g) = sub {
                 ui.painter().galley(pos2(head.left() + ALERT_PAD, head.top() + ALERT_PAD + title_h + 8.0), g, t.header_secondary);
             }
-            let xr = ui.interact(x, Id::new((self.id, "close")), Sense::click());
-            super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
-            if xr.hovered() {
-                ui.painter().rect_filled(x, 8.0, t.bg_hover);
+            if !self.stays {
+                let xr = ui.interact(x, Id::new((self.id, "close")), Sense::click());
+                super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
+                if xr.hovered() {
+                    ui.painter().rect_filled(x, 8.0, t.bg_hover);
+                }
+                ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, crate::style::icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
+                answer.cancel |= xr.on_hover_cursor(CursorIcon::PointingHand).clicked();
             }
-            ui.painter().text(x.center(), Align2::CENTER_CENTER, crate::style::icon::CLOSE, crate::style::icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
-            answer.cancel |= xr.on_hover_cursor(CursorIcon::PointingHand).clicked();
             ui.add_space(24.0);
             let shown = Frame::none().inner_margin(Margin::symmetric(ALERT_PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(inner);
@@ -561,6 +577,7 @@ impl<'a> Alert<'a> {
                 ctx.memory_mut(|m| m.request_focus(ok_id));
             }
         }
+        answer.cancel &= !self.stays;
         answer
     }
 }

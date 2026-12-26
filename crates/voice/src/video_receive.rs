@@ -1671,13 +1671,20 @@ mod tests {
     fn decoder_turns_pictures_the_way_the_camera_is_held() {
         let sink = Output::new(|| {});
         let (queue, _lost) = spawn_decoder(sink.clone()).unwrap();
-        let data = keyframe(64, 48);
-        for (rotation, size) in [(1, (48, 64)), (2, (64, 48)), (3, (48, 64)), (0, (64, 48))] {
-            assert!(offer(&queue, Encoded { user: 1, data: data.clone(), keyframe: true, rotation }).unwrap());
-            sync(&queue);
+        let data = keyframe(96, 64);
+        for (rotation, size) in [(1, (64, 96)), (2, (96, 64)), (3, (64, 96)), (0, (96, 64))] {
+            // Windows' decoder can hand a picture over late, with the next one: the same one is
+            // sent again until it shows, as often as a decoder may stay silent.
+            for _ in 0..SILENT_LIMIT {
+                assert!(offer(&queue, Encoded { user: 1, data: data.clone(), keyframe: true, rotation }).unwrap());
+                sync(&queue);
+                if sink.latest().is_some_and(|frame| (frame.width, frame.height) == size) {
+                    break;
+                }
+            }
             let frame = sink.latest().unwrap();
             assert_eq!((frame.width, frame.height), size, "{rotation} quarter turns");
-            assert_eq!(frame.rgba.len(), 64 * 48 * 4);
+            assert_eq!(frame.rgba.len(), 96 * 64 * 4);
         }
     }
 
@@ -1740,7 +1747,10 @@ mod tests {
         };
         send(&frames[0], Duration::ZERO);
         send(&frames[1], Duration::ZERO);
-        assert_eq!(queue.counters.pictures.load(Ordering::Relaxed), 2);
+        // (Windows' decoder can hand the last picture over late, with the next one.)
+        let pictures = || queue.counters.pictures.load(Ordering::Relaxed);
+        let before = pictures();
+        assert!((1..=2).contains(&before), "{before}");
         // (A GPU that rejects this tiny stream already moved it to another decoder.)
         let errors = queue.counters.errors.load(Ordering::Relaxed);
         send(&frames[2], FAR_BEHIND + Duration::from_millis(50));
@@ -1748,16 +1758,21 @@ mod tests {
         assert_eq!(*lost.lock().unwrap(), [3]);
         // Predictions stay skipped until the next keyframe, which decodes at once.
         send(&frames[1], Duration::ZERO);
-        assert_eq!(queue.counters.pictures.load(Ordering::Relaxed), 2);
-        send(&frames[0], Duration::ZERO);
-        assert_eq!(queue.counters.pictures.load(Ordering::Relaxed), 3);
+        assert_eq!(pictures(), before);
+        for _ in 0..SILENT_LIMIT {
+            send(&frames[0], Duration::ZERO);
+            if pictures() > before {
+                break;
+            }
+        }
+        assert!(pictures() > before);
         assert_eq!(queue.counters.errors.load(Ordering::Relaxed), errors);
         let stats = sink.stats.snapshot();
         assert_eq!((stats.width, stats.height, stats.dropped), (96, 64, 2));
         assert!(!stats.engine.is_empty(), "{stats:?}");
         assert_eq!(queue.pending.load(Ordering::Relaxed), 0);
         let frame = sink.latest().unwrap();
-        assert_eq!((frame.width, frame.height, frame.seq), (96, 64, 3));
+        assert_eq!((frame.width, frame.height, frame.seq), (96, 64, pictures()));
     }
 
     #[test]

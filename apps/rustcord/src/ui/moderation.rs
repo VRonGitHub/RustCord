@@ -7,12 +7,13 @@
 //! actions the role hierarchy (never yourself or the owner; their highest
 //! role must be below yours unless you own the server). What the menu needs
 //! to know about the member (roles, timeout) comes from the store, the
-//! Members page's search results or, once per member, `GET …/members/{id}`.
+//! Members page's search results or, once per member, the gateway.
 
 use super::button::Look as Btn;
 use crate::app::RustCord;
+use crate::backend::Command;
 use crate::i18n::{tr, trf};
-use crate::store::Store;
+use crate::store::{RoleRank, Store};
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Channel, Id, User};
 use eframe::egui::{
@@ -22,7 +23,6 @@ use eframe::egui::{
 use eframe::egui::text::{LayoutJob, TextFormat};
 use reqwest::Method;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
 
 // Discord's permission bits the menu needs that `permissions` doesn't name.
 const KICK_MEMBERS: u64 = 1 << 1;
@@ -37,9 +37,9 @@ const SUB_W: f32 = 200.0;
 /// "Timeout" lengths, as Discord offers them (its maximum is 28 days).
 const TIMEOUTS: [(i64, &str); 6] = [(60, "60 secs"), (300, "5 mins"), (600, "10 mins"), (3600, "1 hour"), (86_400, "1 day"), (604_800, "1 week")];
 /// "Reason for Ban": the last one ("Other") asks for your own words.
-const BAN_REASONS: [&str; 4] = ["Suspicious or spam account", "Compromised or hacked account", "Breaking server rules", "Other"];
+pub(super) const BAN_REASONS: [&str; 4] = ["Suspicious or spam account", "Compromised or hacked account", "Breaking server rules", "Other"];
 /// "Delete Message History": seconds of their messages to remove.
-const BAN_HISTORY: [(u32, &str); 7] = [
+pub(super) const BAN_HISTORY: [(u32, &str); 7] = [
     (0, "Don't Delete Any"),
     (3600, "Previous Hour"),
     (21_600, "Previous 6 Hours"),
@@ -57,19 +57,33 @@ pub fn member_search_tag(guild: Id) -> String {
     format!("ss:members:{guild}")
 }
 
+/// Web puts a kick's reason in the address, not in the audit-log header.
+fn kick_path(guild: Id, user: Id, reason: &str) -> String {
+    let reason = reason.trim();
+    let query = if reason.is_empty() { String::new() } else { format!("?reason={}", discord::http::url_encode(reason)) };
+    format!("/guilds/{guild}/members/{user}{query}")
+}
+
+/// When a timeout of `secs` from `now` ends (unix seconds) and the body that sets
+/// it, the time written as JavaScript's `toISOString` does.
+fn timeout_for(now: chrono::DateTime<chrono::Utc>, secs: i64) -> (i64, Value) {
+    let until = now + chrono::Duration::seconds(secs);
+    (until.timestamp(), json!({ "communication_disabled_until": until.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) }))
+}
+
 /// What the member menu and its dialogs remember between frames.
 #[derive(Default)]
 pub struct ModState {
-    menu: Option<Menu>,
-    dialog: Option<Dialog>,
+    /// The Members table's bulk actions.
+    pub(crate) bulk: super::members_bulk::Bulk,
+    pub(super) menu: Option<Menu>,
+    pub(super) dialog: Option<Dialog>,
     /// Requests on their way: (api tag, what to do with the answer).
     pending: Vec<(String, Op)>,
     /// Numbers the api tags.
     seq: u64,
-    /// When a member's timeout ends (unix seconds), by (server, user).
-    timeouts: HashMap<(Id, Id), i64>,
-    /// Members already looked up this session.
-    fetched: HashSet<(Id, Id)>,
+    /// How members joined, cached after a successful lookup (None when no entry was returned).
+    pub(crate) joins: std::collections::HashMap<(Id, Id), Option<Value>>,
     /// Mod View, when open (mod_view.rs).
     pub view: Option<ModView>,
 }
@@ -107,7 +121,7 @@ pub enum ModPanel {
     AuditLog,
 }
 
-struct Menu {
+pub(super) struct Menu {
     guild: Id,
     thread: Option<Id>,
     user: User,
@@ -126,7 +140,7 @@ enum Sub {
     Apps,
 }
 
-enum Dialog {
+pub(super) enum Dialog {
     Nickname { guild: Id, user: User, nick: String },
     Timeout { guild: Id, user: User, secs: i64, reason: String },
     Kick { guild: Id, user: User, reason: String },
@@ -139,16 +153,10 @@ enum Dialog {
     /// The code Discord emailed you to confirm the transfer (an owner
     /// without two-factor).
     TransferCode { guild: Id, user: User, code: String, error: Option<String> },
-    /// Discord's "verify it's you" for the transfer (an owner with
-    /// two-factor): the ticket, the ways RustCord can answer, the one picked
-    /// and what was typed. `code` is the emailed one, when there was one.
-    TransferMfa { guild: Id, user: User, code: Option<String>, ticket: String, methods: Vec<String>, kind: String, typed: String, error: Option<String> },
 }
 
 /// A request in flight and what its answer changes.
 enum Op {
-    /// The member's roles and timeout, for the menu.
-    Fetch { guild: Id },
     Nick { guild: Id, user: Id },
     /// A role given or taken (already shown; put back if it fails).
     Role { guild: Id, user: Id, role: Id, add: bool },
@@ -162,7 +170,7 @@ enum Op {
     PruneCount { guild: Id, days: u32 },
     Prune { guild: Id, count: u64 },
     /// The server handed to `user` (with the emailed `code`, if any).
-    Transfer { guild: Id, user: User, code: Option<String> },
+    Transfer { guild: Id, user: User },
     /// The email with the code for that (sent again with `resend`).
     TransferCode { guild: Id, user: User, resend: bool },
 }
@@ -173,6 +181,7 @@ enum Pick {
     RemoveFromThread(Id),
     Profile,
     Mention,
+    JoinGame,
     Message,
     AddNote,
     FriendNickname,
@@ -185,6 +194,7 @@ enum Pick {
     SelfDeafen,
     Nickname,
     Block(bool),
+    Report,
     Role(Id, bool),
     ServerMute(bool),
     ServerDeaf(bool),
@@ -194,6 +204,10 @@ enum Pick {
     Kick,
     Ban,
     CopyId,
+    CopyUrl,
+    Permissions,
+    /// One of [`RustCord::avatar_pictures`].
+    View(usize),
     ModView,
     Transfer,
 }
@@ -323,13 +337,13 @@ fn button(ui: &mut Ui, t: &Theme, kind: Btn, text: &str, enabled: bool) -> Respo
 }
 
 /// A form label above a field ("Reason for Kick").
-fn label(ui: &mut Ui, t: &Theme, text: &str) {
+pub(super) fn label(ui: &mut Ui, t: &Theme, text: &str) {
     ui.label(RichText::new(tr(text)).font(medium(15.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
 
 /// Discord's text field: input fill, hairline border (link blue while typing).
-fn text_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, rows: usize, limit: usize) -> Response {
+pub(super) fn text_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, rows: usize, limit: usize) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     Frame::none()
         .fill(t.input_bg)
@@ -371,7 +385,7 @@ fn pills<T: Copy + PartialEq>(ui: &mut Ui, t: &Theme, choices: &[(T, &str)], sel
 }
 
 /// A radio row (Ban's reasons).
-fn radio_row(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> bool {
+pub(super) fn radio_row(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, 6.0, overlay(0.06));
@@ -389,16 +403,16 @@ fn radio_row(ui: &mut Ui, t: &Theme, text: &str, on: bool) -> bool {
 
 /// What happened in a dialog this frame.
 #[derive(Default)]
-struct Answer {
+pub(super) struct Answer {
     /// The action button ("Kick", "Ban"…).
-    go: bool,
+    pub(super) go: bool,
     /// Cancel, or a click on the dimmed app.
-    cancel: bool,
+    pub(super) cancel: bool,
 }
 
 /// Discord's modal over a dimmed app: title, body, then Cancel and the
 /// action button on the right. Both layers go above Server Settings.
-fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool), body: impl FnOnce(&mut Ui)) -> Answer {
+pub(super) fn modal(ctx: &egui::Context, t: &Theme, title: &str, action: (&str, Btn, bool), body: impl FnOnce(&mut Ui)) -> Answer {
     let mut answer = Answer::default();
     let screen = ctx.screen_rect();
     let dim = egui::Area::new(egui::Id::new("mod_dialog_dim")).order(Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
@@ -583,14 +597,14 @@ fn transfer_notice(ui: &mut Ui, t: &Theme, warning: bool, template: &str, link: 
 }
 
 /// [`text_box`]'s look for one line that may be a password.
-fn secret_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, secret: bool) -> Response {
+pub(super) fn secret_box(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, secret: bool) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
     Frame::none()
         .fill(t.input_bg)
         .rounding(8.0)
         .stroke(Stroke::new(1.0_f32, if focused { t.text_link } else { overlay(0.2) }))
         .inner_margin(Margin::symmetric(12.0, 10.0))
-        .show(ui, |ui| ui.add(TextEdit::singleline(text).id(id).password(secret).frame(false).char_limit(128).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal)))
+        .show(ui, |ui| ui.add(TextEdit::singleline(text).id(id).password(secret).hint_text(RichText::new(tr(hint)).color(t.text_muted)).frame(false).char_limit(128).desired_width(ui.available_width()).font(FontId::proportional(15.0)).text_color(t.text_normal)))
         .inner
 }
 
@@ -608,18 +622,18 @@ impl RustCord {
     /// them in the member list, in chat, in voice or on the Members page).
     pub fn open_member_menu(&mut self, guild: Id, user: User, pos: Pos2) {
         let key = (guild, user.id);
-        if !self.moderation.fetched.contains(&key) {
+        if !self.store.knows_roles(guild, user.id) {
             // The Members page may have them already.
             let hit = self.member_search_hit(guild, user.id).cloned();
             if let Some(m) = hit {
                 self.mod_remember(guild, &m);
-                self.moderation.fetched.insert(key);
             } else if Some(user.id) != self.store.me_id()
                 && self.store.has_perm(guild, MODERATE_MEMBERS | KICK_MEMBERS | BAN_MEMBERS | permissions::MANAGE_ROLES | MANAGE_NICKNAMES)
             {
                 // Their roles decide what you may do; the timeout, which row shows.
-                self.moderation.fetched.insert(key);
-                self.mod_send(Op::Fetch { guild }, Method::GET, format!("/guilds/{guild}/members/{}", user.id), None, "");
+                if self.store.members_requested.insert(key) {
+                    self.backend.send(Command::RequestMembers { guild, users: vec![user.id] });
+                }
             }
         }
         self.context_menu = None;
@@ -634,12 +648,17 @@ impl RustCord {
         }
     }
 
-    /// Chat: a right-click on a server message's author (avatar or name)
-    /// opens the member menu. DMs and webhook authors keep the message menu.
+    /// Chat: a right-click on a message's author (avatar or name) opens the member
+    /// menu, outside servers the person's. Webhook authors keep the message menu.
     pub(super) fn author_menu(&self, m: &discord::model::Message, guild: Option<Id>, resp: &Response, actions: &mut Vec<super::chat::UiAction>) {
-        let Some(guild) = guild.filter(|_| resp.secondary_clicked() && m.webhook_id.is_none()) else { return };
-        let pos = resp.interact_pointer_pos().unwrap_or(resp.rect.right_top());
-        actions.push(super::chat::UiAction::MemberMenu { guild, user: Box::new(m.author.clone()), pos });
+        if !resp.secondary_clicked() || m.webhook_id.is_some() {
+            return;
+        }
+        let (user, pos) = (Box::new(m.author.clone()), resp.interact_pointer_pos().unwrap_or(resp.rect.right_top()));
+        actions.push(match guild {
+            Some(guild) => super::chat::UiAction::MemberMenu { guild, user, pos },
+            None => super::chat::UiAction::PersonMenu { channel: m.channel_id, user, pos },
+        });
     }
 
     /// Server Settings → Members → Prune: the dialog, counting at once.
@@ -656,12 +675,11 @@ impl RustCord {
         let name = self.store.users.get(&user).map_or_else(|| user.to_string(), |u| crate::streamer::name(u).into_owned());
         let member = format!("/guilds/{guild}/members/{user}");
         match cmd {
-            "kick" => self.mod_send(Op::Kick { guild, user, name }, Method::DELETE, member, None, reason),
+            "kick" => self.mod_send(Op::Kick { guild, user, name }, Method::DELETE, kick_path(guild, user, reason), None, ""),
             "ban" => self.mod_send(Op::Ban { guild, user, name }, Method::PUT, format!("/guilds/{guild}/bans/{user}"), Some(json!({ "delete_message_seconds": secs })), reason),
             "timeout" => {
-                let until = now_unix() + secs;
-                let iso = chrono::DateTime::from_timestamp(until, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
-                self.mod_send(Op::Timeout { guild, user, until: Some(until), name }, Method::PATCH, member, Some(json!({ "communication_disabled_until": iso })), reason);
+                let (until, body) = timeout_for(chrono::Utc::now(), secs);
+                self.mod_send(Op::Timeout { guild, user, until: Some(until), name }, Method::PATCH, member, Some(body), reason);
             }
             _ => {}
         }
@@ -675,6 +693,7 @@ impl RustCord {
     /// The member menu and the open dialog (called once per frame).
     pub fn moderation_ui(&mut self, ctx: &egui::Context) {
         self.mod_poll();
+        self.bulk_ui(ctx);
         if self.moderation.menu.is_some() {
             self.member_menu_ui(ctx);
         }
@@ -694,11 +713,19 @@ impl RustCord {
         self.moderation.pending.push((tag, op));
     }
 
-    /// [`Self::mod_send`] for a change Discord may want verified first.
-    fn mod_send_verified(&mut self, op: Op, method: Method, path: String, body: Option<Value>, mfa: Option<(String, String, String)>) {
+    /// A request saying where it was clicked (`X-Context-Properties`), if web says.
+    fn mod_send_from(&mut self, op: Op, method: Method, path: String, body: Option<Value>, location: Option<&str>) {
         self.moderation.seq += 1;
         let tag = format!("mod:{}", self.moderation.seq);
-        self.api_verified(&tag, method, path, body, mfa);
+        self.api_with(&tag, method, path, body, location.map(discord::http::context_header));
+        self.moderation.pending.push((tag, op));
+    }
+
+    /// [`Self::mod_send`] for a change that is never sent twice.
+    fn mod_send_once(&mut self, op: Op, method: Method, path: String, body: Option<Value>) {
+        self.moderation.seq += 1;
+        let tag = format!("mod:{}", self.moderation.seq);
+        self.api_account(&tag, method, path, body);
         self.moderation.pending.push((tag, op));
     }
 
@@ -707,15 +734,15 @@ impl RustCord {
     /// the second factor; otherwise an emailed code comes first.
     fn mod_transfer(&mut self, guild: Id, user: User) {
         if self.store.account_mfa || self.store.account_email.is_none() {
-            self.mod_transfer_send(guild, user, None, None);
+            self.mod_transfer_send(guild, user, None);
         } else {
-            self.mod_send_verified(Op::TransferCode { guild, user, resend: false }, Method::PUT, format!("/guilds/{guild}/pincode"), None, None);
+            self.mod_send_once(Op::TransferCode { guild, user, resend: false }, Method::PUT, format!("/guilds/{guild}/pincode"), None);
         }
     }
 
-    fn mod_transfer_send(&mut self, guild: Id, user: User, code: Option<String>, mfa: Option<(String, String, String)>) {
+    fn mod_transfer_send(&mut self, guild: Id, user: User, code: Option<String>) {
         let body = json!({ "owner_id": user.id.to_string(), "code": code });
-        self.mod_send_verified(Op::Transfer { guild, user, code }, Method::PATCH, format!("/guilds/{guild}"), Some(body), mfa);
+        self.mod_send_once(Op::Transfer { guild, user }, Method::PATCH, format!("/guilds/{guild}"), Some(body));
     }
 
     /// A transfer request is on its way (the dialog's button waits).
@@ -738,7 +765,6 @@ impl RustCord {
 
     fn mod_done(&mut self, op: Op, v: Value) {
         match op {
-            Op::Fetch { guild } => self.mod_remember(guild, &v),
             Op::Nick { guild, user } => {
                 if v.get("user").is_some() {
                     self.store.remember_member(guild, &v);
@@ -758,8 +784,8 @@ impl RustCord {
             }
             Op::Timeout { guild, user, until, name } => {
                 match until {
-                    Some(t) => self.moderation.timeouts.insert((guild, user), t),
-                    None => self.moderation.timeouts.remove(&(guild, user)),
+                    Some(t) => self.store.timeouts.insert((guild, user), t),
+                    None => self.store.timeouts.remove(&(guild, user)),
                 };
                 let iso = until.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.to_rfc3339());
                 self.mod_edit_search(guild, user, |m| m["communication_disabled_until"] = json!(iso));
@@ -793,19 +819,7 @@ impl RustCord {
                 self.api_results.remove(&member_search_tag(guild));
                 log::info!("moderation: pruned {count} members");
             }
-            Op::Transfer { guild, user, code } => {
-                if let Some(mfa) = v.get("__mfa") {
-                    // The ways RustCord can answer (a security key or a texted code needs discord.com).
-                    let methods: Vec<String> = mfa["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str()).filter(|k| matches!(*k, "totp" | "password" | "backup")).map(String::from).collect();
-                    let Some(kind) = methods.first().cloned() else {
-                        self.moderation.dialog = None;
-                        self.toast(tr("Discord wants a security key or a texted code for this, which RustCord can't do: make this change on discord.com."), true);
-                        return;
-                    };
-                    let ticket = mfa["ticket"].as_str().unwrap_or_default().to_string();
-                    self.moderation.dialog = Some(Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed: String::new(), error: None });
-                    return;
-                }
+            Op::Transfer { guild, user } => {
                 // Discord closes the dialogs and Server Settings; the crown
                 // moves now (GUILD_UPDATE says the same a moment later).
                 self.moderation.dialog = None;
@@ -826,23 +840,10 @@ impl RustCord {
 
     fn mod_failed(&mut self, op: Op, e: String) {
         let what = match op {
-            Op::Fetch { guild } => {
-                // Mod View: no member object, so they aren't in the server.
-                if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.member.is_none()) {
-                    v.gone = true;
-                }
-                log::debug!("member lookup failed: {e}");
-                return;
-            }
             Op::Nick { .. } => "change the nickname",
             Op::Role { guild, user, role, add } => {
                 // Put the checkbox back.
-                if let Some(m) = self.store.members.get_mut(&(guild, user)) {
-                    m.roles.retain(|r| *r != role);
-                    if !add {
-                        m.roles.push(role);
-                    }
-                }
+                self.mod_show_role(guild, user, role, !add);
                 if add {
                     "give that role"
                 } else {
@@ -866,14 +867,9 @@ impl RustCord {
             }
             Op::Prune { .. } => "prune members",
             Op::Transfer { .. } => match self.moderation.dialog.as_mut() {
-                // Told in the dialog that asked; a refused verification needs a fresh one.
+                // Told in the dialog that asked.
                 Some(Dialog::TransferCode { error, .. }) => {
                     *error = Some(e);
-                    return;
-                }
-                Some(Dialog::TransferMfa { error, typed, .. }) => {
-                    *error = Some(e);
-                    typed.clear();
                     return;
                 }
                 _ => "transfer ownership",
@@ -894,10 +890,6 @@ impl RustCord {
         if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.user.id == user) {
             v.member = Some(m.clone());
         }
-        match unix_of(&m["communication_disabled_until"]) {
-            Some(t) => self.moderation.timeouts.insert((guild, user), t),
-            None => self.moderation.timeouts.remove(&(guild, user)),
-        };
     }
 
     /// Someone's member object in the Members page's search results.
@@ -915,10 +907,25 @@ impl RustCord {
         }
     }
 
-    /// Mod View: ask for the member object (their roles, timeout, join date).
+    /// Mod View: ask for the member object (their roles, timeout, join date), over
+    /// the gateway as web does.
     pub(crate) fn mod_view_fetch(&mut self, guild: Id, user: Id) {
-        self.moderation.fetched.insert((guild, user));
-        self.mod_send(Op::Fetch { guild }, Method::GET, format!("/guilds/{guild}/members/{user}"), None, "");
+        self.store.members_requested.insert((guild, user));
+        self.backend.send(Command::RequestMembers { guild, users: vec![user] });
+    }
+
+    /// The gateway's answer to it (`GUILD_MEMBERS_CHUNK`): the member object,
+    /// or their id in `not_found` once they're not in the server.
+    pub(crate) fn mod_members_chunk(&mut self, guild: Id, d: &Value) {
+        let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild) else { return };
+        let user = v.user.id;
+        if let Some(m) = d["members"].as_array().into_iter().flatten().find(|m| Id::from_value(&m["user"]["id"]) == Some(user)) {
+            v.member = Some(m.clone());
+            v.gone = false;
+        } else if d["not_found"].as_array().into_iter().flatten().any(|id| Id::from_value(id) == Some(user)) {
+            v.member = None;
+            v.gone = true;
+        }
     }
 
     /// What you may do to `user` in `guild`: (kick, ban, time out, timed out
@@ -926,7 +933,7 @@ impl RustCord {
     pub(crate) fn mod_abilities(&self, guild: Id, user: &User) -> (bool, bool, bool, bool) {
         let perms = self.store.guild_perms(guild);
         let outranks = self.mod_outranks(guild, user.id);
-        let timed_out = self.moderation.timeouts.get(&(guild, user.id)).is_some_and(|until| *until > now_unix());
+        let timed_out = self.store.timeouts.get(&(guild, user.id)).is_some_and(|until| *until > now_unix());
         (
             perms & KICK_MEMBERS != 0 && outranks,
             perms & BAN_MEMBERS != 0 && outranks && !user.bot,
@@ -937,7 +944,7 @@ impl RustCord {
 
     /// When `user`'s timeout in `guild` ends (unix seconds), if they're in one.
     pub(crate) fn mod_timeout_until(&self, guild: Id, user: Id) -> Option<i64> {
-        self.moderation.timeouts.get(&(guild, user)).copied().filter(|until| *until > now_unix())
+        self.store.timeouts.get(&(guild, user)).copied().filter(|until| *until > now_unix())
     }
 
     /// Mod View's Kick, Ban and Timeout buttons: the member menu's dialogs
@@ -959,23 +966,35 @@ impl RustCord {
     /// Give `user` a role (or take it), shown at once and put back if Discord
     /// says no: the member menu's Roles rows.
     pub(crate) fn mod_set_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
-        // Shown at once; put back if Discord says no. (Only on a member
-        // RustCord has: a made-up one with just this role would hide
-        // their nick and other roles until Discord sends them.)
-        if let Some(m) = self.store.members.get_mut(&(guild, user)) {
-            m.roles.retain(|r| *r != role);
+        // Web sends all their roles, so nothing goes while they aren't known.
+        let Some(roles) = self.store.roles_after(guild, user, role, add) else {
+            self.backend.send(Command::RequestMembers { guild, users: vec![user] });
+            self.toast(tr("Their roles are still loading. Try again in a moment."), true);
+            return;
+        };
+        // Shown at once; put back if Discord says no.
+        self.mod_show_role(guild, user, role, add);
+        self.mod_send(Op::Role { guild, user, role, add }, Method::PATCH, format!("/guilds/{guild}/members/{user}"), Some(json!({ "roles": roles })), "");
+    }
+
+    /// Only on roles RustCord has: a made-up member with just this role would hide
+    /// their nick and other roles until Discord sends them.
+    fn mod_show_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
+        let mine = self.store.me_id() == Some(user);
+        let member = self.store.members.get_mut(&(guild, user)).map(|m| &mut m.roles);
+        let own = self.store.my_roles.get_mut(&guild).filter(|_| mine);
+        for roles in member.into_iter().chain(own) {
+            roles.retain(|r| *r != role);
             if add {
-                m.roles.push(role);
+                roles.push(role);
             }
         }
-        let method = if add { Method::PUT } else { Method::DELETE };
-        self.mod_send(Op::Role { guild, user, role, add }, method, format!("/guilds/{guild}/members/{user}/roles/{role}"), None, "");
     }
 
     /// Whether the role hierarchy lets you hand out `role` (managed roles and
     /// ones not below your highest never).
     pub(crate) fn mod_can_give(&self, guild: Id, role: &discord::model::Role) -> bool {
-        role.id != guild && !role.managed && (role.position as i64) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
+        role.id != guild && !role.managed && RoleRank::of(role) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
     }
 
     /// Change someone's member object in the Members page's search results.
@@ -1004,7 +1023,7 @@ impl RustCord {
 
     /// Whether the role hierarchy lets you act on `user`: not yourself, never
     /// the owner, and their highest role below yours unless you own the server.
-    fn mod_outranks(&self, guild: Id, user: Id) -> bool {
+    pub(super) fn mod_outranks(&self, guild: Id, user: Id) -> bool {
         let (Some(gs), Some(me)) = (self.store.guilds.get(&guild), self.store.me_id()) else { return false };
         if user == me || gs.guild.owner_id == Some(user) {
             return false;
@@ -1013,8 +1032,7 @@ impl RustCord {
             return true;
         }
         let theirs = self.store.members.get(&(guild, user)).map(|m| m.roles.as_slice()).unwrap_or(&[]);
-        let top = gs.guild.roles.iter().filter(|r| theirs.contains(&r.id)).map(|r| r.position as i64).max().unwrap_or(0);
-        self.store.my_top_role(guild) > top
+        self.store.my_top_role(guild) > RoleRank::highest(&gs.guild.roles, theirs)
     }
 
     /// Administrators can't be timed out (Discord refuses).
@@ -1052,8 +1070,8 @@ impl RustCord {
         let outranks = self.mod_outranks(g, uid);
         // Discord's "Kick {user}" / "Ban {user}" rows name the username.
         let name = crate::streamer::username(&user).into_owned();
-        let timed_out = self.moderation.timeouts.get(&(g, uid)).is_some_and(|until| *until > now_unix());
-        let blocked = self.store.relationships.get(&uid).is_some_and(|r| r.kind == 2);
+        let timed_out = self.store.timeouts.get(&(g, uid)).is_some_and(|until| *until > now_unix());
+        let blocked = self.store.blocked(uid);
         let nickname_row = self.friend_nickname_row(uid);
         let can_nick = if is_me { has(permissions::CHANGE_NICKNAME) || has(MANAGE_NICKNAMES) } else { has(MANAGE_NICKNAMES) && outranks };
         let can_timeout = has(MODERATE_MEMBERS) && outranks && !self.mod_is_admin(g, uid);
@@ -1082,15 +1100,17 @@ impl RustCord {
             let top = self.store.my_top_role(g);
             let mut v: Vec<_> = gs.guild.roles.iter().filter(|r| r.id != g).collect();
             v.sort_by_key(|r| (std::cmp::Reverse(r.position), r.id));
-            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), !r.managed && (r.position as i64) < top)).collect()
+            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), !r.managed && RoleRank::of(r) < top)).collect()
         } else {
             Vec::new()
         };
 
         // "Apps" ▸ runs an app's user command in the chat you're in.
-        let apps_channel = self.current_channel.filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g) && channel_kind::is_text(c.kind) && c.kind != channel_kind::GUILD_MEDIA));
+        let apps_channel = self.viewport_channel().filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g) && channel_kind::is_text(c.kind) && c.kind != channel_kind::GUILD_MEDIA));
         let app_commands = (apps_channel.is_some() && open_sub.is_some_and(|(s, _)| s == Sub::Apps)).then(|| self.context_commands(apps_channel.unwrap_or(g), super::context_apps::USER_COMMAND));
+        let pictures = self.avatar_pictures(&user, Some(g));
         let mut rows = Rows { t: &t, pick: None, other_hovered: false, any: false, new_group: false };
+        let game_open = self.joinable_game(uid).map(|(_, open)| open);
         let mut roles_row: Option<Response> = None;
         let mut move_to_row: Option<Response> = None;
         let mut apps_row: Option<Response> = None;
@@ -1098,99 +1118,116 @@ impl RustCord {
             super::ctx_menu_frame(&t).show(ui, |ui| {
                 ui.set_width(MENU_W - 16.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                rows.item(ui, None, "Profile", false, Pick::Profile);
-                rows.item(ui, None, "Mention", false, Pick::Mention);
-                if !is_me {
-                    rows.item(ui, None, "Message", false, Pick::Message);
-                    rows.item(ui, None, "Add Note", false, Pick::AddNote);
-                    if let Some(label) = nickname_row {
-                        rows.item(ui, None, label, false, Pick::FriendNickname);
-                    }
-                }
-                if in_my_call {
-                    rows.group();
-                    if is_me {
-                        rows.check(ui, "Deafen", deaf, Pick::SelfDeafen);
-                    } else {
-                        rows.begin(ui);
-                        let top = ui.cursor().top();
-                        let mut v = volume;
-                        let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, volume_max);
-                        let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-                        rows.other_hovered |= ui.rect_contains_pointer(slider);
-                        if changed || done {
-                            rows.pick = Some(Pick::Volume(v, done));
+                super::menu_scroll(ui, egui::Id::new(("member_menu_rows", uid, opened)), |ui| {
+                    rows.item(ui, None, "Profile", false, Pick::Profile);
+                    rows.item(ui, None, "Mention", false, Pick::Mention);
+                    if !is_me {
+                        rows.item(ui, None, "Message", false, Pick::Message);
+                        if let Some(open) = game_open {
+                            rows.item(ui, None, if open { "Join" } else { "Ask to Join" }, false, Pick::JoinGame);
                         }
-                        if let Some(mut v) = stream_volume {
+                        rows.item(ui, None, "Add Note", false, Pick::AddNote);
+                        if let Some(label) = nickname_row {
+                            rows.item(ui, None, label, false, Pick::FriendNickname);
+                        }
+                    }
+                    if in_my_call {
+                        rows.group();
+                        if is_me {
+                            rows.check(ui, "Deafen", deaf, Pick::SelfDeafen);
+                        } else {
+                            rows.begin(ui);
                             let top = ui.cursor().top();
-                            let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, volume_max);
+                            let mut v = volume;
+                            let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, volume_max);
                             let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
                             rows.other_hovered |= ui.rect_contains_pointer(slider);
                             if changed || done {
-                                rows.pick = Some(Pick::StreamVolume(v, done));
+                                rows.pick = Some(Pick::Volume(v, done));
                             }
+                            if let Some(mut v) = stream_volume {
+                                let top = ui.cursor().top();
+                                let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, volume_max);
+                                let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
+                                rows.other_hovered |= ui.rect_contains_pointer(slider);
+                                if changed || done {
+                                    rows.pick = Some(Pick::StreamVolume(v, done));
+                                }
+                            }
+                            rows.check(ui, "Mute", local_mute, Pick::LocalMute);
+                            rows.check(ui, "Mute Soundboard", soundboard_mute, Pick::SoundboardMute);
+                            rows.check(ui, "Disable Video", video_disabled, Pick::DisableVideo);
                         }
-                        rows.check(ui, "Mute", local_mute, Pick::LocalMute);
-                        rows.check(ui, "Mute Soundboard", soundboard_mute, Pick::SoundboardMute);
-                        rows.check(ui, "Disable Video", video_disabled, Pick::DisableVideo);
                     }
-                }
-                rows.group();
-                if apps_channel.is_some() {
-                    apps_row = Some(rows.submenu(ui, "Apps", open_sub.is_some_and(|(s, _)| s == Sub::Apps)));
-                }
-                if can_nick {
-                    rows.item(ui, None, "Change Nickname", false, Pick::Nickname);
-                }
-                if !is_me {
-                    rows.item(ui, None, if blocked { "Unblock" } else { "Block" }, false, Pick::Block(!blocked));
-                }
-                if has(permissions::MANAGE_ROLES) && has_roles {
                     rows.group();
-                    roles_row = Some(rows.submenu(ui, "Roles", open_sub.is_some_and(|(s, _)| s == Sub::Roles)));
-                }
-                if their_voice.is_some() {
+                    if apps_channel.is_some() {
+                        apps_row = Some(rows.submenu(ui, "Apps", open_sub.is_some_and(|(s, _)| s == Sub::Apps)));
+                    }
+                    if can_nick {
+                        rows.item(ui, None, "Change Nickname", false, Pick::Nickname);
+                    }
+                    if !is_me {
+                        rows.item(ui, None, if blocked { "Unblock" } else { "Block" }, false, Pick::Block(!blocked));
+                        if !user.system {
+                            rows.item(ui, None, "Report User Profile", true, Pick::Report);
+                        }
+                    }
+                    if has(permissions::MANAGE_ROLES) && has_roles {
+                        rows.group();
+                        roles_row = Some(rows.submenu(ui, "Roles", open_sub.is_some_and(|(s, _)| s == Sub::Roles)));
+                    }
+                    if their_voice.is_some() {
+                        rows.group();
+                        if has(permissions::MUTE_MEMBERS) {
+                            rows.check(ui, "Server Mute", flags.server_mute, Pick::ServerMute(!flags.server_mute));
+                        }
+                        if has(permissions::DEAFEN_MEMBERS) {
+                            rows.check(ui, "Server Deafen", flags.server_deaf, Pick::ServerDeaf(!flags.server_deaf));
+                        }
+                        if !move_rows.is_empty() {
+                            move_to_row = Some(rows.submenu(ui, "Move To", open_sub.is_some_and(|(s, _)| s == Sub::MoveTo)));
+                        }
+                        if has(permissions::MOVE_MEMBERS) || is_me {
+                            rows.item(ui, None, "Disconnect", true, Pick::Disconnect);
+                        }
+                    }
                     rows.group();
-                    if has(permissions::MUTE_MEMBERS) {
-                        rows.check(ui, "Server Mute", flags.server_mute, Pick::ServerMute(!flags.server_mute));
+                    if self.can_mod_view(g) {
+                        rows.item(ui, None, "Open in Mod View", false, Pick::ModView);
                     }
-                    if has(permissions::DEAFEN_MEMBERS) {
-                        rows.check(ui, "Server Deafen", flags.server_deaf, Pick::ServerDeaf(!flags.server_deaf));
+                    if let Some(ch) = thread.filter(|&ch| self.can_remove_thread_member(ch, uid)) {
+                        rows.item(ui, None, if self.is_post(ch) { "Remove from Post" } else { "Remove from Thread" }, true, Pick::RemoveFromThread(ch));
                     }
-                    if !move_rows.is_empty() {
-                        move_to_row = Some(rows.submenu(ui, "Move To", open_sub.is_some_and(|(s, _)| s == Sub::MoveTo)));
+                    if can_timeout {
+                        if timed_out {
+                            rows.item(ui, None, &trf("Remove timeout from {name}", &[("name", &name)]), true, Pick::RemoveTimeout);
+                        } else {
+                            rows.item(ui, None, &trf("Timeout {name}", &[("name", &name)]), true, Pick::Timeout);
+                        }
                     }
-                    if has(permissions::MOVE_MEMBERS) || is_me {
-                        rows.item(ui, None, "Disconnect", true, Pick::Disconnect);
+                    if has(KICK_MEMBERS) && outranks {
+                        rows.item(ui, None, &trf("Kick {name}", &[("name", &name)]), true, Pick::Kick);
                     }
-                }
-                rows.group();
-                if self.can_mod_view(g) {
-                    rows.item(ui, None, "Open in Mod View", false, Pick::ModView);
-                }
-                if let Some(ch) = thread.filter(|&ch| self.can_remove_thread_member(ch, uid)) {
-                    rows.item(ui, None, if self.is_post(ch) { "Remove from Post" } else { "Remove from Thread" }, true, Pick::RemoveFromThread(ch));
-                }
-                if can_timeout {
-                    if timed_out {
-                        rows.item(ui, None, &trf("Remove timeout from {name}", &[("name", &name)]), true, Pick::RemoveTimeout);
-                    } else {
-                        rows.item(ui, None, &trf("Timeout {name}", &[("name", &name)]), true, Pick::Timeout);
+                    // Discord: bot accounts can be kicked but not banned.
+                    if has(BAN_MEMBERS) && outranks && !user.bot {
+                        rows.item(ui, None, &trf("Ban {name}", &[("name", &name)]), true, Pick::Ban);
                     }
-                }
-                if has(KICK_MEMBERS) && outranks {
-                    rows.item(ui, None, &trf("Kick {name}", &[("name", &name)]), true, Pick::Kick);
-                }
-                // Discord: bot accounts can be kicked but not banned.
-                if has(BAN_MEMBERS) && outranks && !user.bot {
-                    rows.item(ui, None, &trf("Ban {name}", &[("name", &name)]), true, Pick::Ban);
-                }
-                if can_transfer {
+                    if can_transfer {
+                        rows.group();
+                        rows.item(ui, None, "Transfer Ownership", true, Pick::Transfer);
+                    }
                     rows.group();
-                    rows.item(ui, None, "Transfer Ownership", true, Pick::Transfer);
-                }
-                rows.group();
-                rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
+                    for (i, (label, _)) in pictures.iter().enumerate() {
+                        rows.item(ui, Some(icon::ZOOM_IN), label, false, Pick::View(i));
+                    }
+                    if self.permissions_viewer() {
+                        rows.item(ui, Some(icon::SHIELD), "Permissions", false, Pick::Permissions);
+                    }
+                    if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
+                        rows.item(ui, Some(icon::LINK), "Copy User URL", false, Pick::CopyUrl);
+                    }
+                    rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
+                });
             });
         });
         ctx.move_to_top(area.response.layer_id);
@@ -1292,16 +1329,28 @@ impl RustCord {
         }
     }
 
-    /// Block `user`, or unblock them.
-    pub(crate) fn set_blocked(&mut self, user: Id, on: bool) {
+    /// Block `user`, or unblock them, from a context menu.
+    /// `location`: what web calls the place it was clicked, when it says.
+    pub(crate) fn set_blocked_from(&mut self, user: Id, on: bool, location: Option<&str>) {
         self.social_own(user);
         let path = format!("/users/@me/relationships/{user}");
         let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
         if on {
-            self.mod_send(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), "");
+            self.mod_send_from(Op::Block { on, name }, Method::PUT, path, Some(json!({ "type": 2 })), location);
         } else {
-            self.mod_send(Op::Block { on, name }, Method::DELETE, path, None, "");
+            self.mod_send_from(Op::Block { on, name }, Method::DELETE, path, None, location);
         }
+    }
+
+    /// The menus' "Mention": into the message box of the chat you're looking at.
+    pub(super) fn mention_in_chat(&mut self, user: Id) {
+        let Some(ch) = self.viewport_channel() else { return };
+        let draft = self.drafts.entry(ch).or_default();
+        if !draft.is_empty() && !draft.ends_with(' ') {
+            draft.push(' ');
+        }
+        draft.push_str(&format!("<@{user}> "));
+        self.compose.focus_composer = true;
     }
 
     /// Carry out a menu row.
@@ -1310,17 +1359,8 @@ impl RustCord {
         let member = format!("/guilds/{g}/members/{uid}");
         match pick {
             Pick::Profile => self.open_profile(user, Some(g), pos),
-            Pick::Mention => {
-                // Into the chat you're looking at, like the voice menu's.
-                if let Some(ch) = self.current_channel {
-                    let draft = self.drafts.entry(ch).or_default();
-                    if !draft.is_empty() && !draft.ends_with(' ') {
-                        draft.push(' ');
-                    }
-                    draft.push_str(&format!("<@{uid}> "));
-                    self.compose.focus_composer = true;
-                }
-            }
+            Pick::Mention => self.mention_in_chat(uid),
+            Pick::JoinGame => self.join_or_ask(uid),
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),
@@ -1340,7 +1380,11 @@ impl RustCord {
                 let nick = self.store.members.get(&(g, uid)).and_then(|m| m.nick.clone()).unwrap_or_default();
                 self.moderation.dialog = Some(Dialog::Nickname { guild: g, user, nick });
             }
-            Pick::Block(on) => self.set_blocked(uid, on),
+            Pick::Block(on) => self.set_blocked_from(uid, on, Some("GuildChannelUserContextMenu")),
+            Pick::Report => {
+                self.store.users.entry(uid).or_insert_with(|| user.clone());
+                self.open_report(super::report::Target::User { user: uid, guild: Some(g) });
+            }
             Pick::Role(role, add) => self.mod_set_role(g, uid, role, add),
             Pick::ServerMute(on) => self.mod_send(Op::Quiet("change their server mute"), Method::PATCH, member, Some(json!({ "mute": on })), ""),
             Pick::ServerDeaf(on) => self.mod_send(Op::Quiet("change their server deafen"), Method::PATCH, member, Some(json!({ "deaf": on })), ""),
@@ -1361,6 +1405,13 @@ impl RustCord {
             Pick::Kick => self.moderation.dialog = Some(Dialog::Kick { guild: g, user, reason: String::new() }),
             Pick::Ban => self.moderation.dialog = Some(Dialog::Ban { guild: g, user, reason: None, other: String::new(), history: 3600, history_open: false, error: false }),
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
+            Pick::View(i) => {
+                if let Some((_, link)) = self.avatar_pictures(&user, Some(g)).into_iter().nth(i) {
+                    self.view_picture(link);
+                }
+            }
+            Pick::Permissions => self.open_permissions(super::permissions_view::Subject::Member(g, uid)),
+            Pick::CopyUrl => self.ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid)),
             Pick::ModView => self.open_mod_view(g, user),
             Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }
@@ -1378,7 +1429,7 @@ impl RustCord {
         let mut recount: Option<(Id, u32)> = None;
         // Transfer Ownership: start it, send it (code, verification), or email the code again.
         let mut transfer_start: Option<(Id, User)> = None;
-        let mut transfer_send: Option<(Id, User, Option<String>, Option<(String, String, String)>)> = None;
+        let mut transfer_send: Option<(Id, User, Option<String>)> = None;
         let mut transfer_resend: Option<(Id, User)> = None;
         let busy = self.mod_transfer_busy();
         match &mut dialog {
@@ -1400,11 +1451,15 @@ impl RustCord {
                 });
                 close |= a.cancel;
                 if a.go || enter {
-                    let n = nick.trim();
-                    let value = if n.is_empty() { Value::Null } else { json!(n) };
+                    let n = nick.as_str();
                     // Yours goes through @me (Change Nickname); others' need Manage Nicknames.
                     let who = if Some(uid) == self.store.me_id() { "@me".to_string() } else { uid.to_string() };
-                    send = Some((Op::Nick { guild: g, user: uid }, Method::PATCH, format!("/guilds/{g}/members/{who}"), Some(json!({ "nick": value })), String::new()));
+                    // As web: only a changed one is sent, and an empty one resets it.
+                    if n != self.store.members.get(&(g, uid)).and_then(|m| m.nick.as_deref()).unwrap_or("") {
+                        send = Some((Op::Nick { guild: g, user: uid }, Method::PATCH, format!("/guilds/{g}/members/{who}"), Some(json!({ "nick": n })), String::new()));
+                    } else {
+                        close = true;
+                    }
                 }
             }
             Dialog::Timeout { guild, user, secs, reason } => {
@@ -1424,10 +1479,9 @@ impl RustCord {
                 });
                 close |= a.cancel;
                 if a.go {
-                    let until = now_unix() + *secs;
-                    let iso = chrono::DateTime::from_timestamp(until, 0).map(|d| d.to_rfc3339()).unwrap_or_default();
+                    let (until, body) = timeout_for(chrono::Utc::now(), *secs);
                     let op = Op::Timeout { guild: g, user: uid, until: Some(until), name };
-                    send = Some((op, Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(json!({ "communication_disabled_until": iso })), reason.clone()));
+                    send = Some((op, Method::PATCH, format!("/guilds/{g}/members/{uid}"), Some(body), reason.clone()));
                 }
             }
             Dialog::Kick { guild, user, reason } => {
@@ -1442,7 +1496,7 @@ impl RustCord {
                 });
                 close |= a.cancel;
                 if a.go {
-                    send = Some((Op::Kick { guild: g, user: uid, name }, Method::DELETE, format!("/guilds/{g}/members/{uid}"), None, reason.clone()));
+                    send = Some((Op::Kick { guild: g, user: uid, name }, Method::DELETE, kick_path(g, uid, reason), None, String::new()));
                 }
             }
             Dialog::Ban { guild, user, reason, other, history, history_open, error } => {
@@ -1624,62 +1678,21 @@ impl RustCord {
                 close = (close || a.cancel) && !busy;
                 if (a.go || enter) && !busy {
                     *error = None;
-                    transfer_send = Some((g, user.clone(), Some(code.trim().to_string()), None));
+                    transfer_send = Some((g, user.clone(), Some(code.trim().to_string())));
                 }
                 if resend && !busy {
                     transfer_resend = Some((g, user.clone()));
-                }
-            }
-            Dialog::TransferMfa { guild, user, code, ticket, methods, kind, typed, error } => {
-                let (g, uid) = (*guild, user.id);
-                let mut enter = false;
-                let a = modal(ctx, &t, "Verify it's you", ("Confirm", Btn::Primary, !busy && !typed.trim().is_empty()), |ui| {
-                    if methods.len() > 1 {
-                        for m in methods.iter() {
-                            let title = match m.as_str() {
-                                "totp" => "Authenticator app code",
-                                "backup" => "Backup code",
-                                _ => "Password",
-                            };
-                            if radio_row(ui, &t, title, kind == m) && kind != m {
-                                *kind = m.clone();
-                                typed.clear();
-                            }
-                        }
-                        ui.add_space(12.0);
-                    }
-                    let (title, secret) = match kind.as_str() {
-                        "totp" => ("6-DIGIT CODE FROM YOUR AUTHENTICATOR APP", false),
-                        "backup" => ("8-DIGIT BACKUP CODE", false),
-                        _ => ("PASSWORD", true),
-                    };
-                    label(ui, &t, title);
-                    let r = secret_box(ui, &t, egui::Id::new(("mod_transfer_mfa", uid.0)), typed, secret);
-                    if ui.memory(|m| m.focused().is_none()) {
-                        r.request_focus();
-                    }
-                    enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    if let Some(e) = error.as_deref() {
-                        ui.add_space(6.0);
-                        ui.add(Label::new(RichText::new(e).size(13.0).color(t.danger)).wrap());
-                    }
-                });
-                close = (close || a.cancel) && !busy;
-                if (a.go || enter) && !busy && !typed.trim().is_empty() {
-                    *error = None;
-                    let answer = super::settings::mfa_answer(kind, typed);
-                    transfer_send = Some((g, user.clone(), code.clone(), Some((ticket.clone(), kind.clone(), answer))));
                 }
             }
         }
         if let Some((g, user)) = transfer_start {
             self.mod_transfer(g, user);
         }
-        if let Some((g, user, code, mfa)) = transfer_send {
-            self.mod_transfer_send(g, user, code, mfa);
+        if let Some((g, user, code)) = transfer_send {
+            self.mod_transfer_send(g, user, code);
         }
         if let Some((g, user)) = transfer_resend {
-            self.mod_send_verified(Op::TransferCode { guild: g, user, resend: true }, Method::PUT, format!("/guilds/{g}/pincode"), None, None);
+            self.mod_send_once(Op::TransferCode { guild: g, user, resend: true }, Method::PUT, format!("/guilds/{g}/pincode"), None);
         }
         if let Some((g, days)) = recount {
             self.mod_send(Op::PruneCount { guild: g, days }, Method::GET, format!("/guilds/{g}/prune?days={days}"), None, "");
@@ -1697,6 +1710,16 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kick_and_timeout_are_written_as_web_does() {
+        assert_eq!(kick_path(Id(1), Id(2), " spam & ads "), "/guilds/1/members/2?reason=spam%20%26%20ads");
+        assert_eq!(kick_path(Id(1), Id(2), "  "), "/guilds/1/members/2");
+        let now = chrono::DateTime::from_timestamp_millis(1_700_000_000_123).unwrap();
+        let (until, body) = timeout_for(now, 60);
+        assert_eq!(until, 1_700_000_060);
+        assert_eq!(body.to_string(), r#"{"communication_disabled_until":"2023-11-14T22:14:20.123Z"}"#);
+    }
 
     /// "Move To" and dragging offer the other voice and stage channels you can
     /// view and connect to, in sidebar order, and only with Move Members.

@@ -23,6 +23,8 @@ pub enum Inline {
     /// `<@$id>`: a game.
     Game(Id),
     Emoji { name: String, id: Id, animated: bool },
+    /// `<sound:guild:sound>`, a Soundmoji; server 0 is Discord's own sounds.
+    Sound { guild: Id, sound: Id },
     /// A Unicode emoji sequence, drawn as a Twemoji image.
     Unicode { seq: String, style: Style },
     Timestamp { unix: i64, style: char },
@@ -275,6 +277,9 @@ fn parse_angle(chars: &[char]) -> Option<(Inline, usize)> {
             None => (t, 'f'),
         };
         Inline::Timestamp { unix: unix.parse().ok()?, style }
+    } else if let Some(s) = inner.strip_prefix("sound:") {
+        let (guild, sound) = s.split_once(':')?;
+        Inline::Sound { guild: digits(guild)?, sound: digits(sound)? }
     } else if inner.starts_with(':') || inner.starts_with("a:") {
         let animated = inner.starts_with("a:");
         let body = inner.trim_start_matches("a:").trim_start_matches(':');
@@ -467,6 +472,14 @@ pub fn is_emoji_only(blocks: &[Block]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soundmoji_are_read_and_bad_ones_stay_text() {
+        let v = parse_inline("<sound:0:12><sound:5:6>", &mut 0);
+        assert_eq!(v, vec![Inline::Sound { guild: Id(0), sound: Id(12) }, Inline::Sound { guild: Id(5), sound: Id(6) }]);
+        let bad = parse_inline("<sound:12> <sound:a:1>", &mut 0);
+        assert!(bad.iter().all(|i| !matches!(i, Inline::Sound { .. })));
+    }
 
     #[test]
     fn discord_links_are_read_as_discord_web_reads_them() {

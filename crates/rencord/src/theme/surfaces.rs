@@ -73,6 +73,7 @@ const SURFACES: &[(&str, &[&[Class]], bool)] = &[
     ("bg_message", MESSAGE, false),
     ("bg_message_hover", MESSAGE, true),
     ("bg_card", &[&[class("embedFull")]], false),
+    ("surface_high", &[&[Class { base: "user-profile-popout", companions: &[], preferred: false, hashed: false }]], false),
 ];
 
 /// The surfaces that lie on the page itself in RustCord, so over a theme's
@@ -218,6 +219,13 @@ pub(super) fn translate(css: &str, theme: &str, vars: &HashMap<String, String>, 
         // the picture's own filter.
         let panels = filters.iter().filter_map(|(_, d)| d.as_ref()).map(|d| d.value).fold(Backdrop::default(), |a, b| if b.blur > a.blur { b } else { a });
         t.backdrop = if panels.is_plain() { roots[at].filter.as_ref().map_or(panels, |d| d.value) } else { panels };
+    } else if t.wallpaper.is_none() {
+        // No picture, `body` cleared and nothing on the page's root painted:
+        // a theme for a see-through window, which shows through where the
+        // theme clears Discord's surfaces (the rest keep Discord's colours).
+        let colours = || roots.iter().filter_map(|r| r.colour.as_ref());
+        let body = roots.iter().find(|r| r.key == "body").and_then(|r| r.colour.as_ref());
+        t.clear_window = body.is_some() && colours().all(|d| d.value[3] == 0);
     }
 
     for (i, (slot, _, _)) in SURFACES.iter().enumerate() {
@@ -323,7 +331,7 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
 /// last `.theme-…` it names, if any, is the light one for the light base, a
 /// dark one for a dark base (every dark theme's rules count for the others,
 /// as with variables).
-fn for_theme(selector: &str, class: &str) -> bool {
+pub(super) fn for_theme(selector: &str, class: &str) -> bool {
     let lower = selector.to_ascii_lowercase();
     let Some(i) = lower.rfind(".theme-") else { return true };
     let name = &lower[i + 1..];

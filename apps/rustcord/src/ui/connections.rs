@@ -90,6 +90,15 @@ fn add_icon(kind: &str) -> Option<egui::ImageSource<'static>> {
     Some(egui::ImageSource::Bytes { uri: format!("bytes://conn-add-{kind}.{ext}").into(), bytes: Bytes::Static(bytes) })
 }
 
+pub fn platform_name(kind: &str) -> Option<&'static str> {
+    PLATFORMS.iter().find(|p| p.0 == kind).map(|p| p.1)
+}
+
+/// Platforms a Linked Role can ask for.
+pub fn linkable() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PLATFORMS.iter().filter(|p| !matches!(p.2, Flow::App(_))).map(|p| (p.0, p.1))
+}
+
 /// A connection's logo: Discord's icon, else the profile one.
 pub fn logo(kind: &str) -> Option<egui::ImageSource<'static>> {
     add_icon(kind).or_else(|| super::brand_icons::connection(kind))
@@ -216,7 +225,16 @@ impl RustCord {
             self.api_get_once("conn:apps", format!("/applications/public?{}", ids.iter().map(|a| format!("application_ids={a}")).collect::<Vec<_>>().join("&")));
         }
 
-        // Your connections.
+        // Your connections: READY brought them; the page asks again as it opens, as web's does.
+        if !self.demo {
+            let shown = egui::Id::new("connections_page_shown");
+            let pass = ui.ctx().cumulative_pass_nr();
+            if ui.data(|d| d.get_temp::<u64>(shown)).is_none_or(|last| pass > last + 1) {
+                self.api_refresh("us:connections", "/users/@me/connections");
+            }
+            ui.data_mut(|d| d.insert_temp(shown, pass));
+        }
+        self.api_get_once("us:connections", "/users/@me/connections");
         let list = match self.api_results.get("us:connections") {
             Some(Ok(Value::Array(a))) => a.clone(),
             Some(Err(e)) => {
@@ -247,11 +265,7 @@ impl RustCord {
         if let Some((kind, id, body)) = patch {
             if let Some(Ok(Value::Array(a))) = self.api_results.get_mut("us:connections") {
                 for c in a.iter_mut().filter(|c| c["id"].as_str() == Some(id.as_str()) && c["type"].as_str() == Some(kind.as_str())) {
-                    if let (Some(c), Some(b)) = (c.as_object_mut(), body.as_object()) {
-                        for (k, v) in b {
-                            c.insert(k.clone(), v.clone());
-                        }
-                    }
+                    apply_switch(c, &body);
                 }
             }
             self.api("us:conn-patch", Method::PATCH, format!("/users/@me/connections/{kind}/{}", urlencoding(&id)), Some(body));
@@ -265,6 +279,7 @@ impl RustCord {
     fn connection_answers(&mut self, ui: &Ui, dialogs: &mut Dialogs) {
         if let Some(Err(e)) = self.api_take("us:conn-patch") {
             self.toast(crate::i18n::trf("Couldn't change that connection: {e}", &[("e", &e)]), true);
+            self.api_results.remove("us:connections");
         }
         for (kind, name, _) in PLATFORMS {
             let Some(result) = self.api_take(&format!("conn:auth:{kind}")) else { continue };
@@ -326,13 +341,22 @@ impl RustCord {
         }
     }
 
+    /// Link an account from elsewhere than this page (a Linked Role asks for it):
+    /// its sign-in, or the page here for the platforms that ask something first.
+    pub(super) fn link_platform(&mut self, ctx: &egui::Context, kind: &str) {
+        match PLATFORMS.iter().find(|p| p.0 == kind).map(|p| p.2) {
+            Some(Flow::Browser) => self.start_connection(kind, None),
+            _ => {
+                self.settings_open = true;
+                self.settings_tab = crate::app::SettingsTab::Connections;
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// Ask Discord where to sign in, then open it (see the module notes).
     fn start_connection(&mut self, kind: &str, handle: Option<&str>) {
-        let mut path = format!("/connections/{kind}/authorize");
-        if let Some(h) = handle {
-            path.push_str(&format!("?handle={}", urlencoding(h)));
-        }
-        self.api(&format!("conn:auth:{kind}"), Method::GET, path, None);
+        self.api(&format!("conn:auth:{kind}"), Method::GET, authorize_path(kind, handle), None);
     }
 
     /// Riot Games / Battle.net: their own linking page, from their app's details.
@@ -419,14 +443,14 @@ impl RustCord {
             // Switches: 24 tall rows, 20 apart.
             let mut rows: Vec<(&str, String, bool, Value)> = Vec::new();
             let visible = c["visibility"].as_u64().unwrap_or(0) == 1;
-            rows.push(("visibility", crate::i18n::tr("Display on profile").into(), visible, json!(if visible { 0 } else { 1 })));
+            rows.push(("visibility", crate::i18n::tr("Display on profile").into(), visible, json!(!visible)));
             if kind == "spotify" {
                 let on = c["show_activity"].as_bool().unwrap_or(false);
                 rows.push(("show_activity", crate::i18n::tr("Display Spotify as your status").into(), on, json!(!on)));
             }
             if !meta_lines.is_empty() || c.get("metadata_visibility").is_some_and(|v| !v.is_null()) && !c["metadata"].is_null() {
                 let on = c["metadata_visibility"].as_u64().unwrap_or(0) == 1;
-                rows.push(("metadata_visibility", crate::i18n::tr("Display details on profile").into(), on, json!(if on { 0 } else { 1 })));
+                rows.push(("metadata_visibility", crate::i18n::tr("Display details on profile").into(), on, json!(!on)));
             }
             let n = rows.len();
             for (i, (key, label, on, flipped)) in rows.into_iter().enumerate() {
@@ -674,9 +698,37 @@ fn dialog_buttons(ui: &mut Ui, t: &Theme, cancel: &str, action: &str, enabled: b
     (c, a)
 }
 
+/// Web asks with the question mark there even when nothing follows it.
+fn authorize_path(kind: &str, handle: Option<&str>) -> String {
+    let handle = handle.map(|h| format!("handle={}", urlencoding(h))).unwrap_or_default();
+    format!("/connections/{kind}/authorize?{handle}")
+}
+
+/// Show a switch's new value at once: web sends true or false, Discord lists 1 or 0 for the visibilities.
+fn apply_switch(connection: &mut Value, body: &Value) {
+    let (Some(c), Some(b)) = (connection.as_object_mut(), body.as_object()) else { return };
+    for (k, v) in b {
+        let v = match v.as_bool() {
+            Some(on) if k.ends_with("visibility") => json!(u8::from(on)),
+            _ => v.clone(),
+        };
+        c.insert(k.clone(), v);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorize_paths_and_switches_are_written_as_web_writes_them() {
+        assert_eq!(authorize_path("github", None), "/connections/github/authorize?");
+        assert_eq!(authorize_path("bluesky", Some("a.b")), "/connections/bluesky/authorize?handle=a.b");
+        let mut c = json!({ "visibility": 0, "show_activity": true });
+        apply_switch(&mut c, &json!({ "visibility": true }));
+        apply_switch(&mut c, &json!({ "show_activity": false }));
+        assert_eq!(c, json!({ "visibility": 1, "show_activity": false }));
+    }
 
     #[test]
     fn handles_like_discord_accepts() {

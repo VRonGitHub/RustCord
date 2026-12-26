@@ -10,10 +10,39 @@
 //! effects, text, blend modes, merge paths (drawn as plain shapes).
 
 use serde_json::Value;
+use std::borrow::Cow;
 use tiny_skia::{
     Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, MaskType, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Point,
     RadialGradient, Shader, SpreadMode, Stroke, Transform,
 };
+
+/// The animation in a file: the whole of it, or (Discord's gift boxes) what
+/// a script of its web client passes to `JSON.parse('…')`. The script is only
+/// read, never run.
+pub fn json_of(bytes: &[u8]) -> Result<Cow<'_, [u8]>, String> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    const CALL: &str = "JSON.parse('";
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let mut rest = text.find(CALL).map(|i| text[i + CALL.len()..].chars()).ok_or("no animation in this file")?;
+    let mut out = String::with_capacity(text.len());
+    let hex = |rest: &mut std::str::Chars, n: usize| u32::from_str_radix(&rest.by_ref().take(n).collect::<String>(), 16).ok().and_then(char::from_u32).ok_or("a broken escape in the animation");
+    loop {
+        match rest.next().ok_or("the animation breaks off")? {
+            '\'' => return Ok(Cow::Owned(out.into_bytes())),
+            '\\' => match rest.next().ok_or("the animation breaks off")? {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'u' => out.push(hex(&mut rest, 4)?),
+                'x' => out.push(hex(&mut rest, 2)?),
+                c => out.push(c),
+            },
+            c => out.push(c),
+        }
+    }
+}
 
 /// A parsed animation: its frame rate, frame range, size and layers.
 pub struct Animation {
@@ -730,6 +759,17 @@ fn render_layers(root: &Value, layers: &[Value], frame: f64, tf: Transform, opac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animation_comes_out_of_a_script() {
+        let plain = br#" {"v":"5"}"#;
+        assert_eq!(json_of(plain).unwrap().as_ref(), plain, "a plain file as it is");
+        let script = r#"(this.chunk=[]).push([[7],{1(e){e.exports=JSON.parse('{"nm":"it\'s \\"big\\" \u00e9\x41","n":1}')}}]);"#;
+        assert_eq!(std::str::from_utf8(&json_of(script.as_bytes()).unwrap()).unwrap(), r#"{"nm":"it's \"big\" éA","n":1}"#);
+        for broken in ["", "<html>", "JSON.parse('{", "JSON.parse('\\", "JSON.parse('\\u12"] {
+            assert!(json_of(broken.as_bytes()).is_err(), "{broken}");
+        }
+    }
 
     #[test]
     fn draws_a_moving_red_circle() {

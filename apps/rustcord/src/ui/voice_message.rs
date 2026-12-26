@@ -101,6 +101,9 @@ impl RustCord {
         let busy = self.voice_messages.hold.is_some() || self.voice_messages.finishing.is_some();
         let b = b.on_hover_cursor(CursorIcon::PointingHand);
         let b = if busy { b } else { b.on_hover_text(tr("Hold to record")) };
+        if let Some(hold) = self.voice_messages.hold.as_mut().filter(|h| h.by_key && h.channel == ch && b.clicked()) {
+            hold.send = true;
+        }
         if !busy && b.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
             self.start_voice_message(ui.ctx(), ch, r.center());
         }
@@ -153,8 +156,9 @@ impl RustCord {
         let hint_font = FontId::proportional(14.0);
         let hint_colour = if cancelling { t.danger } else { t.text_muted };
         let room = (row.right() - 8.0 - (x + 16.0)).max(0.0);
-        let short = tr(hold.gesture.hint(full));
-        let long = (!cancelling && !full).then(|| format!("{short} · {}", tr("Drag away or press Esc to cancel")));
+        let short = tr(if hold.by_key { "Press Enter to send" } else { hold.gesture.hint(full) });
+        let cancel = if hold.by_key { "Press Esc to cancel" } else { "Drag away or press Esc to cancel" };
+        let long = (!cancelling && !full).then(|| format!("{short} · {}", tr(cancel)));
         let layout = |text: String| ui.fonts(|f| f.layout_no_wrap(text, hint_font.clone(), hint_colour));
         let galley = long.map(layout).filter(|g| g.size().x + 16.0 + 60.0 <= room).or_else(|| Some(layout(short.to_string())).filter(|g| g.size().x <= room));
         let wave_right = match galley {

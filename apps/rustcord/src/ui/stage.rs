@@ -10,7 +10,7 @@ use super::{paint_avatar, paint_text_emoji};
 use crate::app::RustCord;
 use crate::store::StageRole;
 use crate::style::{bold_font, overlay, Theme};
-use discord::model::{channel_kind, permissions, Id};
+use discord::model::{channel_kind, permissions, Id, PermissionOverwrite};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke, Ui};
 use serde_json::json;
 
@@ -35,6 +35,9 @@ pub struct StageUi {
     starting: Option<Id>,
     /// Your own last role on the Stage you're in, to notice an invite.
     my_role: Option<(Id, StageRole)>,
+    /// "Requests to Speak", open above its button: (the Stage, the button, the
+    /// frame it opened).
+    hands: Option<(Id, Rect, u64)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,22 @@ pub enum StageAct {
     Start(Id),
     Edit(Id),
     End(Id),
+}
+
+/// Whether @everyone may ask to speak on a Stage: their role's permissions,
+/// then the channel's own for them.
+fn everyone_may_ask(role: u64, own: Option<&PermissionOverwrite>) -> bool {
+    let (allow, deny) = own.map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
+    (role & !deny | allow) & REQUEST_TO_SPEAK != 0
+}
+
+/// The channel's permissions for @everyone with asking to speak allowed or not
+/// (web module 849736), the rest as it was.
+fn ask_overwrite(guild: Id, own: Option<&PermissionOverwrite>, on: bool) -> serde_json::Value {
+    let (allow, deny) = own.map_or((0, 0), |o| (o.allow_bits(), o.deny_bits()));
+    let bit = REQUEST_TO_SPEAK;
+    let (allow, deny) = if on { (allow | bit, deny & !bit) } else { (allow & !bit, deny | bit) };
+    json!({ "id": guild.to_string(), "type": 0, "allow": allow.to_string(), "deny": deny.to_string() })
 }
 
 fn now_iso() -> String {
@@ -243,7 +262,7 @@ impl RustCord {
 
     /// The Stage's dialogs and the answers to its requests. Every frame.
     pub fn stage_dialogs_ui(&mut self, ctx: &egui::Context) {
-        for tag in ["stage:voice", "stage:invite", "stage:audience", "stage:audience-media", "stage:end", "stage:edit"] {
+        for tag in ["stage:voice", "stage:invite", "stage:audience", "stage:audience-media", "stage:end", "stage:edit", "stage:asking"] {
             if let Some(Err(e)) = self.api_take(tag) {
                 self.toast(e, true);
             }
@@ -293,6 +312,81 @@ impl RustCord {
             }
         }
         self.stage_topic_dialog(ctx, &t);
+        self.stage_hands_ui(ctx, &t);
+    }
+
+    /// The hands raised on `channel`, in the order they went up.
+    fn raised_hands(&self, channel: Id) -> Vec<Id> {
+        let asked = self.store.voice.get(&channel).into_iter().flatten().map(|u| (self.store.voice_flags_in(channel, *u), *u));
+        let mut hands: Vec<(i64, Id)> = asked.filter(|(f, _)| f.stage_role() == StageRole::Requested).map(|(f, u)| (f.hand_at, u)).collect();
+        hands.sort_unstable();
+        hands.into_iter().map(|(_, u)| u).collect()
+    }
+
+    /// A moderator's "Requests to Speak": whether @everyone may ask, and who
+    /// has asked, each to be invited.
+    fn stage_hands_ui(&mut self, ctx: &egui::Context, t: &Theme) {
+        let Some((ch, anchor, opened)) = self.stage_ui.hands else { return };
+        let Some((guild, own)) = self.store.channels.get(&ch).and_then(|c| {
+            let g = c.guild_id?;
+            Some((g, c.permission_overwrites.iter().find(|o| o.id == g).cloned()))
+        }) else {
+            self.stage_ui.hands = None;
+            return;
+        };
+        if !self.stage_moderator(ch) || self.my_stage().is_none_or(|(c, _)| c != ch) {
+            self.stage_ui.hands = None;
+            return;
+        }
+        let role = self.store.guilds.get(&guild).and_then(|g| g.guild.roles.iter().find(|r| r.id == guild)).map_or(0, |r| r.permission_bits());
+        let open_to_all = everyone_may_ask(role, own.as_ref());
+        let hands = self.raised_hands(ch);
+        let saving = self.api_busy("stage:asking");
+        let (mut toggle, mut invite) = (false, None);
+        let area = egui::Area::new(egui::Id::new("stage_hands")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor.left_top() - vec2(0.0, 8.0)).constrain(true).show(ctx, |ui| {
+            super::ctx_menu_frame(t).inner_margin(Margin::same(16.0)).show(ui, |ui| {
+                ui.set_width(300.0);
+                ui.label(RichText::new(crate::i18n::trf("Requests to Speak — {numHands}", &[("numHands", &hands.len())])).font(bold_font(16.0)).color(t.header_primary));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(crate::i18n::tr("@everyone can request to speak")).font(crate::style::medium(14.0)).color(t.text_normal));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut on = open_to_all;
+                        ui.add_enabled_ui(!saving, |ui| toggle = super::toggle_switch(ui, &mut on, t).clicked());
+                    });
+                });
+                ui.add_space(12.0);
+                if hands.is_empty() {
+                    ui.label(RichText::new(crate::i18n::tr("Requests to speak will show up here.")).size(14.0).color(t.text_muted));
+                }
+                crate::ui::scroll::vertical().max_height(280.0).show(ui, |ui| {
+                    for user in &hands {
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                        let person = self.store.users.get(user);
+                        let av = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), vec2(32.0, 32.0));
+                        paint_avatar(ui, av, person.map(|u| self.avatar_in(Some(guild), u, 64, false)), person.map_or("?", |u| u.display_name()));
+                        let name = self.store.nick_in(Some(guild), Some(ch), *user).or_else(|| person.map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
+                        let button = Rect::from_min_max(pos2(row.right() - 76.0, row.center().y - 16.0), pos2(row.right(), row.center().y + 16.0));
+                        ui.painter_at(row.with_max_x(button.left() - 8.0)).text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, name, FontId::proportional(15.0), t.text_normal);
+                        let mut at = ui.new_child(egui::UiBuilder::new().max_rect(button));
+                        if Button::primary("Invite").size(super::button::Size::Sm).width(76.0).show(&mut at, t).clicked() {
+                            invite = Some(*user);
+                        }
+                    }
+                });
+            });
+        });
+        if toggle {
+            self.api("stage:asking", reqwest::Method::PUT, format!("/channels/{ch}/permissions/{guild}"), Some(ask_overwrite(guild, own.as_ref(), !open_to_all)));
+        }
+        if let Some(user) = invite {
+            self.stage_act(StageAct::InviteToSpeak(ch, user));
+        }
+        let rect = area.response.rect;
+        let away = ctx.cumulative_pass_nr() > opened && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p) && !anchor.contains(p)));
+        if away || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.stage_ui.hands = None;
+        }
     }
 
     fn stage_topic_dialog(&mut self, ctx: &egui::Context, t: &Theme) {
@@ -342,7 +436,7 @@ impl RustCord {
                     self.join_voice(ch);
                 }
                 self.stage_ui.starting = Some(ch);
-                let body = json!({ "channel_id": ch.to_string(), "topic": topic, "privacy_level": GUILD_ONLY, "guild_scheduled_event_id": null, "send_start_notification": d.notify && can_notify });
+                let body = json!({ "channel_id": ch.to_string(), "topic": topic, "privacy_level": GUILD_ONLY, "send_start_notification": d.notify && can_notify });
                 self.api("stage:start", reqwest::Method::POST, "/stage-instances", Some(body));
             }
             return;
@@ -423,7 +517,7 @@ impl RustCord {
             let cell = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * CELL, top + 24.0 + (i / cols) as f32 * CELL), vec2(CELL, CELL));
             let user = self.store.users.get(uid).cloned();
             let av = Rect::from_center_size(pos2(cell.center().x, cell.top() + 30.0), vec2(48.0, 48.0));
-            paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(64)), user.as_ref().map_or("?", |u| u.display_name()));
+            paint_avatar(ui, av, user.as_ref().map(|u| self.avatar_in(gid, u, 64, false)), user.as_ref().map_or("?", |u| u.display_name()));
             if *at != 0 {
                 let badge = Rect::from_center_size(av.left_top() + vec2(6.0, 6.0), vec2(22.0, 22.0));
                 p.circle_filled(badge.center(), 11.0, t.accent);
@@ -457,6 +551,26 @@ impl RustCord {
         let can_request = self.stage_perms(channel) & REQUEST_TO_SPEAK != 0;
         let cy = bar.center().y;
         let mut x = bar.left() + 60.0;
+        // (A moderator's list of raised hands, with how many there are.)
+        if moderator {
+            let count = self.raised_hands(channel).len();
+            let b = Rect::from_min_size(pos2(x, cy - 18.0), vec2(36.0, 36.0));
+            let r = ui.interact(b, egui::Id::new("stage_hands_button"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr("Open Raised Hands List"));
+            let open = self.stage_ui.hands.is_some();
+            ui.painter().rect_filled(b, 8.0, overlay(if r.hovered() || open { 0.24 } else { 0.16 }));
+            let hand = super::add_server::tinted_svg("hand-request-speak", HAND_SVG, Color32::WHITE);
+            egui::Image::new(hand).fit_to_exact_size(vec2(18.0, 18.0)).paint_at(ui, Rect::from_center_size(b.center(), vec2(18.0, 18.0)));
+            if count > 0 {
+                let c = b.right_top() + vec2(-4.0, 4.0);
+                ui.painter().circle_filled(c, 8.0, t.danger);
+                ui.painter().text(c, Align2::CENTER_CENTER, count.min(99), bold_font(10.0), Color32::WHITE);
+            }
+            if r.on_hover_text(crate::i18n::tr("Open Raised Hands List")).clicked() {
+                self.stage_ui.hands = (!open).then(|| (channel, b, ui.ctx().cumulative_pass_nr()));
+            }
+            x += 44.0;
+        }
         let mut button = |ui: &mut Ui, id: &str, label: &str, on: bool, enabled: bool, danger: bool, hand: bool| -> bool {
             let text = crate::i18n::tr(label);
             let w = ui.painter().layout_no_wrap(text.to_string(), bold_font(13.0), Color32::WHITE).size().x + if hand { 46.0 } else { 24.0 };
@@ -509,5 +623,24 @@ impl RustCord {
         if let Some(a) = act {
             self.stage_act(a);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asking_to_speak_is_one_bit_of_everyones_permissions() {
+        let g = Id(7);
+        let own = |allow: u64, deny: u64| PermissionOverwrite { id: g, kind: json!(0), allow: allow.to_string(), deny: deny.to_string() };
+        assert!(everyone_may_ask(REQUEST_TO_SPEAK, None));
+        assert!(!everyone_may_ask(0, None));
+        assert!(!everyone_may_ask(REQUEST_TO_SPEAK, Some(&own(0, REQUEST_TO_SPEAK))));
+        assert!(everyone_may_ask(0, Some(&own(REQUEST_TO_SPEAK, 0))));
+        // The channel's other permissions for them stay.
+        let before = own(1024 | REQUEST_TO_SPEAK, 2048);
+        assert_eq!(ask_overwrite(g, Some(&before), false), json!({ "id": "7", "type": 0, "allow": "1024", "deny": (2048 | REQUEST_TO_SPEAK).to_string() }));
+        assert_eq!(ask_overwrite(g, None, true), json!({ "id": "7", "type": 0, "allow": REQUEST_TO_SPEAK.to_string(), "deny": "0" }));
     }
 }

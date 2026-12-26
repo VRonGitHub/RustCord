@@ -780,6 +780,7 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
     let can_save = list_path().is_some();
     let mut asked_for_list: Option<Instant> = None;
     let mut playing: Option<Playing> = None;
+    let mut looked = false;
     let mut streaming = false;
     loop {
         // Discord's list, once a day (a download that didn't come is asked
@@ -794,7 +795,9 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
         }
         let processes = os::processes();
         let now = scan(&processes, &catalog, &games, playing.as_ref(), os::users);
-        if now != playing {
+        // (The first look is told even when it finds nothing.)
+        let first = !std::mem::replace(&mut looked, true);
+        if first || now != playing {
             playing = now;
             tell(Report::Playing(playing.clone()));
         }
@@ -829,6 +832,8 @@ pub struct Games {
     pub on: bool,
     pub registered: Vec<Registered>,
     pub playing: Option<Playing>,
+    /// The thread has looked at least once: with no game above, none runs.
+    pub looked: bool,
     /// The running programs for "Add it!" (None until the thread answers).
     pub programs: Option<Vec<Program>>,
     /// "Add it!" is open: the program picked, and the name typed.
@@ -873,6 +878,7 @@ impl Games {
             match r {
                 Report::Playing(p) => {
                     self.playing = p;
+                    self.looked = true;
                     out.playing = true;
                 }
                 Report::ListDue(etag) => out.list_due = Some(etag),

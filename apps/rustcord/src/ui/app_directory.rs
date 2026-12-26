@@ -1,13 +1,13 @@
 //! Discord's App Directory, natively (the server menu's "App Directory"):
 //! Discord's featured collections, search, an app's page, and adding it to
-//! the server through Discord's own authorize call.
+//! the server through the authorise window (`authorize`).
 
 use crate::app::RustCord;
 use crate::style::{bold, icon, Theme};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align, Align2, FontId, Frame, Key, Layout, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
 use reqwest::Method;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// What the App Directory remembers between frames.
 #[derive(Clone, Default)]
@@ -19,6 +19,8 @@ struct Dir {
     typed_at: f64,
     /// The app whose page is open.
     app: Option<Value>,
+    /// A link named an app and Discord hasn't answered about it yet.
+    fetching: bool,
 }
 
 fn state_id() -> egui::Id {
@@ -26,47 +28,67 @@ fn state_id() -> egui::Id {
 }
 
 const COLLECTIONS: &str = "ad:collections";
+const APP: &str = "ad:app";
 const SEARCH: &str = "ad:search";
-const AUTHORIZE: &str = "ad:authorize";
+
+pub(super) fn collections_path(surface: u8, locale: &str) -> String {
+    format!("/application-directory-static/collections?surface={surface}&active_state=1&platform=4&locale={locale}&cache=true")
+}
+
+fn search_path(query: &str, guild: Option<Id>, locale: &str) -> String {
+    let guild = guild.map(|g| format!("&guild_id={g}")).unwrap_or_default();
+    format!("/application-directory-static/search?query={}{guild}&page=1&page_size=30&locale={locale}&source=0", discord::http::url_encode(query))
+}
+
+pub(super) fn directory_locale() -> String {
+    discord::http::account_locale().unwrap_or_else(|| "en-US".to_string())
+}
 
 impl RustCord {
     /// Open the App Directory (`guild`: the server it was opened from).
     pub fn open_app_directory(&mut self, guild: Option<Id>) {
-        self.api_get_once(COLLECTIONS, "/application-directory-static/collections?surface=1&active_state=1&platform=4&locale=en-GB");
-        self.ctx.data_mut(|d| d.insert_temp(state_id(), Dir { guild, ..Default::default() }));
+        self.open_app_directory_at(guild, None);
+    }
+
+    /// The App Directory, at `app`'s page when one is named.
+    pub(super) fn open_app_directory_at(&mut self, guild: Option<Id>, app: Option<Id>) {
+        self.api_get_once(COLLECTIONS, collections_path(1, &directory_locale()));
+        if let Some(app) = app {
+            self.api(APP, Method::GET, format!("/application-directory-static/applications/{app}?locale={}", directory_locale()), None);
+        }
+        self.ctx.data_mut(|d| d.insert_temp(state_id(), Dir { guild, fetching: app.is_some(), ..Default::default() }));
     }
 
     /// Draws the App Directory while it's open (called every frame).
     pub fn app_directory_ui(&mut self, ctx: &egui::Context) {
         let Some(mut dir) = ctx.data(|d| d.get_temp::<Dir>(state_id())) else { return };
-        match self.api_take(AUTHORIZE) {
-            Some(Ok(v)) if v["location"].is_string() || v.is_object() => self.toast_success(crate::i18n::tr("App added to the server.")),
-            Some(Err(e)) => {
-                // Captcha or anything else Discord wants a browser for: its own page.
-                self.toast(format!("Couldn't add the app here ({e}); opening Discord's page for it."), true);
-                if let (Some(app), Some(g)) = (&dir.app, dir.guild) {
-                    ctx.open_url(egui::OpenUrl::new_tab(install_url(app, g)));
-                }
-            }
-            _ => {}
-        }
         // Search a moment after typing stops, not on every key.
         let now = ctx.input(|i| i.time);
         let q = dir.query.trim().to_string();
         if q != dir.sent && now - dir.typed_at > 0.4 {
             dir.sent = q.clone();
             if !q.is_empty() {
-                let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
-                let guild = dir.guild.map(|g| format!("&guild_id={g}")).unwrap_or_default();
-                self.api(SEARCH, Method::GET, format!("/application-directory-static/search?query={enc}&page=1&page_size=30&locale=en-GB{guild}"), None);
+                self.api(SEARCH, Method::GET, search_path(&q, dir.guild, &directory_locale()), None);
             }
         } else if q != dir.sent {
             ctx.request_repaint_after(std::time::Duration::from_millis(450));
         }
 
+        if dir.fetching {
+            if let Some(result) = self.api_take(APP) {
+                dir.fetching = false;
+                match result {
+                    Ok(app) => dir.app = Some(app),
+                    Err(e) => self.toast(crate::i18n::trf("Couldn't load the app: {e}", &[("e", &e)]), true),
+                }
+            }
+        }
+
         let t = self.theme.clone();
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) && dir.app.is_none();
-        let mut back = ctx.input(|i| i.key_pressed(Key::Escape)) && dir.app.is_some();
+        // (While an app is being added, keys and clicks are that window's.)
+        let mine = self.authorize.is_none();
+        let mut close = mine && ctx.input(|i| i.key_pressed(Key::Escape)) && dir.app.is_none();
+        let mut back = mine && ctx.input(|i| i.key_pressed(Key::Escape)) && dir.app.is_some();
         let mut open: Option<Value> = None;
         let mut add = false;
         let screen = ctx.screen_rect();
@@ -92,7 +114,7 @@ impl RustCord {
                     });
                     ui.add_space(14.0);
                     if let Some(app) = &dir.app {
-                        add = app_page(ui, &t, app, dir.guild.is_some(), self.api_busy(AUTHORIZE));
+                        add = app_page(ui, &t, app, dir.guild.is_some(), !mine);
                         return;
                     }
                     let search = ui.add(
@@ -158,7 +180,7 @@ impl RustCord {
                     });
                 });
         });
-        close |= super::pressed_outside(ctx, area.response.rect);
+        close |= mine && super::pressed_outside(ctx, area.response.rect);
         if back {
             dir.app = None;
         }
@@ -166,8 +188,8 @@ impl RustCord {
             dir.app = Some(a);
         }
         if add {
-            if let (Some(app), Some(g)) = (&dir.app, dir.guild) {
-                self.authorize_app(app, g);
+            if let Some(id) = dir.app.as_ref().and_then(|a| a["id"].as_str()?.parse().ok()) {
+                self.open_authorize(super::authorize::Ask::app(Id(id), dir.guild));
             }
         }
         if close {
@@ -176,48 +198,26 @@ impl RustCord {
             ctx.data_mut(|d| d.insert_temp(state_id(), dir));
         }
     }
+}
 
-    /// "Add App": Discord's authorize call for a server install, with the
-    /// scopes and permissions the app asks for. Apps that install from their
-    /// own website open it instead.
-    fn authorize_app(&mut self, app: &Value, guild: Id) {
-        if let Some(url) = app["custom_install_url"].as_str() {
-            self.ctx.open_url(egui::OpenUrl::new_tab(url));
-            return;
-        }
-        let (scopes, perms) = install_params(app);
-        let id = app["id"].as_str().unwrap_or_default();
-        let scope: String = url::form_urlencoded::byte_serialize(scopes.as_bytes()).collect();
-        let body = json!({ "permissions": perms, "authorize": true, "guild_id": guild.to_string(), "integration_type": 0 });
-        self.api(AUTHORIZE, Method::POST, format!("/oauth2/authorize?client_id={id}&scope={scope}&integration_type=0"), Some(body));
+/// The demo's made-up App Directory.
+pub(crate) fn demo_answer(method: &Method, path: &str) -> Option<Value> {
+    let app = serde_json::json!({ "id": "900100200300400500", "name": "Crab Games", "description": "Party games to play with your server.", "is_verified": true });
+    let path = path.split('?').next()?;
+    match path.strip_prefix("/application-directory-static/")? {
+        _ if *method != Method::GET => None,
+        "collections" => Some(serde_json::json!([{ "title": "Popular", "position": 0, "application_directory_collection_items": [{ "application": app }] }])),
+        "search" => Some(serde_json::json!({ "results": [{ "type": 1, "data": app }], "result_count": 1, "num_pages": 1 })),
+        p => p.starts_with("applications/").then_some(app),
     }
 }
 
-/// The scopes and permissions an app installs with to a server.
-fn install_params(app: &Value) -> (String, String) {
-    let p = if app["integration_types_config"]["0"]["oauth2_install_params"].is_object() {
-        &app["integration_types_config"]["0"]["oauth2_install_params"]
-    } else {
-        &app["install_params"]
-    };
-    let scopes: Vec<&str> = p["scopes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let scopes = if scopes.is_empty() { "bot applications.commands".to_string() } else { scopes.join(" ") };
-    (scopes, p["permissions"].as_str().unwrap_or("0").to_string())
-}
-
-/// Discord's install page for an app (when it can't be added from here).
-fn install_url(app: &Value, guild: Id) -> String {
-    let (scopes, perms) = install_params(app);
-    let scope: String = url::form_urlencoded::byte_serialize(scopes.as_bytes()).collect();
-    format!("https://discord.com/oauth2/authorize?client_id={}&scope={scope}&permissions={perms}&guild_id={guild}", app["id"].as_str().unwrap_or_default())
-}
-
-fn app_icon(app: &Value) -> Option<String> {
+pub(super) fn app_icon(app: &Value) -> Option<String> {
     Some(format!("https://cdn.discordapp.com/app-icons/{}/{}.png?size=64", app["id"].as_str()?, app["icon"].as_str()?))
 }
 
 /// One app in a list: icon, name and a line of its description.
-fn app_row(ui: &mut Ui, t: &Theme, app: &Value) -> bool {
+pub(super) fn app_row(ui: &mut Ui, t: &Theme, app: &Value) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, 8.0, t.bg_hover);
@@ -273,4 +273,15 @@ fn app_page(ui: &mut Ui, t: &Theme, app: &Value, can_add: bool, busy: bool) -> b
         }
     });
     add
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_directory_requests_are_written_as_web_does() {
+        assert_eq!(search_path("a b&c", Some(Id(5)), "fr"), "/application-directory-static/search?query=a%20b%26c&guild_id=5&page=1&page_size=30&locale=fr&source=0");
+        assert!(collections_path(1, "en-US").ends_with("&locale=en-US&cache=true"));
+    }
 }

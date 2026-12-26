@@ -7,22 +7,40 @@ use super::server_settings::{choice, ARCHIVE_CHOICES, SLOWMODE};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::store::Store;
+use crate::subscriptions::List;
 use crate::style::{bold, icon, medium};
 use discord::model::{channel_kind, permissions::MANAGE_THREADS, Channel, Id, User};
-use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, TextEdit, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, Pos2, Rect, Sense, Ui};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub struct ThreadUi {
     dialog: Option<Dialog>,
-    roster: Option<Roster>,
+    /// Those in the threads you've looked at, kept current by the gateway
+    /// (as Discord web's ThreadMemberListStore).
+    rosters: HashMap<Id, Roster>,
+    /// The thread beside the chat shows its people instead of its messages.
+    roster_open: Option<Id>,
     pending_menu: Option<(Id, Pos2)>,
     /// Settings changed from the bell of a thread you hadn't joined: sent
     /// once the join (which Discord web makes first) has gone through.
     pending_settings: Vec<(Id, Value)>,
+    /// Actions in archived threads, waiting for the thread to reopen.
+    reopening: Vec<(Id, Action)>,
+    /// Actions in threads you weren't in, waiting for you to join.
+    joining: Vec<(Id, Action)>,
+}
+
+type Action = Box<dyn FnOnce(&mut RustCord)>;
+
+/// Whether an action there reopens the thread first (Discord web's
+/// unarchiveThreadIfNecessary): archived, and not locked unless you manage threads.
+fn needs_reopening(c: &Channel, perms: u64) -> bool {
+    const MANAGE_THREADS: u64 = 1 << 34;
+    channel_kind::is_thread(c.kind) && c.archived() && (!c.locked() || perms & MANAGE_THREADS != 0)
 }
 
 enum Dialog {
@@ -97,6 +115,32 @@ impl RustCord {
 
     pub(super) fn is_post(&self, id: Id) -> bool {
         self.store.channels.get(&id).and_then(|c| c.parent_id).and_then(|p| self.store.channels.get(&p)).is_some_and(|p| channel_kind::is_forum(p.kind))
+    }
+
+    /// Do `then` in `channel`, reopening it first when it's an archived thread.
+    /// A refused reopening drops the action, as on Discord.
+    pub(crate) fn after_reopening(&mut self, channel: Id, then: impl FnOnce(&mut RustCord) + 'static) {
+        if !self.store.channels.get(&channel).is_some_and(|c| needs_reopening(c, self.store.channel_perms(c).unwrap_or(0))) {
+            return then(self);
+        }
+        self.thread_ui.reopening.push((channel, Box::new(then)));
+        let tag = format!("thread-ui:reopen:{channel}");
+        if !self.api_busy(&tag) {
+            self.api(&tag, Method::PATCH, format!("/channels/{channel}"), Some(json!({"archived": false})));
+        }
+    }
+
+    /// Do `then` in `channel`, joining it first when it's a thread you aren't
+    /// in (`location`: what web calls the reason). Refused, nothing is done.
+    pub(crate) fn after_joining(&mut self, channel: Id, location: &str, then: impl FnOnce(&mut RustCord) + 'static) {
+        if !self.is_thread(channel) || self.store.joined_threads.contains(&channel) {
+            return then(self);
+        }
+        self.thread_ui.joining.push((channel, Box::new(then)));
+        let tag = format!("thread-ui:join-first:{channel}");
+        if !self.api_busy(&tag) {
+            self.api(&tag, Method::POST, format!("/channels/{channel}/thread-members/@me?location={}", discord::http::url_encode(location)), None);
+        }
     }
 
     fn thread_rights(&self, c: &Channel) -> (bool, bool) {
@@ -210,6 +254,9 @@ impl RustCord {
         }
         rows.push(Row::Sep);
         rows.push(item(Some(icon::ID), "Copy Thread ID", ChannelAct::CopyId));
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            rows.push(item(None, "Copy Thread JSON", ChannelAct::CopyRaw));
+        }
         rows
     }
 
@@ -256,7 +303,7 @@ impl RustCord {
                 } else {
                     return;
                 }
-                self.api(&tag, Method::PATCH, path, Some(json!({"applied_tags": tags})));
+                self.after_reopening(c.id, move |app| app.api(&tag, Method::PATCH, path, Some(json!({"applied_tags": tags}))));
             }
             ThreadAct::Edit if edit => {
                 let draft = Fields::new(c, c.parent_id.and_then(|p| self.store.channels.get(&p)));
@@ -278,7 +325,7 @@ impl RustCord {
         let first = !self.thread_ui.pending_settings.iter().any(|(t, _)| *t == id);
         self.thread_ui.pending_settings.push((id, body));
         if first {
-            self.api(&format!("thread-ui:bell-join:{id}"), Method::POST, format!("/channels/{id}/thread-members/@me?location=Notifications%20Bell"), None);
+            self.api(&format!("thread-ui:bell-join:{id}"), Method::POST, format!("/channels/{id}/thread-members/@me?location=Change%20Notification%20Settings"), None);
         }
     }
 
@@ -290,10 +337,8 @@ impl RustCord {
         if self.thread_ui.pending_menu.is_some() && ctx.input(|i| i.pointer.any_pressed() || i.key_pressed(egui::Key::Escape)) {
             self.thread_ui.pending_menu = None;
         }
-        if let Some(r) = &self.thread_ui.roster {
-            if (Some(r.id) != self.current_channel && Some(r.id) != self.split_thread()) || !self.is_thread(r.id) {
-                self.thread_ui.roster = None;
-            }
+        if self.thread_ui.roster_open.is_some() && self.thread_ui.roster_open != self.split_thread() {
+            self.thread_ui.roster_open = None;
         }
         let Some(mut view) = self.thread_ui.dialog.take() else { return };
         let id = match &view {
@@ -331,7 +376,7 @@ impl RustCord {
                     };
                     field(ui, if post { "Post Title" } else { "Thread Name" });
                     let name =
-                        ui.add(TextEdit::singleline(&mut draft.name).id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
+                        super::emoji_field(ui, &mut draft.name, false, |e| e.id(egui::Id::new(("thread_name", id))).desired_width(f32::INFINITY).char_limit(100).margin(vec2(8.0, 6.0)));
                     if std::mem::take(focus) {
                         name.request_focus();
                     }
@@ -367,7 +412,7 @@ impl RustCord {
                 if save {
                     let patch = draft.patch(original, manage);
                     if patch.as_object().is_some_and(|p| !p.is_empty()) {
-                        self.api("thread-ui:edit", Method::PATCH, format!("/channels/{id}"), Some(patch));
+                        self.after_reopening(id, move |app| app.api("thread-ui:edit", Method::PATCH, format!("/channels/{id}"), Some(patch)));
                     }
                     return;
                 }
@@ -380,26 +425,29 @@ impl RustCord {
         self.thread_ui.dialog = Some(view);
     }
 
+    /// Whether the thread beside the chat shows its people.
     pub(super) fn thread_roster_open(&self, id: Id) -> bool {
-        self.thread_ui.roster.as_ref().is_some_and(|r| r.id == id)
+        self.thread_ui.roster_open == Some(id)
     }
 
     pub(super) fn toggle_thread_roster(&mut self, id: Id) {
         if self.thread_roster_open(id) {
-            self.thread_ui.roster = None;
+            self.thread_ui.roster_open = None;
             return;
         }
-        let Some(guild) = self.store.channels.get(&id).and_then(|c| c.guild_id) else { return };
-        let tag = format!("thread-ui:members:{id}:{}", self.ctx.cumulative_pass_nr());
-        self.thread_ui.roster = Some(Roster { id, guild, pending: Some(tag.clone()), users: HashSet::new(), removed: HashSet::new(), rows: Vec::new(), dirty: false });
-        self.api(&tag, Method::GET, format!("/channels/{id}/thread-members?with_member=true"), None);
-        super::motion::start(&self.ctx, super::members_slide());
+        self.thread_ui.roster_open = Some(id);
+        // Ask Discord for its people, and to keep them current.
+        let Some((guild, list)) = self.store.channels.get(&id).and_then(|c| Some((c.guild_id?, self.people_of(c)))) else { return };
+        if list == Some(List::Thread(id)) {
+            let new = self.subs.open(guild, list);
+            self.subscribe(new);
+        }
     }
 
     pub(super) fn can_remove_thread_member(&self, id: Id, user: Id) -> bool {
         let Some(c) = self.store.channels.get(&id) else { return false };
         let (manage, edit) = self.thread_rights(c);
-        self.thread_ui.roster.as_ref().is_some_and(|r| r.id == id && r.users.contains(&user))
+        self.thread_ui.rosters.get(&id).is_some_and(|r| r.users.contains(&user))
             && !c.archived()
             && Some(user) != self.store.me_id()
             && (manage || (edit && c.kind == channel_kind::PRIVATE_THREAD))
@@ -412,55 +460,54 @@ impl RustCord {
     }
 
     pub(crate) fn thread_roster_member_changed(&mut self, d: &Value) {
-        let Some(r) = &mut self.thread_ui.roster else { return };
-        if Id::from_value(&d["user"]["id"]).is_some_and(|id| r.users.contains(&id)) {
+        let Some(id) = Id::from_value(&d["user"]["id"]) else { return };
+        for r in self.thread_ui.rosters.values_mut().filter(|r| r.users.contains(&id)) {
             r.dirty = true;
         }
     }
 
+    /// THREAD_MEMBER_LIST_UPDATE: everyone in a thread.
     pub(crate) fn thread_roster_snapshot(&mut self, d: &Value) {
-        let Some(r) = &mut self.thread_ui.roster else { return };
-        if Id::from_value(&d["thread_id"]) != Some(r.id) || !d["members"].is_array() {
-            return;
-        }
-        for p in d["presences"].as_array().into_iter().flatten() {
+        let (Some(id), Some(guild)) = (Id::from_value(&d["thread_id"]), Id::from_value(&d["guild_id"])) else { return };
+        let members = d["members"].as_array().map_or(&[][..], Vec::as_slice);
+        for p in d["presences"].as_array().into_iter().flatten().chain(members.iter().map(|m| &m["presence"])).filter(|p| p.is_object()) {
             self.store.presence_update(p);
         }
-        r.users.clear();
-        r.removed.clear();
-        r.load(&mut self.store, &d["members"]);
+        let mut r = Roster { id, guild, users: HashSet::new(), rows: Vec::new(), dirty: true };
+        r.users = members.iter().filter_map(|m| r.member(&mut self.store, m)).collect();
+        self.thread_ui.rosters.insert(id, r);
     }
 
+    /// THREAD_MEMBERS_UPDATE: who joined or left.
     pub(crate) fn thread_roster_update(&mut self, d: &Value) {
-        let Some(r) = &mut self.thread_ui.roster else { return };
-        if Id::from_value(&d["id"]) != Some(r.id) {
-            return;
-        }
+        let Some(r) = Id::from_value(&d["id"]).and_then(|id| self.thread_ui.rosters.get_mut(&id)) else { return };
         for member in d["added_members"].as_array().into_iter().flatten() {
             if let Some(id) = r.member(&mut self.store, member) {
-                r.removed.remove(&id);
                 r.users.insert(id);
-                r.dirty = true;
             }
         }
         for id in d["removed_member_ids"].as_array().into_iter().flatten().filter_map(Id::from_value) {
             r.users.remove(&id);
-            r.dirty = true;
-            if r.pending.is_some() {
-                r.removed.insert(id);
-            }
+        }
+        r.dirty = true;
+    }
+
+    /// A new session, or another account: Discord sends the lists again.
+    pub(crate) fn forget_thread_rosters(&mut self) {
+        self.thread_ui.rosters.clear();
+    }
+
+    /// Nobody follows an archived or deleted thread's people.
+    pub(crate) fn thread_ended(&mut self, id: Id) {
+        self.thread_ui.rosters.remove(&id);
+        if let Some(guild) = self.store.channels.get(&id).and_then(|c| c.guild_id) {
+            let new = self.subs.close_thread(guild, id);
+            self.subscribe(new);
         }
     }
 
     pub(crate) fn thread_response(&mut self, tag: &str, result: Result<Value, String>) {
-        if tag.starts_with("thread-ui:members:") {
-            let Some(r) = self.thread_ui.roster.as_mut().filter(|r| r.pending.as_deref() == Some(tag)) else { return };
-            if let Ok(v) = &result {
-                r.load(&mut self.store, v);
-            } else {
-                self.thread_ui.roster = None;
-            }
-        } else if let Some(s) = tag.strip_prefix("thread-ui:menu:") {
+        if let Some(s) = tag.strip_prefix("thread-ui:menu:") {
             let Some((id, pos)) = self.thread_ui.pending_menu.filter(|(id, _)| s.parse::<u64>().ok() == Some(id.0)) else { return };
             self.thread_ui.pending_menu = None;
             if let Ok(v) = &result {
@@ -480,6 +527,25 @@ impl RustCord {
                     self.api("thread-ui:settings", Method::PATCH, format!("/channels/{t}/thread-members/@me/settings"), Some(body));
                 }
             }
+        } else if let Some(s) = tag.strip_prefix("thread-ui:reopen:") {
+            let id = s.parse::<u64>().ok().map(Id);
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.thread_ui.reopening).into_iter().partition(|(t, _)| Some(*t) == id);
+            self.thread_ui.reopening = later;
+            if let Ok(thread) = &result {
+                self.store.upsert_channel(thread);
+                for (_, then) in now {
+                    then(self);
+                }
+            }
+        } else if let Some(s) = tag.strip_prefix("thread-ui:join-first:") {
+            let id = s.parse::<u64>().ok().map(Id);
+            let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.thread_ui.joining).into_iter().partition(|(t, _)| Some(*t) == id);
+            self.thread_ui.joining = later;
+            if result.is_ok() {
+                for (_, then) in now {
+                    then(self);
+                }
+            }
         } else if let Some(s) = tag.strip_prefix("thread-ui:relock:") {
             if let Some((id, lock)) = s.split_once(':').filter(|_| result.is_ok()) {
                 self.api("thread-ui:lock", Method::PATCH, format!("/channels/{id}"), Some(json!({"locked": lock == "true", "archived": true})));
@@ -491,20 +557,20 @@ impl RustCord {
     }
 
     pub(super) fn thread_roster_ui(&mut self, ui: &mut Ui, id: Id) {
-        let Some(r) = self.thread_ui.roster.as_mut().filter(|r| r.id == id) else { return };
-        if r.dirty {
+        if let Some(r) = self.thread_ui.rosters.get_mut(&id).filter(|r| r.dirty) {
             r.rebuild(&self.store);
         }
         let t = &self.theme;
+        let Some(r) = self.thread_ui.rosters.get(&id) else {
+            // (An archived thread's people aren't sent: its list stays empty.)
+            if self.store.channels.get(&id).is_some_and(|c| !c.archived()) {
+                super::chat_placeholder::user_rows(ui, id.0, t.text_normal, 32.0, true);
+            }
+            return;
+        };
         let guild = r.guild;
         let mut clicked = None;
         ui.add_space(14.0);
-        if r.pending.is_some() {
-            ui.centered_and_justified(|ui| {
-                ui.spinner();
-            });
-            return;
-        }
         if r.rows.is_empty() {
             ui.label(bold(format!("{} — 0", tr("Members"))).size(14.0).color(t.text_muted));
         }
@@ -534,7 +600,7 @@ impl RustCord {
                 let user = self.store.users.get(&uid);
                 let name = user.map_or_else(|| uid.to_string(), |u| self.store.name_in(Some(guild), Some(id), u));
                 let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
-                super::paint_avatar(ui, av, user.map(|u| super::avatar_uri(u, 64, resp.hovered())), &name);
+                super::paint_avatar(ui, av, user.map(|u| self.avatar_in(Some(guild), u, 64, resp.hovered())), &name);
                 if !offline || resp.hovered() {
                     super::paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, self.store.dot_status(uid), t.bg_primary);
                 }
@@ -557,19 +623,17 @@ impl RustCord {
             if menu {
                 self.thread_member_menu(guild, id, user, at);
             } else {
-                self.open_profile(user, Some(guild), at - vec2(352.0, 0.0));
+                self.open_profile(user, Some(guild), self.beside_member_list(at));
             }
         }
     }
 }
 
-// A gateway join or leave can arrive before the initial list.
+/// The people in a thread.
 struct Roster {
     id: Id,
     guild: Id,
-    pending: Option<String>,
     users: HashSet<Id>,
-    removed: HashSet<Id>,
     rows: Vec<RosterRow>,
     dirty: bool,
 }
@@ -580,19 +644,6 @@ enum RosterRow {
 }
 
 impl Roster {
-    fn load(&mut self, store: &mut Store, members: &Value) {
-        self.pending = None;
-        for entry in members.as_array().into_iter().flatten() {
-            if let Some(uid) = self.member(store, entry) {
-                if !self.removed.contains(&uid) {
-                    self.users.insert(uid);
-                }
-            }
-        }
-        self.removed.clear();
-        self.dirty = true;
-    }
-
     // Discord's ThreadMemberListStore groups by hoisted role, then online and offline.
     fn rebuild(&mut self, store: &Store) {
         self.dirty = false;
@@ -638,6 +689,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archived_threads_reopen_before_an_action() {
+        let mut c = Channel { kind: channel_kind::PUBLIC_THREAD, ..Default::default() };
+        assert!(!needs_reopening(&c, 0));
+        c.thread_metadata = Some(serde_json::from_value(json!({"archived": true, "locked": false})).unwrap());
+        assert!(needs_reopening(&c, 0));
+        c.thread_metadata = Some(serde_json::from_value(json!({"archived": true, "locked": true})).unwrap());
+        assert!(!needs_reopening(&c, 0));
+        assert!(needs_reopening(&c, 1 << 34));
+    }
+
+    #[test]
     fn only_managers_may_edit_a_locked_thread() {
         let mut c = Channel::default();
         assert_eq!(rights(&c, None, 0), (false, false));
@@ -675,18 +737,16 @@ mod tests {
     }
 
     #[test]
-    fn roster_load_respects_joins_and_leaves_during_request() {
+    fn a_threads_people_come_and_go() {
         let mut store = Store::default();
-        let mut r = Roster { id: Id(1), guild: Id(2), pending: Some("loading".into()), users: HashSet::from([Id(3)]), removed: HashSet::from([Id(4)]), rows: vec![], dirty: false };
-        r.load(
-            &mut store,
-            &json!([
-                {"user_id":"4"}, {"user_id":"5","member":{"user":{"id":"5","username":"ellie"},"nick":"E"}}
-            ]),
-        );
-        assert_eq!(r.users, HashSet::from([Id(3), Id(5)]));
+        let mut r = Roster { id: Id(1), guild: Id(2), users: HashSet::new(), rows: vec![], dirty: true };
+        let ellie = json!({ "user_id": "5", "member": { "user": { "id": "5", "username": "ellie" }, "nick": "E" } });
+        assert_eq!((r.member(&mut store, &ellie), r.member(&mut store, &json!({ "user_id": "4" })), r.member(&mut store, &json!({}))), (Some(Id(5)), Some(Id(4)), None));
         assert_eq!(store.users[&Id(5)].username, "ellie");
         assert_eq!(store.members[&(Id(2), Id(5))].nick.as_deref(), Some("E"));
-        assert!(r.pending.is_none());
+        r.users = HashSet::from([Id(4), Id(5)]);
+        r.rebuild(&store);
+        let rows: Vec<String> = r.rows.iter().map(|row| match row { RosterRow::Heading(h) => h.clone(), RosterRow::User(id) => id.to_string() }).collect();
+        assert_eq!(rows, ["Offline — 2", "4", "5"]);
     }
 }

@@ -61,6 +61,8 @@ pub struct Age {
     /// `user.nsfw_allowed`: false for anyone not known to be an adult (and
     /// while it is unknown: the saved READY leaves it out).
     pub nsfw_allowed: bool,
+    /// Whether Discord said so (or that you're too young) at all.
+    pub known: bool,
     /// `user.age_verification_status`: 1 unverified, 2 verified teen,
     /// 3 verified adult, 4 inferred adult, 5 inferred teen.
     pub status: u8,
@@ -77,7 +79,7 @@ pub struct Age {
 
 impl Default for Age {
     fn default() -> Self {
-        Age { nsfw_allowed: false, status: 0, teen_default: false, show_gated: false, scan_version: 4 }
+        Age { nsfw_allowed: false, known: false, status: 0, teen_default: false, show_gated: false, scan_version: 4 }
     }
 }
 
@@ -92,11 +94,29 @@ impl Age {
                 Some(Value::Null) => true,
                 _ => false,
             },
+            known: user.get("nsfw_allowed").is_some(),
             status: user["age_verification_status"].as_u64().unwrap_or(0).min(255) as u8,
             teen_default: region["teen_by_default_settings"].as_u64().unwrap_or(0) & 1 != 0,
             show_gated: region["age_gated_features"].as_u64().unwrap_or(0) & 2 != 0,
             scan_version: d["explicit_content_scan_version"].as_i64().unwrap_or(4).min(4),
         }
+    }
+
+    /// Your account changed (USER_UPDATE), after an age check for one.
+    pub fn update(&mut self, user: &Value) {
+        if let Some(status) = user["age_verification_status"].as_u64() {
+            self.status = status.min(255) as u8;
+        }
+        match user.get("nsfw_allowed") {
+            Some(Value::Bool(allowed)) => (self.nsfw_allowed, self.known) = (*allowed, true),
+            Some(Value::Null) => (self.nsfw_allowed, self.known) = (true, true),
+            _ => {}
+        }
+    }
+
+    /// Discord knows you're too young for age-restricted channels.
+    pub fn too_young(&self) -> bool {
+        self.known && !self.nsfw_allowed
     }
 
     pub fn verified_adult(&self) -> bool {
@@ -108,8 +128,7 @@ impl Age {
         matches!(self.status, 2 | 5)
     }
 
-    /// Showing covered media needs the adult age group, which RustCord
-    /// can't confirm (Discord's age check runs on its site).
+    /// Showing covered media needs the adult age group.
     pub fn show_locked(&self) -> bool {
         self.show_gated && !self.verified_adult()
     }
@@ -393,6 +412,16 @@ mod tests {
 
     fn adult() -> Age {
         Age { nsfw_allowed: true, status: 3, ..Age::default() }
+    }
+
+    #[test]
+    fn an_age_check_reaches_what_is_shown() {
+        let mut age = Age::default();
+        age.update(&serde_json::json!({ "age_verification_status": 3, "nsfw_allowed": true }));
+        assert!(age.verified_adult() && age.may_show());
+        // (An update without them changes nothing.)
+        age.update(&serde_json::json!({ "global_name": "x" }));
+        assert!(age.verified_adult() && age.nsfw_allowed);
     }
 
     #[test]

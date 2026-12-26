@@ -10,6 +10,8 @@
 //! effect to `PATCH /users/@me/profile` (`/guilds/{id}/profile/@me`); then a
 //! new server tag to `PUT /users/@me/clan`.
 
+use super::image_crop::Shape;
+use super::image_select::ImageSelect;
 use crate::app::{CaptchaPrompt, RustCord};
 use crate::backend::Command;
 use crate::captcha_view::Challenge;
@@ -28,6 +30,7 @@ type Change<T> = Option<Option<T>>;
 const DECORATION: u64 = 0;
 const EFFECT: u64 = 1;
 const NAMEPLATE: u64 = 2;
+const PROFILE_FRAME: u64 = 3;
 
 /// Where the collectibles you own are listed (Discord web asks the same way).
 const OWNED_PATH: &str = "/users/@me/collectibles-purchases?variants_return_style=2";
@@ -60,7 +63,12 @@ pub struct Picture {
     pub(super) data: Arc<str>,
     /// Its name in egui's image cache, which the preview draws it by.
     pub(super) uri: String,
-    animated: bool,
+    /// The recent avatar it is, worn by its id instead of being sent again.
+    recent: Option<Id>,
+    /// The MD5 of the file as it was picked, before any cropping.
+    sum: String,
+    /// What a new avatar is called under Recent Avatars.
+    description: Option<String>,
 }
 
 /// (Every pick has a name of its own: comparing names spares comparing the
@@ -71,8 +79,8 @@ impl PartialEq for Picture {
     }
 }
 
-/// A collectible worn on the profile: an avatar decoration, profile effect
-/// or nameplate.
+/// A collectible worn on the profile: an avatar decoration, profile effect,
+/// frame or nameplate.
 #[derive(Clone, Debug, Default)]
 pub struct Cosmetic {
     sku: Id,
@@ -111,6 +119,7 @@ pub struct Draft {
     banner: Change<Picture>,
     decoration: Option<Cosmetic>,
     effect: Option<Cosmetic>,
+    frame: Option<Cosmetic>,
     nameplate: Option<Cosmetic>,
     /// The server whose tag you wear.
     tag: Option<Id>,
@@ -140,13 +149,15 @@ enum Tile {
     Theme,
     Banner,
     Effect,
+    Frame,
 }
 
 /// One request of a save.
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
-    /// `PATCH` `path` with `body`, answered under `tag`.
-    Patch { tag: &'static str, path: String, body: Value },
+    /// `PATCH` `path` with `body`, answered under `tag`; `sum` is its new
+    /// picture's.
+    Patch { tag: &'static str, path: String, body: Value, sum: Option<String> },
     /// Wear this server's tag (or none).
     Tag(Option<Id>),
 }
@@ -175,6 +186,10 @@ pub struct ProfileEditor {
     drawn: u64,
     /// The open tile's popup: which, where, and the pass it opened in.
     picker: Option<(Tile, egui::Pos2, u64)>,
+    /// The "Select an Image" window.
+    pub(crate) window: Option<Box<ImageSelect>>,
+    /// When the recent avatars were last asked for.
+    pub(super) recent_at: Option<std::time::Instant>,
     /// Which of [`BIO_PROMPTS`] the bio box shows.
     prompt: usize,
     /// The collectibles you own, read once per opening of Settings.
@@ -190,14 +205,20 @@ pub struct ProfileEditor {
 }
 
 impl ProfileEditor {
+    /// Something was bought: your collectibles are read again.
+    pub(super) fn forget_owned(&mut self) {
+        self.owned = None;
+    }
+
     pub fn popup_open(&self) -> bool {
-        self.picker.is_some()
+        self.picker.is_some() || self.window.is_some()
     }
 
     /// Settings closed: the popup goes, and the collectibles are read again
     /// next time.
     pub fn closed(&mut self) {
         self.picker = None;
+        self.window = None;
         self.owned = None;
     }
 
@@ -224,7 +245,10 @@ pub fn bio_id() -> egui::Id {
     egui::Id::new("profile_editor_bio")
 }
 
-pub const BIO_LIMIT: usize = 190;
+/// The most characters a bio takes: Discord gives some accounts more.
+pub fn bio_limit(apex: &crate::apex::Experiments) -> usize {
+    if apex.variant("2026-08-user-bio-max-length") == Some(1) { 300 } else { 190 }
+}
 
 /// The requests that save what differs between `was` and `now`, in the order
 /// Discord web sends them. `worn` is what the profile wears now: an effect is
@@ -236,8 +260,17 @@ fn save_steps(guild: Option<Id>, was: &Draft, now: &Draft, worn: &[ProfileCollec
     if now.name.trim() != was.name.trim() {
         user.insert(if guild.is_some() { "nick" } else { "global_name" }.into(), json!(now.name.trim()));
     }
-    if let Some(p) = &now.avatar {
-        user.insert("avatar".into(), json!(p.as_ref().map(|p| &*p.data)));
+    match &now.avatar {
+        Some(Some(Picture { recent: Some(id), .. })) => {
+            user.insert("avatar_id".into(), json!(id.to_string()));
+        }
+        Some(p) => {
+            user.insert("avatar".into(), json!(p.as_ref().map(|p| &*p.data)));
+            if let Some(description) = p.as_ref().and_then(|p| p.description.as_deref()) {
+                user.insert("avatar_description".into(), json!(description));
+            }
+        }
+        None => {}
     }
     if now.decoration != was.decoration {
         user.insert("avatar_decoration_sku_id".into(), sku(&now.decoration));
@@ -269,24 +302,37 @@ fn save_steps(guild: Option<Id>, was: &Draft, now: &Draft, worn: &[ProfileCollec
         };
         profile.insert("theme_colors".into(), colours);
     }
-    if now.effect != was.effect {
-        let mut ids: Vec<String> = worn.iter().filter(|c| u64::from(c.kind) != EFFECT).map(|c| c.sku_id.to_string()).collect();
-        ids.extend(now.effect.as_ref().map(|c| c.sku.to_string()));
+    // (The effect and frame are saved as one list: what didn't change stays.)
+    let changed: Vec<(u64, &Option<Cosmetic>)> = [(EFFECT, &now.effect, &was.effect), (PROFILE_FRAME, &now.frame, &was.frame)].into_iter().filter(|(_, now, was)| now != was).map(|(kind, now, _)| (kind, now)).collect();
+    if !changed.is_empty() {
+        let mut ids: Vec<String> = worn.iter().filter(|c| changed.iter().all(|(kind, _)| u64::from(c.kind) != *kind)).map(|c| c.sku_id.to_string()).collect();
+        ids.extend(changed.iter().filter_map(|(_, c)| c.as_ref()).map(|c| c.sku.to_string()));
         profile.insert("collectibles_sku_ids".into(), json!(ids));
     }
     let (user_path, profile_path) = match guild {
         Some(g) => (format!("/guilds/{g}/members/@me"), format!("/guilds/{g}/profile/@me")),
         None => ("/users/@me".to_string(), "/users/@me/profile".to_string()),
     };
+    let sum = |changed: bool, picture: &Option<Option<Picture>>| picture.as_ref()?.as_ref().filter(|p| changed && p.recent.is_none()).map(|p| p.sum.clone());
+    let sums = [sum(user.contains_key("avatar"), &now.avatar), sum(profile.contains_key("banner"), &now.banner)];
     let mut steps: VecDeque<Step> = [("pe:user", user_path, user), ("pe:profile", profile_path, profile)]
         .into_iter()
-        .filter(|(_, _, body)| !body.is_empty())
-        .map(|(tag, path, body)| Step::Patch { tag, path, body: Value::Object(body) })
+        .zip(sums)
+        .filter(|((_, _, body), _)| !body.is_empty())
+        .map(|((tag, path, body), sum)| Step::Patch { tag, path, body: Value::Object(body), sum })
         .collect();
     if now.tag != was.tag {
         steps.push_back(Step::Tag(now.tag));
     }
     steps
+}
+
+/// Web's `X-Discord-Original-MD5` for a PATCH that brings a new avatar or
+/// banner: the sum of the picked file, named after which picture it is.
+fn picture_md5(path: &str, sum: Option<String>) -> Option<(&'static str, String)> {
+    let scope = if path.starts_with("/guilds/") { "guild" } else { "default" };
+    let picture = if path.ends_with("/profile") || path.contains("/profile/") { "banner" } else { "avatar" };
+    sum.map(|sum| (discord::http::ORIGINAL_MD5, format!("user_{scope}_profile_{picture}=\"{sum}\"")))
 }
 
 /// `PUT /users/@me/clan`'s body: wear `guild`'s tag, or none.
@@ -321,6 +367,7 @@ fn owned(purchases: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<Owned> {
                 DECORATION => (super::decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
                 EFFECT => (string("thumbnailPreviewSrc"), None),
                 NAMEPLATE => (None, Some(wearing(&cosmetic))),
+                PROFILE_FRAME => (frame_picture(item, sku), None),
                 _ => (None, None),
             };
             out.push(Owned { kind, name: product["name"].as_str().unwrap_or_default().to_string(), item: cosmetic, picture, plate });
@@ -334,6 +381,12 @@ fn owned(purchases: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<Owned> {
         }
     }
     out
+}
+
+/// A frame's tile picture: its first layer, standing still.
+fn frame_picture(item: &Value, sku: Id) -> Option<String> {
+    let layer = Id::from_value(&item["layers"].as_array()?.first()?["id"])?;
+    Some(format!("https://cdn.discordapp.com/media/v1/collectibles-shop/{sku}/{layer}/static"))
 }
 
 /// A nameplate as a user's collectibles carry it.
@@ -367,6 +420,7 @@ fn current(me: &User, nick: Option<String>, profile: &UserProfile, guild: Option
         banner: None,
         decoration: decoration.filter(|d| !d.asset.is_empty()).map(|d| Cosmetic { sku: d.sku_id.unwrap_or_default(), asset: d.asset.clone(), palette: None }),
         effect: meta.and_then(|m| m.profile_effect.as_ref()).map(|e| Cosmetic { sku: e.sku_id.unwrap_or(e.id), ..Default::default() }).filter(|c| c.sku.0 != 0),
+        frame: meta.and_then(|m| m.collectibles.as_ref()?.iter().find(|c| u64::from(c.kind) == PROFILE_FRAME)).map(|c| Cosmetic { sku: c.sku_id, ..Default::default() }).filter(|c| c.sku.0 != 0),
         nameplate: me
             .collectibles
             .as_ref()
@@ -443,6 +497,9 @@ fn preview(me: &User, profile: &UserProfile, guild: Option<Id>, d: &Draft, tag: 
     meta.bio = Some(d.bio.clone());
     meta.theme_colors = d.theme.map(|c| c.to_vec());
     meta.profile_effect = d.effect.as_ref().map(|c| ProfileEffectRef { id: c.sku, sku_id: Some(c.sku) });
+    let worn = meta.collectibles.get_or_insert_with(Default::default);
+    worn.retain(|c| u64::from(c.kind) != PROFILE_FRAME);
+    worn.extend(d.frame.as_ref().map(|c| ProfileCollectible { sku_id: c.sku, kind: PROFILE_FRAME as u32 }));
     p.user = user;
     (p, banner, avatar)
 }
@@ -469,7 +526,8 @@ pub(super) fn pick_picture(ctx: &egui::Context) -> Option<Picture> {
     // that ends in ".gif", which the animation player would take.)
     let uri = format!("bytes://profile-draft/{}", ctx.cumulative_pass_nr());
     ctx.include_bytes(uri.clone(), bytes);
-    Some(Picture { data: data.into(), uri, animated: ext == "gif" })
+    // (Only a group's icon is picked here, which web sends without a sum.)
+    Some(Picture { data: data.into(), uri, recent: None, sum: String::new(), description: None })
 }
 
 /// A tile's heading, with Discord's Nitro mark on the ones that need it.
@@ -523,7 +581,7 @@ const EFFECTS: &[(u32, &str)] = &[(1, "Solid"), (2, "Gradient"), (3, "Neon"), (4
 
 impl RustCord {
     /// Open User Settings → Profiles on your main profile or a server's.
-    pub(super) fn open_profile_editor(&mut self, guild: Option<Id>) {
+    pub(crate) fn open_profile_editor(&mut self, guild: Option<Id>) {
         self.settings_open = true;
         self.settings_tab = crate::app::SettingsTab::Profiles;
         self.choose_profile(guild);
@@ -611,7 +669,7 @@ impl RustCord {
                 return;
             }
             None => {
-                self.want_profile(me, guild);
+                self.want_profile(me, guild, discord::http::ProfileView::Plain);
                 self.profile_editor.preview = None;
                 super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
                 return;
@@ -683,6 +741,7 @@ impl RustCord {
             }
         }
         self.profile_picker_ui(ui.ctx(), t);
+        self.image_select_ui(ui.ctx(), t);
     }
 
     /// The draft of how `key`'s profile is now.
@@ -727,7 +786,10 @@ impl RustCord {
         e.solved = false;
         e.sending = e.steps.pop_front();
         match e.sending.clone() {
-            Some(Step::Patch { tag, path, body }) => self.api(tag, reqwest::Method::PATCH, path, Some(body)),
+            Some(Step::Patch { tag, path, body, sum }) => {
+                let md5 = picture_md5(&path, sum);
+                self.api_with(tag, reqwest::Method::PATCH, path, Some(body), md5);
+            }
             Some(Step::Tag(choice)) => self.set_server_tag(choice),
             None => self.profile_saved(),
         }
@@ -741,6 +803,10 @@ impl RustCord {
         // (No toast: the save bar going away says it, as on Discord.)
         // Fetched again once Discord has it, not when Save is pressed (an
         // earlier answer would hold the old pronouns and bio).
+        // (A new avatar joins the recent ones.)
+        if self.profile_editor.draft.avatar != self.profile_editor.original.avatar {
+            self.profile_editor.recent_at = None;
+        }
         if let Some(key) = self.profile_editor.key.take() {
             self.profiles.remove(&key);
             self.profile_requested.remove(&key);
@@ -753,13 +819,14 @@ impl RustCord {
         let Some(step) = self.profile_editor.sending.clone() else { return };
         self.profile_editor.solved = true;
         let tag = step.tag();
-        let (method, path, body) = match step {
-            Step::Patch { path, body, .. } => (reqwest::Method::PATCH, path, body),
-            Step::Tag(choice) => (reqwest::Method::PUT, "/users/@me/clan".to_string(), server_tag_body(choice)),
+        let (method, path, body, sum) = match step {
+            Step::Patch { path, body, sum, .. } => (reqwest::Method::PATCH, path, body, sum),
+            Step::Tag(choice) => (reqwest::Method::PUT, "/users/@me/clan".to_string(), server_tag_body(choice), None),
         };
+        let headers = picture_md5(&path, sum).into_iter().collect();
         self.api_results.remove(tag);
         self.api_pending.insert(tag.to_string());
-        self.backend.send(Command::ApiSolved { tag: tag.to_string(), method, path, body, captcha });
+        self.backend.send(Command::ApiSolved { tag: tag.to_string(), method, path, body, headers, captcha });
     }
 
     /// You closed the captcha: that request is off, and the save goes on
@@ -784,7 +851,7 @@ impl RustCord {
             if self.captcha.is_none() {
                 self.api_results.remove(tag);
                 log::info!("captcha: Discord wants one to save your profile");
-                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: None, server: None, profile_save: true, challenge, view: None, rect: None, error: None });
+                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_stranger: false, friend_name: None, server: None, profile_save: true, gift: None, api: None, challenge, view: None, rect: None, error: None });
             }
             return;
         }
@@ -802,6 +869,12 @@ impl RustCord {
             Ok(_) => {}
             Err(e) => {
                 self.profile_editor.failed = true;
+                // What was in it (the names of the fields, not what they
+                // say): a refusal alone doesn't tell which part Discord minds.
+                if let Some(Step::Patch { path, body, .. }) = &self.profile_editor.sending {
+                    let fields: Vec<&str> = body.as_object().into_iter().flat_map(|b| b.keys().map(String::as_str)).collect();
+                    log::warn!("profile: {path} refused, with {}: {e}", fields.join(", "));
+                }
                 self.toast(crate::i18n::trf("Couldn't save your profile: {e}", &[("e", &e)]), true);
             }
         }
@@ -903,13 +976,20 @@ impl RustCord {
             if resp.clicked() {
                 open = Some((Tile::Effect, r.left_bottom()));
             }
-            // Frames are chosen on discord.com.
             let (r, resp) = tile(ui, half, crate::i18n::tr("Change Frame"), false);
-            plus(ui, t, r.center());
+            match self.frame_tile_picture(shown.draft.frame.as_ref()) {
+                Some(uri) => egui::Image::new(uri).paint_at(ui, Rect::from_center_size(r.center(), vec2(56.0, 88.0))),
+                None => plus(ui, t, r.center()),
+            }
             if resp.clicked() {
-                self.open_discord(ui, "your profile frame is changed");
+                open = Some((Tile::Frame, r.left_bottom()));
             }
         });
+
+        if !server {
+            tile_title(ui, t, "Profile Widgets", false);
+            self.board_link(ui, t);
+        }
 
         if let Some((which, at)) = open {
             // As in Discord: a server's profile needs Nitro throughout; your
@@ -927,7 +1007,7 @@ impl RustCord {
     /// The popup of the tile that was clicked.
     fn profile_picker_ui(&mut self, ctx: &egui::Context, t: &Theme) {
         let Some((which, at, opened)) = self.profile_editor.picker else { return };
-        let collectible = matches!(which, Tile::Decoration | Tile::Effect | Tile::Nameplate);
+        let collectible = matches!(which, Tile::Decoration | Tile::Effect | Tile::Frame | Tile::Nameplate);
         // The collectibles you own: asked for once, read once.
         if collectible && self.profile_editor.owned.is_none() {
             match self.api_take("pe:owned") {
@@ -944,7 +1024,7 @@ impl RustCord {
                     Tile::Avatar | Tile::Banner => done |= self.picture_menu(ui, t, which),
                     Tile::Theme => self.theme_menu(ui, t),
                     Tile::NameStyle => self.name_style_menu(ui, t),
-                    Tile::Decoration | Tile::Effect | Tile::Nameplate => done |= self.cosmetic_menu(ui, t, which),
+                    Tile::Decoration | Tile::Effect | Tile::Frame | Tile::Nameplate => done |= self.cosmetic_menu(ui, t, which),
                 }
             });
         });
@@ -978,24 +1058,37 @@ impl RustCord {
         if !change && !remove {
             return false;
         }
-        let new = if change {
-            let Some(p) = pick_picture(ui.ctx()) else { return true };
-            self.profile_editor.pictures.push(p.uri.clone());
-            Some(p)
-        } else {
-            None
-        };
-        // Moving pictures are a Nitro perk.
-        if new.as_ref().is_some_and(|p| p.animated) && !self.full_nitro() {
-            self.toast(crate::i18n::tr("You need Nitro to change this."), true);
-        } else {
-            // (Taking away a picture just chosen, with none saved, changes nothing.)
-            let value = if new.is_none() && !saved { None } else { Some(new) };
-            let d = &mut self.profile_editor.draft;
-            *if avatar { &mut d.avatar } else { &mut d.banner } = value;
+        if change {
+            let shape = if avatar { Shape::Avatar } else { Shape::Banner };
+            self.profile_editor.window = Some(Box::new(ImageSelect::new(shape, self.profile_editor.guild)));
+            return true;
         }
+        // (Taking away a picture just chosen, with none saved, changes nothing.)
+        let value = saved.then_some(None);
+        let d = &mut self.profile_editor.draft;
+        *if avatar { &mut d.avatar } else { &mut d.banner } = value;
         self.forget_unused_pictures();
         true
+    }
+
+    /// A picture made in the "Select an Image" window goes into the draft.
+    pub(super) fn set_profile_picture(&mut self, avatar: bool, guild: Option<Id>, shown: Vec<u8>, data: String, animated: bool, recent: Option<Id>, sum: String, description: Option<String>) {
+        if self.profile_editor.guild != guild {
+            return;
+        }
+        // Moving pictures are a Nitro perk.
+        if animated && !self.full_nitro() {
+            self.toast(crate::i18n::tr("You need Nitro to change this."), true);
+            return;
+        }
+        // (A name of its own each time, as the image cache goes by name.)
+        let uri = format!("bytes://profile-draft/{}", self.ctx.cumulative_pass_nr());
+        self.ctx.include_bytes(uri.clone(), shown);
+        self.profile_editor.pictures.push(uri.clone());
+        let picture = Some(Some(Picture { data: data.into(), uri, recent, sum, description }));
+        let d = &mut self.profile_editor.draft;
+        *if avatar { &mut d.avatar } else { &mut d.banner } = picture;
+        self.forget_unused_pictures();
     }
 
     /// Whether the profile has its own avatar (or banner) saved.
@@ -1063,17 +1156,26 @@ impl RustCord {
         d.style = (!removed && (was_set || changed)).then_some(style);
     }
 
-    /// The decorations, effects or nameplates you own. Returns true once picked.
+    /// The picture of frame `frame`, once what it is made of has come.
+    fn frame_tile_picture(&self, frame: Option<&Cosmetic>) -> Option<String> {
+        let sku = frame?.sku;
+        let product = self.api_results.get(&format!("frame:{sku}"))?.as_ref().ok()?;
+        product["items"].as_array()?.iter().find_map(|i| frame_picture(i, sku))
+    }
+
+    /// The decorations, effects, frames or nameplates you own. Returns true once picked.
     fn cosmetic_menu(&mut self, ui: &mut Ui, t: &Theme, which: Tile) -> bool {
         let (kind, size) = match which {
             Tile::Nameplate => (NAMEPLATE, vec2(ui.available_width(), 40.0)),
             Tile::Effect => (EFFECT, vec2(76.0, 118.0)),
+            Tile::Frame => (PROFILE_FRAME, vec2(76.0, 118.0)),
             _ => (DECORATION, vec2(76.0, 76.0)),
         };
         let d = &self.profile_editor.draft;
         let worn = match which {
             Tile::Nameplate => &d.nameplate,
             Tile::Effect => &d.effect,
+            Tile::Frame => &d.frame,
             _ => &d.decoration,
         };
         let worn = worn.as_ref().map(|c| c.sku);
@@ -1126,6 +1228,7 @@ impl RustCord {
         match which {
             Tile::Nameplate => d.nameplate = pick,
             Tile::Effect => d.effect = pick,
+            Tile::Frame => d.frame = pick,
             _ => d.decoration = pick,
         }
         true
@@ -1136,12 +1239,28 @@ impl RustCord {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_new_frame_replaces_only_the_old_one() {
+        let worn = [ProfileCollectible { sku_id: Id(7), kind: 1 }, ProfileCollectible { sku_id: Id(8), kind: 3 }];
+        let was = Draft { effect: Some(cosmetic(7)), frame: Some(cosmetic(8)), ..Default::default() };
+        let sent = |frame| save_steps(None, &was, &Draft { frame, ..was.clone() }, &worn);
+        assert_eq!(sent(Some(cosmetic(9))), [Step::Patch { tag: "pe:profile", path: "/users/@me/profile".into(), body: json!({ "collectibles_sku_ids": ["7", "9"] }), sum: None }]);
+        assert_eq!(sent(None), [Step::Patch { tag: "pe:profile", path: "/users/@me/profile".into(), body: json!({ "collectibles_sku_ids": ["7"] }), sum: None }]);
+    }
+
+    #[test]
+    fn an_owned_frame_is_listed_with_its_first_layer_as_its_picture() {
+        let purchases = json!([{ "name": "Coral", "items": [{ "type": 3, "sku_id": "2003", "layers": [{ "id": "1" }] }] }]);
+        let list = owned(&purchases, chrono::Utc::now());
+        assert_eq!((list[0].kind, list[0].item.sku, list[0].picture.as_deref()), (PROFILE_FRAME, Id(2003), Some("https://cdn.discordapp.com/media/v1/collectibles-shop/2003/1/static")));
+    }
+
     fn cosmetic(sku: u64) -> Cosmetic {
         Cosmetic { sku: Id(sku), ..Default::default() }
     }
 
     fn picture(uri: &str) -> Picture {
-        Picture { data: "data:image/png;base64,AA==".into(), uri: uri.into(), animated: false }
+        Picture { data: "data:image/png;base64,AA==".into(), uri: uri.into(), recent: None, sum: format!("sum of {uri}"), description: None }
     }
 
     fn body(step: &Step) -> &Value {
@@ -1149,6 +1268,22 @@ mod tests {
             Step::Patch { body, .. } => body,
             Step::Tag(_) => panic!("not a PATCH"),
         }
+    }
+
+    #[test]
+    fn a_new_picture_is_summed_as_it_was_picked_under_its_name() {
+        // (Not the cropped one the body brings: web sums the file on picking it.)
+        let new = |avatar, banner| Draft { avatar, banner, ..Default::default() };
+        let sent = |guild, now: &Draft| -> Vec<Option<String>> {
+            let steps = save_steps(guild, &Draft::default(), now, &[]);
+            steps.into_iter().map(|s| if let Step::Patch { path, sum, .. } = s { picture_md5(&path, sum).map(|h| h.1) } else { None }).collect()
+        };
+        let both = new(Some(Some(picture("a"))), Some(Some(picture("b"))));
+        assert_eq!(sent(None, &both), [Some("user_default_profile_avatar=\"sum of a\"".to_string()), Some("user_default_profile_banner=\"sum of b\"".to_string())]);
+        assert_eq!(sent(Some(Id(5)), &both), [Some("user_guild_profile_avatar=\"sum of a\"".to_string()), Some("user_guild_profile_banner=\"sum of b\"".to_string())]);
+        // Taking a picture off, or wearing a recent one, brings no file.
+        assert_eq!(sent(None, &new(Some(None), None)), [None]);
+        assert_eq!(sent(None, &new(Some(Some(Picture { recent: Some(Id(4)), ..picture("r") })), None)), [None]);
     }
 
     #[test]
@@ -1178,9 +1313,34 @@ mod tests {
         let worn = [ProfileCollectible { sku_id: Id(7), kind: 1 }, ProfileCollectible { sku_id: Id(30), kind: 3 }];
         let sent: Vec<Step> = save_steps(None, &was, &now, &worn).into();
         assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/users/@me".into(), body: json!({ "global_name": "", "avatar": "data:image/png;base64,AA==", "avatar_decoration_sku_id": "10", "nameplate_sku_id": null }) });
+        assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/users/@me".into(), body: json!({ "global_name": "", "avatar": "data:image/png;base64,AA==", "avatar_decoration_sku_id": "10", "nameplate_sku_id": null }), sum: Some("sum of bytes://a".into()) });
         // The frame stays; the new effect takes the old one's place.
-        assert_eq!(sent[1], Step::Patch { tag: "pe:profile", path: "/users/@me/profile".into(), body: json!({ "bio": "hello", "pronouns": "they/them ", "theme_colors": [1, 2], "banner": null, "collectibles_sku_ids": ["30", "20"] }) });
+        assert_eq!(sent[1], Step::Patch { tag: "pe:profile", path: "/users/@me/profile".into(), body: json!({ "bio": "hello", "pronouns": "they/them ", "theme_colors": [1, 2], "banner": null, "collectibles_sku_ids": ["30", "20"] }), sum: None });
+    }
+
+    #[test]
+    fn a_bio_takes_what_discord_gives_the_account() {
+        let with = |variant: i32| {
+            let hash = crate::store::murmur3(b"2026-08-user-bio-max-length");
+            crate::apex::Experiments::from_ready(&json!({ "assignments": { "1": { "42": { "assignments": [[hash, variant, 0, 0]] } } } }), Some(Id(42)))
+        };
+        assert_eq!([bio_limit(&with(1)), bio_limit(&with(0)), bio_limit(&Default::default())], [300, 190, 190]);
+    }
+
+    #[test]
+    fn a_new_avatar_brings_its_description() {
+        let named = Picture { description: Some("cat, added today".into()), ..picture("bytes://c") };
+        for guild in [None, Some(Id(5))] {
+            let sent: Vec<Step> = save_steps(guild, &Draft::default(), &Draft { avatar: Some(Some(named.clone())), ..Default::default() }, &[]).into();
+            assert_eq!(body(&sent[0]), &json!({ "avatar": "data:image/png;base64,AA==", "avatar_description": "cat, added today" }));
+        }
+    }
+
+    #[test]
+    fn a_recent_avatar_is_worn_by_its_id() {
+        let now = Draft { avatar: Some(Some(Picture { recent: Some(Id(44)), ..picture("bytes://r") })), ..Default::default() };
+        let sent: Vec<Step> = save_steps(None, &Draft::default(), &now, &[]).into();
+        assert_eq!(body(&sent[0]), &json!({ "avatar_id": "44" }));
     }
 
     #[test]
@@ -1188,9 +1348,9 @@ mod tests {
         let was = Draft { theme: Some([1, 2]), ..Default::default() };
         let now = Draft { name: "Nick".into(), pronouns: "they/them".into(), nameplate: Some(cosmetic(4)), theme: None, ..Default::default() };
         let sent: Vec<Step> = save_steps(Some(Id(5)), &was, &now, &[]).into();
-        assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/guilds/5/members/@me".into(), body: json!({ "nick": "Nick" }) });
+        assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/guilds/5/members/@me".into(), body: json!({ "nick": "Nick" }), sum: None });
         // (Back to the main profile's theme.)
-        assert_eq!(sent[1], Step::Patch { tag: "pe:profile", path: "/guilds/5/profile/@me".into(), body: json!({ "pronouns": "they/them", "theme_colors": [null, null] }) });
+        assert_eq!(sent[1], Step::Patch { tag: "pe:profile", path: "/guilds/5/profile/@me".into(), body: json!({ "pronouns": "they/them", "theme_colors": [null, null] }), sum: None });
     }
 
     #[test]

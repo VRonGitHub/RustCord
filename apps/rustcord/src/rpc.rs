@@ -14,6 +14,7 @@
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 /// Biggest frame RustCord accepts (activities are a few hundred bytes).
@@ -25,6 +26,44 @@ pub enum RpcEvent {
     Activity { socket: u64, client_id: String, activity: Option<Value> },
     /// It disconnected (its activity goes with it).
     Closed { socket: u64 },
+}
+
+/// Activity flags (Discord's names): a match others can be shown, a party they can join.
+const INSTANCE: u64 = 1;
+const JOIN: u64 = 1 << 1;
+
+/// The event that hands a game the party to join.
+const ACTIVITY_JOIN: &str = "ACTIVITY_JOIN";
+
+/// A frame on its way to a game: its opcode and what it says.
+type Frame = (u32, Value);
+
+/// The games that asked to be told when you join somebody's party: the connection, the
+/// application and the way to it.
+static JOINING: Mutex<Vec<(u64, String, tokio::sync::mpsc::Sender<Frame>)>> = Mutex::new(Vec::new());
+
+fn joining() -> std::sync::MutexGuard<'static, Vec<(u64, String, tokio::sync::mpsc::Sender<Frame>)>> {
+    JOINING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A connection's place in [`JOINING`], given up however it ends: also when the server is stopped.
+struct Listening(u64);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        joining().retain(|(id, ..)| *id != self.0);
+    }
+}
+
+/// Whether `app` is running and takes an invite.
+pub fn takes_joins(app: &str) -> bool {
+    joining().iter().any(|(_, a, _)| a == app)
+}
+
+/// Hand `app` the secret of the party to join. False when it isn't there to take it.
+pub fn join(app: &str, secret: &str) -> bool {
+    let event = json!({ "cmd": "DISPATCH", "evt": ACTIVITY_JOIN, "data": { "secret": secret }, "nonce": Value::Null });
+    joining().iter().filter(|(_, a, _)| a == app).fold(false, |told, (_, _, game)| game.try_send((1, event.clone())).is_ok() || told)
 }
 
 /// The user READY reports to games (set once you're logged in).
@@ -49,6 +88,8 @@ where
         return;
     };
     log::info!("rpc: serving Rich Presence on {name}");
+    // (Dropped with this task, which hangs up on the games.)
+    let mut games = tokio::task::JoinSet::new();
     let mut next = 1u64;
     loop {
         if let Err(e) = server.connect().await {
@@ -58,7 +99,8 @@ where
             next += 1;
             let (user, on_event) = (user.clone(), on_event.clone());
             let conn = server;
-            tokio::spawn(async move { handle(conn, id, user, on_event).await });
+            while games.try_join_next().is_some() {}
+            games.spawn(async move { handle(conn, id, user, on_event).await });
         }
         server = match ServerOptions::new().create(&name) {
             Ok(s) => s,
@@ -110,6 +152,8 @@ where
         }
     }
     log::info!("rpc: serving Rich Presence on {}", path.display());
+    // (Dropped with this task, which hangs up on the games.)
+    let mut games = tokio::task::JoinSet::new();
     let mut next = 1u64;
     loop {
         match listener.accept().await {
@@ -117,7 +161,8 @@ where
                 let id = next;
                 next += 1;
                 let (user, on_event) = (user.clone(), on_event.clone());
-                tokio::spawn(async move { handle(conn, id, user, on_event).await });
+                while games.try_join_next().is_some() {}
+                games.spawn(async move { handle(conn, id, user, on_event).await });
             }
             Err(e) => {
                 log::warn!("rpc: accept failed: {e}");
@@ -153,45 +198,87 @@ async fn write_frame<S: tokio::io::AsyncWrite + Unpin>(s: &mut S, op: u32, paylo
 }
 
 /// One program's connection: handshake, then commands until it goes away.
-async fn handle<S, F>(mut s: S, socket: u64, user: SharedUser, on_event: F)
+async fn handle<S, F>(s: S, socket: u64, user: SharedUser, on_event: F)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: Fn(RpcEvent),
 {
+    let (mut from, mut to) = tokio::io::split(s);
+    let (send, mut frames) = tokio::sync::mpsc::channel::<Frame>(16);
+    let write = async {
+        while let Some((op, body)) = frames.recv().await {
+            if write_frame(&mut to, op, &body).await.is_err() {
+                break;
+            }
+        }
+    };
+    let greeted = AtomicBool::new(false);
+    let _listening = Listening(socket);
+    // (Whichever ends first ends the other: a game that stops reading, or one that left.)
+    tokio::select! {
+        () = write => {}
+        () = answer(&mut from, send, socket, user, &on_event, &greeted) => {}
+    }
+    let last_words = async {
+        while let Ok((op, body)) = frames.try_recv() {
+            if write_frame(&mut to, op, &body).await.is_err() {
+                break;
+            }
+        }
+    };
+    // (A program that no longer reads mustn't hold up the end.)
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), last_words).await;
+    if greeted.load(Relaxed) {
+        on_event(RpcEvent::Closed { socket });
+    }
+}
+
+/// Answers what a program says, until it leaves or says something wrong.
+async fn answer<R, F>(from: &mut R, send: tokio::sync::mpsc::Sender<Frame>, socket: u64, user: SharedUser, on_event: &F, greeted: &AtomicBool)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: Fn(RpcEvent),
+{
     let mut client_id: Option<String> = None;
-    while let Ok((op, payload)) = read_frame(&mut s).await {
+    while let Ok((op, payload)) = read_frame(from).await {
         let reply = match op {
             // Handshake: {"v": 1, "client_id": "…"}
             0 => {
                 let id = payload["client_id"].as_str().filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit())).map(String::from);
                 let Some(id) = id else {
-                    let _ = write_frame(&mut s, 2, &json!({ "code": 4000, "message": "Invalid Client ID" })).await;
+                    // (It may be gone already; the connection ends either way.)
+                    let _ = send.send((2, json!({ "code": 4000, "message": "Invalid Client ID" }))).await;
                     break;
                 };
                 log::info!("rpc: program connected (application {id})");
                 client_id = Some(id);
+                greeted.store(true, Relaxed);
                 let u = user.lock().map(|u| u.clone()).unwrap_or(Value::Null);
                 Some((1, ready(u)))
             }
             1 => {
                 let Some(cid) = client_id.clone() else { break };
                 let cmd = payload["cmd"].as_str().unwrap_or("").to_string();
+                if payload["evt"] == ACTIVITY_JOIN && matches!(cmd.as_str(), "SUBSCRIBE" | "UNSUBSCRIBE") {
+                    let mut games = joining();
+                    games.retain(|(id, ..)| *id != socket);
+                    if cmd == "SUBSCRIBE" {
+                        games.push((socket, cid.clone(), send.clone()));
+                    }
+                }
                 let nonce = payload["nonce"].clone();
-                Some((1, command(&cmd, &payload, nonce, socket, &cid, &on_event)))
+                Some((1, command(&cmd, &payload, nonce, socket, &cid, on_event)))
             }
             2 => break,
             // Ping → pong with the same body.
             3 => Some((4, payload)),
             _ => None,
         };
-        if let Some((op, body)) = reply {
-            if write_frame(&mut s, op, &body).await.is_err() {
+        if let Some(frame) = reply {
+            if send.send(frame).await.is_err() {
                 break;
             }
         }
-    }
-    if client_id.is_some() {
-        on_event(RpcEvent::Closed { socket });
     }
 }
 
@@ -214,6 +301,9 @@ fn command(cmd: &str, payload: &Value, nonce: Value, socket: u64, client_id: &st
         "SET_ACTIVITY" => {
             let activity = payload["args"]["activity"].clone();
             let activity = (activity.is_object()).then_some(activity);
+            if let Some(part) = activity.as_ref().and_then(too_long) {
+                return json!({ "cmd": cmd, "evt": "ERROR", "data": { "code": 4000, "message": format!("activity.{part} is too long") }, "nonce": nonce });
+            }
             on_event(RpcEvent::Activity { socket, client_id: client_id.to_string(), activity: activity.clone() });
             let mut data = activity.unwrap_or(Value::Null);
             if data.is_object() {
@@ -235,6 +325,39 @@ fn activity_type(a: &Value) -> u64 {
     }
 }
 
+/// The longest texts Discord's client takes in an activity.
+const LONGEST: [(&str, usize); 18] = [
+    ("name", 128),
+    ("details", 128),
+    ("details_url", 256),
+    ("state", 128),
+    ("state_url", 256),
+    ("assets.large_image", 300),
+    ("assets.large_text", 128),
+    ("assets.large_url", 256),
+    ("assets.small_image", 300),
+    ("assets.small_text", 128),
+    ("assets.small_url", 256),
+    ("party.id", 128),
+    ("secrets.match", 128),
+    ("secrets.join", 128),
+    ("secrets.spectate", 128),
+    ("buttons.label", 32),
+    ("buttons.url", 512),
+    ("buttons", 2),
+];
+
+/// The part of an activity that is longer than Discord takes.
+pub fn too_long(a: &Value) -> Option<String> {
+    let over = |v: &Value, most: usize| v.as_str().is_some_and(|s| s.encode_utf16().count() > most);
+    let part = LONGEST.iter().find(|(path, most)| match path.split_once('.') {
+        Some(("buttons", key)) => a["buttons"].as_array().is_some_and(|b| b.iter().any(|b| over(&b[key], *most))),
+        Some((of, key)) => over(&a[of][key], *most),
+        None => over(&a[*path], *most) || a[*path].as_array().is_some_and(|l| l.len() > *most),
+    });
+    part.map(|(path, _)| path.split_once('.').filter(|(of, _)| *of == "buttons").map_or(*path, |(of, _)| of).to_owned())
+}
+
 /// The two asset fields that name a picture (the rest are texts and links).
 const IMAGE_KEYS: [&str; 2] = ["large_image", "small_image"];
 
@@ -247,13 +370,27 @@ const IMAGE_KEYS: [&str; 2] = ["large_image", "small_image"];
 /// that is in neither is left out, as Discord's client does.
 pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<String, String>) -> Value {
     let mut out = json!({ "application_id": client_id, "name": name, "type": activity_type(a) });
-    for k in ["details", "state", "party", "secrets", "instance", "details_url", "state_url", "status_display_type"] {
+    for k in ["details", "state", "instance", "details_url", "state_url", "status_display_type"] {
         if !a[k].is_null() {
             out[k] = a[k].clone();
         }
     }
+    // (Whom the party is open to is the game's word for Discord's app, not part of a presence.)
+    for (k, parts) in [("party", &["id", "size"][..]), ("secrets", &["match", "join", "spectate"][..])] {
+        let known: serde_json::Map<String, Value> = parts.iter().filter(|p| !a[k][**p].is_null()).map(|p| ((*p).to_owned(), a[k][*p].clone())).collect();
+        if !known.is_empty() {
+            out[k] = Value::Object(known);
+        }
+    }
+    let mut flags = 0;
     if a["instance"].as_bool() == Some(true) {
-        out["flags"] = json!(1);
+        flags |= INSTANCE;
+    }
+    if a["secrets"]["join"].is_string() {
+        flags |= JOIN;
+    }
+    if flags != 0 {
+        out["flags"] = json!(flags);
     }
     let ms = |v: &Value| {
         v.as_f64().map(|t| {
@@ -449,7 +586,57 @@ mod tests {
         assert_eq!(g["buttons"], json!(["Watch"]));
         assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/w"]));
         assert_eq!(g["flags"], 1);
+        // Friends can ask to join a party the game gives a secret for.
+        let party = json!({ "party": { "id": "p", "size": [1, 4], "privacy": 1 }, "secrets": { "join": "s" } });
+        let g = to_gateway("42", "Game", &party, &HashMap::new());
+        assert_eq!((&g["flags"], &g["secrets"]["join"], &g["party"]), (&json!(2), &json!("s"), &json!({ "id": "p", "size": [1, 4] })));
         assert_eq!(image_urls(&a), vec!["https://example.com/a.png".to_string()]);
+    }
+
+    /// Turning activity sharing off ends the server, and its connections with it.
+    #[tokio::test]
+    async fn a_connection_cut_off_takes_no_more_joins() {
+        let (mut game, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(handle(server, 78, Arc::new(Mutex::new(Value::Null)), |_| {}));
+        write_frame(&mut game, 0, &json!({ "v": 1, "client_id": "780" })).await.unwrap();
+        read_frame(&mut game).await.unwrap();
+        write_frame(&mut game, 1, &json!({ "cmd": "SUBSCRIBE", "evt": ACTIVITY_JOIN, "nonce": "1" })).await.unwrap();
+        read_frame(&mut game).await.unwrap();
+        assert!(takes_joins("780"));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!takes_joins("780") && !join("780", "secret"));
+    }
+
+    #[test]
+    fn an_activity_keeps_to_discords_limits() {
+        let long = |n: usize| "ü".repeat(n);
+        assert_eq!(too_long(&json!({ "details": long(128), "party": { "id": "p", "size": [1, 2] }, "buttons": [{ "label": long(32), "url": "https://a.b" }] })), None);
+        assert_eq!(too_long(&json!({ "details": long(129) })).as_deref(), Some("details"));
+        assert_eq!(too_long(&json!({ "secrets": { "join": long(129) } })).as_deref(), Some("secrets.join"));
+        assert_eq!(too_long(&json!({ "buttons": [{ "label": long(33), "url": "https://a.b" }] })).as_deref(), Some("buttons"));
+        // What Discord doesn't know isn't passed on.
+        let out = to_gateway("1", "Game", &json!({ "party": { "id": "p", "size": [1, 2], "x": long(5000) }, "secrets": { "join": "j", "x": long(5000) } }), &HashMap::new());
+        assert_eq!((&out["party"], &out["secrets"]), (&json!({ "id": "p", "size": [1, 2] }), &json!({ "join": "j" })));
+        assert!(out.to_string().len() < 300);
+    }
+
+    #[tokio::test]
+    async fn a_game_that_asked_is_handed_the_party_to_join() {
+        let (mut game, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(handle(server, 90_001, Arc::default(), |_| {}));
+        write_frame(&mut game, 0, &json!({ "v": 1, "client_id": "9001" })).await.unwrap();
+        read_frame(&mut game).await.unwrap();
+        assert!(!takes_joins("9001") && !join("9001", "s"), "it hasn't asked");
+        write_frame(&mut game, 1, &json!({ "cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": "n" })).await.unwrap();
+        assert_eq!(read_frame(&mut game).await.unwrap().1["cmd"], "SUBSCRIBE");
+        assert!(takes_joins("9001") && !join("9002", "s"), "another game's invite isn't its business");
+        assert!(join("9001", "the secret"));
+        let (op, told) = read_frame(&mut game).await.unwrap();
+        assert_eq!((op, told), (1, json!({ "cmd": "DISPATCH", "evt": "ACTIVITY_JOIN", "data": { "secret": "the secret" }, "nonce": null })));
+        drop(game);
+        task.await.unwrap();
+        assert!(!takes_joins("9001"));
     }
 
     #[tokio::test]

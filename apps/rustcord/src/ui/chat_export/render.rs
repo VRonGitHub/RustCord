@@ -250,6 +250,11 @@ fn render_inline_html(inline: &Inline, msg: &Value, names: &ExportNames, out: &m
             let _ = write!(out, "<img class=\"emoji\" src=\"{}\" alt=\":{name}:\" title=\":{name}:\">", esc_html(&url));
         }
         Inline::Unicode { seq, style } => out.push_str(&wrap_style(esc_html(seq), style)),
+        Inline::Sound { sound, .. } => {
+            let sounds = msg["soundboard_sounds"].as_array().into_iter().flatten();
+            let name = sounds.filter(|s| s["sound_id"].as_str() == Some(sound.0.to_string().as_str())).find_map(|s| s["name"].as_str());
+            let _ = write!(out, "<span class=\"mention\">{}</span>", esc_html(name.unwrap_or("Unknown")));
+        }
         Inline::Timestamp { unix, style } => {
             let _ = write!(out, "<span class=\"ts\" title=\"{unix}\">{}</span>", esc_html(&format_unix_ts(*unix, *style)));
         }

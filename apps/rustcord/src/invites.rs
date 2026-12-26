@@ -461,8 +461,17 @@ pub struct Invite {
     pub roles: Vec<Id>,
     /// 1 a stream, 2 an activity.
     pub target_type: Option<u8>,
+    /// The app of that activity.
+    pub app: Option<InviteApp>,
     /// The event the invite is for.
     pub event: Option<Id>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InviteApp {
+    pub id: Id,
+    pub name: String,
+    pub icon: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -473,6 +482,34 @@ pub struct InviteGuild {
     pub splash: Option<String>,
     pub description: Option<String>,
     pub features: Vec<String>,
+    pub welcome: Option<Box<Welcome>>,
+}
+
+/// A server's Welcome Screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Welcome {
+    pub description: Option<String>,
+    pub channels: Vec<WelcomeChannel>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WelcomeChannel {
+    pub channel: Id,
+    pub description: String,
+    pub emoji: Option<Id>,
+    pub emoji_name: Option<String>,
+}
+
+impl Welcome {
+    /// `None` without channels: there is nothing to show then.
+    pub fn from_json(v: &Value) -> Option<Self> {
+        let channel = |c: &Value| {
+            let description = text_of(&c["description"]).unwrap_or_default();
+            Some(WelcomeChannel { channel: id_of(&c["channel_id"])?, description, emoji: id_of(&c["emoji_id"]), emoji_name: text_of(&c["emoji_name"]) })
+        };
+        let channels: Vec<_> = v["welcome_channels"].as_array()?.iter().filter_map(channel).collect();
+        (!channels.is_empty()).then(|| Self { description: text_of(&v["description"]), channels })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -506,6 +543,7 @@ impl Invite {
                 splash: text_of(&g["splash"]),
                 description: text_of(&g["description"]),
                 features: g["features"].as_array().map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).collect()).unwrap_or_default(),
+                welcome: Welcome::from_json(&g["welcome_screen"]).map(Box::new),
             })
         });
         let channel = v.get("channel").filter(|c| c.is_object()).and_then(|c| {
@@ -528,6 +566,7 @@ impl Invite {
             profile,
             roles: v["roles"].as_array().map(|a| a.iter().filter_map(|r| id_of(&r["id"]).or_else(|| id_of(r))).collect()).unwrap_or_default(),
             target_type: v["target_type"].as_u64().map(|t| t as u8),
+            app: id_of(&v["target_application"]["id"]).map(|id| InviteApp { id, name: text_of(&v["target_application"]["name"]).unwrap_or_default(), icon: text_of(&v["target_application"]["icon"]) }),
             event: id_of(&v["guild_scheduled_event"]["id"]),
         })
     }
@@ -891,6 +930,8 @@ pub struct Invites {
     pub joining: HashSet<String>,
     /// Joined: open this server (at this channel) once it arrives.
     pub open_when_joined: Option<(Id, Option<Id>)>,
+    /// The Welcome Screen of a server just joined, until it's closed.
+    pub welcome: Option<(Id, Welcome)>,
 }
 
 /// The invite window (Discord's invite modal).
@@ -906,6 +947,12 @@ pub struct Window {
 }
 
 impl Invites {
+    /// The account closes: what waits for a click or a server was its own.
+    pub fn close_all(&mut self) {
+        (self.window, self.click, self.open_when_joined, self.welcome) = (None, None, None, None);
+        self.joining.clear();
+    }
+
     pub fn new(failed: Vec<i64>, wall_ms: i64) -> Self {
         Invites { resolver: Resolver::with_failures(failed, wall_ms), dirty: true, ..Default::default() }
     }
@@ -1149,6 +1196,28 @@ mod tests {
         assert_eq!(click(Some(&State::Resolved(Box::new(gdm.clone()))), false, no, none, yes), Click::GoThere);
         assert_eq!(click(Some(&State::Resolved(Box::new(gdm))), false, no, none, no), Click::Window);
         assert_eq!(click(None, true, yes, none, no), Click::Nothing);
+    }
+
+    #[test]
+    fn an_invite_brings_the_servers_welcome_screen() {
+        let with = |screen: Value| Invite::from_json(&serde_json::json!({ "code": "x", "guild": { "id": "5", "name": "Crabs", "welcome_screen": screen } })).unwrap().guild.unwrap().welcome;
+        let w = with(serde_json::json!({ "description": "Hi", "welcome_channels": [
+            { "channel_id": "7", "description": "Say hello", "emoji_id": null, "emoji_name": "👋" }, { "description": "no channel" },
+        ] })).unwrap();
+        assert_eq!((w.description.as_deref(), w.channels.len()), (Some("Hi"), 1));
+        assert_eq!(w.channels[0], WelcomeChannel { channel: Id(7), description: "Say hello".into(), emoji: None, emoji_name: Some("👋".into()) });
+        assert!(with(Value::Null).is_none() && with(serde_json::json!({ "welcome_channels": [] })).is_none());
+    }
+
+    #[test]
+    fn nothing_of_an_invite_outlives_its_account() {
+        let mut i = Invites::new(Default::default(), 0);
+        i.click = Some(("x".into(), None));
+        i.open_when_joined = Some((Id(1), None));
+        i.welcome = Some((Id(1), Welcome::default()));
+        i.joining.insert("x".into());
+        i.close_all();
+        assert!(i.window.is_none() && i.click.is_none() && i.open_when_joined.is_none() && i.welcome.is_none() && i.joining.is_empty());
     }
 
     #[test]

@@ -37,6 +37,15 @@
               </span>
               <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
             </a>
+            <a class="dl-card dl-card-arm" href="/download/windows-arm64" data-asset="windows-arm64"{{raw:armHidden}}>
+              <span class="card-icon"><img class="icon-stable" src="/favicon.svg" width="28" height="28" alt=""><img class="icon-beta" src="/icon-beta.svg" width="28" height="28" alt=""></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.windowsArmCard}}</span>
+                <span class="card-format">.exe · ARM64</span>
+              </span>
+              <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            </a>
+            <p class="dl-arm-note" data-arm-note="windows-arm64"{{raw:armNoteHidden}}>{{t:download.armInBeta}}</p>
             <p class="dl-file"><code data-file="windows">{{v:fileWindows}}</code></p>
             <p class="dl-os-note">{{t:download.windowsNote}}</p>
           </section>
@@ -73,6 +82,15 @@
               </span>
               <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
             </a>
+            <a class="dl-card dl-card-arm" href="/download/linux-arm64" data-asset="linux-arm64"{{raw:armHidden}}>
+              <span class="card-icon"><img class="icon-stable" src="/favicon.svg" width="28" height="28" alt=""><img class="icon-beta" src="/icon-beta.svg" width="28" height="28" alt=""></span>
+              <span class="card-text">
+                <span class="card-name">{{t:download.linuxArmCard}}</span>
+                <span class="card-format">.tar.gz · aarch64</span>
+              </span>
+              <svg class="card-go" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
+            </a>
+            <p class="dl-arm-note" data-arm-note="linux-arm64"{{raw:armNoteHidden}}>{{t:download.armInBeta}}</p>
             <a class="dl-card for-stable" href="https://aur.archlinux.org/packages/rustcord-bin">
               <span class="card-icon card-icon-mono"><svg width="20" height="20" aria-hidden="true"><use href="/icons.svg#linux"/></svg></span>
               <span class="card-text">
@@ -118,6 +136,7 @@
           <p class="cli-note for-beta">{{t:download.managersNote}}</p>
         </section>
 
+        <p class="dl-started" role="status" hidden>{{t:download.started}}</p>
         <p class="dl-all rise d4">{{t:download.allBuilds}}</p>
 
         <div class="warn rise d4">

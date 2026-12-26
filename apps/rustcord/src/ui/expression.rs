@@ -15,9 +15,9 @@ use crate::app::RustCord;
 use crate::backend::Command;
 use crate::emoji::twemoji_url;
 use crate::emoji_data::CATEGORIES;
-use crate::features::{EmojiAccess, EmojiPicker, EmojiRules, ExpressionPicker, ExpressionTab, GifPage, PickedEmoji, PickerTarget};
+use crate::features::{PICKER_AS_CHAT, EmojiAccess, EmojiPicker, EmojiRules, ExpressionPicker, ExpressionTab, GifPage, PickedEmoji, PickerTarget};
 use crate::style::{bold_font, icon, icon_font, overlay, rgba, POPOUT_SHADOW, Theme};
-use discord::model::{emoji_url, Gif, Guild, Id, Sticker};
+use discord::model::{emoji_url, AllowedMentions, Gif, Guild, Id, MessageReference, OutgoingMessage, Sticker};
 use discord::settings_proto::{decode_frecency, FavoriteGif, Frecency};
 use eframe::egui::{
     self,
@@ -27,7 +27,6 @@ use eframe::egui::{
 };
 use reqwest::Method;
 use serde::Deserialize;
-use serde_json::json;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -39,7 +38,13 @@ use std::time::{Duration, Instant};
 /// 12 px below them, a 48 px rail, 48 px cells holding 40 px pictures, 33 px
 /// section headers and a 48 px strip at the bottom for the hovered item.
 const W: f32 = 498.0;
-const H: f32 = 486.0;
+const H: f32 = super::PICKER_HEIGHT;
+/// A GIF column is at least this wide, and there are at most this many
+/// (Discord's masonry): two at the picker's normal size, more in a wider one.
+const GIF_COLUMN: f32 = 200.0;
+const GIF_COLUMNS: usize = 8;
+/// How near its edge the picker can be grabbed.
+const GRAB: f32 = 6.0;
 /// The reaction picker (emoji only, no tabs).
 pub(super) const REACT_W: f32 = 430.0;
 pub(super) const REACT_H: f32 = 440.0;
@@ -119,17 +124,121 @@ fn split_body(body: Rect) -> (Rect, Rect) {
     (rail, grid)
 }
 
-/// "GIFs  Stickers  Emoji" pills. Returns a tab that was clicked.
-fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab) -> Option<ExpressionTab> {
+/// The picker's size in a window `screen`, its bottom right corner at
+/// `anchor` over a chat `chat` wide: the size it was dragged to, never
+/// smaller than Discord's and never past the window's edges.
+fn picker_size(dragged: Option<[f32; 2]>, anchor: Pos2, chat: f32, screen: Rect) -> egui::Vec2 {
+    let [w, h] = dragged.filter(|s| s.iter().all(|v| v.is_finite())).unwrap_or([W, H]);
+    let w = if w >= PICKER_AS_CHAT { chat } else { w };
+    let narrowest = W.min(screen.width() - 16.0);
+    let widest = (anchor.x - screen.left() - 8.0).max(narrowest);
+    let tallest = (anchor.y - screen.top() - 16.0).max(280.0);
+    vec2(w.clamp(narrowest, widest), h.clamp(H.min(tallest), tallest))
+}
+
+/// How many columns `gap` apart fit in `width`, and how wide each is.
+fn gif_columns(width: f32, gap: f32) -> (usize, f32) {
+    let n = (((width + gap) / (GIF_COLUMN + gap)).floor() as usize).clamp(2, GIF_COLUMNS);
+    (n, ((width - gap * (n - 1) as f32) / n as f32).floor())
+}
+
+/// Where each GIF goes, `(width, height)` by `(width, height)`: under the
+/// shortest column. Returns their places and how tall it all is.
+fn gif_places(sizes: impl Iterator<Item = (f32, f32)>, width: f32, gap: f32) -> (Vec<Rect>, f32) {
+    let (n, col_w) = gif_columns(width, gap);
+    let mut heights = vec![0.0_f32; n];
+    let places = sizes
+        .map(|(w, h)| {
+            let col = (1..n).fold(0, |best, c| if heights[c] < heights[best] { c } else { best });
+            let h = if w > 0.0 && h > 0.0 { col_w * h / w } else { col_w }.clamp(60.0, 320.0);
+            let rect = Rect::from_min_size(pos2(col as f32 * (col_w + gap), heights[col]), vec2(col_w, h));
+            heights[col] += h + gap;
+            rect
+        })
+        .collect();
+    (places, heights.into_iter().fold(0.0, f32::max))
+}
+
+/// What the picker's edges and its size button ask for.
+enum Resize {
+    /// Being dragged to this size.
+    To(egui::Vec2),
+    /// As wide as the chat, and staying so.
+    AsChat,
+    /// Let go: keep it.
+    Keep,
+    /// Discord's size again.
+    Reset,
+}
+
+/// The picker's left edge, top edge and the corner between them, to drag;
+/// a double click puts it back to Discord's size.
+fn resize_edges(ui: &Ui, t: &Theme, full: Rect) -> Option<Resize> {
+    let corner = Rect::from_min_max(full.min - vec2(GRAB, GRAB), full.min + vec2(2.0 * GRAB, 2.0 * GRAB));
+    let left = Rect::from_min_max(pos2(full.left() - GRAB, corner.bottom()), pos2(full.left() + GRAB * 0.5, full.bottom()));
+    let top = Rect::from_min_max(pos2(corner.right(), full.top() - GRAB), pos2(full.right(), full.top() + GRAB * 0.5));
+    let mut out = None;
+    for (name, rect, cursor, wide, tall) in [("left", left, CursorIcon::ResizeHorizontal, true, false), ("top", top, CursorIcon::ResizeVertical, false, true), ("corner", corner, CursorIcon::ResizeNwSe, true, true)] {
+        let r = ui.interact(rect, egui::Id::new(("picker_edge", name)), Sense::click_and_drag()).on_hover_cursor(cursor);
+        // The grip: always there on the left edge, brighter under the pointer.
+        let held = r.dragged() || r.is_pointer_button_down_on();
+        if name == "left" {
+            let grip = Rect::from_center_size(pos2(full.left() + 4.0, full.center().y), vec2(3.0, 36.0));
+            ui.painter().rect_filled(grip, 1.5, if held { t.accent } else { overlay(if r.hovered() { 0.45 } else { 0.18 }) });
+        }
+        if r.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+            if let Some(p) = r.interact_pointer_pos() {
+                out = Some(Resize::To(vec2(if wide { full.right() - p.x } else { full.width() }, if tall { full.bottom() - p.y } else { full.height() })));
+            }
+        }
+        if r.drag_stopped() {
+            out = Some(Resize::Keep);
+        }
+        if r.double_clicked() {
+            out = Some(Resize::Reset);
+        }
+    }
+    out
+}
+
+/// The button at the right end of the tabs: the picker as wide as the chat,
+/// or back to Discord's size. True when clicked.
+fn size_button(ui: &Ui, t: &Theme, tabs: Rect, wide: bool) -> bool {
+    let rect = Rect::from_min_size(pos2(tabs.right() - 30.0, tabs.top()), vec2(30.0, 30.0));
+    let r = ui.interact(rect, egui::Id::new("picker_size"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    if r.hovered() {
+        ui.painter().rect_filled(rect, 8.0, t.bg_hover);
+    }
+    let s = Stroke::new(2.0_f32, if r.hovered() { t.interactive_hover } else { t.interactive_normal });
+    let c = rect.center();
+    // Arrows to both sides, or towards each other.
+    for side in [-1.0, 1.0] {
+        let (tip, back) = if wide { (2.5, 6.5) } else { (8.0, 4.0) };
+        let tip = c + vec2(side * tip, 0.0);
+        ui.painter().line_segment([tip, pos2(c.x + side * back, c.y - 4.0)], s);
+        ui.painter().line_segment([tip, pos2(c.x + side * back, c.y + 4.0)], s);
+        ui.painter().line_segment([c + vec2(side * if wide { 3.0 } else { 1.0 }, 0.0), c + vec2(side * if wide { 9.0 } else { 7.5 }, 0.0)], s);
+    }
+    let tip = crate::i18n::tr(if wide { "Default Size" } else { "As Wide as the Chat" });
+    super::a11y(&r, egui::WidgetType::Button, tip);
+    r.on_hover_text(tip).clicked()
+}
+
+/// "GIFs  Stickers  Emoji  Soundmoji" pills. Returns a tab that was clicked;
+/// `Some(None)`: Soundmoji, whose sounds are the soundboard's picker (shown
+/// to the accounts Discord lets send them).
+fn tab_pills(ui: &Ui, t: &Theme, rect: Rect, tab: ExpressionTab, soundmoji: bool) -> Option<Option<ExpressionTab>> {
     let mut x = rect.left();
     let mut out = None;
-    for (tb, label) in [(ExpressionTab::Gifs, "GIFs"), (ExpressionTab::Stickers, "Stickers"), (ExpressionTab::Emoji, "Emoji")] {
+    let tabs = [(Some(ExpressionTab::Gifs), "GIFs"), (Some(ExpressionTab::Stickers), "Stickers"), (Some(ExpressionTab::Emoji), "Emoji"), (None, "Soundmoji")];
+    for (tb, label) in tabs.into_iter().filter(|(tb, _)| tb.is_some() || soundmoji) {
         let label = crate::i18n::tr(label);
         let w = ui.fonts(|f| f.layout_no_wrap(label.to_string(), bold_font(14.0), Color32::WHITE).size().x) + 24.0;
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         x += w + 8.0;
         let resp = ui.interact(r, egui::Id::new(("expr_tab", label)), Sense::click());
-        let on = tb == tab;
+        let on = tb == Some(tab);
         if on {
             ui.painter().rect_filled(r, 8.0, t.bg_selected);
         } else if resp.hovered() {
@@ -172,7 +281,7 @@ fn super_reaction_toggle(ui: &mut Ui, t: &Theme, rect: Rect, on: &mut bool, nitr
 /// while typing. It keeps the cursor while the picker is open. Returns
 /// whether the text changed (typed or cleared) and whether Enter was pressed
 /// in it.
-fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
+pub(super) fn search_field(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, salt: &str, focus: bool) -> (bool, bool) {
     let rect = ui.max_rect();
     let id = egui::Id::new(("expr_search", salt));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -254,7 +363,7 @@ fn paint_badge(ui: &Ui, t: &Theme, r: Rect, b: &Badge, color: Color32) {
             ui.painter().rect_filled(r, r.width() * 0.3, overlay(0.16));
             ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, s, bold_font((r.height() * 0.34).max(7.0)), t.header_primary);
         }
-        Badge::Emoji(u) => egui::Image::new(u.as_str()).show_loading_spinner(false).paint_at(ui, r),
+        Badge::Emoji(u) => super::paint_contained(ui, r, egui::Image::new(u.as_str()).show_loading_spinner(false)),
         Badge::Nitro => {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::NITRO, icon_font(r.height() * 0.72), color);
         }
@@ -525,7 +634,7 @@ fn footer(ui: &Ui, t: &Theme, rect: Rect, picture: Option<&str>, title: &str, su
     let mut x = rect.left() + RAIL + 16.0;
     if let Some(u) = picture {
         let r = Rect::from_center_size(pos2(x + 14.0, rect.center().y), vec2(28.0, 28.0));
-        egui::Image::new(u).show_loading_spinner(false).paint_at(ui, r);
+        super::paint_contained(ui, r, egui::Image::new(u).show_loading_spinner(false));
         x += 36.0;
     }
     let right = if badge.is_some() { rect.right() - 48.0 } else { rect.right() - 12.0 };
@@ -572,7 +681,7 @@ pub(super) fn sticker_uri(ctx: &egui::Context, id: discord::model::Id, format: u
     let ppp = ctx.pixels_per_point();
     // Discord asks for 160 px, or 320 on high-density screens.
     let fetch = if ppp > 1.0 { 320 } else { 160 };
-    let play = play && animating();
+    let play = play && super::sticker_plays();
     if format == 3 {
         let json = Sticker::animated_url(id, 3, fetch)?;
         let px = (size * ppp).round().clamp(16.0, 512.0) as u32;
@@ -822,6 +931,8 @@ struct Tile {
     w: f32,
     h: f32,
     fav: FavoriteGif,
+    /// Null for a favourite.
+    id: serde_json::Value,
 }
 
 impl Tile {
@@ -840,21 +951,29 @@ impl Tile {
             moving: format!("{src}#anim"),
             w: g.width,
             h: g.height,
+            id: g.id.clone(),
             fav: FavoriteGif { url: g.url.clone(), format: if video { 2 } else { 1 }, src, width: g.width as u32, height: g.height as u32, order: 0 },
         }
     }
 
     fn from_favourite(f: &FavoriteGif) -> Self {
-        Self { send: f.url.clone(), still: poster(&f.src), moving: format!("{}#anim", f.src), w: f.width as f32, h: f.height as f32, fav: f.clone() }
+        Self { send: f.url.clone(), still: poster(&f.src), moving: format!("{}#anim", f.src), w: f.width as f32, h: f.height as f32, fav: f.clone(), id: serde_json::Value::Null }
     }
 }
 
+const GIF_SUGGEST: &str = "gifs:suggest";
+
 enum GifAction {
     Back,
-    Send(String),
+    Send(String, serde_json::Value),
     Page(GifPage),
     Category(String),
     Favourite(FavoriteGif),
+}
+
+/// Web module 497685's POST /gifs/select: `q` is empty for Trending.
+fn gif_select_body(id: &serde_json::Value, q: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "q": q })
 }
 
 /// How long the pointer has to rest on a GIF before it plays (only when GIFs
@@ -878,28 +997,58 @@ fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut V
     frame
 }
 
-/// Two-column masonry of GIFs. With `autoplay` (Discord's "Play GIFs when
+/// The width a grid's clips are decoded for. It stays while the picker is
+/// being dragged, and the old clips play on until the new ones are there, so
+/// resizing neither decodes every GIF over and over nor blinks.
+#[derive(Clone, Copy)]
+struct ClipWidth {
+    now: f32,
+    before: f32,
+}
+
+impl ClipWidth {
+    fn now(ui: &Ui, width: f32) -> Self {
+        let id = ui.id().with("clip_width");
+        let mut c = ui.data(|d| d.get_temp(id)).unwrap_or(Self { now: width, before: width });
+        if c.now != width && !ui.input(|i| i.pointer.any_down()) {
+            c = Self { now: width, before: c.now };
+        }
+        ui.data_mut(|d| d.insert_temp(id, c));
+        c
+    }
+
+    fn frame(self, ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut Vec<String>) -> Option<String> {
+        let at = |width: f32| Rect::from_min_size(rect.min, rect.size() * (width / rect.width()));
+        tile_frame(ui, at(self.now), moving, scrolling, played).or_else(|| {
+            let ppp = ui.ctx().pixels_per_point();
+            let old = at(self.before);
+            let known = self.before != self.now && crate::video::known(&crate::video::thumb_key(moving, old.width() * ppp, old.height() * ppp));
+            known.then(|| tile_frame(ui, old, moving, scrolling, played)).flatten()
+        })
+    }
+}
+
+/// Masonry of GIFs, two columns at Discord's size. With `autoplay` (Discord's "Play GIFs when
 /// Discord is focused") every tile in view plays, as in Discord; otherwise
 /// tiles show a still and the hovered one plays once the pointer rests on
-/// it. The hovered tile gets a star (favourite) when `favs` is loaded.
+/// it. The hovered tile gets a star (favourite) when `favs` is loaded. Under
+/// them, other searches to try (`suggestions`). True once scrolled close
+/// enough to the end for Discord web to ask for those.
 #[allow(clippy::too_many_arguments)]
-fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    crate::ui::scroll::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
+fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], suggestions: &[String], favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) -> bool {
+    let out = crate::ui::scroll::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
         let gap = 6.0;
-        let col_w = ((ui.available_width() - gap) / 2.0).floor();
+        let (places, tall) = gif_places(tiles.iter().map(|t| (t.w, t.h)), ui.available_width(), gap);
         let origin = ui.cursor().min;
-        let mut heights = [0.0_f32; 2];
+        let clips = ClipWidth::now(ui, gif_columns(ui.available_width(), gap).1);
         // (Tile under the pointer, since when.) Scrolling restarts the wait.
         let rest_id = ui.id().with("gif_rest");
         let now = ui.input(|i| i.time);
         let scrolling = ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.raw_scroll_delta != egui::Vec2::ZERO);
         let mut rest: (usize, f64) = ui.data(|d| d.get_temp(rest_id)).unwrap_or((usize::MAX, now));
         let mut any_hot = false;
-        for (i, tile) in tiles.iter().enumerate() {
-            let col = if heights[0] <= heights[1] { 0 } else { 1 };
-            let h = if tile.w > 0.0 && tile.h > 0.0 { col_w * tile.h / tile.w } else { col_w }.clamp(60.0, 320.0);
-            let rect = Rect::from_min_size(origin + vec2(col as f32 * (col_w + gap), heights[col]), vec2(col_w, h));
-            heights[col] += h + gap;
+        for (i, (tile, place)) in tiles.iter().zip(places).enumerate() {
+            let rect = place.translate(origin.to_vec2());
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -921,7 +1070,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_SETTLE));
                 }
             }
-            let frame = if play { tile_frame(ui, rect, &tile.moving, scrolling, played) } else { None };
+            let frame = if play { clips.frame(ui, rect, &tile.moving, scrolling, played) } else { None };
             let uri = frame.unwrap_or_else(|| tile.still.clone());
             egui::Image::new(uri).rounding(6.0).show_loading_spinner(false).paint_at(ui, rect);
             if !hot {
@@ -938,15 +1087,32 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], favs: Option<&Fre
                 ui.painter().text(sr.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0), c);
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                *action = Some(if on_star { GifAction::Favourite(tile.fav.clone()) } else { GifAction::Send(tile.send.clone()) });
+                *action = Some(if on_star { GifAction::Favourite(tile.fav.clone()) } else { GifAction::Send(tile.send.clone(), tile.id.clone()) });
             }
         }
         if !any_hot {
             rest.0 = usize::MAX;
         }
         ui.data_mut(|d| d.insert_temp(rest_id, rest));
-        ui.allocate_space(vec2(ui.available_width(), heights[0].max(heights[1])));
+        ui.allocate_space(vec2(ui.available_width(), tall));
+        if !suggestions.is_empty() {
+            ui.add_space(16.0);
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Your perfect GIF is in another castle. Try the suggested keywords below!")).font(crate::style::medium(16.0)).color(super::boosts::WARNING)).wrap());
+            });
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for words in suggestions {
+                    if super::button::Button::secondary(words).size(super::button::Size::Sm).show(ui, t).clicked() {
+                        *action = Some(GifAction::Category(words.clone()));
+                    }
+                }
+            });
+            ui.add_space(16.0);
+        }
     });
+    out.state.offset.y > 0.0 && out.content_size.y - out.state.offset.y <= 1180.0
 }
 
 /// Discord's trending-line glyph.
@@ -963,7 +1129,8 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
 fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
     crate::ui::scroll::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
         let gap = 8.0;
-        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let (cols, w) = gif_columns(ui.available_width(), gap);
+        let clips = ClipWidth::now(ui, w);
         let th = 110.0;
         let origin = ui.cursor().min;
         let count = 2 + cats.len();
@@ -973,7 +1140,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
         let mut rest: (usize, f64) = ui.data(|d| d.get_temp(rest_id)).unwrap_or((usize::MAX, now));
         let mut any_hot = false;
         for i in 0..count {
-            let rect = Rect::from_min_size(origin + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (th + gap)), vec2(w, th));
+            let rect = Rect::from_min_size(origin + vec2((i % cols) as f32 * (w + gap), (i / cols) as f32 * (th + gap)), vec2(w, th));
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -1004,7 +1171,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
                 }
                 // (Cropped to fill the tile: decoded as wide as the tile, at least.)
                 let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width().max(rect.height())));
-                let frame = if play { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
+                let frame = if play { clips.frame(ui, cover, &moving, scrolling, played) } else { None };
                 paint_cover(ui, rect, frame.as_deref().unwrap_or(&still), rounding);
             }
             let shade = if i == 0 {
@@ -1036,7 +1203,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
             rest.0 = usize::MAX;
         }
         ui.data_mut(|d| d.insert_temp(rest_id, rest));
-        ui.allocate_space(vec2(ui.available_width(), count.div_ceil(2) as f32 * (th + gap)));
+        ui.allocate_space(vec2(ui.available_width(), count.div_ceil(cols) as f32 * (th + gap)));
     });
 }
 
@@ -1054,6 +1221,12 @@ fn unicode_name(e: &str) -> &'static str {
     CATEGORIES.iter().flat_map(|(_, items)| items.iter()).find(|(emoji, _)| *emoji == e).map(|(_, n)| *n).unwrap_or("")
 }
 
+/// Whether other servers' stickers may be sent: with Nitro or Nitro Basic,
+/// not with Nitro Classic (1).
+fn sends_any_sticker(premium_type: Option<u8>) -> bool {
+    matches!(premium_type, Some(2 | 3))
+}
+
 impl RustCord {
     // ---- opening and closing --------------------------------------------
 
@@ -1061,6 +1234,9 @@ impl RustCord {
     /// the picker if that tab is already showing. `anchor`: the composer's
     /// top-right corner (the picker sits above it).
     pub fn toggle_expression(&mut self, channel: Id, tab: ExpressionTab, anchor: Pos2) {
+        // (Of two message boxes, the channel's and a thread's beside it, this is
+        // the one in use: the picker follows it.)
+        self.compose.composer_owner = Some(channel);
         install_posters(&self.ctx);
         match self.compose.expression.as_mut() {
             Some(p) if p.channel == channel && p.tab == tab => self.close_expression(),
@@ -1147,19 +1323,44 @@ impl RustCord {
 
     // ---- Discord's frecency settings (favourite GIFs, sticker use) -------
 
-    /// Fetch settings-proto 2 unless it's fresh or on its way. (The demo
+    /// Fetch settings-proto 2 once a session, as Discord does; the gateway
+    /// keeps it current after that. (The demo
     /// has no account: its favourites start empty and stay on this PC.)
     pub fn want_frecency(&mut self) {
         if self.demo {
             self.compose.frecency.get_or_insert_with(Frecency::default);
             return;
         }
-        let fresh = self.compose.frecency_at.is_some_and(|t| t.elapsed() < Duration::from_secs(120));
-        if fresh || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
+        // (One that failed is tried again, but not at once.)
+        let asked = self.compose.frecency_at.is_some_and(|t| self.compose.frecency.is_some() || t.elapsed() < Duration::from_secs(120));
+        if asked || self.api_busy("expr:frecency") || self.api_busy("expr:fav") {
             return;
         }
         self.compose.frecency_at = Some(Instant::now());
         self.api("expr:frecency", Method::GET, FRECENCY_PATH, None);
+    }
+
+    /// A new gateway session: changes may have been missed, so it's read
+    /// again when next needed.
+    pub(crate) fn frecency_reconnected(&mut self) {
+        self.compose.frecency = None;
+        self.compose.frecency_at = None;
+    }
+
+    /// USER_SETTINGS_PROTO_UPDATE of type 2.
+    pub(crate) fn frecency_updated(&mut self, proto: &str, partial: bool) {
+        // (Nothing to patch yet: the whole of it is read when first needed.)
+        let Some(f) = self.compose.frecency.as_ref() else { return };
+        match f.updated(proto, partial) {
+            Ok(newer) => {
+                self.compose.frecency = Some(newer);
+                self.replay_pending_emoji();
+            }
+            Err(e) => {
+                log::warn!("frecency settings update: {e}");
+                self.frecency_reconnected();
+            }
+        }
     }
 
     fn frecency_tick(&mut self) {
@@ -1197,7 +1398,7 @@ impl RustCord {
                         self.replay_pending_emoji();
                     }
                     _ => {
-                        self.compose.frecency_at = None;
+                        self.frecency_reconnected();
                         self.want_frecency();
                     }
                 }
@@ -1208,7 +1409,7 @@ impl RustCord {
                     Some(_) => "Couldn't update your favourites: {error}",
                 };
                 self.toast(crate::i18n::trf(what, &[("error", &e)]), true);
-                self.compose.frecency_at = None;
+                self.frecency_reconnected();
                 self.want_frecency();
             }
         }
@@ -1259,11 +1460,12 @@ impl RustCord {
         }
         // Above the composer's right end, following it (window resized,
         // upload tray opened…).
-        let anchor = match self.compose.composer_rect {
-            Some((ch, r)) if ch == p.channel => r.right_top(),
-            _ => p.anchor,
+        let (anchor, chat) = match self.compose.composer_rect {
+            Some((ch, r)) if ch == p.channel => (r.right_top(), r.width()),
+            _ => (p.anchor, W),
         };
         let (tab, opened, tab_frame) = (p.tab, p.opened_frame, p.tab_frame);
+        let channel = p.channel;
         // The Emoji tab's lists: your frecency settings and the server's top emoji.
         if tab == ExpressionTab::Emoji {
             let guild = self.store.channels.get(&p.channel).and_then(|c| c.guild_id);
@@ -1276,10 +1478,10 @@ impl RustCord {
         let frame = ctx.cumulative_pass_nr();
         let focus = frame <= tab_frame + 1;
         let screen = ctx.screen_rect();
-        let w = W.min(screen.width() - 16.0);
-        let h = H.min(anchor.y - screen.top() - 16.0).max(280.0);
+        let size = picker_size(self.prefs.picker_size, anchor, chat, screen);
+        let (w, h) = (size.x, size.y);
         let pos = pos2(anchor.x - w, anchor.y - h - 8.0);
-        let mut switch = None;
+        let (mut switch, mut resize, mut size_pressed) = (None, None, false);
         let area = egui::Area::new(egui::Id::new("expression_picker"))
             .order(Order::Foreground)
             .fixed_pos(pos)
@@ -1290,17 +1492,44 @@ impl RustCord {
                     ui.set_height(h);
                     let full = Rect::from_min_size(ui.max_rect().min, vec2(w, h));
                     let rects = panel_rects(full, true, tab != ExpressionTab::Gifs);
-                    switch = tab_pills(ui, &t, rects.tabs, tab);
+                    switch = tab_pills(ui, &t, rects.tabs, tab, self.demo || self.store.apex.on("2026-03-soundmoji-sending"));
+                    size_pressed = size_button(ui, &t, rects.tabs, w > W);
                     ui.painter().hline(full.x_range(), rects.body.top(), Stroke::new(1.0_f32, t.border_subtle));
                     match tab {
                         ExpressionTab::Gifs => self.gif_tab(ui, &t, &rects, focus),
                         ExpressionTab::Stickers => self.sticker_tab(ui, &t, &rects, focus),
                         ExpressionTab::Emoji => self.emoji_tab(ui, &t, &rects, focus),
                     }
+                    resize = resize_edges(ui, &t, full);
                 });
             });
-        if let Some(tb) = switch {
-            self.set_expression_tab(tb);
+        match switch {
+            Some(Some(tb)) => self.set_expression_tab(tb),
+            Some(None) => {
+                self.close_expression();
+                self.open_soundmoji_picker(channel, Rect::from_center_size(anchor, egui::Vec2::ZERO));
+                return;
+            }
+            None => {}
+        }
+        if size_pressed {
+            resize = Some(if w > W { Resize::Reset } else { Resize::AsChat });
+        }
+        match &resize {
+            Some(Resize::To(to)) => {
+                let s = picker_size(Some([to.x, to.y]), anchor, chat, screen);
+                // (Near the chat's left edge it holds on to it.)
+                let wide = if (s.x - chat).abs() < 2.0 * GRAB { PICKER_AS_CHAT } else { s.x.round() };
+                self.prefs.picker_size = Some([wide, s.y.round()]);
+                ctx.request_repaint();
+            }
+            Some(Resize::AsChat) => self.prefs.picker_size = Some([PICKER_AS_CHAT, h]),
+            Some(Resize::Reset) => self.prefs.picker_size = None,
+            Some(Resize::Keep) | None => {}
+        }
+        // (Saved when let go, not all along the way.)
+        if resize.is_some_and(|r| !matches!(r, Resize::To(_))) {
+            crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
         // A press outside closes it; the composer's own buttons toggle it.
         let panel = area.response.rect;
@@ -1309,7 +1538,7 @@ impl RustCord {
         let pressed_outside = frame > opened + 1
             && !menu
             && ctx.input(|i| i.pointer.any_pressed())
-            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.contains(p) && !buttons.is_some_and(|b| b.contains(p)));
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| !panel.expand(GRAB).contains(p) && !buttons.is_some_and(|b| b.contains(p)));
         if pressed_outside || (!menu && ctx.input(|i| i.key_pressed(Key::Escape))) {
             self.close_expression();
         }
@@ -1320,9 +1549,7 @@ impl RustCord {
     fn gif_tab(&mut self, ui: &mut Ui, t: &Theme, r: &PanelRects, focus: bool) {
         let Some((channel, page)) = self.compose.expression.as_ref().map(|p| (p.channel, p.gif_page)) else { return };
         self.start_gif_search(channel);
-        if !self.demo {
-            self.api_get_once("expr:gifcats", discord::http::gif_categories_path());
-        }
+        self.api_get_once("expr:gifcats", discord::http::gif_categories_path());
         let frecency_busy = self.api_busy("expr:frecency");
         let (cats, trending_first): (Vec<(String, String)>, Option<Gif>) = match self.api_result("expr:gifcats") {
             Some(Ok(v)) => (
@@ -1345,7 +1572,9 @@ impl RustCord {
         });
         // Discord's "Play GIFs when Discord is focused" (and RustCord focused,
         // reduced motion off: `playing` checks those).
-        let autoplay = self.discord_setting("gif_auto_play", true);
+        let autoplay = self.account_allows(discord::settings_proto::follows::GIF_AUTO_PLAY);
+        let suggestions = self.gif_suggestions();
+        let mut near_end = false;
         let mut action = None;
         let mut played = Vec::new();
         {
@@ -1373,7 +1602,7 @@ impl RustCord {
             if page == GifPage::Favourites {
                 search_field(&mut sui, t, &mut p.favourites_search, "Search Favourites", "gif_favourites", focus);
             } else {
-                let (changed, _) = search_field(&mut sui, t, &mut g.search, "Search Tenor", "gifs", focus);
+                let (changed, _) = search_field(&mut sui, t, &mut g.search, "Search Klipy", "gifs", focus);
                 if changed {
                     g.edited = Some(Instant::now());
                 }
@@ -1397,7 +1626,7 @@ impl RustCord {
                             let note = if q.is_empty() { crate::i18n::tr("No favourites yet: hover a GIF and click its star.") } else { crate::i18n::tr("No favourites match that search.") };
                             centred_note(ui, t, body, note);
                         } else {
-                            masonry(&mut bui, t, "favourites", &tiles, favs, autoplay, &mut action, &mut played);
+                            masonry(&mut bui, t, "favourites", &tiles, &[], favs, autoplay, &mut action, &mut played);
                         }
                     }
                 }
@@ -1409,7 +1638,7 @@ impl RustCord {
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
-                        masonry(&mut bui, t, salt, &tiles, favs, autoplay, &mut action, &mut played);
+                        near_end = masonry(&mut bui, t, salt, &tiles, &suggestions, favs, autoplay, &mut action, &mut played);
                     }
                 }
             } else {
@@ -1423,9 +1652,20 @@ impl RustCord {
         if let Some(g) = self.gif_picker.as_mut() {
             g.shown.extend(played);
         }
+        if near_end {
+            self.want_gif_suggestions();
+        }
         let frame = self.ctx.cumulative_pass_nr();
         match action {
-            Some(GifAction::Send(url)) => self.send_gif(url),
+            Some(GifAction::Send(url, id)) => {
+                // (Discord is told which result was picked, and for what search.)
+                if !id.is_null() {
+                    let q = self.gif_picker.as_ref().and_then(|g| g.query.as_deref()).unwrap_or_default();
+                    let body = gif_select_body(&id, q);
+                    self.api("gifs:select", Method::POST, "/gifs/select", Some(body));
+                }
+                self.send_gif(url);
+            }
             Some(GifAction::Favourite(gif)) => self.toggle_favorite_gif(gif),
             Some(GifAction::Page(next)) => {
                 if let Some(p) = self.compose.expression.as_mut() {
@@ -1464,6 +1704,23 @@ impl RustCord {
             }
             None => {}
         }
+    }
+
+    /// The searches Discord suggests after the one shown.
+    fn gif_suggestions(&self) -> Vec<String> {
+        let asked = self.gif_picker.as_ref().is_some_and(|g| g.suggested.is_some() && g.suggested == g.query);
+        match self.api_result(GIF_SUGGEST).filter(|_| asked) {
+            Some(Ok(v)) => v.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_owned)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Asks for them, once a search.
+    fn want_gif_suggestions(&mut self) {
+        let Some(g) = self.gif_picker.as_mut().filter(|g| g.query.is_some() && g.suggested != g.query) else { return };
+        g.suggested.clone_from(&g.query);
+        let path = discord::http::gif_suggest_path(g.query.as_deref().unwrap_or_default());
+        self.api(GIF_SUGGEST, Method::GET, path, None);
     }
 
     // ---- stickers ---------------------------------------------------------
@@ -1515,7 +1772,7 @@ impl RustCord {
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         // Discord's getStickerSendability: this server's; another's with
         // Nitro where Use External Stickers allows it (always in DMs).
-        let nitro = self.store.me.as_ref().and_then(|u| u.premium_type).unwrap_or(0) > 0;
+        let nitro = sends_any_sticker(self.store.me.as_ref().and_then(|u| u.premium_type));
         let external = nitro && self.store.channels.get(&channel).filter(|c| c.guild_id.is_some()).and_then(|c| self.store.channel_perms(c)).is_none_or(|p| p & discord::model::permissions::USE_EXTERNAL_STICKERS != 0);
         let mut hits: Vec<(u32, StickerHit)> = Vec::new();
         let mut seen = HashSet::new();
@@ -1658,7 +1915,7 @@ impl RustCord {
         let fake = self.fake_nitro().is_some_and(|o| o.sticker_bypass);
         let sections = self.sticker_sections(channel, &search, fake);
         let here = self.store.channels.get(&channel).and_then(|c| c.guild_id);
-        let nitro = self.store.me.as_ref().and_then(|m| m.premium_type).unwrap_or(0) > 0;
+        let nitro = sends_any_sticker(self.store.me.as_ref().and_then(|u| u.premium_type));
         // (FakeNitro sends the ones you can't use as links; Discord's own
         // packs are free.)
         let locked = |s: &StickerItem| !fake && !nitro && s.guild.is_some_and(|g| Some(g) != here);
@@ -1676,7 +1933,8 @@ impl RustCord {
             let active: usize = ui.ctx().data(|d| d.get_temp(mem.with("active"))).unwrap_or(0);
             let mut rui = ui.new_child(UiBuilder::new().max_rect(rail_r));
             let jump = rail(&mut rui, t, mem.with("rail"), &sections, active);
-            let layout = grid_layout(&sections, grid_r.width(), 4, &collapsed);
+            // (Four across at Discord's size, more in a wider picker.)
+            let layout = grid_layout(&sections, grid_r.width(), ((grid_r.width() / 104.0) as usize).max(4), &collapsed);
             let mut gui = ui.new_child(UiBuilder::new().max_rect(grid_r));
             let (active, toggled, empty) = section_grid(&mut gui, t, mem.with("grid"), &sections, &layout, &collapsed, jump, |ui, cell, si, i| {
                 let s = &sections[si].items[i];
@@ -1777,15 +2035,27 @@ impl RustCord {
                 return;
             }
             None => {
-                let mut body = json!({ "content": "", "sticker_ids": [id.to_string()], "nonce": Id::from_timestamp_ms(crate::app::now_ms()).0.to_string() });
                 // Replying: the sticker is the reply, like a GIF or text would be.
-                if let Some(r) = self.reply.take_if(|r| r.channel == channel) {
-                    body["message_reference"] = json!({ "message_id": r.msg.to_string(), "channel_id": channel.to_string() });
-                    if !r.mention {
-                        body["allowed_mentions"] = json!({ "parse": ["users", "roles", "everyone"], "replied_user": false });
-                    }
+                let at = self.compose.schedule.filter(|(c, _)| *c == channel).map(|(_, at)| at);
+                // (A scheduled one leaves the reply in place until Discord has it.)
+                let reply = match at {
+                    Some(_) => self.reply.as_ref().filter(|r| r.channel == channel).cloned(),
+                    None => self.reply.take_if(|r| r.channel == channel),
+                };
+                let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+                let replying_to = reply.as_ref().map(|r| r.msg);
+                let msg = OutgoingMessage {
+                    channel_id: channel,
+                    message_reference: reply.as_ref().map(|r| MessageReference { kind: 0, message_id: r.msg, channel_id: channel, guild_id, forward_only: None }),
+                    allowed_mentions: reply.filter(|r| !r.mention).map(|_| AllowedMentions::without_reply_ping()),
+                    sticker_ids: vec![id],
+                    location: Some("chat_input"),
+                    ..Default::default()
+                };
+                match at {
+                    Some(at) => self.schedule_message(msg, at, crate::ui::compose_tools::Staged::Sticker { reply: replying_to }),
+                    None => self.api_message("sticker:send", &msg),
                 }
-                self.api("sticker:send", Method::POST, format!("/channels/{channel}/messages"), Some(body));
             }
         }
         // Discord only learns what you use from the client: remember it here.
@@ -2048,7 +2318,7 @@ impl RustCord {
                 }
                 let size = (cell.width() - 8.0).clamp(20.0, 40.0);
                 let pic = Rect::from_center_size(cell.center(), vec2(size, size));
-                egui::Image::new(uri).show_loading_spinner(false).paint_at(ui, pic);
+                super::paint_contained(ui, pic, egui::Image::new(uri).show_loading_spinner(false));
                 if lock {
                     // Discord's locked emoji: 60 % black over it, a 16 px lock.
                     ui.painter().rect_filled(pic, 2.0, Color32::from_black_alpha(153));
@@ -2120,5 +2390,98 @@ impl RustCord {
                 self.compose.focus_composer = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_picked_gif_is_reported_as_discord_writes_it() {
+        let gif = <Gif as serde::Deserialize>::deserialize(serde_json::json!({ "id": "123", "url": "u" })).unwrap();
+        assert_eq!(super::gif_select_body(&gif.id, "cat").to_string(), r#"{"id":"123","q":"cat"}"#);
+    }
+
+    use super::*;
+
+    const SCREEN: Rect = Rect { min: Pos2::ZERO, max: pos2(1600.0, 900.0) };
+    const ANCHOR: Pos2 = pos2(1300.0, 820.0);
+
+    #[test]
+    fn the_picker_starts_at_discords_size_and_grows_to_the_window() {
+        let picker_size = |dragged, anchor, screen| super::picker_size(dragged, anchor, 940.0, screen);
+        assert_eq!(picker_size(None, ANCHOR, SCREEN), vec2(W, H));
+        assert_eq!(picker_size(Some([900.0, 700.0]), ANCHOR, SCREEN), vec2(900.0, 700.0));
+        assert_eq!(picker_size(Some([PICKER_AS_CHAT, 700.0]), ANCHOR, SCREEN), vec2(940.0, 700.0), "as wide as the chat");
+        // Never past the window's edges, nor smaller than Discord's.
+        assert_eq!(picker_size(Some([5000.0, 5000.0]), ANCHOR, SCREEN), vec2(1292.0, 804.0));
+        assert_eq!(picker_size(Some([10.0, 10.0]), ANCHOR, SCREEN), vec2(W, H));
+        assert_eq!(picker_size(Some([f32::NAN, 600.0]), ANCHOR, SCREEN), vec2(W, H), "a broken setting");
+        // A size kept from a big window fits a small one.
+        let small = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 420.0));
+        let s = picker_size(Some([1200.0, 800.0]), pos2(380.0, 360.0), small);
+        assert!(s.x <= 384.0 && s.y <= 344.0, "{s:?}");
+    }
+
+    #[test]
+    fn a_wider_picker_shows_more_gifs_at_once() {
+        // (The grid is the picker less 28 px of margins.)
+        let columns = |picker: f32| gif_columns(picker - 28.0, 6.0).0;
+        assert_eq!((columns(W), columns(700.0), columns(900.0), columns(1300.0), columns(3000.0)), (2, 3, 4, 6, 8));
+        for width in [100.0, 470.0, 640.0, 1111.0] {
+            let (n, w) = gif_columns(width, 6.0);
+            assert!(n as f32 * w + (n - 1) as f32 * 6.0 <= width, "{width}: the columns fit");
+        }
+        let square = |n: usize, width: f32| gif_places(std::iter::repeat_n((100.0, 100.0), n), width, 6.0).1;
+        assert!(square(24, 1200.0) < square(24, 470.0) / 2.0, "the same GIFs need less scrolling");
+    }
+
+    #[test]
+    fn gifs_fill_the_shortest_column_without_touching() {
+        let sizes = [(100.0, 300.0), (100.0, 50.0), (200.0, 100.0), (0.0, 0.0), (100.0, 100.0), (300.0, 100.0), (100.0, 2000.0)];
+        let (places, tall) = gif_places(sizes.into_iter(), 700.0, 6.0);
+        assert_eq!(places.len(), sizes.len());
+        // The first row left to right, then under the shortest.
+        assert_eq!(places[..3].iter().map(|r| r.top()).collect::<Vec<_>>(), [0.0; 3]);
+        assert!(places[0].left() < places[1].left() && places[1].left() < places[2].left());
+        assert_eq!(places[3].left(), places[1].left().max(places[2].left()).min(places[3].left()));
+        for (i, a) in places.iter().enumerate() {
+            assert!(a.right() <= 700.0 && a.bottom() <= tall, "{i}");
+            assert!(places[i + 1..].iter().all(|b| !a.shrink(0.1).intersects(b.shrink(0.1))), "{i} overlaps");
+        }
+    }
+
+    /// Drives the edges as a pointer would: press on the left one, move, let go.
+    #[test]
+    fn nitro_classic_has_no_other_servers_stickers() {
+        assert_eq!([None, Some(0), Some(1), Some(2), Some(3)].map(sends_any_sticker), [false, false, false, true, true]);
+    }
+
+    #[test]
+    fn dragging_the_left_edge_makes_it_wider() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let full = Rect::from_min_size(pos2(600.0, 300.0), vec2(W, H));
+        let frame = |events: Vec<egui::Event>| {
+            let mut got = None;
+            let input = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::Area::new(egui::Id::new("t")).fixed_pos(full.min).show(ctx, |ui| {
+                    ui.allocate_exact_size(full.size(), Sense::hover());
+                    got = resize_edges(ui, &theme, full);
+                });
+            });
+            got
+        };
+        let at = pos2(full.left() - 2.0, full.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        // (egui only measures a new area on its first frame.)
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![button(at, true)]);
+        let to = at - vec2(300.0, 40.0);
+        frame(vec![egui::Event::PointerMoved(to)]);
+        let Some(Resize::To(size)) = frame(vec![egui::Event::PointerMoved(to)]) else { panic!("it follows the pointer") };
+        assert_eq!(size, vec2(full.right() - to.x, H), "wider by what it was dragged, just as tall");
+        assert!(matches!(frame(vec![button(to, false)]), Some(Resize::Keep)));
     }
 }

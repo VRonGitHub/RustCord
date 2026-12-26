@@ -32,6 +32,8 @@ memmap2 = "0.9"
 # The names of installed fonts, for the font a theme asks for (already in the
 # graph through ab_glyph).
 ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+# Discord's fonts come as WOFF2 files (src/discord_fonts.rs).
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 # The saved login: Windows Credential Manager, the macOS Keychain, and on Linux
 # the desktop's keyring (Secret Service: GNOME Keyring, KWallet), which survives
 # a restart, unlike the kernel keyring alone.
@@ -118,8 +120,9 @@ xkeysym = "0.2"
 # Spell checking (src/spellcheck.rs) against the system's Hunspell dictionaries.
 spellbook = "0.4"
 # The embedded web pages are WebKitGTK views there: GTK is started and pumped
-# by src/linux.rs. The version wry 0.57 uses.
+# by src/linux.rs. The versions wry 0.57 uses.
 gtk = "0.18"
+webkit2gtk = "=2.0.2"
 # The window's X connection and winit's Xlib error hook (src/linux.rs): the
 # versions eframe 0.29 uses.
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }

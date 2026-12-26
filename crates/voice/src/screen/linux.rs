@@ -932,6 +932,8 @@ async fn capture_target(
                 withheld = !room;
                 if room && let Some(sample) = pipeline.frames.try_pull_sample(gst::ClockTime::ZERO)
                 {
+                    // (Before the encoding, which takes longer for one picture than another.)
+                    let captured = Instant::now();
                     let (data, is_keyframe) = if mode == Mode::Software {
                         let encoder = match &mut software {
                             Some(encoder) => encoder,
@@ -961,7 +963,8 @@ async fn capture_target(
                         let frame = EncodedFrame {
                             data,
                             keyframe: is_keyframe,
-                            timestamp: (session.origin.elapsed().as_micros() * 90 / 1000) as u32,
+                            timestamp: (captured.duration_since(session.origin).as_micros() * 90 / 1000) as u32,
+                            captured: captured.into(),
                         };
                         if ready.load(Ordering::Acquire)
                             && !stop.load(Ordering::Acquire)
@@ -1149,6 +1152,7 @@ mod tests {
             None,
             preview.clone(),
             Arc::new(AtomicBool::new(true)),
+            Arc::default(),
         )
         .unwrap();
         // As when the stream is secure and someone watches.

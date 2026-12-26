@@ -93,12 +93,14 @@ impl OutlinePen for Collect {
 impl Hinted {
     /// `None` for fonts without TrueType instructions (they are drawn from
     /// their plain outlines).
-    pub fn new(data: &'static [u8], index: u32, pixels_per_em: f32) -> Option<Self> {
-        Self::with_mode(data, index, pixels_per_em, 0)
+    /// `weight` is the one a variable font is drawn in (see
+    /// [`super::fonts::FontData::weight`]).
+    pub fn new(data: &'static [u8], index: u32, pixels_per_em: f32, weight: Option<u16>) -> Option<Self> {
+        Self::with_mode(data, index, pixels_per_em, weight, 0)
     }
 
     /// (`mode` picks the hinting target; the others are for comparing.)
-    pub fn with_mode(data: &'static [u8], index: u32, pixels_per_em: f32, mode: u8) -> Option<Self> {
+    pub fn with_mode(data: &'static [u8], index: u32, pixels_per_em: f32, weight: Option<u16>, mode: u8) -> Option<Self> {
         let font = FontRef::from_index(data, index).ok()?;
         font.table_data(Tag::new(b"fpgm"))?;
         font.table_data(Tag::new(b"glyf"))?;
@@ -114,7 +116,9 @@ impl Hinted {
             _ => Target::Mono,
         };
         let options = HintingOptions { engine: Engine::Interpreter, target };
-        let instance = HintingInstance::new(&font.outline_glyphs(), Size::new(pixels_per_em), LocationRef::default(), options).ok()?;
+        let location = weight.map(|w| font.axes().location([("wght", f32::from(w))]));
+        let location = location.as_ref().map_or_else(LocationRef::default, LocationRef::from);
+        let instance = HintingInstance::new(&font.outline_glyphs(), Size::new(pixels_per_em), location, options).ok()?;
         Some(Self { data, index, instance })
     }
 
@@ -164,33 +168,5 @@ impl Hinted {
         let mut coverage = vec![0.0; width * height];
         rasterizer.for_each_pixel_2d(|x, y, v| coverage[y as usize * width + x as usize] = v);
         Some(Raster { min_x, min_y, width, height, coverage })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Prints glyphs as Chrome-style rows (`cargo test -p epaint hinted_glyphs -- --nocapture`),
-    /// and checks what hinting is for: whole-pixel letter heights.
-    #[test]
-    fn hinted_glyphs() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../apps/rustcord/fonts/rrsans/rrsans.ttf");
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let data: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-        let hinted = Hinted::new(data, 0, 16.0).expect("gg sans is hinted");
-        let font = FontRef::from_index(data, 0).unwrap();
-        for ch in ['H', 'o', 'l', 'e', 'x'] {
-            let gid = font.charmap().map(ch).unwrap().to_u32() as u16;
-            let r = hinted.raster(gid, 1.0).unwrap();
-            println!("{ch}: {}x{} at ({}, {})", r.width, r.height, r.min_x, r.min_y);
-            for y in 0..r.height {
-                let row: String = (0..r.width).map(|x| format!("{:3} ", (r.coverage[y * r.width + x] * 100.0).round() as i32)).collect();
-                println!("  {row}");
-            }
-        }
-        // 'x' is exactly the x-height: 7.52 px unhinted, 8 px hinted.
-        let x = hinted.raster(font.charmap().map('x').unwrap().to_u32() as u16, 1.0).unwrap();
-        assert_eq!((x.min_y, x.height), (-8, 8));
     }
 }

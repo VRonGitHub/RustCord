@@ -49,7 +49,7 @@ impl RustCord {
         let reacting = matches!(picker.target, PickerTarget::React { .. });
         // Over Channel Settings and its dialogs (`server_settings_ui` keeps it
         // just above the tag dialog).
-        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio) { Order::Tooltip } else { Order::Foreground };
+        let order = if matches!(picker.target, PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName) { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
         // (FakeNitro unlocks what goes into a message, not reactions. A
         // forum's settings take Unicode emoji and the server's own, animated
@@ -57,7 +57,8 @@ impl RustCord {
         // community content.)
         let rules = match picker.target {
             PickerTarget::Insert { .. } => self.message_emoji_rules(channel),
-            PickerTarget::Settings { slot: crate::features::EmojiSlot::Trait(_), .. } => {
+            PickerTarget::NewChannelName => crate::features::EmojiRules { here: None, nitro: false, external: false, fake: false },
+            PickerTarget::Settings { slot, .. } if slot.unicode_only() => {
                 crate::features::EmojiRules { here: None, nitro: false, external: false, fake: false }
             }
             PickerTarget::Settings { .. } => crate::features::EmojiRules { nitro: true, external: false, ..self.emoji_rules(channel) },
@@ -144,7 +145,7 @@ impl RustCord {
 
         // (channel id, label, sublabel, avatar url, is_dm)
         let mut dests: Vec<(Id, String, String, Option<String>, bool)> = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id) else { continue };
             let avatar = (c.kind == channel_kind::DM)
                 .then(|| c.recipients.first().map(|u| u.avatar_or_default(64)))
@@ -166,15 +167,17 @@ impl RustCord {
 
         let (mut send, mut cancel) = (false, false);
         let mut open = true;
-        let window = egui::Window::new(if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
+        let window = egui::Window::new(if f.clip.is_some() { crate::i18n::tr("Share Clip") } else if f.theme.is_some() { crate::i18n::tr("Share Custom Theme") } else if f.share.is_some() { crate::i18n::tr("Share Profile") } else { crate::i18n::tr("Forward To") })
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(440.0)
             .frame(Frame::window(&ctx.style()).fill(t.bg_primary).inner_margin(16.0))
+            // (Over the window it shares from: the Checkpoint, or Settings.)
+            .order(if f.clip.is_some() { egui::Order::Tooltip } else if f.card.is_some() { egui::Order::Foreground } else { egui::Order::Middle })
             .show(ctx, |ui| {
-                let what = if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
+                let what = if f.clip.is_some() { crate::i18n::tr("Select where you want to share this clip.") } else if f.theme.is_some() { crate::i18n::tr("Make your friends Discord match yours with sharing.") } else if f.card.is_some() { crate::i18n::tr("Select where you want to share your Checkpoint.") } else if f.share.is_some() { crate::i18n::tr("Select where you want to share this profile.") } else { crate::i18n::tr("Select where you want to share this message.") };
                 ui.label(RichText::new(what).color(t.text_muted));
                 ui.add_space(8.0);
                 ui.add(TextEdit::singleline(&mut f.search).hint_text(crate::i18n::tr("Search")).desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));

@@ -82,8 +82,6 @@ pub struct SearchFilters {
     open: Option<Field>,
     /// What's typed into the open box, narrowing its list.
     typed: String,
-    /// The member search last asked of the gateway for From / Mentions.
-    asked: Option<String>,
 }
 
 impl SearchFilters {
@@ -102,7 +100,6 @@ impl SearchFilters {
             start: String::new(),
             open: None,
             typed: String::new(),
-            asked: None,
         };
         let mut rest = Vec::new();
         let push = |list: &mut Vec<String>, v: String| {
@@ -323,6 +320,7 @@ impl RustCord {
             Done::Apply(query) => {
                 if query.is_empty() {
                     // Nothing left to look for: the results close, as on Discord.
+                    self.stop_search_players();
                     self.search_input.clear();
                     self.search = None;
                     self.search_sent = None;
@@ -346,10 +344,7 @@ impl RustCord {
         if matches!(f.open, Some(Field::From | Field::Mentions)) && !f.typed.trim().is_empty() {
             let q = f.typed.trim().trim_start_matches('@').to_string();
             if let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) {
-                if f.asked.as_deref() != Some(q.as_str()) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
-                    f.asked = Some(q);
-                }
+                self.member_search.borrow_mut().want(g, &q, crate::member_search::USUAL, std::time::Instant::now());
             }
         }
         let options = f.open.map(|field| self.filter_options(f, field)).unwrap_or_default();

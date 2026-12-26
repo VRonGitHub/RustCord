@@ -18,9 +18,9 @@ const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 impl RustCord {
     /// Game detection, each frame: started or stopped with the experiment
-    /// (never in the demo), and what its thread found.
+    /// (never in the demo or with Rencord's DoNotTrack), and what its thread found.
     pub fn games_tick(&mut self) {
-        let on = crate::games::Games::enabled(self.prefs.experiments.game_detection, self.demo);
+        let on = crate::games::Games::enabled(self.prefs.experiments.game_detection && !self.do_not_track(), self.demo);
         if on != self.games.on {
             if on {
                 self.games.start(&self.ctx);
@@ -29,6 +29,7 @@ impl RustCord {
             }
             self.sync_detected_game();
         }
+        self.quest_heartbeat_tick();
         if !on {
             return;
         }
@@ -47,6 +48,44 @@ impl RustCord {
                 self.save_prefs();
             }
         }
+    }
+
+    /// Rencord's AutoDNDWhilePlaying, each frame: another status while a
+    /// game runs, and yours back when it ends.
+    pub fn auto_game_status_tick(&mut self) {
+        use rencord::plugins::auto_dnd_while_playing as auto;
+        let to = self.rencord.enabled(auto::ID).map(|p| p.settings.text(auto::STATUS));
+        if to.is_none() && self.prefs.auto_status.is_empty() {
+            return;
+        }
+        // (Nor while a change is on its way: a refused one puts yours back.)
+        if self.demo || self.conn != crate::app::ConnState::Online || self.status_undo.is_some() || self.store.chosen_status.is_empty() {
+            return;
+        }
+        let Some(me) = self.store.me_id() else { return };
+        let playing = match self.games.on && to.is_some() {
+            true => self.games.looked.then_some(self.games.playing.is_some()),
+            false => Some(false),
+        };
+        let kept = self.prefs.auto_status.iter().find(|(account, _)| *account == me).map(|(_, c)| c.clone());
+        let mut changed = kept.clone();
+        let set = auto::step(&mut self.auto_status_seen, &mut changed, &self.store.chosen_status, playing, to.as_deref().unwrap_or_default());
+        if changed != kept {
+            self.prefs.auto_status.retain(|(account, _)| *account != me);
+            self.prefs.auto_status.extend(changed.map(|c| (me, c)));
+            self.save_prefs();
+        }
+        let Some(status) = set else { return };
+        // (Refused when it was put back: again in a while, not every frame.)
+        if playing == Some(false) {
+            if self.auto_status_tried.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5 * 60)) {
+                return;
+            }
+            self.auto_status_tried = Some(std::time::Instant::now());
+        } else {
+            self.auto_status_tried = None;
+        }
+        self.set_status(&status, self.store.my_custom.clone());
     }
 
     /// Put the game detected running in your presence, unless "Share my
@@ -74,7 +113,10 @@ impl RustCord {
         self.current_game(ui, t);
         ui.add_space(12.0);
         self.add_game(ui, t);
-        if !self.discord_setting("show_current_game", true) {
+        if self.do_not_track() {
+            ui.add_space(8.0);
+            note(ui, t, "The Rencord plugin DoNotTrack is on, so RustCord doesn't look for games.");
+        } else if !self.account_allows(discord::settings_proto::follows::SHOW_CURRENT_GAME) {
             ui.add_space(8.0);
             note(ui, t, "Share my activity is off in Activity Privacy, so the game you're playing isn't shown to others.");
         }

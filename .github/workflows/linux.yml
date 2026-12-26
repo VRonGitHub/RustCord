@@ -9,23 +9,65 @@ on:
   push:
     branches: [main, linux]
     tags: ["v*"]
+    paths-ignore: &no-app-code
+      # Nothing here ends up in RustCord for Linux. (A version tag always builds.)
+      - "*.md"
+      - "apps/setup/i18n/**"
+      - "apps/setup/src/**"
+      - "bucket/**"
+      - "build-installer.cmd"
+      - "docs/**"
+      - "packaging/macos/**"
+      - "packaging/windows-arm64.*"
+      - "packaging/winget/**"
+      - "server/**"
+      - "trailer/**"
+      - "website/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/*.*"
+      - ".github/workflows/macos.yml"
+      - ".github/workflows/package-managers.yml"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/windows.yml"
   pull_request:
+    paths-ignore: *no-app-code
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  # A newer push to the same branch or pull request stops the build before it. Version
+  # tags are never stopped: their build makes the release's files.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+# The build and the tests run side by side, each on its own machine: they compile everything
+# in different ways, so one gains nothing from waiting for the other.
 jobs:
   build:
+    # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
+    # builds the same code: once is enough.
+    if: &once ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
     # The oldest supported Ubuntu with WebKitGTK 4.1: the binary then runs on
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
-    runs-on: ubuntu-22.04
+    strategy: &machines
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      - name: Install the system libraries
+      - &system-libraries
+        name: Install the system libraries
         # libunwind-dev is asked for by name: GStreamer's headers need it, and apt replaces
         # the runner's preinstalled libunwind-14-dev only when it is requested directly.
         run: |
@@ -37,9 +79,18 @@ jobs:
             libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libunwind-dev \
             gstreamer1.0-plugins-base
 
-      - uses: dtolnay/rust-toolchain@stable
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - &cache
+        # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
+        # 10 GB for the whole repository, and copies from pull requests and version tags,
+        # which no other run can use, mostly pushed main's out before one could use them.
+        uses: Swatinem/rust-cache@v2
+        with:
+          # (v0's copies hold the build and the tests together, from when they were one job.)
+          prefix-key: v1-rust
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
         # The badge registry's address comes from a repository secret, like
@@ -61,6 +112,7 @@ jobs:
         run: sh packaging/linux/package.sh
 
       - name: Memory check
+        if: matrix.arch == 'x86_64'
         # How much RAM the build holds on Linux (the demo on a virtual screen,
         # sampled for 75 s), in the run's summary. For information only: it
         # never fails the build.
@@ -71,10 +123,24 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: rustcord-linux-x86_64
+          name: rustcord-linux-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
+
+  test:
+    if: *once
+    strategy: *machines
+    runs-on: ${{ matrix.runner }}
+    env:
+      # Without debug information the tests build faster and their cache is smaller. A
+      # failed test still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *system-libraries
+      - *rust
+      - *cache
 
       - name: Video decoders for the tests
         # MP4 demuxing (plugins-good) and H.264/AAC decoding (libav), so the
@@ -93,8 +159,8 @@ jobs:
     # The only job that may write to the repository: it attaches what `build`
     # made, and runs nothing from the repository itself.
     needs: build
-    # As before, the build is attached even when a later step of `build` (the
-    # tests) failed. Without a build there is nothing to download, and this fails.
+    # The build is attached even when a later step of `build` or the tests failed.
+    # Without a build there is nothing to download, and this fails.
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     permissions:
@@ -102,7 +168,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: rustcord-linux-x86_64
+          pattern: rustcord-linux-*
+          merge-multiple: true
           path: dist
 
       - name: Attach to the draft release
@@ -110,4 +177,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
+        run: gh release upload "$TAG" dist/*-linux-{x86_64,aarch64}.tar.gz{,.sha256} --clobber

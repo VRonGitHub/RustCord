@@ -167,7 +167,7 @@ fn discord_media_host(host: &str) -> bool {
 }
 
 /// A file sent on Discord, on its CDN or media proxy.
-fn is_attachment(u: &Url) -> bool {
+pub(crate) fn is_attachment(u: &Url) -> bool {
     u.host_str().is_some_and(discord_media_host) && ["/attachments/", "/ephemeral-attachments/"].iter().any(|p| u.path().starts_with(p))
 }
 

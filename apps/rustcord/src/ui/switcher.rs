@@ -221,7 +221,7 @@ impl RustCord {
     fn switcher_search(&self, ctx: &egui::Context, mode: Mode, q: &str) -> Vec<Row> {
         let mut found: Vec<(u8, Row)> = Vec::new();
         if matches!(mode, Mode::All | Mode::Users) {
-            for id in self.store.dm_list() {
+            for id in self.store.dm_list().iter().copied() {
                 let Some(c) = self.store.channels.get(&id) else { continue };
                 if mode == Mode::Users && c.kind != channel_kind::DM {
                     continue;
@@ -411,6 +411,7 @@ impl RustCord {
         if let Some(to) = chosen {
             self.close_switcher(ctx);
             match to {
+                Target::Channel(id) if !self.tab_ui.pick && self.switch_to_tab_of(id) => {}
                 Target::Channel(id) => {
                     let guild = self.store.channels.get(&id).and_then(|c| c.guild_id);
                     self.current_guild = guild;
@@ -421,7 +422,7 @@ impl RustCord {
                     self.current_guild = self.store.channels.get(&id).and_then(|c| c.guild_id);
                     self.join_voice(id);
                 }
-                Target::User(id) => self.open_dm_with(id, String::new()),
+                Target::User(id) => self.open_dm_from(id, String::new(), Some("Quickswitcher"), None),
                 Target::Guild(id) => self.select_guild(Some(id)),
             }
             return;

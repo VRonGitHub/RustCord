@@ -5,7 +5,7 @@
 use super::guild_menu::{draw_menu, Row};
 use crate::app::RustCord;
 use crate::style::Theme;
-use discord::model::Id;
+use discord::model::{channel_kind, Channel, Id};
 use eframe::egui::{self, Pos2, Rect};
 use serde_json::{json, Value};
 
@@ -24,14 +24,36 @@ pub(crate) struct AppCommands {
     pub frequent: Vec<String>,
 }
 
-/// The command indexes for `channel`: the server's (or the DM's) and your own
-/// apps', the same lists the slash command picker reads.
-pub(super) fn index_tags(guild: Option<Id>, channel: Id) -> [(String, String); 2] {
+/// A DM with a bot: the only kind of DM with a command list of its own
+/// (web module 264322).
+pub(super) fn is_bot_dm(channel: &Channel) -> bool {
+    channel.kind == channel_kind::DM && channel.recipients.first().is_some_and(|u| u.bot)
+}
+
+/// The command indexes for `channel`: the server's (or the bot DM's) and your
+/// own apps', the same lists the slash command picker reads.
+pub(super) fn index_tags(guild: Option<Id>, channel: Id, bot_dm: bool) -> Vec<(String, String)> {
     let here = match guild {
-        Some(g) => (format!("apps:g:{g}"), format!("/guilds/{g}/application-command-index")),
-        None => (format!("apps:c:{channel}"), format!("/channels/{channel}/application-command-index")),
+        Some(g) => Some((format!("apps:g:{g}"), format!("/guilds/{g}/application-command-index"))),
+        None => bot_dm.then(|| (format!("apps:c:{channel}"), format!("/channels/{channel}/application-command-index"))),
     };
-    [here, ("apps:me".to_string(), "/users/@me/application-command-index".to_string())]
+    here.into_iter().chain([("apps:me".to_string(), "/users/@me/application-command-index".to_string())]).collect()
+}
+
+/// The body of a command (or its suggestions) in Discord web's field order,
+/// with no `guild_id` in a DM.
+pub(super) fn interaction_body(kind: u8, application_id: &Value, guild: Option<Id>, channel: Id, session_id: &str, data: Value, nonce: &str) -> Value {
+    let mut body = serde_json::Map::new();
+    body.insert("type".into(), json!(kind));
+    body.insert("application_id".into(), application_id.clone());
+    if let Some(g) = guild {
+        body.insert("guild_id".into(), json!(g.to_string()));
+    }
+    body.insert("channel_id".into(), json!(channel.to_string()));
+    body.insert("session_id".into(), json!(session_id));
+    body.insert("data".into(), data);
+    body.insert("nonce".into(), json!(nonce));
+    Value::Object(body)
 }
 
 /// `index`'s commands of `kind`, added to `apps` by app (each command once).
@@ -75,7 +97,8 @@ impl RustCord {
         }
         let frequent = self.frequent_commands(guild);
         let mut out = AppCommands { loading: false, apps: Vec::new(), frequent };
-        for (tag, path) in index_tags(guild, channel) {
+        let bot_dm = self.store.channels.get(&channel).is_some_and(is_bot_dm);
+        for (tag, path) in index_tags(guild, channel, bot_dm) {
             self.api_get_once(&tag, path);
             match self.api_result(&tag) {
                 Some(Ok(v)) => collect(v, kind, &mut out.apps),
@@ -107,17 +130,10 @@ impl RustCord {
         if let Some(g) = cmd["guild_id"].as_str() {
             data["guild_id"] = json!(g);
         }
-        let body = json!({
-            "type": 2,
-            "application_id": cmd["application_id"],
-            "guild_id": guild.map(|g| g.to_string()),
-            "channel_id": channel.to_string(),
-            "session_id": session_id,
-            "nonce": Id::from_timestamp_ms(crate::app::now_ms()).0.to_string(),
-            "analytics_location": "slash_ui",
-            "data": data,
-        });
-        self.api("cmd:run", reqwest::Method::POST, "/interactions", Some(body));
+        let nonce = Id::from_timestamp_ms(crate::app::now_ms()).0.to_string();
+        let mut body = interaction_body(2, &cmd["application_id"], guild, channel, &session_id, data, &nonce);
+        body["analytics_location"] = json!("slash_ui");
+        self.after_reopening(channel, move |app| app.api("cmd:run", reqwest::Method::POST, "/interactions", Some(body)));
         self.track_command(cmd, &[], channel);
     }
 }
@@ -220,5 +236,21 @@ mod tests {
         assert_eq!(search(&commands, "trad"), [(1, 0)]);
         assert_eq!(search(&commands, "ALPHA"), [(0, 0)]);
         assert!(search(&commands, "nothing").is_empty());
+    }
+
+    #[test]
+    fn a_command_is_written_in_discord_s_order() {
+        let body = |guild| interaction_body(2, &json!("5"), guild, Id(3), "s", json!({}), "9").to_string();
+        assert_eq!(body(Some(Id(1))), r#"{"type":2,"application_id":"5","guild_id":"1","channel_id":"3","session_id":"s","data":{},"nonce":"9"}"#);
+        assert_eq!(body(None), r#"{"type":2,"application_id":"5","channel_id":"3","session_id":"s","data":{},"nonce":"9"}"#);
+    }
+
+    #[test]
+    fn a_dm_has_its_own_command_list_only_with_a_bot() {
+        let paths = |guild, bot| index_tags(guild, Id(3), bot).into_iter().map(|t| t.1).collect::<Vec<_>>();
+        let me = "/users/@me/application-command-index";
+        assert_eq!(paths(Some(Id(1)), false), ["/guilds/1/application-command-index", me]);
+        assert_eq!(paths(None, true), ["/channels/3/application-command-index", me]);
+        assert_eq!(paths(None, false), [me]);
     }
 }

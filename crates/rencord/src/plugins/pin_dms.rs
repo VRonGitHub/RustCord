@@ -102,7 +102,8 @@ impl Pins {
     }
 
     /// `dms` is the store's newest-first list. Stale pins never resurrect closed DMs or requests.
-    pub fn rows(&self, mut dms: Vec<Id>, native: &HashSet<Id>, selected: Option<Id>) -> Vec<DmRow> {
+    /// What's collapsed still shows the DMs `needed` picks (the open one, those with new messages).
+    pub fn rows(&self, mut dms: Vec<Id>, native: &HashSet<Id>, needed: impl Fn(Id) -> bool) -> Vec<DmRow> {
         let mut rows = Vec::with_capacity(dms.len() + self.categories.len() + 1);
         if !self.categories.is_empty() {
             let mut remaining: HashMap<_, _> = dms.iter().enumerate().map(|(i, &id)| (id, i)).collect();
@@ -111,7 +112,7 @@ impl Pins {
                 let mut pins = Vec::new();
                 for &id in &category.channels {
                     if let Some(rank) = remaining.remove(&id) {
-                        if !category.collapsed || selected == Some(id) {
+                        if !category.collapsed || needed(id) {
                             pins.push((rank, id));
                         }
                     }
@@ -124,10 +125,11 @@ impl Pins {
             dms.retain(|id| remaining.contains_key(id));
         }
         rows.push(DmRow::Direct);
-        if self.dm_collapsed != Some(true) {
-            dms.sort_by_key(|id| !native.contains(id));
-            rows.extend(dms.into_iter().map(DmRow::Channel));
+        if self.dm_collapsed == Some(true) {
+            dms.retain(|id| needed(*id));
         }
+        dms.sort_by_key(|id| !native.contains(id));
+        rows.extend(dms.into_iter().map(DmRow::Channel));
         rows
     }
 }
@@ -167,31 +169,32 @@ mod tests {
         let dms = vec![Id(1), Id(2), Id(3), Id(4)];
         let native = HashSet::from([Id(3), Id(4)]);
         let pins = Pins::load(&s, Id(1)).unwrap();
-        assert_eq!(pins.rows(dms.clone(), &native, None), [
+        assert_eq!(pins.rows(dms.clone(), &native, |_| false), [
             Category(0), Channel(Id(2)), Channel(Id(3)), Category(1), Direct, Channel(Id(4)), Channel(Id(1))
         ]);
         s.set("pinOrder", SettingValue::Text("Custom".into()));
         let pins = Pins::load(&s, Id(1)).unwrap();
-        assert_eq!(pins.rows(dms, &native, None), [
+        assert_eq!(pins.rows(dms, &native, |_| false), [
             Category(0), Channel(Id(3)), Channel(Id(2)), Category(1), Direct, Channel(Id(4)), Channel(Id(1))
         ]);
     }
 
     #[test]
-    fn collapsed_pins_keep_selection_and_direct_collapse_is_opt_in() {
+    fn collapsed_pins_keep_what_is_needed_and_direct_collapse_is_opt_in() {
         let mut s = settings();
         s.set("dmSectionCollapsed", SettingValue::Bool(true));
         let mut pins = Pins::load(&s, Id(1)).unwrap();
         pins.categories[0].collapsed = true;
         let dms = vec![Id(1), Id(2), Id(3)];
-        assert_eq!(pins.rows(dms.clone(), &HashSet::new(), Some(Id(3))), [
+        assert_eq!(pins.rows(dms.clone(), &HashSet::new(), |id| id == Id(3)), [
             Category(0), Channel(Id(3)), Category(1), Direct, Channel(Id(1))
         ]);
         s.set("categories", pins.encode().unwrap());
         s.set("canCollapseDmSection", SettingValue::Bool(true));
         s.set("dmSectionCollapsed", SettingValue::Bool(true));
         let pins = Pins::load(&s, Id(1)).unwrap();
-        assert_eq!(pins.rows(dms, &HashSet::new(), None), [Category(0), Category(1), Direct]);
+        assert_eq!(pins.rows(dms.clone(), &HashSet::new(), |_| false), [Category(0), Category(1), Direct]);
+        assert_eq!(pins.rows(dms, &HashSet::new(), |id| id == Id(1)), [Category(0), Category(1), Direct, Channel(Id(1))]);
     }
 
     #[test]

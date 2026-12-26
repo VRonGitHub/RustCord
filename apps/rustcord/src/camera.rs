@@ -99,6 +99,20 @@ impl RustCord {
         }
     }
 
+    /// Discord's camera list: kept for next time, and switched to at once while on.
+    pub fn choose_camera(&mut self, id: String, name: String) {
+        if self.voice_ui.prefs.camera_device.as_ref() == Some(&id) {
+            return;
+        }
+        self.voice_ui.prefs.camera_device = Some(id);
+        self.voice_ui.prefs.camera_device_name = Some(name);
+        self.voice_ui.changed();
+        if self.camera.on.is_some() || self.camera.pending {
+            self.stop_camera();
+            self.start_camera();
+        }
+    }
+
     pub fn start_camera(&mut self) {
         if !self.voice.as_ref().is_some_and(|v| v.connected) {
             return;
@@ -118,7 +132,11 @@ impl RustCord {
 
     /// The backend's answer: the camera is on (its handle), off, or failed.
     pub fn on_camera(&mut self, result: Result<Option<Arc<voice::Camera>>, String>) {
-        let wanted = std::mem::take(&mut self.camera.pending);
+        // ("Off" may answer a camera just switched away from: the next one is still wanted.)
+        let wanted = self.camera.pending;
+        if !matches!(result, Ok(None)) {
+            self.camera.pending = false;
+        }
         match result {
             Ok(Some(camera)) if wanted => {
                 log::info!("camera: on");
@@ -147,7 +165,8 @@ impl RustCord {
         let camera = self.camera.on.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.seq) {
             self.camera.seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.texture, "camera-self", &f);
+            let upload = if self.voice_ui.prefs.mirror_camera { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.texture, "camera-self", &f);
         }
         self.camera.texture.clone()
     }
@@ -165,6 +184,12 @@ impl RustCord {
     }
 
     pub fn refresh_camera_devices(&mut self, ctx: &egui::Context) {
+        // The screenshot aid never touches this computer's cameras.
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
+            let made_up = |id: &str, name: &str| voice::CameraDevice { id: id.into(), name: name.into() };
+            self.camera.devices = Some(vec![made_up("demo-0", "Integrated Camera"), made_up("demo-1", "USB Webcam")]);
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -225,7 +250,10 @@ impl RustCord {
         let camera = self.camera.test.as_ref()?;
         if let Some(f) = camera.preview().filter(|f| f.seq != self.camera.test_seq) {
             self.camera.test_seq = f.seq;
-            crate::golive::upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
+            // The preview dialog shows what others will see, so never mirrored.
+            let mirror = self.voice_ui.prefs.mirror_camera && !self.camera.confirm;
+            let upload = if mirror { crate::golive::upload_mirrored } else { crate::golive::upload };
+            upload(ctx, &mut self.camera.test_texture, "camera-test", &f);
         }
         self.camera.test_texture.clone()
     }
@@ -378,10 +406,10 @@ impl RustCord {
         let video = crate::golive::fit(stage, tex.size_vec2().x, tex.size_vec2().y);
         egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
         // Whose camera it is, bottom-left.
-        let gid = self.current_channel.and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
+        let gid = self.viewport_channel().and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         let name = self
             .store
-            .nick_in(gid, self.current_channel, user)
+            .nick_in(gid, self.viewport_channel(), user)
             .or_else(|| self.store.users.get(&user).or(self.store.me.as_ref().filter(|m| m.id == user)).map(|u| crate::streamer::name(u).into_owned()))
             .unwrap_or_default();
         let g = p.layout_no_wrap(name, crate::style::bold_font(12.5), Color32::WHITE);
@@ -391,9 +419,11 @@ impl RustCord {
         if resp.double_clicked() {
             self.toggle_camera_fullscreen();
         }
-        if let (true, Some(channel)) = (resp.secondary_clicked(), self.current_channel) {
+        if let (true, Some(channel)) = (resp.secondary_clicked(), self.viewport_channel()) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
-            self.toggle_voice_menu(crate::ui::voice_menu::VoiceMenuKind::User(user, channel), egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
+            use crate::ui::voice_menu::VoiceMenuKind;
+            let kind = if own { VoiceMenuKind::OwnStream } else { VoiceMenuKind::User(user, channel) };
+            self.toggle_voice_menu(kind, egui::Rect::from_min_size(at, vec2(1.0, 1.0)));
         }
         self.member_strip_button(ui, button);
         strip_rect
@@ -402,7 +432,7 @@ impl RustCord {
     /// Full screen for the focused camera or your own stream (or back).
     pub fn toggle_camera_fullscreen(&mut self) {
         self.camera.fullscreen = !self.camera.fullscreen && (self.camera.focused.is_some() || self.golive_ui.own_stage);
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.camera.fullscreen));
+        self.set_call_fullscreen(self.camera.fullscreen);
     }
 
     /// Full screen: the focused camera (or your own stream) over everything,

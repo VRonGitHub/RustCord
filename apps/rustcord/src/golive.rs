@@ -34,7 +34,8 @@ pub const MAX_WATCHING: usize = 4;
 /// chooses the window, so the window shows screens and that picker only.
 const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
 /// The stream's sound can be limited to chosen applications (Linux, where it is captured one
-/// application at a time); elsewhere it is every application's but RustCord's.
+/// application at a time); elsewhere it is the shared window's own, or with a screen every
+/// application's but RustCord's.
 const PICKS_APPS: bool = cfg!(target_os = "linux");
 
 /// Stream generations (events of a stopped stream are ignored).
@@ -71,6 +72,57 @@ struct Setup {
     /// (token, endpoint) from STREAM_SERVER_UPDATE.
     server: Option<(String, String)>,
     started: bool,
+    /// Connections lost since one last stayed up for [`STREAM_STABLE`].
+    lost: usize,
+    /// When to connect again after one was lost.
+    again_at: Option<Instant>,
+    up_since: Option<Instant>,
+}
+
+impl Setup {
+    /// The connection ended for `reason`: whether to open it again, as Discord's own app
+    /// does, instead of ending the stream. (A stream Discord has ended says so meanwhile:
+    /// STREAM_DELETE.)
+    fn reconnects(&mut self, reason: &str, now: Instant) -> bool {
+        if self.up_since.take().is_some_and(|at| now.duration_since(at) >= STREAM_STABLE) {
+            self.lost = 0;
+        }
+        let Some(wait) = STREAM_BACKOFF.get(self.lost).filter(|_| connection_lost(reason)) else { return false };
+        self.lost += 1;
+        self.again_at = Some(now + *wait);
+        true
+    }
+}
+
+/// How long to wait before opening a lost stream connection again, each time in a row.
+const STREAM_BACKOFF: [Duration; 4] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
+/// A stream up for this long starts over with those.
+const STREAM_STABLE: Duration = Duration::from_secs(60);
+
+/// Whether a stream ended because its connection did (rather than what is shared, or
+/// something Discord won't change its mind about: a refused encryption or codec, malformed
+/// signaling). The reasons are the voice crate's.
+fn connection_lost(reason: &str) -> bool {
+    const LOST: [&str; 16] = [
+        "connection lost",
+        "connection closed",
+        // (Opening the next connection failed: the network is still away.)
+        "connection failed",
+        "not acknowledged",
+        "timed out",
+        "signaling disconnected",
+        "UDP socket",
+        "UDP discovery failed",
+        "UDP keepalive failed",
+        "UDP receive failed",
+        "UDP send failed",
+        "RTCP send failed",
+        "NACK send failed",
+        "retransmission failed",
+        "reception report failed",
+        "transport feedback failed",
+    ];
+    LOST.iter().any(|r| reason.contains(r))
 }
 
 /// Your own Go Live.
@@ -83,6 +135,8 @@ pub struct GoLive {
     setup: Setup,
     pub gen: u64,
     pub connected: bool,
+    /// Alone in the stream: DAVE has no peer yet, so no frames are sent until someone joins.
+    pub waiting: bool,
     pub handle: Option<Arc<voice::StreamHandle>>,
     /// What the stream becomes once its capture has switched (Stream Settings).
     changing: Option<(voice::ScreenSource, voice::StreamQuality, bool)>,
@@ -91,6 +145,38 @@ pub struct GoLive {
     /// Your own picture on your tile.
     pub preview: Option<egui::TextureHandle>,
     preview_seq: u64,
+    /// When the picture others see is posted next.
+    pub upload: crate::golive_upload::PreviewUpload,
+}
+
+impl GoLive {
+    /// The share has followed its game to a new window: a new connection and a change of
+    /// quality start from that one.
+    fn follow_window(&mut self) {
+        if let Some(id) = self.handle.as_ref().and_then(|h| h.followed()).filter(|id| *id != self.source.id) {
+            log::info!("go live: the game's new window is shared (stream {})", self.gen);
+            self.source.id = id;
+        }
+    }
+}
+
+/// What your own stream's right-click menu shows (see [`RustCord::own_stream`]).
+pub(crate) struct OwnStream {
+    pub quality: voice::StreamQuality,
+    pub audio: bool,
+    /// It has started: there is something to change.
+    pub up: bool,
+    /// The quality a new resolution or frame rate is picked into.
+    pub base: voice::StreamQuality,
+    premium: u8,
+    tier: Option<u8>,
+}
+
+impl OwnStream {
+    /// What unlocks `quality` here, when you can't stream at it.
+    pub fn needs(&self, quality: voice::StreamQuality) -> Option<&'static str> {
+        (!stream_quality_allowed(self.premium, self.tier, quality.max_height, quality.fps)).then(|| stream_quality_needs(quality.max_height))
+    }
 }
 
 /// Someone's stream you're watching.
@@ -126,7 +212,7 @@ impl Watching {
         if self.muted {
             0.0
         } else {
-            self.volume
+            crate::audio::slider_gain(self.volume * 100.0)
         }
     }
 }
@@ -158,13 +244,42 @@ impl StreamCard {
 /// How long the "Streaming Now" card stays once the pointer is off both its row and the card.
 const CARD_GRACE: f64 = 0.3;
 
+/// One stream's preview picture and when to ask for it again (web's store).
+#[derive(Default)]
+pub struct StreamPreview {
+    due: Option<Instant>,
+    url: Option<String>,
+    failures: u32,
+}
+
+impl StreamPreview {
+    fn wants_fetch(&self, now: Instant) -> bool {
+        self.due.is_none_or(|due| now >= due)
+    }
+
+    /// A picture's address lasts 120 s; after a failure the old one is kept and the wait grows by 10 s each time.
+    fn answered(&mut self, url: Option<String>, now: Instant) {
+        match url {
+            Some(url) => {
+                self.url = Some(url);
+                self.failures = 0;
+                self.due = Some(now + Duration::from_secs(120));
+            }
+            None => {
+                self.failures = self.failures.saturating_add(1);
+                self.due = Some(now + Duration::from_secs(10) * self.failures);
+            }
+        }
+    }
+}
+
 /// Go Live bits of the UI that aren't a stream themselves.
 #[derive(Default)]
 pub struct GoLiveUi {
     /// The channel list's "Streaming Now" card.
     pub card: Option<StreamCard>,
-    /// Stream preview pictures by stream key: (asked at, picture URL).
-    pub previews: HashMap<String, (Instant, Option<String>)>,
+    /// Stream preview pictures by stream key.
+    pub previews: HashMap<String, StreamPreview>,
     /// Watch this person once the call you're joining is up.
     pub pending_watch: Option<(Id, Id)>,
     /// The voice channel's text chat is open beside the call.
@@ -246,7 +361,7 @@ impl MessagePreviews {
     const MAX: usize = 3;
     const LINGER: Duration = Duration::from_secs(10);
 
-    pub fn push(&mut self, m: &discord::model::Message, text: String) {
+    pub fn push(&mut self, m: &discord::model::Message, avatar: String, text: String) {
         if self.channel != Some(m.channel_id) {
             self.shown.clear();
             self.channel = Some(m.channel_id);
@@ -254,7 +369,7 @@ impl MessagePreviews {
         if self.shown.len() == Self::MAX {
             self.shown.remove(0);
         }
-        self.shown.push((m.id, m.author.avatar_or_default(64), text));
+        self.shown.push((m.id, avatar, text));
         self.until = Some(Instant::now() + Self::LINGER);
     }
 
@@ -324,11 +439,42 @@ pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>
     // Opaque RGBA bytes are already Color32's layout: one memcpy, not a
     // per-pixel conversion (a 1440p frame is 14.7 MB, many times a second).
     let pixels: Vec<Color32> = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]).to_vec();
-    let img = egui::ColorImage { size: [w, h], pixels };
+    show(ctx, slot, name, egui::ColorImage { size: [w, h], pixels });
+}
+
+/// [`upload`], flipped left to right: your own camera as a mirror shows you.
+pub(crate) fn upload_mirrored(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
+    if let Some(img) = mirrored(f) {
+        show(ctx, slot, name, img);
+    }
+}
+
+fn mirrored(f: &voice::VideoFrame) -> Option<egui::ColorImage> {
+    let (w, h) = (f.width as usize, f.height as usize);
+    if w == 0 || h == 0 || f.rgba.len() < w * h * 4 {
+        return None;
+    }
+    let pixels = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]);
+    let pixels = pixels.chunks_exact(w).flat_map(|row| row.iter().rev().copied()).collect();
+    Some(egui::ColorImage { size: [w, h], pixels })
+}
+
+fn show(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, img: egui::ColorImage) {
     match slot {
         Some(t) => t.set(img, egui::TextureOptions::LINEAR),
         None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
     }
+}
+
+#[test]
+fn a_mirrored_picture_flips_each_row_only() {
+    let rgba: Vec<u8> = (1..=6u8).flat_map(|p| [p, 0, 0, 255]).collect();
+    let frame = voice::VideoFrame { width: 3, height: 2, rgba: rgba.into(), seq: 1 };
+    let img = mirrored(&frame).unwrap();
+    assert_eq!(img.size, [3, 2]);
+    assert_eq!(img.pixels.iter().map(|p| p.r()).collect::<Vec<_>>(), [3, 2, 1, 6, 5, 4]);
+    // A picture that stops short is left alone.
+    assert!(mirrored(&voice::VideoFrame { height: 3, ..frame }).is_none());
 }
 
 /// A watched stream's picture in `rect`: fitted (or filling it, `cover`),
@@ -632,12 +778,13 @@ impl RustCord {
     }
 
     /// Op 18: ask Discord for a stream in the call you're in.
-    fn create_stream(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    fn create_stream(&mut self, mut source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
         let Some(me) = self.store.me_id() else { return };
         let Some((guild, channel)) = self.voice.as_ref().filter(|v| v.connected).map(|v| (v.guild, v.channel)) else {
             self.toast(crate::i18n::tr("Join a voice channel to stream."), true);
             return;
         };
+        source.game = self.shares_game(&source.id);
         let key = stream_key(guild, channel, me);
         log::info!("go live: requesting {key}");
         // As web: the stream asks for the call's own region (a server channel's Region
@@ -657,23 +804,84 @@ impl RustCord {
             setup: Setup::default(),
             gen: next_gen(),
             connected: false,
+            waiting: false,
             handle: None,
             changing: None,
             viewers: Vec::new(),
             requested_at: Instant::now(),
             preview: None,
             preview_seq: 0,
+            upload: Default::default(),
         });
+    }
+
+    /// Rencord's StreamerModeOnStream: Streamer Mode comes on as you start
+    /// sharing your screen and goes with it. (Only then: switched off in the
+    /// middle of a stream, it stays off.)
+    pub fn streamer_mode_on_stream_tick(&mut self) {
+        let on = self.go_live.is_some() && self.rencord.enabled(rencord::plugins::streamer_mode_on_stream::ID).is_some();
+        if on != self.streamer_mode_streaming {
+            self.streamer_mode_streaming = on;
+            self.prefs.streamer_mode_for_stream = on;
+            crate::features::apply_prefs(&self.prefs);
+        }
+    }
+
+    /// Streamer Mode switched by hand, for the stream that's running too.
+    pub fn set_streamer_mode(&mut self, on: bool) {
+        self.prefs.streamer_mode = on;
+        self.prefs.streamer_mode_for_stream &= on;
+        self.save_prefs();
     }
 
     /// Another source, quality or system audio for the stream that's running. The stream
     /// carries on (Discord isn't asked for a new one); `StreamEvent::Changed` says how it went.
-    fn change_go_live(&mut self, source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+    fn change_go_live(&mut self, mut source: voice::ScreenSource, quality: voice::StreamQuality, audio: bool) {
+        source.game = self.shares_game(&source.id);
         let Some(g) = self.go_live.as_mut().filter(|g| g.changing.is_none()) else { return };
         let Some(h) = &g.handle else { return };
         log::info!("go live: changing {}", g.key);
         h.change(source.clone(), quality, audio);
         g.changing = Some((source, quality, audio));
+    }
+
+    /// Your stream's quality and audio for its right-click menu, while you're live.
+    pub(crate) fn own_stream(&self) -> Option<OwnStream> {
+        let g = self.go_live.as_ref()?;
+        // (What it is changing to, so the menu shows a click at once.)
+        let (quality, audio) = g.changing.as_ref().map_or((g.quality, g.audio), |(_, quality, audio)| (*quality, *audio));
+        Some(OwnStream {
+            quality,
+            audio,
+            up: g.connected && g.handle.is_some(),
+            base: adjustable_quality(self.voice_ui.prefs.stream_preset, quality),
+            premium: self.stream_premium(),
+            tier: self.voice_guild_tier(),
+        })
+    }
+
+    /// A resolution or frame rate from that menu: the stream carries on with it, and it is
+    /// the Custom quality from now on, as in Discord.
+    pub(crate) fn set_own_stream_quality(&mut self, quality: voice::StreamQuality) {
+        if !self.can_change_stream() {
+            return;
+        }
+        let Some((source, audio)) = self.go_live.as_ref().map(|g| (g.source.clone(), g.audio)) else { return };
+        let prefs = &mut self.voice_ui.prefs;
+        (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps) = (PRESET_CUSTOM, quality.max_height, quality.fps);
+        self.voice_ui.changed();
+        self.change_go_live(source, quality, audio);
+    }
+
+    /// "Share Stream Audio" in that menu, for this stream and the next ones.
+    pub(crate) fn toggle_own_stream_audio(&mut self) {
+        if !self.can_change_stream() {
+            return;
+        }
+        let Some((source, quality, audio)) = self.go_live.as_ref().map(|g| (g.source.clone(), g.quality, !g.audio)) else { return };
+        self.voice_ui.prefs.mute_stream_audio = !audio;
+        self.voice_ui.changed();
+        self.change_go_live(source, quality, audio);
     }
 
     pub fn stop_go_live(&mut self) {
@@ -785,7 +993,7 @@ impl RustCord {
             h.stop();
         }
         if w.fullscreen {
-            self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.set_call_fullscreen(false);
         }
         if self.golive_ui.focused == Some(w.streamer) {
             self.golive_ui.focused = None;
@@ -923,8 +1131,14 @@ impl RustCord {
         if let Some(g) = self.go_live.as_mut().filter(|g| !g.setup.started) {
             if let Some(c) = cfg(&g.setup) {
                 g.setup.started = true;
+                g.setup.again_at = None;
+                // A change on its way is where the share goes: what you switched away from
+                // doesn't come back with the new connection.
+                match g.changing.take() {
+                    Some(change) => (g.source, g.quality, g.audio) = change,
+                    None => g.follow_window(),
+                }
                 g.gen = next_gen();
-                g.changing = None;
                 if let Some(h) = g.handle.take() {
                     h.stop();
                 }
@@ -935,6 +1149,7 @@ impl RustCord {
         for w in self.watching.iter_mut().filter(|w| !w.setup.started) {
             if let Some(c) = cfg(&w.setup) {
                 w.setup.started = true;
+                w.setup.again_at = None;
                 w.gen = next_gen();
                 if let Some(h) = w.handle.take() {
                     h.stop();
@@ -969,12 +1184,30 @@ impl RustCord {
         match e {
             voice::StreamEvent::Connected => {
                 if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
-                    log::info!("go live: live (stream {gen})");
                     g.connected = true;
+                    g.setup.up_since = Some(Instant::now());
                 }
                 if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
-                    log::info!("watch: connected (stream {gen})");
                     w.connected = true;
+                    w.setup.up_since = Some(Instant::now());
+                }
+            }
+            voice::StreamEvent::WaitingForPeer => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = true;
+                    log::info!("go live: waiting for another participant to join the stream (stream {gen}); no video is sent until then");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: waiting for another participant in the stream (stream {gen})");
+                }
+            }
+            voice::StreamEvent::Ready => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.waiting = false;
+                    log::info!("go live: live (stream {gen})");
+                }
+                if self.watching.iter().any(|w| w.gen == gen) {
+                    log::info!("watch: connected (stream {gen})");
                 }
             }
             voice::StreamEvent::Ping(_) => {}
@@ -993,6 +1226,16 @@ impl RustCord {
             voice::StreamEvent::Disconnected { reason } => {
                 log::info!("stream {gen} ended: {reason:?}");
                 let Some(r) = reason else { return };
+                // A dropped connection isn't the end of the stream.
+                let now = Instant::now();
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine).and_then(|g| g.setup.reconnects(&r, now).then_some(g)) {
+                    (g.connected, g.waiting, g.requested_at) = (false, false, now);
+                    return;
+                }
+                if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen).and_then(|w| w.setup.reconnects(&r, now).then_some(w)) {
+                    (w.connected, w.requested_at) = (false, now);
+                    return;
+                }
                 if mine {
                     self.stop_go_live();
                     self.toast(crate::i18n::trf("Your stream stopped: {reason}", &[("reason", &r)]), true);
@@ -1012,7 +1255,21 @@ impl RustCord {
         }
         self.picked();
         self.game_window_found();
+        if let Some(g) = &mut self.go_live {
+            g.follow_window();
+        }
         let now = Instant::now();
+        let mut again = false;
+        for setup in self.go_live.iter_mut().map(|g| &mut g.setup).chain(self.watching.iter_mut().map(|w| &mut w.setup)) {
+            match setup.again_at {
+                Some(at) if now >= at => (setup.again_at, setup.started, again) = (None, false, true),
+                Some(at) => self.ctx.request_repaint_after(at - now),
+                None => {}
+            }
+        }
+        if again {
+            self.maybe_connect_streams();
+        }
         if self.go_live.as_ref().is_some_and(|g| !g.connected && now >= g.requested_at + SETUP_TIMEOUT) {
             self.stop_go_live();
             self.toast(crate::i18n::tr("Discord didn't set up the stream in time. Try again."), true);
@@ -1041,6 +1298,7 @@ impl RustCord {
         }
         if self.go_live.is_some() || !self.watching.is_empty() {
             self.ctx.request_repaint_after(Duration::from_millis(500));
+            self.stream_preview_upload_tick();
             // Every 10 s: what's flowing (for diagnosing quality reports).
             static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
             let due = LAST.lock().map(|mut l| {
@@ -1059,8 +1317,11 @@ impl RustCord {
                         log::info!("watch stats ({}): {}", w.streamer, fmt(&h.stats()));
                     }
                 }
-                if let Some(h) = self.go_live.as_ref().and_then(|g| g.handle.as_ref()) {
-                    log::info!("go live stats: {}", fmt(&h.stats()));
+                if let Some(g) = self.go_live.as_ref().filter(|g| g.handle.is_some()) {
+                    let note = if g.waiting { " (waiting for another participant to join; no video is sent until then)" } else { "" };
+                    if let Some(h) = &g.handle {
+                        log::info!("go live stats: {}{note}", fmt(&h.stats()));
+                    }
                 }
             }
         }
@@ -1274,7 +1535,7 @@ impl RustCord {
         if on {
             self.golive_ui.focused = Some(streamer);
         }
-        self.ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        self.set_call_fullscreen(on);
     }
 
     /// `streamer`'s stream volume (0–2), applied at once; remembered for that
@@ -1488,24 +1749,23 @@ impl RustCord {
         }
     }
 
-    /// The picture Discord shows for a live stream (refreshed every minute while
-    /// something shows it): `GET /streams/<key>/preview` → `{ "url": … }`.
+    /// The picture Discord shows for a live stream (refreshed every two minutes
+    /// while something shows it): `GET /streams/<key>/preview` → `{ "url": … }`.
     pub fn stream_preview(&mut self, key: &str) -> Option<String> {
         let tag = format!("stream_preview:{key}");
         if let Some(r) = self.api_take(&tag) {
+            if let Err(e) = &r {
+                log::info!("stream preview: {e}");
+            }
             let url = r.ok().and_then(|v| v["url"].as_str().map(String::from));
-            let at = self.golive_ui.previews.get(key).map(|(at, _)| *at).unwrap_or_else(Instant::now);
-            let keep = url.or_else(|| self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone()));
-            self.golive_ui.previews.insert(key.to_string(), (at, keep));
+            self.golive_ui.previews.entry(key.to_string()).or_default().answered(url, Instant::now());
         }
-        let stale = self.golive_ui.previews.get(key).is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60));
+        let stale = self.golive_ui.previews.get(key).is_none_or(|p| p.wants_fetch(Instant::now()));
         if stale && !self.api_busy(&tag) {
-            let old = self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone());
-            self.golive_ui.previews.insert(key.to_string(), (Instant::now(), old));
             let version = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
             self.api(&tag, reqwest::Method::GET, format!("/streams/{key}/preview?version={version}"), None);
         }
-        self.golive_ui.previews.get(key).and_then(|(_, u)| u.clone())
+        self.golive_ui.previews.get(key).and_then(|p| p.url.clone())
     }
 
     /// What `user` is doing, for stream cards and the stream header:
@@ -1542,6 +1802,9 @@ impl RustCord {
     }
 
     fn open_call_view_for(&mut self, channel: Id) {
+        if self.call_popout.is_some() && self.voice.as_ref().is_some_and(|v| v.channel == channel) {
+            return;
+        }
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         self.current_guild = guild;
         self.select_channel(Some(channel));
@@ -1887,13 +2150,19 @@ impl RustCord {
         // Rate open beside it on hover, as in Discord.
         if let Some((opened, mut sub)) = pk.options {
             let needs = |height: u32, fps: u32| (!stream_quality_allowed(premium, tier, height, fps)).then(|| stream_quality_needs(height));
+            // The menu and its submenu stay directly above the window. The window
+            // asks for the top every frame, and layers that all ask keep their old
+            // order among themselves (egui), so a menu that asked for the top too
+            // opened behind the window from its second time on, out of sight and
+            // out of reach (and a submenu from its second hover).
+            let window = egui::LayerId::new(Order::Foreground, egui::Id::new("share_picker"));
             let menu = egui::Area::new(egui::Id::new("share_options_menu"))
                 .order(Order::Foreground)
                 .pivot(Align2::RIGHT_BOTTOM)
                 .fixed_pos(pos2(gear.right(), gear.top() - 8.0))
                 .constrain(true)
                 .show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    ui.ctx().set_sublayer(window, ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         let modes = [PRESET_GAMING, PRESET_SCREENSHARE, PRESET_CUSTOM].map(|value| {
                             let q = preset_quality(value, premium, tier, custom);
@@ -1975,7 +2244,7 @@ impl RustCord {
                     (Align2::RIGHT_TOP, menu.left() - 4.0)
                 };
                 let shown = egui::Area::new(egui::Id::new("share_options_sub")).order(Order::Foreground).pivot(pivot).fixed_pos(pos2(x, top - 8.0)).constrain(true).show(ctx, |ui| {
-                    ui.ctx().move_to_top(ui.layer_id());
+                    ui.ctx().set_sublayer(window, ui.layer_id());
                     crate::ui::voice_menu::menu_frame(&t).show(ui, |ui| {
                         ui.set_width(sub_width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -2142,7 +2411,7 @@ const NITRO_PINK: Color32 = Color32::from_rgb(0xff, 0x73, 0xfa);
 const NITRO_PURPLE: Color32 = Color32::from_rgb(133, 71, 198);
 
 /// A menu group's name ("Stream Mode").
-fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
+pub(crate) fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
     let font = bold_font(12.0);
     ui.painter().text(pos2(row.left() + 8.0, row.center().y), Align2::LEFT_CENTER, text, font, t.text_muted);
@@ -2151,7 +2420,7 @@ fn menu_heading(ui: &mut Ui, t: &Theme, text: &str) {
 /// A menu row with Discord's radio on the right: a second line under the
 /// label when `detail` is given, the Nitro wheel after the label when `nitro`,
 /// and greyed out with the reason on hover when `needs` says what unlocks it.
-fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool, needs: Option<&str>) -> egui::Response {
+pub(crate) fn menu_radio(ui: &mut Ui, t: &Theme, label: &str, detail: Option<&str>, on: bool, nitro: bool, needs: Option<&str>) -> egui::Response {
     let sense = if needs.is_some() { Sense::hover() } else { Sense::click() };
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if detail.is_some() { 52.0 } else { 36.0 }), sense);
     let p = ui.painter();
@@ -2288,7 +2557,7 @@ fn preset_name(preset: u8) -> &'static str {
 }
 
 /// "720p", or "Source" for 0.
-fn resolution_label(height: u32) -> String {
+pub(crate) fn resolution_label(height: u32) -> String {
     if height == 0 {
         crate::i18n::tr("Source").to_owned()
     } else {
@@ -2310,6 +2579,13 @@ pub(crate) fn preset_quality(preset: u8, premium_type: u8, guild_tier: Option<u8
         PRESET_SCREENSHARE => first(&[(0, 15), (0, 5)]),
         _ => custom,
     }
+}
+
+/// The quality that a resolution or frame rate picked while live goes into: the stream's own.
+/// Screenshare's low frame rate isn't kept: Discord counts it as 30 FPS.
+fn adjustable_quality(preset: u8, quality: voice::StreamQuality) -> voice::StreamQuality {
+    let keep = preset != PRESET_SCREENSHARE && matches!(quality.fps, 15 | 30 | 60);
+    voice::StreamQuality { fps: if keep { quality.fps } else { 30 }, ..quality }
 }
 
 /// Whether Discord lets you stream at `height` (0 = Source) and `fps` in a call,
@@ -2367,6 +2643,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stream_preview_waits_longer_after_each_failure() {
+        let start = Instant::now();
+        let mut p = StreamPreview::default();
+        assert!(p.wants_fetch(start));
+        p.answered(Some("a".into()), start);
+        assert!(!p.wants_fetch(start + Duration::from_secs(119)));
+        assert!(p.wants_fetch(start + Duration::from_secs(120)));
+        p.answered(None, start);
+        p.answered(None, start);
+        assert!(!p.wants_fetch(start + Duration::from_secs(19)));
+        assert!(p.wants_fetch(start + Duration::from_secs(20)));
+        assert_eq!(p.url.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_dropped_stream_connection_is_opened_again() {
+        let start = Instant::now();
+        let mut setup = Setup { up_since: Some(start), ..Default::default() };
+        let mut now = start + Duration::from_secs(5);
+        for wait in STREAM_BACKOFF {
+            assert!(setup.reconnects("Discord stream connection lost", now));
+            assert_eq!(setup.again_at, Some(now + wait));
+            now += wait;
+        }
+        // Never up in between: the stream ends.
+        assert!(!setup.reconnects("Discord stream connection lost", now));
+        // Up for a while: the count starts over.
+        setup.up_since = Some(now);
+        assert!(setup.reconnects("Discord stream heartbeat was not acknowledged", now + STREAM_STABLE));
+        // The network is still away, or the way for the video went first.
+        for reason in ["Stream connection failed", "Could not connect stream UDP socket", "Voice UDP keepalive failed", "Stream RTCP send failed", "Stream retransmission failed"] {
+            assert!(Setup::default().reconnects(reason, now), "{reason}");
+        }
+        // What is shared ended, or Discord refused the stream: no use trying again.
+        for reason in ["Discord voice requires DAVE end-to-end encryption (4017)", "Discord voice: unknown encryption mode (4016)", "Discord did not negotiate encrypted stream media", "Stream DAVE external sender validation failed", "Required stream transport encryption is unavailable", "The selected screen or window stopped sharing", "Discord requested a stream encryption downgrade", "Unsupported stream DAVE version"] {
+            assert!(!Setup::default().reconnects(reason, now), "{reason}");
+        }
+    }
+
+    #[test]
     fn stream_qualities_follow_discords_nitro_and_boost_rules() {
         use super::stream_quality_allowed as allowed;
         // (premium type, server boost level) and what each may pick, from
@@ -2402,6 +2718,28 @@ mod tests {
         assert_eq!(preset_quality(PRESET_SCREENSHARE, 1, None, custom), q(0, 5));
         assert_eq!(preset_quality(PRESET_SCREENSHARE, 2, None, custom), q(0, 15));
         assert_eq!(preset_quality(PRESET_CUSTOM, 0, None, custom), custom);
+    }
+
+    #[test]
+    fn a_quality_picked_while_live_keeps_the_other_half() {
+        let q = |max_height, fps| voice::StreamQuality { max_height, fps };
+        assert_eq!(adjustable_quality(PRESET_GAMING, q(1440, 60)), q(1440, 60));
+        assert_eq!(adjustable_quality(PRESET_CUSTOM, q(720, 15)), q(720, 15));
+        // From Screenshare (5 FPS, or 15 with Nitro) a resolution comes at 30 FPS.
+        assert_eq!(adjustable_quality(PRESET_SCREENSHARE, q(0, 5)), q(0, 30));
+        assert_eq!(adjustable_quality(PRESET_SCREENSHARE, q(0, 15)), q(0, 30));
+        // The settings changed since it went live: still a rate you can pick.
+        assert_eq!(adjustable_quality(PRESET_GAMING, q(0, 5)), q(0, 30));
+    }
+
+    #[test]
+    fn the_stream_menu_locks_what_you_cant_stream_at() {
+        let q = |max_height, fps| voice::StreamQuality { max_height, fps };
+        let stream = |premium, tier| OwnStream { quality: q(720, 30), audio: true, up: true, base: q(720, 30), premium, tier };
+        assert_eq!(stream(0, None).needs(q(720, 30)), None);
+        assert_eq!(stream(0, None).needs(q(720, 60)), Some(stream_quality_needs(720)));
+        assert_eq!(stream(0, Some(1)).needs(q(1080, 30)), Some(stream_quality_needs(1080)));
+        assert_eq!(stream(2, None).needs(q(0, 60)), None);
     }
 
     #[test]

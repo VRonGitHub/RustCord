@@ -1,36 +1,70 @@
 # Builds RustCord for macOS on GitHub's machines: an Apple Silicon and an Intel
-# build, joined into one RustCord.app in a .dmg. Every run starts the app on a
-# Mac and keeps screenshots of it; every push gets the .dmg under the run's
-# "Artifacts". A version tag (v1.2.3) also attaches it to that version's draft
-# release, next to the Windows installer; the release is published once
-# everything is attached (releases are immutable from then on, with GitHub's
-# release attestation).
+# build, joined into one RustCord.app in a .dmg, which is then started on a Mac
+# and photographed. A pull request only gets the tests, which compile the same
+# code; every push gets the .dmg under the run's "Artifacts". A version tag
+# (v1.2.3) also attaches it to that version's draft release, next to the Windows
+# installer; the release is published once everything is attached (releases are
+# immutable from then on, with GitHub's release attestation).
 name: macOS build
 
 on:
   push:
     branches: [main, macos]
     tags: ["v*"]
+    paths-ignore: &no-app-code
+      # Nothing here ends up in RustCord for macOS. (A version tag always builds.)
+      - "*.md"
+      - "apps/setup/i18n/**"
+      - "apps/setup/src/**"
+      - "bucket/**"
+      - "build-installer.cmd"
+      - "docs/**"
+      - "packaging/linux/**"
+      - "packaging/windows-arm64.*"
+      - "packaging/winget/**"
+      - "server/**"
+      - "trailer/**"
+      - "website/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/*.*"
+      - ".github/workflows/linux.yml"
+      - ".github/workflows/package-managers.yml"
+      - ".github/workflows/website.yml"
+      - ".github/workflows/windows.yml"
   pull_request:
+    paths-ignore: *no-app-code
   workflow_dispatch:
+    inputs:
+      apple-silicon:
+        description: "Run the tests on Apple Silicon instead of Intel"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  # A newer push to the same branch or pull request stops the build before it. Version
+  # tags are never stopped: their build makes the release's files.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
   # The oldest macOS RustCord runs on, for Rust and the bundled C libraries alike.
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
+# Everything runs on Intel machines, which build for both. GitHub often has no Apple
+# Silicon one free: 22 of 140 jobs never got one between 2026-12-17 and 2026-12-24, and
+# each of those failed its run (1 of 58 on Intel).
 jobs:
   build:
+    # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
+    # builds the same code: once is enough.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || (github.event_name == 'push' && !startsWith(github.event.head_commit.message, 'RustCord 0.')) }}
     strategy:
       matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-15
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-    runs-on: ${{ matrix.runner }}
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
         with:
@@ -48,8 +82,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
+      # 10 GB for the whole repository, and copies from pull requests and version tags,
+      # which no other run can use, mostly pushed main's out before one could use them.
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ matrix.target }}
 
       - name: Build
@@ -69,8 +107,14 @@ jobs:
           retention-days: 3
 
   test:
-    # Next to the builds, on Apple Silicon: the Intel build is the same code.
-    runs-on: macos-15
+    # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
+    # builds the same code: once is enough.
+    if: ${{ github.event_name != 'push' || github.ref_type == 'tag' || !startsWith(github.event.head_commit.message, 'RustCord 0.') }}
+    runs-on: ${{ inputs.apple-silicon && 'macos-15' || 'macos-15-intel' }}
+    env:
+      # Without debug information the tests build faster and their cache is smaller. A
+      # failed test still says its file and line.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,13 +123,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
         run: cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
 
   package:
     needs: build
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
         with:

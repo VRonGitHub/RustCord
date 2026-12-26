@@ -1,10 +1,13 @@
 //! Inline audio attachment player (one track at a time, like Discord), and Discord's own
 //! sounds: the call cues (mute, deafen, join, leave…) and the message sound.
 
+pub mod tempo;
+use tempo::{Playback, Speed, Tempo};
 use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player as Sink, SampleRate, Source};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -148,6 +151,7 @@ pub fn waveform_bars(waveform: &str, bars: usize) -> Vec<f32> {
 pub struct Playing {
     pub url: String,
     sink: Sink,
+    playback: Arc<Playback>,
     pub duration: Option<Duration>,
 }
 
@@ -162,7 +166,7 @@ pub struct AudioPlayer {
     output: Option<MixerDeviceSink>,
     /// Sounds started and left to play out (cues, the soundboard): kept to
     /// know when the output falls quiet.
-    effects: Vec<Sink>,
+    effects: Vec<(Option<u64>, Sink)>,
     /// Since when nothing has played (see [`OUTPUT_IDLE`]).
     quiet_since: Option<Instant>,
     /// A track that sat paused when the speakers were closed: (url, where it
@@ -181,7 +185,7 @@ pub struct AudioPlayer {
     /// Each player's own volume and mute by URL, taken from `remembered` when
     /// the player is first shown. As on Discord, muting one of several files
     /// leaves the others as they were. (Filled while drawing, hence the cell.)
-    players: std::cell::RefCell<HashMap<String, MediaVolume>>,
+    players: std::cell::RefCell<HashMap<String, (MediaVolume, Speed)>>,
     /// Discord's own sounds by their name in Discord's client ("user_join"…),
     /// downloaded from Discord once and kept in the cache folder.
     cue_sounds: HashMap<&'static str, Arc<[u8]>>,
@@ -225,6 +229,14 @@ pub enum Cue {
     Message,
 }
 
+/// The Winter Sound Pack plays instead of the usual sounds.
+static WINTER: AtomicBool = AtomicBool::new(false);
+
+/// Discord's Winter event (web's `startTimeMs` and `endTimeMs`), at `now` in ms.
+pub fn winter_event(now: i64) -> bool {
+    (1_797_267_600_000..=1_799_082_000_000).contains(&now)
+}
+
 impl Cue {
     pub const ALL: [Cue; 17] = [
         Cue::Mute,
@@ -257,9 +269,31 @@ impl Cue {
         files
     };
 
-    /// Discord's sound for this cue: its name in Discord's client and its file under
-    /// `discord.com/assets` (read from Discord web's bundle, 2026-11-15).
+    /// The file that plays for this cue now: its name and its file under
+    /// `discord.com/assets`, of the Winter Sound Pack while that is on.
     fn asset(self) -> (&'static str, &'static str) {
+        self.winter().filter(|_| WINTER.load(Ordering::Relaxed)).unwrap_or(self.classic())
+    }
+
+    /// The Winter Sound Pack's file, for the cues it has (Discord web's bundle, 2026-12-24).
+    fn winter(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Cue::Mute => ("winter_mute", "81034fa14558e50f"),
+            Cue::Unmute => ("winter_unmute", "b2c49178b1a4e3d9"),
+            Cue::Deafen => ("winter_deafen", "70fe5e248588bb13"),
+            Cue::Undeafen => ("winter_undeafen", "5b518eba0a73ec4a"),
+            Cue::Join | Cue::UserJoin => ("winter_user_join", "b766ee70384a56ce"),
+            Cue::Leave => ("winter_disconnect", "600991ad4560f288"),
+            Cue::UserLeave => ("winter_user_leave", "cf2c36fde50eb05d"),
+            Cue::Calling => ("winter_call_calling", "a07935fe464c324c"),
+            Cue::Ringing => ("winter_call_ringing", "a4e89378c6268428"),
+            _ => return None,
+        })
+    }
+
+    /// Discord's usual sound for this cue: its name in Discord's client and its file
+    /// (read from Discord web's bundle, 2026-11-15).
+    fn classic(self) -> (&'static str, &'static str) {
         match self {
             Cue::Mute => ("mute", "2d3b4ba32c34c862"),
             Cue::Unmute => ("unmute", "e74c4a06134a20e4"),
@@ -300,7 +334,7 @@ impl Cue {
 
     /// Discord's name for the sound ("mute", "user_join"…): the key it's switched off by.
     pub fn name(self) -> &'static str {
-        self.asset().0
+        self.classic().0
     }
 
     /// What Discord's sound list calls it.
@@ -352,6 +386,34 @@ impl Default for MediaVolume {
     }
 }
 
+/// What a voice volume slider at `percent` plays at (1.0: as it comes in), by
+/// Discord's curve: slider^2.8 up to 100 %, then to twice as loud at 200 %.
+/// Past that (VolumeBooster) it grows evenly: the curve would soon deafen.
+pub fn slider_gain(percent: f32) -> f32 {
+    let p = percent / 100.0;
+    if p < 1.0 {
+        amplitude(p)
+    } else if p <= 2.0 {
+        10f32.powf((p - 1.0) * 6.0 / 20.0)
+    } else {
+        p
+    }
+}
+
+/// Where the slider is that plays at `gain`: [`slider_gain`] the other way.
+pub fn gain_slider(gain: f32) -> f32 {
+    100.0
+        * if gain <= 0.0 {
+            0.0
+        } else if gain < 1.0 {
+            gain.powf(1.0 / 2.8)
+        } else if gain <= 2.0 {
+            (gain.log10() * 20.0 / 6.0 + 1.0).min(2.0)
+        } else {
+            gain
+        }
+}
+
 /// Discord's slider-to-volume curve: slider^2.8.
 pub fn amplitude(level: f32) -> f32 {
     let p = level.clamp(0.0, 1.0);
@@ -397,7 +459,7 @@ impl AudioPlayer {
             Some(p) if !p.sink.empty() => TrackState {
                 playing: !p.sink.is_paused(),
                 loading,
-                position: p.sink.get_pos(),
+                position: p.playback.position(),
                 duration: p.duration,
             },
             Some(p) => TrackState { playing: false, loading, position: Duration::ZERO, duration: p.duration },
@@ -433,7 +495,9 @@ impl AudioPlayer {
 
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(self.volume(url).gain());
-        sink.append(source);
+        let playback = Arc::new(Playback::default());
+        playback.set_speed(self.speed(url));
+        sink.append(Tempo::new(source, playback.clone()));
         sink.play(); // force start - connect_new can leave it paused on first open
         // Parked when the speakers closed: on from where it was.
         if let Some((_, at, _)) = self.parked.take().filter(|(u, _, _)| u == url) {
@@ -443,6 +507,7 @@ impl AudioPlayer {
         self.current = Some(Playing {
             url: url.to_string(),
             sink,
+            playback,
             duration,
         });
         if let Some((_, fraction)) = self.start_at.take().filter(|(u, _)| u == url) {
@@ -533,8 +598,7 @@ impl AudioPlayer {
         }
     }
 
-    /// The volume of the player for `url`.
-    pub fn volume(&self, url: &str) -> MediaVolume {
+    fn player_settings(&self, url: &str) -> (MediaVolume, Speed) {
         let mut players = self.players.borrow_mut();
         if let Some(v) = players.get(url) {
             return *v;
@@ -542,10 +606,27 @@ impl AudioPlayer {
         // (Kept for the last few hundred players only; the ones on screen
         // start again from the remembered volume.)
         if players.len() >= 256 {
-            players.clear();
+            players.retain(|u, _| self.current.as_ref().is_some_and(|p| p.url == *u) || self.parked.as_ref().is_some_and(|p| p.0 == *u));
         }
-        players.insert(url.to_string(), self.remembered);
-        self.remembered
+        let settings = (self.remembered, Speed::default());
+        players.insert(url.to_string(), settings);
+        settings
+    }
+
+    pub fn volume(&self, url: &str) -> MediaVolume {
+        self.player_settings(url).0
+    }
+
+    pub fn speed(&self, url: &str) -> Speed {
+        self.player_settings(url).1
+    }
+
+    pub fn set_speed(&mut self, url: &str, speed: Speed) {
+        let volume = self.volume(url);
+        self.players.get_mut().insert(url.to_string(), (volume, speed));
+        if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
+            p.playback.set_speed(speed);
+        }
     }
 
     /// Mute or unmute the player for `url` (only that one).
@@ -569,7 +650,8 @@ impl AudioPlayer {
         // The next player opens like this one (a slider pulled to the bottom
         // is remembered as muted, keeping the last real volume).
         self.remembered = MediaVolume { level: if v.level > 0.0 { v.level } else { self.remembered.level }, muted: v.silent() };
-        self.players.get_mut().insert(url.to_string(), v);
+        let speed = self.speed(url);
+        self.players.get_mut().insert(url.to_string(), (v, speed));
         if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
             p.sink.set_volume(v.gain());
         }
@@ -577,6 +659,11 @@ impl AudioPlayer {
 
     /// Play a soundboard sound (fire and forget; several may overlap).
     pub fn play_effect(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        self.play_user_effect(bytes, volume, None);
+    }
+
+    /// Keep a soundboard sound's sender so muting them stops it immediately.
+    pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) {
         if self.output.is_none() {
             match DeviceSinkBuilder::open_default_sink() {
                 Ok(mut out) => {
@@ -595,7 +682,7 @@ impl AudioPlayer {
                 let sink = Sink::connect_new(output.mixer());
                 sink.set_volume(volume.clamp(0.0, 2.0));
                 sink.append(source);
-                self.effects.push(sink);
+                self.effects.push((user, sink));
             }
             Err(e) => {
                 let magic: String = bytes.iter().take(12).map(|b| if b.is_ascii_graphic() { *b as char } else { '.' }).collect();
@@ -604,8 +691,21 @@ impl AudioPlayer {
         }
     }
 
+    /// Stop only this person's soundboard effects, preserving cues and other users.
+    pub fn stop_user_effects(&mut self, user: u64) {
+        self.effects.retain(|(sender, sink)| {
+            if *sender == Some(user) {
+                sink.stop();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// Load Discord's cached sounds; returns the URLs of those still to download.
-    pub fn load_cues(&mut self) -> Vec<String> {
+    pub fn load_cues(&mut self, winter: bool) -> Vec<String> {
+        WINTER.store(winter, Ordering::Relaxed);
         let mut missing = Vec::new();
         for cue in Cue::FILES {
             let name = cue.asset().0;
@@ -667,7 +767,7 @@ impl AudioPlayer {
         let sink = Sink::connect_new(output.mixer());
         sink.set_volume(cue.gain(volume));
         sink.append(decoder);
-        self.effects.push(sink);
+        self.effects.push((None, sink));
     }
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call
@@ -700,7 +800,7 @@ impl AudioPlayer {
     /// and plays on from there. Returns how long until it should be looked
     /// at again.
     pub fn release_idle_output(&mut self, others: bool) -> Option<Duration> {
-        self.effects.retain(|s| !s.empty());
+        self.effects.retain(|(_, s)| !s.empty());
         let playing = self.current.as_ref().is_some_and(|p| !p.sink.empty() && !p.sink.is_paused());
         let busy = others || playing || self.ring.is_some() || !self.effects.is_empty() || self.waiting_for.is_some();
         if self.output.is_none() || busy {
@@ -713,7 +813,7 @@ impl AudioPlayer {
         }
         if let Some(p) = self.current.take_if(|p| !p.sink.empty()) {
             // Paused: parked here, and played on from here (see `start`).
-            self.parked = Some((p.url, p.sink.get_pos(), p.duration));
+            self.parked = Some((p.url, p.playback.position(), p.duration));
         }
         self.output = None;
         self.quiet_since = None;
@@ -786,6 +886,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_volume_slider_follows_discords_curve() {
+        // (Discord's own numbers: half way is a seventh, 200 % is +6 dB.)
+        for (percent, gain) in [(0.0, 0.0), (50.0, 0.1436), (100.0, 1.0), (150.0, 1.4125), (200.0, 1.9953), (300.0, 3.0)] {
+            assert!((slider_gain(percent) - gain).abs() < 1e-3, "{percent} %: {}", slider_gain(percent));
+            assert!((gain_slider(gain) - percent).abs() < 0.1, "{gain}: {} %", gain_slider(gain));
+        }
+        let steps: Vec<f32> = (0..=1000).map(|p| slider_gain(p as f32)).collect();
+        assert!(steps.windows(2).all(|w| w[1] > w[0]), "always louder to the right");
+    }
+
+    #[test]
+    fn soundboard_mute_stops_only_the_selected_users_effects() {
+        let (mixer, _source) = rodio::mixer::mixer(ChannelCount::new(2).unwrap(), SampleRate::new(48_000).unwrap());
+        let mut audio = AudioPlayer::default();
+        for user in [Some(7), Some(8), None, Some(7)] {
+            audio.effects.push((user, Sink::connect_new(&mixer)));
+        }
+        audio.stop_user_effects(7);
+        assert_eq!(audio.effects.iter().map(|(user, _)| *user).collect::<Vec<_>>(), [Some(8), None]);
+    }
+
+
+    #[test]
     fn a_waveform_is_drawn_with_as_many_bars_as_fit() {
         // base64 of [0, 255, 51, 102]
         assert_eq!(waveform_bars("AP8zZg==", 4), [0.0, 1.0, 0.2, 0.4]);
@@ -806,6 +929,18 @@ mod tests {
         assert_eq!(Cue::UserJoin.gain(2.0), 0.8);
         assert_eq!(Cue::Calling.gain(2.0), 1.0);
         assert_eq!(Cue::Leave.gain(0.0), 0.0);
+    }
+
+    #[test]
+    fn the_winter_pack_plays_during_its_event_only() {
+        let day = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis();
+        assert!(winter_event(day("2026-12-24T12:00:00Z")) && !winter_event(day("2026-12-01T12:00:00Z")) && !winter_event(day("2027-01-05T12:00:00Z")));
+        // A sound is switched off by the same name in either pack.
+        assert_eq!((Cue::Mute.name(), Cue::Mute.winter().unwrap().0), ("mute", "winter_mute"));
+        assert!(Cue::Message.winter().is_none(), "the pack leaves it as it is");
+        let files: std::collections::HashSet<_> = Cue::FILES.iter().filter_map(|c| c.winter()).collect();
+        assert_eq!(files.len(), 9);
+        assert!(files.iter().all(|(name, hash)| name.starts_with("winter_") && hash.len() == 16));
     }
 
     #[test]
@@ -897,6 +1032,16 @@ mod tests {
             std::hint::black_box(mic_sound(bytes.clone(), 1.0).expect("decodes"));
         }
         println!("mic sound: a 5 s stereo 44.1 kHz WAV decoded in {:?}", start.elapsed() / rounds);
+    }
+
+    #[test]
+    fn each_track_remembers_its_speed_independently_of_volume() {
+        let mut a = AudioPlayer::default();
+        assert_eq!(a.speed("one"), Speed::default());
+        a.set_speed("one", Speed::ALL[0]);
+        a.toggle_mute("one");
+        assert_eq!(a.speed("one").factor(), 0.5);
+        assert_eq!(a.speed("two").factor(), 1.0);
     }
 
     #[test]

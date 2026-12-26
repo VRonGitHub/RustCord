@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { REPO, RELEASES_URL, REPO_URL, assetUrl, releases, stars } from "./lib/github.js";
+import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const SRC = join(ROOT, "src");
@@ -210,7 +210,7 @@ function securityTxt() {
 // Cloudflare serves static files in its place, so each one also exists as a page that
 // sends the visitor to that file of the newest full release at build time.
 function downloadFallback(os, release) {
-  const url = assetUrl(os, release);
+  const url = assetUrl(os, release) ?? RELEASES_URL;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -250,7 +250,15 @@ async function loadData(offline) {
     return JSON.parse(readFileSync(previous, "utf8"));
   }
   const [channels, starCount] = await Promise.all([releases(), stars()]);
-  return { releases: channels, stars: starCount.stars, verify: await verifyDetails(channels.stable) };
+  const notes = await changelog(channels.beta.tag).catch((error) => error);
+  let log = notes;
+  if (log instanceof Error) {
+    // Without the feed's notes, the last build's changelog is better than none.
+    const last = existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")).changelog : null;
+    console.log(`changelog from the feed failed (${log.message}): ${last ? "using the last build's" : "left out"}`);
+    log = last ?? [];
+  }
+  return { releases: channels, stars: starCount.stars, verify: await verifyDetails(channels.stable), changelog: log };
 }
 
 // The Windows setup's checksum and the commit its tag points at, for the home page's
@@ -283,6 +291,58 @@ function verifyLines(stable, verify) {
   );
 }
 
+// ---------------------------------------------------------------- changelog
+
+const ARROW = '<svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg>';
+const HIGHLIGHTS = 6;
+
+// "💪 ARM64" → the emoji apart, so screen readers read the words only.
+function highlight(heading) {
+  const m = /^(\p{Extended_Pictographic}[\p{Extended_Pictographic}\u200d\ufe0f\u20e3]*)\s+(.+)$/u.exec(heading);
+  return m ? `<span class="release-emoji" aria-hidden="true">${m[1]}</span>${escapeHtml(m[2])}` : escapeHtml(heading);
+}
+
+// The home page's changelog: the newest releases' summaries and section headings, from the
+// releases feed at build time. The notes themselves are English on every page.
+function changelogList(entries, locale, messages, latestTag) {
+  if (!entries || !entries.length) return "";
+  const dates = new Intl.DateTimeFormat(locale.code, { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+  const date = (iso) => (iso ? `<time datetime="${escapeHtml(iso)}">${escapeHtml(dates.format(new Date(iso)))}</time>` : "");
+  const latest = `<span class="tag tag-latest">${plain(messages["home.changelogLatest"])}</span>`;
+  const beta = `<span class="tag tag-beta">${plain(messages["download.beta"])}</span>`;
+  const notes = `${plain(messages["home.changelogNotes"])} ${ARROW}`;
+  const en = locale.code === "en" ? "" : ' lang="en"';
+  const items = entries.map((entry) => {
+    const kind = entry.prerelease ? "is-beta" : entry.tag === latestTag ? "is-latest" : "";
+    const pill = entry.prerelease ? beta : entry.tag === latestTag ? latest : "";
+    const shown = entry.headings.slice(0, HIGHLIGHTS).map((h) => `<li>${highlight(h)}</li>`);
+    const more = entry.headings.length - HIGHLIGHTS;
+    if (more > 0) shown.push(`<li class="release-more">${plain(messages["home.changelogMore"]).replace("{count}", String(more))}</li>`);
+    return `<li class="${["release", kind, "reveal"].filter(Boolean).join(" ")}" data-release="${escapeHtml(entry.tag)}" data-published="${escapeHtml(entry.published ?? "")}">
+            <div class="release-meta">${date(entry.published)}<code>${escapeHtml(entry.tag)}</code></div>
+            <div class="release-body">
+              <h3><span class="release-title">${escapeHtml(entry.title)}</span>${pill}</h3>
+              ${entry.summary ? `<p class="release-summary"${en}>${escapeHtml(entry.summary)}</p>` : ""}
+              ${shown.length ? `<ul class="release-tags"${en}>${shown.join("")}</ul>` : ""}
+              <a class="text-link release-notes" href="${RELEASES_URL}/tag/${encodeURIComponent(entry.tag)}">${notes}</a>
+            </div>
+          </li>`;
+  });
+  // app.js adds a release published after the build from this, until the next build.
+  const template = `<template id="release-template"><li class="release">
+            <div class="release-meta"><time></time><code></code></div>
+            <div class="release-body">
+              <h3><span class="release-title"></span>${latest}${beta}</h3>
+              <a class="text-link release-notes" href="${RELEASES_URL}">${notes}</a>
+            </div>
+          </li></template>`;
+  const english = locale.code === "en" ? "" : `\n        <p class="footnote changelog-note reveal">${plain(messages["home.changelogEnglish"])}</p>`;
+  return `<ol class="changelog" data-changelog>
+          ${items.join("\n          ")}
+        </ol>${english}
+        ${template}`;
+}
+
 // ---------------------------------------------------------------- build
 
 async function main() {
@@ -302,8 +362,10 @@ async function main() {
   writeFileSync(join(DIST, "sitemap.xml"), sitemap());
   writeFileSync(join(DIST, "build.json"), `${JSON.stringify(data, null, 2)}\n`);
   mkdirSync(join(DIST, "download"), { recursive: true });
-  for (const os of ["windows", "macos", "linux"]) {
-    writeFileSync(join(DIST, "download", `${os}.html`), downloadFallback(os, data.releases.stable));
+  for (const os of ["windows", "macos", "linux", "windows-arm64", "linux-arm64"]) {
+    // The ARM64 files came with a beta: until a full release has them, the newest beta's.
+    const release = assetUrl(os, data.releases.stable) ? data.releases.stable : data.releases.beta;
+    writeFileSync(join(DIST, "download", `${os}.html`), downloadFallback(os, release));
   }
 
   const hashes = new Map();
@@ -314,6 +376,10 @@ async function main() {
 
   const layout = read(SRC, "layout.html");
   const stable = data.releases.stable;
+  // The download page's ARM64 cards show when the full release has the files; until then
+  // a line points to the beta that has them.
+  const arm = Boolean(assetUrl("windows-arm64", stable));
+  const betaArm = Boolean(assetUrl("windows-arm64", data.releases.beta));
   let written = 0;
 
   for (const page of PAGES) {
@@ -335,6 +401,7 @@ async function main() {
         discordTerms: "https://discord.com/terms",
         t3: "https://t3.codes",
         download: href("/download"),
+        beta: `${href("/download")}?channel=beta`,
         terms: "/terms",
         privacy: "/privacy",
         security: "/security",
@@ -399,8 +466,18 @@ async function main() {
           fileWindows: stable.files.windows,
           fileLinux: stable.files.linux,
           fileMacos: stable.files.macos,
+          urlWindows: assetUrl("windows", stable),
+          urlMacos: assetUrl("macos", stable),
         },
-        raw: { languageMenu, alternates, verifyDetails: verifyLines(stable, data.verify), content: "" },
+        raw: {
+          languageMenu,
+          alternates,
+          verifyDetails: verifyLines(stable, data.verify),
+          changelog: page.id === "home" ? changelogList(data.changelog, locale, messages, stable.tag) : "",
+          armHidden: arm ? "" : " hidden",
+          armNoteHidden: !arm && betaArm ? "" : " hidden",
+          content: "",
+        },
       };
       context.raw.content = render(template, context);
       const html = render(layout, context);
@@ -414,7 +491,7 @@ async function main() {
   }
 
   const files = readdirSync(DIST, { recursive: true }).length;
-  console.log(`built ${written} pages (${files} files) for ${stable.tag}, beta ${data.releases.beta.tag}, ${data.stars} stars${offline ? " (offline)" : ""}`);
+  console.log(`built ${written} pages (${files} files) for ${stable.tag}, beta ${data.releases.beta.tag}, ${data.stars} stars, ${(data.changelog ?? []).length} releases in the changelog${offline ? " (offline)" : ""}`);
   if (problems.length) {
     console.log(`${problems.length} translation problems (English used instead):`);
     for (const problem of problems.slice(0, 40)) console.log(`  ${problem}`);

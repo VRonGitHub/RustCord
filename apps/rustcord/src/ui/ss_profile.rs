@@ -16,6 +16,9 @@ pub(super) const DESCRIPTION_MAX: usize = 300;
 const CARD_W: f32 = 300.0;
 const FORM_MIN: f32 = 380.0;
 const GAP: f32 = 8.0;
+/// Set by "Edit Setting" on the Server Tag page: the form scrolls to
+/// "Private Profile".
+pub(super) const TO_VISIBILITY: &str = "ss_profile_to_visibility";
 
 /// The banner presets: the colour Discord saves (the swatch's top) and the
 /// swatch's bottom (as Discord's swatches fade lighter downwards).
@@ -85,6 +88,19 @@ impl ProfileDraft {
         }
     }
 
+    /// Only members see the profile (it is neither 1, public, nor 3, public
+    /// with applications open).
+    fn private(&self) -> bool {
+        !matches!(self.visibility.as_ref().and_then(Value::as_u64), Some(1 | 3))
+    }
+
+    /// "Private Profile"; a profile `saved` as open to applications becomes
+    /// that again.
+    fn set_private(&mut self, private: bool, saved: &ProfileDraft) {
+        let open = saved.visibility.as_ref().and_then(Value::as_u64).filter(|v| *v == 3).unwrap_or(1);
+        self.visibility = Some(json!(if private { 2 } else { open }));
+    }
+
     pub(super) fn validate(&self) -> Result<(), String> {
         if (self.has_name || !self.name.is_empty()) && !(2..=100).contains(&self.name.trim().chars().count()) {
             return Err(tr("Server names must be between 2 and 100 characters long.").into());
@@ -119,23 +135,23 @@ impl ProfileDraft {
             }
             item
         }).collect();
-        let mut body = json!({
-            "icon": icon,
-            "brand_color_primary": self.brand,
-            "traits": traits,
-            "game_application_ids": self.games,
-        });
+        // In web's order.
+        let mut body = json!({});
         if self.has_name || !self.name.is_empty() {
             body["name"] = json!(self.name);
         }
         // Discord web reads a missing description as "" and always sends it.
         body["description"] = json!(self.description);
+        body["icon"] = json!(icon);
         if self.has_custom_banner {
             body["custom_banner"] = json!(self.custom_banner);
         }
         if let Some(visibility) = &self.visibility {
             body["visibility"] = visibility.clone();
         }
+        body["brand_color_primary"] = json!(self.brand);
+        body["traits"] = json!(traits);
+        body["game_application_ids"] = json!(self.games);
         body
     }
 
@@ -328,7 +344,7 @@ impl RustCord {
     fn ss_profile_form(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, g: Id, w: f32) {
         let Ss { icon: icon_edit, profile, game_query, profile_ui, .. } = st;
         let Some(edit) = profile.as_mut() else { return };
-        let p = &mut edit.cur;
+        let (p, saved) = (&mut edit.cur, &edit.orig);
 
         heading(ui, t, "Name", None);
         input(ui, t, egui::Id::new("ss_guild_name"), &mut p.name, "", 1, 100, w);
@@ -383,6 +399,28 @@ impl RustCord {
 
         heading(ui, t, "Games", Some("What games does your server play?"));
         self.ss_games(ui, t, p, game_query, profile_ui, g, w);
+        divider(ui, t);
+
+        // (A server in Discovery is open to everyone.)
+        let discoverable = self.store.guilds.get(&g).is_some_and(|gs| gs.guild.has_feature("DISCOVERABLE"));
+        let row = ui.add_enabled_ui(!discoverable, |ui| {
+            let mut private = p.private();
+            if switch_row(ui, t, "Private Profile", Some("When enabled, only server members can view profile content. Non-members won't be able to see this content unless they have an invite."), &mut private) {
+                p.set_private(private, saved);
+            }
+        });
+        if discoverable {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(tr("Discoverable servers cannot have their content hidden. You can change this setting in")).size(12.0).color(t.text_muted));
+                if ui.link(RichText::new(tr("Access")).size(12.0).color(t.text_link)).clicked() {
+                    acts.push(Act::Goto(Page::Access));
+                }
+            });
+        }
+        if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(TO_VISIBILITY))).is_some() {
+            row.response.scroll_to_me(Some(Align::Center));
+        }
     }
 
     /// Five stable slots. Clearing a trait leaves later positions intact.
@@ -411,7 +449,7 @@ impl RustCord {
                                 eresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), trf("Add emoji for trait {index}", &[("index", &(i + 1))])));
                                 let emoji = super::super::popups::card_cache(ui, ("trait_image", slot.emoji_id, &slot.emoji, slot.animated));
                                 match emoji.get_or_init(|| super::super::emoji_image(slot.emoji_id, slot.emoji.as_deref(), slot.animated.unwrap_or(false))) {
-                                    Some(u) => egui::Image::new(u.as_str()).paint_at(ui, er.shrink(2.0)),
+                                    Some(u) => super::super::paint_contained(ui, er.shrink(2.0), egui::Image::new(u.as_str())),
                                     None => {
                                         let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
                                         ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), c);
@@ -426,7 +464,8 @@ impl RustCord {
                                         })));
                                     }
                                 }
-                                let text_w = (ui.available_width() - if existing { 26.0 } else { 0.0 }).max(30.0);
+                                // (The cross with its gap, and the field's own padding.)
+                                let text_w = (ui.available_width() - if existing { 30.0 + 8.0 } else { 0.0 }).max(30.0);
                                 ui.add(TextEdit::singleline(&mut slot.label)
                                     .id(egui::Id::new(("ss_trait", g.0, i)))
                                     .frame(false)
@@ -672,11 +711,8 @@ mod tests {
     fn whole_profile_preserves_original_values_and_excludes_tag_and_badge() {
         let draft = ProfileDraft::from_value(&profile());
         assert_eq!(draft.body(&IconEdit::Keep), expected());
-        let mut guild = GuildDraft::from_value(&profile());
-        let original = guild.clone();
-        assert!(guild.body(&original).is_empty());
-        guild.afk_timeout = 600;
-        assert_eq!(Value::Object(guild.body(&original)), json!({"afk_timeout":600}));
+        let keys: Vec<String> = draft.body(&IconEdit::Keep).as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["name", "description", "icon", "custom_banner", "visibility", "brand_color_primary", "traits", "game_application_ids"]);
     }
 
     #[test]
@@ -708,6 +744,22 @@ mod tests {
         draft.select_banner(BANNERS[0].0);
         body["brand_color_primary"] = Value::Null;
         assert_eq!(draft.body(&IconEdit::Keep), body);
+    }
+
+    #[test]
+    fn private_profile_goes_back_to_how_it_was_open() {
+        let of = |v: Value| ProfileDraft::from_value(&json!({"name":"Arcade","visibility":v}));
+        let sent = |d: &ProfileDraft| d.body(&IconEdit::Keep)["visibility"].clone();
+        // (1 public, 2 private, 3 public with applications open.)
+        for (saved, private, open_again) in [(1, false, 1), (2, true, 1), (3, false, 3)] {
+            let saved = of(json!(saved));
+            let mut d = saved.clone();
+            assert_eq!(d.private(), private);
+            d.set_private(true, &saved);
+            assert_eq!((d.private(), sent(&d)), (true, json!(2)));
+            d.set_private(false, &saved);
+            assert_eq!((d.private(), sent(&d)), (false, json!(open_again)));
+        }
     }
 
     #[test]

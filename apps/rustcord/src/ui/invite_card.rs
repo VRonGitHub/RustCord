@@ -52,7 +52,7 @@ fn line(ui: &Ui, s: impl Into<String>, font: FontId, color: Color32, width: f32)
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Look {
+pub(super) enum Look {
     Green,
     Brand,
     Grey,
@@ -61,7 +61,7 @@ enum Look {
 /// Discord's button over `rect`: 8 px corners, a 14 px medium label (three
 /// pulsing dots while `busy`).
 #[allow(clippy::too_many_arguments)]
-fn button(ui: &mut Ui, t: &Theme, rect: Rect, id: egui::Id, label: &str, look: Look, enabled: bool, busy: bool) -> egui::Response {
+pub(super) fn button(ui: &mut Ui, t: &Theme, rect: Rect, id: egui::Id, label: &str, look: Look, enabled: bool, busy: bool) -> egui::Response {
     let live = enabled && !busy;
     let mut resp = ui.interact(rect, id, if live { Sense::click() } else { Sense::hover() });
     if live {
@@ -100,12 +100,12 @@ fn button(ui: &mut Ui, t: &Theme, rect: Rect, id: egui::Id, label: &str, look: L
 }
 
 /// The width a button needs for `label`.
-fn button_width(ui: &Ui, label: &str) -> f32 {
+pub(super) fn button_width(ui: &Ui, label: &str) -> f32 {
     (text(ui, label, crate::style::medium(14.0), Color32::WHITE, f32::INFINITY).size().x + 32.0).max(60.0)
 }
 
 /// A server's icon (or its initials) in a rounded square.
-fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
+pub(super) fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, name: &str, rounding: f32) {
     match icon {
         Some(h) => {
             let ext = if h.starts_with("a_") { "gif" } else { "png" };
@@ -114,7 +114,7 @@ fn guild_icon(ui: &Ui, t: &Theme, rect: Rect, guild: Id, icon: Option<&str>, nam
         }
         None => {
             ui.painter().rect_filled(rect, rounding, t.accent);
-            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(12.0)), Color32::WHITE, f32::INFINITY);
+            let g = text(ui, super::acronym(name), FontId::proportional((rect.height() * 0.32).max(rect.height().min(24.0) * 0.5)), Color32::WHITE, f32::INFINITY);
             ui.painter().with_clip_rect(rect).galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
         }
     }
@@ -283,6 +283,9 @@ impl RustCord {
         let Some(State::Resolved(inv)) = self.invites.resolver.state(key) else { return };
         let (guild, channel) = (inv.guild.as_ref().map(|g| g.id), inv.channel.as_ref().map(|c| c.id));
         let inviter = inv.inviter.as_ref().map(|u| u.id);
+        if let Some((channel, app)) = self.activity_of(inv) {
+            self.invited_to_activity(channel, app);
+        }
         let (_, _, target_channel, target_message) = invites::key_parts(key);
         self.invites.window = None;
         // (Settings' "Join the RustCord community" goes there too.)
@@ -378,7 +381,15 @@ impl RustCord {
                 self.gate.joined = Some(joined);
                 self.invites.window = None;
                 let Some(State::Resolved(inv)) = self.invites.resolver.state(key) else { return };
-                match (inv.kind, inv.guild.as_ref().map(|g| g.id), inv.channel.as_ref().map(|c| c.id)) {
+                let activity = self.activity_of(inv);
+                let place = (inv.kind, inv.guild.as_ref().map(|g| g.id), inv.channel.as_ref().map(|c| c.id));
+                if let Some((id, welcome)) = inv.guild.as_ref().map(|g| (g.id, g.welcome.as_deref().cloned())) {
+                    self.welcome_after_joining(id, welcome);
+                }
+                if let Some((channel, app)) = activity {
+                    self.invited_to_activity(channel, app);
+                }
+                match place {
                     // A friend link: the card turns to "Send a Message" when
                     // the friendship arrives.
                     (2, _, _) => {}
@@ -438,11 +449,65 @@ impl RustCord {
                 bad_card(ui, t, crate::i18n::tr(header), &title, &line);
             }
             Some(State::Resolved(inv)) => match inv.kind {
+                _ if self.activity_of(inv).is_some_and(|(c, _)| self.store.channels.contains_key(&c)) => self.activity_invite_card(ui, m, key, inv, actions),
                 1 => self.group_dm_card(ui, m, key, inv, own, actions),
                 2 => self.friend_card(ui, m, key, inv, actions),
                 _ if inv.newer_card() && inv.target_type.is_none() && inv.event.is_none() => self.server_card(ui, m, key, inv, actions),
                 _ => self.classic_card(ui, m, key, inv, own, actions),
             },
+        }
+    }
+
+    /// The Activity an invite is to: its channel and app.
+    fn activity_of(&self, inv: &Invite) -> Option<(Id, Id)> {
+        Some((inv.channel.as_ref()?.id, inv.app.as_ref().filter(|_| inv.target_type == Some(2))?.id))
+    }
+
+    /// An invite to an Activity in a channel you see: the app, where, who is
+    /// in it, and "Play" (or "Join" while it runs).
+    fn activity_invite_card(&self, ui: &mut Ui, m: &Message, key: &str, inv: &Invite, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        let (Some((channel, app)), Some(info)) = (self.activity_of(inv), &inv.app) else { return };
+        let running = self.store.activities.get(&channel).and_then(|l| l.iter().find(|a| a.app == app));
+        let (inside, allowed) = (self.in_activity(channel, Some(app)), self.may_use_activities(channel));
+        let w = ui.available_width().min(432.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0 + 18.0 + 12.0 + 56.0 + 16.0 + 40.0 + 16.0), Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        card_frame(ui, t, rect, 8.0);
+        let x = rect.left() + 16.0;
+        card_header(ui, t, pos2(x, rect.top() + 16.0), crate::i18n::tr("Activity Invite"), w - 32.0, true);
+        let row = rect.top() + 46.0;
+        let icon = Rect::from_min_size(pos2(x, row), vec2(56.0, 56.0));
+        match &info.icon {
+            Some(h) => egui::Image::new(format!("https://cdn.discordapp.com/app-icons/{app}/{h}.png?size=128")).rounding(16.0).paint_at(ui, icon),
+            None => {
+                ui.painter().rect_filled(icon, 16.0, t.accent);
+                ui.painter().text(icon.center(), Align2::CENTER_CENTER, crate::style::icon::GAME_CONTROLLER, crate::style::icon_font(28.0), Color32::WHITE);
+            }
+        }
+        let info_x = icon.right() + 16.0;
+        let info_w = rect.right() - 16.0 - info_x;
+        ui.painter().galley(pos2(info_x, row + 1.0), line(ui, info.name.clone(), bold_font(16.0), t.header_primary, info_w), t.header_primary);
+        let c = inv.channel.as_ref().and_then(|c| c.name.clone()).unwrap_or_default();
+        let place = match &inv.guild {
+            Some(g) => format!("{c} {}", crate::i18n::trf("in {guildName}", &[("guildName", &g.name)])),
+            None => c,
+        };
+        ui.painter().galley(pos2(info_x, row + 21.0), line(ui, place, FontId::proportional(14.0), t.interactive_normal, info_w), t.interactive_normal);
+        let who = match running {
+            Some(a) => a.users.iter().filter_map(|u| self.store.users.get(u)).map(|u| crate::streamer::name(u).into_owned()).collect::<Vec<_>>().join(", "),
+            None => crate::i18n::tr("Activity has ended.\nStart a new one?").replace('\n', " "),
+        };
+        ui.painter().galley(pos2(info_x, row + 39.0), line(ui, who, FontId::proportional(14.0), t.text_muted, info_w), t.text_muted);
+        let b = Rect::from_min_size(pos2(x, rect.bottom() - 56.0), vec2(w - 32.0, 40.0));
+        let label = if inside { "Joined" } else if running.is_some() { "Join" } else { "Play" };
+        let on = allowed && !inside;
+        let resp = button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), if on { Look::Green } else { Look::Grey }, on, false);
+        let resp = if allowed { resp } else { resp.on_hover_text(crate::i18n::tr("You do not have permissions to use Activities in this channel.")) };
+        if on && resp.clicked() {
+            actions.push(UiAction::InviteGo(key.to_string()));
         }
     }
 

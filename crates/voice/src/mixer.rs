@@ -55,6 +55,20 @@ impl Mixer {
         });
         Ok(())
     }
+    /// Free a decoder for `user` when all are taken: first one that never played anything,
+    /// else one that is quiet now.
+    pub fn make_room(&mut self, user: u64) {
+        if self.speakers.len() < MAX_PARTICIPANTS - 1 || self.speakers.iter().any(|s| s.user == user) {
+            return;
+        }
+        let spare = self
+            .speakers
+            .iter()
+            .position(|s| s.length == 0 && s.activity == 0)
+            .or_else(|| self.speakers.iter().position(|s| s.activity == 0))
+            .unwrap_or(0);
+        self.speakers.remove(spare);
+    }
     pub fn remove(&mut self, user: u64) {
         self.speakers.retain(|s| s.user != user);
     }
@@ -98,9 +112,12 @@ impl Mixer {
     /// Mix one 20ms frame, preserving up to 120ms packets without bursting playback queues.
     #[cfg(test)]
     pub fn pop(&mut self) -> (Option<Frame>, bool) {
-        self.pop_with_volumes(&[])
+        self.pop_with_volumes(&[], &[])
     }
-    pub fn pop_with_volumes(&mut self, volumes: &[(u64, u16)]) -> (Option<Frame>, bool) {
+    /// While someone speaks with priority (`priority`; zeros are unused) everyone else is
+    /// at a tenth of their volume, as in Discord's client.
+    pub fn pop_with_volumes(&mut self, volumes: &[(u64, u16)], priority: &[u64]) -> (Option<Frame>, bool) {
+        let ducking = priority.iter().any(|user| *user != 0);
         let mut output = [0.0; 960];
         let mut active = false;
         let mut heard = false;
@@ -110,8 +127,8 @@ impl Mixer {
                     .iter()
                     .take(64)
                     .find(|(user, _)| *user == speaker.user)
-                    .map_or(100, |(_, percent)| (*percent).min(200)),
-            ) / 100.0;
+                    .map_or(100, |(_, percent)| (*percent).min(crate::MAX_PERCENT)),
+            ) / if ducking && !priority.contains(&speaker.user) { 1000.0 } else { 100.0 };
             let mut energy = 0.0;
             let mut filled = 0;
             let mut decoded = 0;
@@ -195,6 +212,31 @@ mod tests {
         encoded[..length].to_vec()
     }
     #[test]
+    fn a_full_mixer_makes_room_without_dropping_who_is_talking() {
+        let full = MAX_PARTICIPANTS as u64 - 1;
+        let mut mixer = Mixer::default();
+        mixer.make_room(1);
+        for user in 1..=full {
+            mixer.announce(user, user as u32).unwrap();
+        }
+        // The first one talks.
+        for sequence in 1..=6 {
+            mixer.push(1, sequence, opus(0.05));
+            mixer.pop();
+        }
+        assert_eq!(mixer.speaking().collect::<Vec<_>>(), [1]);
+        assert!(mixer.announce(500, 500).is_err());
+        mixer.make_room(2); // Known already: nobody leaves.
+        assert_eq!(mixer.user(2), Some(2));
+        for user in 500..900 {
+            mixer.make_room(user);
+            mixer.announce(user, user as u32).unwrap();
+        }
+        assert_eq!(mixer.user(1), Some(1));
+        assert_eq!(mixer.user(899), Some(899));
+        assert_eq!(mixer.speakers.len() as u64, full);
+    }
+    #[test]
     fn independent_streams_mix_on_one_clock_and_release_on_leave() {
         let mut together = Mixer::default();
         let mut alice = Mixer::default();
@@ -236,21 +278,26 @@ mod tests {
             let mut mixer = Mixer::default();
             mixer.announce(1, 11).unwrap();
             mixer.announce(2, 22).unwrap();
-            for (volumes, expected) in [
-                (vec![], 0.3),
-                (vec![(1, 0)], 0.2),
-                (vec![(1, 50), (2, 200)], 0.45),
-                (vec![(1, 200), (2, 0)], 0.2),
-                (vec![(1, 0), (2, 0)], 0.0),
-                (vec![(99, 0)], 0.3),
-                (vec![(1, u16::MAX)], 0.4),
+            for (volumes, priority, expected) in [
+                (vec![], [0, 0], 0.3),
+                (vec![(1, 0)], [0, 0], 0.2),
+                (vec![(1, 50), (2, 200)], [0, 0], 0.45),
+                (vec![(1, 200), (2, 0)], [0, 0], 0.2),
+                (vec![(1, 0), (2, 0)], [0, 0], 0.0),
+                (vec![(99, 0)], [0, 0], 0.3),
+                (vec![(1, 500)], [0, 0], 0.7),
+                // (No louder than ten times, nor than sound can be.)
+                (vec![(1, u16::MAX), (2, 0)], [0, 0], 1.0),
+                (vec![], [0, 1], 0.12),
+                (vec![(1, 50), (2, 200)], [2, 0], 0.405),
+                (vec![], [1, 2], 0.3),
             ] {
                 for speaker in &mut mixer.speakers {
                     speaker.pcm.fill(speaker.user as f32 * 0.1);
                     speaker.offset = 0;
                     speaker.length = 960;
                 }
-                let frame = mixer.pop_with_volumes(&volumes).0.unwrap();
+                let frame = mixer.pop_with_volumes(&volumes, &priority).0.unwrap();
                 assert!(
                     frame
                         .iter()
@@ -264,7 +311,7 @@ mod tests {
             }
             assert!(
                 mixer
-                    .pop_with_volumes(&[(1, 200)])
+                    .pop_with_volumes(&[(1, 200)], &[])
                     .0
                     .unwrap()
                     .iter()

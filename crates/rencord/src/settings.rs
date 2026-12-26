@@ -148,4 +148,8 @@ impl PluginSettings {
     pub fn set(&mut self, key: &str, value: SettingValue) {
         self.values.insert(key.to_string(), value);
     }
+
+    pub fn unset(&mut self, key: &str) {
+        self.values.remove(key);
+    }
 }

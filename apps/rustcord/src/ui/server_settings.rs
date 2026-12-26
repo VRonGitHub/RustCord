@@ -10,7 +10,7 @@ use crate::i18n::{tr, trf};
 use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, rgb, POPOUT_SHADOW, Theme};
-use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
+use discord::model::permissions::{ADMINISTRATOR, CONNECT, MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
 use discord::model::{channel_kind, GuildEmoji, Id, PermissionOverwrite, User};
 use eframe::egui::{
     self, epaint::Shadow, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon,
@@ -22,6 +22,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[path = "server_tag.rs"]
 mod tag_page;
@@ -36,6 +37,10 @@ mod members_page;
 mod safety_pages;
 #[path = "ss_community.rs"]
 mod community_pages;
+#[path = "ss_onboarding.rs"]
+mod onboarding_page;
+#[path = "ss_web_page.rs"]
+mod web_page;
 #[path = "ss_roles.rs"]
 mod roles_page;
 #[path = "ss_role_display.rs"]
@@ -51,6 +56,13 @@ pub(super) use mod_view_page::WIDTH as MOD_VIEW_WIDTH;
 pub(super) use forum_settings::{choice, ARCHIVE_CHOICES};
 pub(super) use community_pages::{nag_save_bar, save_bar as page_save_bar};
 use forum_settings::TagForm;
+
+/// What these pages keep in egui's memory, by server: an account's own.
+pub(super) fn forget(ctx: &egui::Context) {
+    onboarding_page::forget(ctx);
+    web_page::forget(ctx);
+    community_pages::forget(ctx);
+}
 use roles_page::{tag_role_members, AddMembers};
 use profile_page::ProfileDraft;
 use tag_page::{TagDraft, TagUi};
@@ -58,9 +70,13 @@ use tag_page::{TagDraft, TagUi};
 /// The role editor's tabs.
 const TAB_DISPLAY: usize = 0;
 const TAB_PERMS: usize = 1;
-const TAB_MEMBERS: usize = 2;
+const TAB_LINKS: usize = 2;
+const TAB_MEMBERS: usize = 3;
 /// A row of the Roles list.
 const ROLE_ROW: f32 = 50.0;
+/// A row in the role editor's list of roles, and the gap under it.
+const ROLE_LIST_ROW: f32 = 34.0;
+const ROLE_LIST_GAP: f32 = 2.0;
 
 // ---- permissions ---------------------------------------------------------------
 
@@ -80,13 +96,13 @@ const TEXT: u8 = 1;
 const VOICE: u8 = 2;
 const BOTH: u8 = TEXT | VOICE;
 
-struct PermDef {
-    bit: u64,
-    name: &'static str,
+pub(super) struct PermDef {
+    pub(super) bit: u64,
+    pub(super) name: &'static str,
     /// Name on a channel's permission page ("Manage Channel", "Manage Permissions").
-    channel_name: &'static str,
-    desc: &'static str,
-    scope: u8,
+    pub(super) channel_name: &'static str,
+    pub(super) desc: &'static str,
+    pub(super) scope: u8,
 }
 
 const fn p(shift: u32, name: &'static str, desc: &'static str, scope: u8) -> PermDef {
@@ -98,7 +114,7 @@ const fn pc(shift: u32, name: &'static str, channel_name: &'static str, desc: &'
 }
 
 /// Discord's permission list, grouped and ordered like its role editor.
-const PERM_GROUPS: &[(&str, &[PermDef])] = &[
+pub(super) const PERM_GROUPS: &[(&str, &[PermDef])] = &[
     (
         "General Server Permissions",
         &[
@@ -307,9 +323,6 @@ fn tag_invites(g: Id) -> String {
 fn tag_bans(g: Id) -> String {
     format!("ss:bans:{g}")
 }
-fn tag_channel(c: Id) -> String {
-    format!("ss:channel:{c}")
-}
 fn tag_widget(g: Id) -> String {
     format!("ss:widget:{g}")
 }
@@ -317,7 +330,9 @@ fn tag_ch_invites(c: Id) -> String {
     format!("ss:channel-invites:{c}")
 }
 /// Discord's voice regions, for a voice channel's Region Override.
-const TAG_REGIONS: &str = "ss:voice-regions";
+fn tag_regions(g: Id) -> String {
+    format!("ss:voice-regions:{g}")
+}
 
 /// Discord's names for its Server Settings sections (as in its server
 /// context menu's "Server Settings ›" ids), to RustCord's pages.
@@ -340,7 +355,9 @@ fn page_for_key(key: &str) -> Option<Page> {
         "BANS" => Page::Bans,
         "GUILD_AUTOMOD" => Page::AutoMod,
         "COMMUNITY" => Page::Community,
+        "ONBOARDING" => Page::Onboarding,
         "ANALYTICS" => Page::Insights,
+        "DISCOVERY_LANDING_PAGE" => Page::WebPage,
         "GUILD_TEMPLATES" => Page::Template,
         _ => return None,
     })
@@ -385,13 +402,18 @@ enum Page {
     AutoMod,
     /// "Enable Community" / Community Settings.
     Community,
+    /// "Onboarding" (Community servers, Manage Server and Manage Roles).
+    Onboarding,
     /// Server Insights (Community servers, View Server Insights).
     Insights,
+    /// Server Web Page (servers in Discovery, or with a published page).
+    WebPage,
     /// Server Template.
     Template,
     ChOverview,
     ChPerms,
     ChInvites,
+    ChIntegrations,
 }
 
 /// A form's values as loaded (`orig`) and as edited (`cur`).
@@ -439,29 +461,71 @@ impl GuildDraft {
         }
     }
 
-    /// Guild settings outside Server Profile still use PATCH /guilds/{id}.
-    fn body(&self, orig: &Self) -> Map<String, Value> {
-        let mut b = Map::new();
-        if self.system_channel != orig.system_channel {
-            b.insert("system_channel_id".into(), opt_id(self.system_channel));
+    /// Engagement's save: web sends all five, so an unchanged one is taken from what Discord has now.
+    fn engagement_body(current: &Self, orig: &Self, d: &Self) -> Value {
+        macro_rules! pick {
+            ($f:ident) => {
+                if d.$f != orig.$f { d.$f } else { current.$f }
+            };
         }
-        if self.system_flags != orig.system_flags {
-            b.insert("system_channel_flags".into(), json!(self.system_flags));
-        }
-        if self.afk_channel != orig.afk_channel {
-            b.insert("afk_channel_id".into(), opt_id(self.afk_channel));
-        }
-        if self.afk_timeout != orig.afk_timeout {
-            b.insert("afk_timeout".into(), json!(self.afk_timeout));
-        }
-        if self.notifications != orig.notifications {
-            b.insert("default_message_notifications".into(), json!(self.notifications));
-        }
-        if self.progress_bar != orig.progress_bar {
-            b.insert("premium_progress_bar_enabled".into(), json!(self.progress_bar));
-        }
-        b
+        json!({
+            "afk_channel_id": opt_id(pick!(afk_channel)),
+            "afk_timeout": pick!(afk_timeout),
+            "system_channel_id": opt_id(pick!(system_channel)),
+            "default_message_notifications": pick!(notifications),
+            "system_channel_flags": pick!(system_flags),
+        })
     }
+}
+
+/// Boost Perks saves the banner, the invite splash and the progress bar together, as web does.
+/// `change` is the picture being set or removed; the other one goes back as Discord has it.
+fn boost_body(guild: &discord::model::Guild, change: Option<(&str, Value)>, progress: Option<bool>) -> Value {
+    let mut b = Map::new();
+    for (key, have) in [("splash", &guild.splash), ("banner", &guild.banner)] {
+        let value = change.as_ref().filter(|c| c.0 == key).map_or_else(|| json!(have), |c| c.1.clone());
+        b.insert(key.into(), value);
+    }
+    if let Some(on) = progress {
+        b.insert("premium_progress_bar_enabled".into(), json!(on));
+    }
+    Value::Object(b)
+}
+
+/// The server as the settings pages read it, from the gateway's copy (web asks for no GET).
+/// `None` until the gateway has said what the settings are, so no page shows a made-up one.
+fn guild_value(g: &discord::model::Guild) -> Option<Value> {
+    let (afk_timeout, notifications) = (g.afk_timeout?, g.default_message_notifications?);
+    let (filter, mfa) = (g.explicit_content_filter?, g.mfa_level?);
+    let mut v = json!({
+        "id": g.id.to_string(),
+        "name": g.name,
+        "icon": g.icon,
+        "description": g.description,
+        "features": g.features.as_ref()?,
+        "verification_level": g.verification_level,
+        "explicit_content_filter": filter,
+        "mfa_level": mfa,
+        "default_message_notifications": notifications,
+        "system_channel_id": opt_id(g.system_channel_id),
+        "system_channel_flags": g.system_channel_flags,
+        "afk_channel_id": opt_id(g.afk_channel_id),
+        "afk_timeout": afk_timeout,
+        "rules_channel_id": opt_id(g.rules_channel_id),
+        "public_updates_channel_id": opt_id(g.public_updates_channel_id),
+        "safety_alerts_channel_id": opt_id(g.safety_alerts_channel_id),
+        "premium_tier": g.premium_tier.unwrap_or(0),
+        "premium_subscription_count": g.premium_subscription_count.unwrap_or(0),
+        "premium_progress_bar_enabled": g.premium_progress_bar_enabled,
+        "banner": g.banner,
+        "splash": g.splash,
+        "discovery_splash": g.discovery_splash,
+        "home_header": g.home_header,
+    });
+    if let Some(locale) = &g.preferred_locale {
+        v["preferred_locale"] = json!(locale);
+    }
+    Some(v)
 }
 
 // Only one Server Settings editor is open. Evict the previous image
@@ -514,7 +578,11 @@ struct ChanDraft {
     topic: String,
     slowmode: u32,
     nsfw: bool,
-    /// Voice only, from a fresh GET (the gateway copy doesn't keep them).
+    /// An Announcement Channel rather than a text one.
+    news: bool,
+    /// Voice only: 1 Auto, 2 720p.
+    video_quality: u8,
+    /// Voice only.
     bitrate: Option<u32>,
     user_limit: Option<u32>,
     /// The voice region everyone in it is sent to (None: Discord picks).
@@ -542,9 +610,11 @@ impl ChanDraft {
             topic: c.topic.clone().unwrap_or_default(),
             slowmode: c.rate_limit_per_user,
             nsfw: c.nsfw,
-            bitrate: None,
-            user_limit: None,
-            rtc_region: None,
+            news: c.kind == channel_kind::GUILD_ANNOUNCEMENT,
+            video_quality: c.video_quality_mode.unwrap_or(1),
+            bitrate: channel_kind::is_voice(c.kind).then(|| c.bitrate.unwrap_or(64_000)),
+            user_limit: channel_kind::is_voice(c.kind).then_some(c.user_limit),
+            rtc_region: c.rtc_region.clone(),
             flags: c.flags,
             post_slowmode: c.default_thread_rate_limit_per_user.unwrap_or(0),
             archive_after: c.default_auto_archive_duration.unwrap_or(4320),
@@ -559,26 +629,6 @@ impl ChanDraft {
         }
     }
 
-    fn from_value(v: &Value) -> Self {
-        let reaction = &v["default_reaction_emoji"];
-        Self {
-            name: vstr(v, "name").to_string(),
-            topic: vstr(v, "topic").to_string(),
-            slowmode: vu64(v, "rate_limit_per_user") as u32,
-            nsfw: vbool(v, "nsfw"),
-            bitrate: v.get("bitrate").and_then(Value::as_u64).map(|b| b as u32),
-            user_limit: v.get("user_limit").and_then(Value::as_u64).map(|b| b as u32),
-            rtc_region: v.get("rtc_region").and_then(Value::as_str).map(str::to_string),
-            flags: vu64(v, "flags") as u32,
-            post_slowmode: vu64(v, "default_thread_rate_limit_per_user") as u32,
-            archive_after: v.get("default_auto_archive_duration").and_then(Value::as_u64).map_or(4320, |m| m as u32),
-            layout: vu64(v, "default_forum_layout") as u8,
-            sort: vu64(v, "default_sort_order") as u8,
-            tag_matching: v.get("default_tag_setting").and_then(Value::as_str).unwrap_or("match_some").to_string(),
-            reaction: Some((vid(reaction, "emoji_id"), reaction["emoji_name"].as_str().filter(|n| !n.is_empty()).map(str::to_string)))
-                .filter(|r| r.0.is_some() || r.1.is_some()),
-        }
-    }
 }
 
 /// One permission overwrite: `kind` 0 = role, 1 = member.
@@ -614,7 +664,12 @@ enum Pending {
     SaveRole,
     CreateRole,
     DeleteRole(Id),
-    MoveRoles,
+    /// The copy is made: now give it everything the source role has.
+    DuplicateRole(Value),
+    /// The copy is filled in: now place it under this source role.
+    DuplicatedRole(Id),
+    /// With the places the moved roles had, should Discord refuse.
+    MoveRoles(Vec<(Id, i64)>),
     AddRoleMembers(Id, Vec<Id>),
     RemoveRoleMember(Id, Id),
     UploadEmoji,
@@ -629,7 +684,10 @@ enum Pending {
     AddOverwrite(Id, u8),
     RemoveOverwrite(Id),
     SyncPerms,
-    SetPrivate(OwDraft),
+    /// The @everyone overwrite and the permission bits that make it private.
+    SetPrivate(OwDraft, u64),
+    /// Your own access, saved before @everyone loses it.
+    PrivateSelf(OwDraft, OwDraft, u64),
     DeleteChannel,
     /// A forum tag made or changed, or (`removed`) deleted.
     ForumTag { removed: Option<Id> },
@@ -642,9 +700,9 @@ impl Pending {
             Pending::SaveProfile => "Something went wrong",
             Pending::SaveTag => "Couldn't save the Server Tag",
             Pending::SaveRole => "Couldn't save the role",
-            Pending::CreateRole => "Couldn't create a role",
+            Pending::CreateRole | Pending::DuplicateRole(_) | Pending::DuplicatedRole(_) => "Couldn't create a role",
             Pending::DeleteRole(_) => "Couldn't delete the role",
-            Pending::MoveRoles => "Couldn't move the role",
+            Pending::MoveRoles(_) => "Couldn't move the role",
             Pending::AddRoleMembers(..) => "Couldn't add the members",
             Pending::RemoveRoleMember(..) => "Couldn't remove the member",
             Pending::UploadEmoji => "Couldn't upload the emoji",
@@ -658,7 +716,7 @@ impl Pending {
             Pending::AddOverwrite(..) => "Couldn't add the role or member",
             Pending::RemoveOverwrite(_) => "Couldn't remove the permission overwrite",
             Pending::SyncPerms => "Couldn't sync the permissions",
-            Pending::SetPrivate(_) => "Couldn't change who can see the channel",
+            Pending::SetPrivate(..) | Pending::PrivateSelf(..) => "Couldn't change who can see the channel",
             Pending::DeleteChannel => "Couldn't delete the channel",
             Pending::ForumTag { removed: None } => "Couldn't save the tag",
             Pending::ForumTag { removed: Some(_) } => "Couldn't remove the tag",
@@ -678,6 +736,8 @@ struct Ss {
     /// The page the content was last drawn for: a new one starts at the
     /// top, as in Discord (also when the screen opens again).
     drawn: Option<(Page, bool)>,
+    /// A page that keeps its own draft (Onboarding, Access…) has its save bar up.
+    page_unsaved: bool,
     close: bool,
     /// When the user last tried to leave with unsaved changes (the bar shakes).
     nag_at: f64,
@@ -695,7 +755,7 @@ struct Ss {
     tag_ui: TagUi,
     // Server → Roles
     role_sel: Option<Id>,
-    /// The role editor's tab: `TAB_DISPLAY`, `TAB_PERMS` or `TAB_MEMBERS`.
+    /// The role editor's tab: `TAB_DISPLAY`, `TAB_PERMS`, `TAB_LINKS` or `TAB_MEMBERS`.
     role_tab: usize,
     role: Option<Edit<RoleDraft>>,
     hex: String,
@@ -721,6 +781,7 @@ impl Ss {
         Self {
             target,
             page,
+            page_unsaved: false,
             drawn: None,
             close: false,
             nag_at: f64::NEG_INFINITY,
@@ -760,7 +821,7 @@ impl Ss {
             Page::Roles => self.role_sel.is_some() && self.role.as_ref().is_some_and(Edit::dirty),
             Page::ChOverview => self.chan.as_ref().is_some_and(Edit::dirty),
             Page::ChPerms => self.ow.as_ref().is_some_and(Edit::dirty),
-            _ => false,
+            _ => self.page_unsaved,
         }
     }
 
@@ -921,12 +982,11 @@ impl RustCord {
         }
         let target = Target::Server(guild);
         let page = self.ss_pages(target).first().copied().unwrap_or(Page::Overview);
-        // Fresh data every time the screen opens.
-        self.api(&tag_guild(guild), Method::GET, format!("/guilds/{guild}"), None);
+        self.ss_snapshot(guild);
         roles_page::close_role_menu(&self.ctx);
         // (Each role's member list is asked for again too.)
         self.api_results.retain(|tag, _| !tag.starts_with("ss:role-members:"));
-        for tag in [tag_profile(guild), tag_roles(guild), tag_counts(guild), tag_emojis(guild), tag_invites(guild), tag_bans(guild)] {
+        for tag in [tag_profile(guild), tag_emojis(guild), tag_invites(guild), tag_bans(guild)] {
             self.api_take(&tag);
         }
         self.ss_open(Ss::new(target, page));
@@ -1020,9 +1080,8 @@ impl RustCord {
         };
         let target = Target::Channel(channel);
         let page = self.ss_pages(target).first().copied().unwrap_or(Page::ChOverview);
-        self.api(&tag_channel(channel), Method::GET, format!("/channels/{channel}"), None);
         self.api_take(&tag_ch_invites(channel));
-        self.api_get_once(&tag_guild(guild), format!("/guilds/{guild}"));
+        self.ss_snapshot(guild);
         self.ss_open(Ss::new(target, page));
     }
 
@@ -1071,6 +1130,7 @@ impl RustCord {
         }
         let had_preview = matches!(st.icon, IconEdit::New { .. });
         let now = ctx.input(|i| i.time);
+        st.page_unsaved = community_pages::save_bar_up(ctx);
         self.ss_poll(&mut st);
         forum_settings::take_emoji(ctx, &mut st);
         let mut acts = Vec::new();
@@ -1100,6 +1160,9 @@ impl RustCord {
         }
         for a in acts {
             self.ss_act(a, &mut st, now);
+        }
+        if st.nag_at == now && st.page_unsaved {
+            nag_save_bar(ctx);
         }
         if had_preview && !matches!(st.icon, IconEdit::New { .. }) {
             ctx.forget_image(ICON_PREVIEW);
@@ -1205,8 +1268,14 @@ impl RustCord {
                     v.push(Page::AutoMod);
                     v.push(Page::Community);
                 }
+                if manage && p & MANAGE_ROLES != 0 && feature("COMMUNITY") {
+                    v.push(Page::Onboarding);
+                }
                 if p & VIEW_GUILD_ANALYTICS != 0 && feature("COMMUNITY") {
                     v.push(Page::Insights);
+                }
+                if manage && (feature("DISCOVERABLE") || self.web_page_published(g)) {
+                    v.push(Page::WebPage);
                 }
                 if manage {
                     v.push(Page::Template);
@@ -1225,6 +1294,9 @@ impl RustCord {
                 if p & MANAGE_CHANNELS != 0 && !thread && ch.kind != channel_kind::GUILD_CATEGORY {
                     v.push(Page::ChInvites);
                 }
+                if self.channel_has_integrations(ch) {
+                    v.push(Page::ChIntegrations);
+                }
             }
         }
         v
@@ -1234,7 +1306,53 @@ impl RustCord {
         if r.managed || self.store.guild_perms(g) & MANAGE_ROLES == 0 {
             return false;
         }
-        r.id == g || r.position < self.store.my_top_role(g)
+        r.id == g || crate::store::RoleRank::new(r.position, r.id) < self.store.my_top_role(g)
+    }
+
+    /// Put the gateway's copy of the server and its roles where the pages read them.
+    /// (READY tells all of it. Should something be missing, it's asked for, never made up.)
+    fn ss_snapshot(&mut self, g: Id) {
+        let Some(gs) = self.store.guilds.get(&g) else { return };
+        let known = guild_value(&gs.guild);
+        let roles = serde_json::to_value(&gs.guild.roles).map_err(|e| e.to_string());
+        self.api_results.insert(tag_roles(g), roles);
+        if let Some(v) = known {
+            self.api_results.insert(tag_guild(g), Ok(v));
+        } else if let Some(Ok(v)) = self.api_result(&tag_guild(g)).cloned() {
+            if let Some(gs) = self.store.guilds.get_mut(&g) {
+                gs.guild.apply_extras(&v);
+            }
+        } else {
+            self.api_get_once(&tag_guild(g), format!("/guilds/{g}"));
+        }
+    }
+
+    /// The role member counts, asked for again only after two minutes (changes made here are counted here).
+    fn ss_want_counts(&mut self, g: Id) {
+        let id = egui::Id::new(("ss_counts_at", g.0));
+        let tag = tag_counts(g);
+        if self.ctx.data(|d| d.get_temp::<Instant>(id)).is_some_and(|at| at.elapsed() > Duration::from_secs(120)) {
+            self.api_take(&tag);
+        }
+        if self.api_result(&tag).is_none() && !self.api_busy(&tag) {
+            self.ctx.data_mut(|d| d.insert_temp(id, Instant::now()));
+            self.api_get_once(&tag, format!("/guilds/{g}/roles/member-counts"));
+        }
+    }
+
+    fn ss_count_members(&mut self, g: Id, role: Id, by: i64) {
+        if let Some(Ok(Value::Object(counts))) = self.api_results.get_mut(&tag_counts(g)) {
+            let key = role.to_string();
+            let n = counts.get(&key).and_then(Value::as_i64).unwrap_or(0);
+            counts.insert(key, json!((n + by).max(0)));
+        }
+    }
+
+    /// [`Self::ss_send`] with Discord's extra headers.
+    fn ss_send_with(&mut self, st: &mut Ss, p: Pending, method: Method, path: String, body: Value, headers: impl IntoIterator<Item = (&'static str, String)>) {
+        let tag = format!("ss:act:{}", next_seq());
+        self.api_with(&tag, method, path, Some(body), headers);
+        st.pending.push((tag, p));
     }
 
     /// Start a Discord call; `ss_poll` handles its answer.
@@ -1299,10 +1417,10 @@ impl RustCord {
                     if matches!(p, Pending::SaveTag) && (e.contains("429") || e.to_lowercase().contains("rate limit")) {
                         text = tr("Too many server tag updates. Please try again later.").into();
                     }
-                    if matches!(p, Pending::DeleteGuild) && (e.to_lowercase().contains("two factor") || e.contains("60003")) {
-                        text.push_str(tr(" (Discord wants your two-factor code: delete it on discord.com)"));
-                    }
                     self.toast(text, true);
+                    if let (Pending::MoveRoles(before), Some(g)) = (p, self.ss_guild(st.target)) {
+                        self.store.move_roles(g, &before);
+                    }
                 }
                 Some(Ok(v)) => self.ss_done(st, p, v),
             }
@@ -1319,7 +1437,7 @@ impl RustCord {
             Pending::SaveGuild(profile) => {
                 let Some(g) = guild else { return };
                 st.guild = Some(Edit::new(GuildDraft::from_value(&v)));
-                self.api_results.insert(tag_guild(g), Ok(v));
+                self.ss_guild_changed(g, v);
                 // Finish the guild update before asking for the new profile.
                 // On failure the profile draft stays dirty for a manual retry.
                 if let Some(body) = profile {
@@ -1338,12 +1456,8 @@ impl RustCord {
                     if let Some(icon) = v.get("icon_hash") {
                         gs.guild.icon = icon.as_str().map(String::from);
                     }
-                }
-                if let Some(Ok(Value::Object(guild))) = self.api_results.get_mut(&tag_guild(g)) {
-                    for (key, field) in [("name", "name"), ("icon", "icon_hash"), ("description", "description")] {
-                        if let Some(value) = v.get(field) {
-                            guild.insert(key.into(), value.clone());
-                        }
+                    if let Some(text) = v.get("description") {
+                        gs.guild.description = text.as_str().map(String::from);
                     }
                 }
                 // The tag card and the tag picker show the same profile.
@@ -1365,7 +1479,6 @@ impl RustCord {
             Pending::SaveRole | Pending::CreateRole => {
                 let Some(g) = guild else { return };
                 let d = RoleDraft::from_value(&v);
-                self.ss_list_upsert(&tag_roles(g), &v);
                 self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": v }));
                 st.hex = hex_for(d.color);
                 st.role_styles = None;
@@ -1377,7 +1490,6 @@ impl RustCord {
             }
             Pending::DeleteRole(id) => {
                 let Some(g) = guild else { return };
-                self.ss_list_remove(&tag_roles(g), |r| vid(r, "id") == Some(id));
                 self.store.remove_role(&json!({ "guild_id": g.to_string(), "role_id": id.to_string() }));
                 if self.store.view_as == Some((g, id)) {
                     self.store.view_as = None;
@@ -1387,24 +1499,48 @@ impl RustCord {
                     st.role = None;
                 }
             }
-            Pending::MoveRoles => {
+            Pending::MoveRoles(_) => {
                 let Some(g) = guild else { return };
                 for role in v.as_array().into_iter().flatten() {
                     self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": role }));
                 }
-                self.api_results.insert(tag_roles(g), Ok(v));
             }
             Pending::AddRoleMembers(role, users) => {
                 let Some(g) = guild else { return };
                 if let Some(list) = self.ss_list_mut(&tag_role_members(g, role)) {
                     list.extend(users.iter().map(|u| json!(u.to_string())));
                 }
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
+                self.ss_count_members(g, role, users.len() as i64);
             }
             Pending::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
+                // The next change sends every role, so the answer's list is kept at once.
+                self.store.remember_member(g, &v);
                 self.ss_list_remove(&tag_role_members(g, role), |u| Id::from_value(u) == Some(user));
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
+                self.ss_count_members(g, role, -1);
+            }
+            Pending::DuplicateRole(source) => {
+                let Some(g) = guild else { return };
+                let Some(id) = vid(&v, "id") else { return };
+                self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": v }));
+                let body = roles_page::duplicate_role(&source, vstr(&v, "name"));
+                self.ss_send(st, Pending::DuplicatedRole(vid(&source, "id").unwrap_or_default()), Method::PATCH, format!("/guilds/{g}/roles/{id}"), Some(body));
+            }
+            Pending::DuplicatedRole(source) => {
+                let Some(g) = guild else { return };
+                let d = RoleDraft::from_value(&v);
+                self.store.upsert_role(&json!({ "guild_id": g.to_string(), "role": v }));
+                st.hex = hex_for(d.color);
+                st.role_styles = None;
+                st.role_sel = Some(d.id);
+                st.role_tab = TAB_DISPLAY;
+                if let Some(gs) = self.store.guilds.get(&g) {
+                    let order: Vec<(Id, i32)> = gs.guild.roles.iter().map(|r| (r.id, r.position)).collect();
+                    let body = roles_page::order_with_copy(order, g, source, d.id);
+                    // (Nothing here moved yet, so there's nothing to put back.)
+                    self.ss_send(st, Pending::MoveRoles(Vec::new()), Method::PATCH, format!("/guilds/{g}/roles"), Some(body));
+                }
+                st.role = Some(Edit::new(d));
             }
             Pending::UploadEmoji | Pending::RenameEmoji => {
                 let Some(g) = guild else { return };
@@ -1428,8 +1564,7 @@ impl RustCord {
             Pending::SaveChannel => {
                 let Some(c) = channel else { return };
                 self.store.upsert_channel(&v);
-                st.chan = Some(Edit::new(ChanDraft::from_value(&v)));
-                self.api_results.insert(tag_channel(c), Ok(v));
+                st.chan = self.store.channels.get(&c).map(|ch| Edit::new(ChanDraft::from_channel(ch)));
             }
             Pending::SaveOverwrite(d) => {
                 let Some(c) = channel else { return };
@@ -1462,15 +1597,22 @@ impl RustCord {
                     st.ow = None;
                 }
             }
-            Pending::SetPrivate(d) => {
+            Pending::PrivateSelf(own, everyone, bits) => {
+                let (Some(c), Some(g)) = (channel, guild) else { return };
+                self.ss_set_overwrite(c, &own);
+                let path = format!("/channels/{c}/permissions/{g}");
+                let body = overwrite_body(&everyone);
+                self.ss_send(st, Pending::SetPrivate(everyone, bits), Method::PUT, path, Some(body));
+            }
+            Pending::SetPrivate(d, bits) => {
                 let Some(c) = channel else { return };
                 self.ss_set_overwrite(c, &d);
-                // An open @everyone form takes the new View Channel state and
-                // keeps its other edits.
+                // An open @everyone form takes the new access and keeps its other edits.
                 if let Some(e) = st.ow.as_mut().filter(|e| e.orig.id == d.id) {
-                    let s = tri_get(d.allow, d.deny, VIEW_CHANNEL);
-                    (e.orig.allow, e.orig.deny) = tri_set(e.orig.allow, e.orig.deny, VIEW_CHANNEL, s);
-                    (e.cur.allow, e.cur.deny) = tri_set(e.cur.allow, e.cur.deny, VIEW_CHANNEL, s);
+                    for ow in [&mut e.orig, &mut e.cur] {
+                        ow.allow = (ow.allow & !bits) | (d.allow & bits);
+                        ow.deny = (ow.deny & !bits) | (d.deny & bits);
+                    }
                 }
             }
             Pending::DeleteChannel => st.close = true,
@@ -1479,7 +1621,6 @@ impl RustCord {
                 // Discord answers with the forum and its tags.
                 if vid(&v, "id") == Some(c) {
                     self.store.upsert_channel(&v);
-                    self.api_results.insert(tag_channel(c), Ok(v));
                 } else if let (Some(tag), Some(ch)) = (removed, self.store.channels.get_mut(&c)) {
                     ch.available_tags.retain(|g| g.id != tag);
                 }
@@ -1492,13 +1633,14 @@ impl RustCord {
 
     /// Fetch what the open page shows, and fill its form once loaded.
     fn ss_prepare(&mut self, st: &mut Ss) {
+        if let Some(g) = self.ss_guild(st.target) {
+            self.ss_snapshot(g);
+        }
         match st.target {
             Target::Server(g) => match st.page {
                 Page::Overview | Page::Engagement | Page::BoostPerks => {
                     if st.guild.is_none() {
-                        let tag = tag_guild(g);
-                        self.api_get_once(&tag, format!("/guilds/{g}"));
-                        if let Some(Ok(v)) = self.api_result(&tag) {
+                        if let Some(Ok(v)) = self.api_result(&tag_guild(g)) {
                             st.guild = Some(Edit::new(GuildDraft::from_value(v)));
                         }
                     }
@@ -1519,51 +1661,25 @@ impl RustCord {
                         }
                     }
                 }
-                Page::Roles => {
-                    self.api_get_once(&tag_roles(g), format!("/guilds/{g}/roles"));
-                    self.api_get_once(&tag_counts(g), format!("/guilds/{g}/roles/member-counts"));
-                }
-                Page::Emoji => {
-                    self.api_get_once(&tag_emojis(g), format!("/guilds/{g}/emojis"));
-                    self.api_get_once(&tag_guild(g), format!("/guilds/{g}"));
-                }
+                Page::Roles => self.ss_want_counts(g),
+                Page::Emoji => self.api_get_once(&tag_emojis(g), format!("/guilds/{g}/emojis")),
                 Page::Invites => self.api_get_once(&tag_invites(g), format!("/guilds/{g}/invites")),
                 Page::Bans => self.api_get_once(&tag_bans(g), format!("/guilds/{g}/bans?limit=1000")),
                 _ => {}
             },
-            Target::Channel(c) => {
-                let guild = self.store.channels.get(&c).and_then(|ch| ch.guild_id);
-                match st.page {
-                    Page::ChOverview => {
-                        self.api_get_once(&tag_channel(c), format!("/channels/{c}"));
-                        if let Some(g) = guild {
-                            self.api_get_once(&tag_guild(g), format!("/guilds/{g}"));
-                        }
-                        if self.store.channels.get(&c).is_some_and(|ch| channel_kind::is_voice(ch.kind)) {
-                            self.api_get_once(TAG_REGIONS, "/voice/regions");
-                        }
-                        if st.chan.is_none() {
-                            if let Some(ch) = self.store.channels.get(&c) {
-                                st.chan = Some(Edit::new(ChanDraft::from_channel(ch)));
-                            }
-                        }
-                        // Bitrate / user limit only come with the REST copy.
-                        if let (Some(e), Some(Ok(v))) = (st.chan.as_mut(), self.api_result(&tag_channel(c))) {
-                            if e.orig.bitrate.is_none() && v.get("bitrate").is_some() {
-                                let fresh = ChanDraft::from_value(v);
-                                e.orig.bitrate = fresh.bitrate;
-                                e.cur.bitrate = fresh.bitrate;
-                                e.orig.user_limit = fresh.user_limit;
-                                e.cur.user_limit = fresh.user_limit;
-                                e.orig.rtc_region = fresh.rtc_region.clone();
-                                e.cur.rtc_region = fresh.rtc_region;
-                            }
-                        }
+            Target::Channel(c) => match st.page {
+                Page::ChOverview => {
+                    let Some(ch) = self.store.channels.get(&c) else { return };
+                    if st.chan.is_none() {
+                        st.chan = Some(Edit::new(ChanDraft::from_channel(ch)));
                     }
-                    Page::ChInvites => self.api_get_once(&tag_ch_invites(c), format!("/channels/{c}/invites")),
-                    _ => {}
+                    if let Some(g) = ch.guild_id.filter(|_| channel_kind::is_voice(ch.kind)) {
+                        self.api_get_once(&tag_regions(g), format!("/guilds/{g}/regions"));
+                    }
                 }
-            }
+                Page::ChInvites => self.api_get_once(&tag_ch_invites(c), format!("/channels/{c}/invites")),
+                _ => {}
+            },
         }
     }
 
@@ -1599,15 +1715,15 @@ impl RustCord {
             }
             Act::CreateRole => {
                 let Some(g) = guild else { return };
-                // No permissions given: Discord starts it with @everyone's.
-                self.ss_send(st, Pending::CreateRole, Method::POST, format!("/guilds/{g}/roles"), Some(json!({ "name": "new role", "color": 0 })));
+                self.ss_send(st, Pending::CreateRole, Method::POST, format!("/guilds/{g}/roles"), Some(roles_page::new_role("new role", &json!(0), None)));
             }
             Act::DuplicateRole(id) => {
                 let Some(g) = guild else { return };
                 let Some(Ok(Value::Array(list))) = self.api_result(&tag_roles(g)) else { return };
-                let Some(source) = list.iter().find(|r| vid(r, "id") == Some(id)) else { return };
-                let body = roles_page::duplicate_role(source);
-                self.ss_send(st, Pending::CreateRole, Method::POST, format!("/guilds/{g}/roles"), Some(body));
+                let Some(source) = list.iter().find(|r| vid(r, "id") == Some(id)).cloned() else { return };
+                let name = roles_page::copy_name(vstr(&source, "name"), list);
+                let body = roles_page::new_role(&name, &source["color"], source.get("colors"));
+                self.ss_send(st, Pending::DuplicateRole(source), Method::POST, format!("/guilds/{g}/roles"), Some(body));
             }
             Act::DeleteRole(id) => {
                 let Some(g) = guild else { return };
@@ -1615,11 +1731,13 @@ impl RustCord {
             }
             Act::MoveRoles(moves) => {
                 let Some(g) = guild else { return };
-                if moves.is_empty() || st.busy(|p| matches!(p, Pending::MoveRoles)) {
+                if moves.is_empty() || st.busy(|p| matches!(p, Pending::MoveRoles(_))) {
                     return;
                 }
+                // (In their new places at once, not when Discord answers.)
+                let before = self.store.move_roles(g, &moves);
                 let body: Vec<Value> = moves.iter().map(|(id, position)| json!({ "id": id.to_string(), "position": position })).collect();
-                self.ss_send(st, Pending::MoveRoles, Method::PATCH, format!("/guilds/{g}/roles"), Some(Value::Array(body)));
+                self.ss_send(st, Pending::MoveRoles(before), Method::PATCH, format!("/guilds/{g}/roles"), Some(Value::Array(body)));
             }
             Act::ViewAs(role) => {
                 let Some(g) = guild else { return };
@@ -1636,7 +1754,14 @@ impl RustCord {
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
-                self.ss_send(st, Pending::RemoveRoleMember(role, user), Method::DELETE, format!("/guilds/{g}/members/{user}/roles/{role}"), None);
+                let Some(roles) = self.store.roles_after(g, user, role, false) else {
+                    // Sending a list made without theirs would take every role from them.
+                    self.backend.send(crate::backend::Command::RequestMembers { guild: g, users: vec![user] });
+                    self.toast(tr("Couldn't remove the member: their roles are still loading. Try again in a moment."), true);
+                    return;
+                };
+                let ids: Vec<String> = roles.iter().map(Id::to_string).collect();
+                self.ss_send(st, Pending::RemoveRoleMember(role, user), Method::PATCH, format!("/guilds/{g}/members/{user}"), Some(json!({ "roles": ids })));
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };
@@ -1646,8 +1771,10 @@ impl RustCord {
                 for path in paths {
                     match prepare_image(&path, 128, 256 * 1024) {
                         Ok(img) => {
-                            let body = json!({ "name": emoji_name(&img.stem), "image": img.data_uri, "roles": [] });
-                            self.ss_send(st, Pending::UploadEmoji, Method::POST, format!("/guilds/{g}/emojis"), Some(body));
+                            let body = json!({ "image": img.data_uri, "name": emoji_name(&img.stem) });
+                            let context = discord::http::context_json(&json!({ "client_event_source": "Guild Settings" }));
+                            let headers = std::iter::once(context).chain(discord::http::md5_header(&[(None, &img.source)]));
+                            self.ss_send_with(st, Pending::UploadEmoji, Method::POST, format!("/guilds/{g}/emojis"), body, headers);
                         }
                         Err(e) => {
                             let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1675,11 +1802,11 @@ impl RustCord {
             Act::DeleteGuild => {
                 let Some(g) = guild else { return };
                 self.social_own(g);
-                self.ss_send(st, Pending::DeleteGuild, Method::DELETE, format!("/guilds/{g}"), None);
+                self.ss_send(st, Pending::DeleteGuild, Method::POST, format!("/guilds/{g}/delete"), None);
             }
             Act::AddOverwrite(id, kind) => {
                 let Some(c) = channel else { return };
-                let body = json!({ "type": kind, "allow": "0", "deny": "0" });
+                let body = overwrite_body(&OwDraft { id, kind, allow: 0, deny: 0 });
                 self.ss_send(st, Pending::AddOverwrite(id, kind), Method::PUT, format!("/channels/{c}/permissions/{id}"), Some(body));
             }
             Act::RemoveOverwrite(id) => {
@@ -1700,17 +1827,28 @@ impl RustCord {
             }
             Act::SetPrivate(on) => {
                 let (Some(c), Some(g)) = (channel, guild) else { return };
-                let (allow, deny) = self
-                    .store
-                    .channels
-                    .get(&c)
-                    .and_then(|ch| ch.permission_overwrites.iter().find(|o| o.id == g && !o.is_member()))
-                    .map(|o| (o.allow_bits(), o.deny_bits()))
-                    .unwrap_or((0, 0));
-                let (allow, deny) = tri_set(allow, deny, VIEW_CHANNEL, if on { -1 } else { 0 });
-                let d = OwDraft { id: g, kind: 0, allow, deny };
-                let body = json!({ "type": 0, "allow": allow.to_string(), "deny": deny.to_string() });
-                self.ss_send(st, Pending::SetPrivate(d), Method::PUT, format!("/channels/{c}/permissions/{g}"), Some(body));
+                let Some(ch) = self.store.channels.get(&c) else { return };
+                let have = |id: Id, member: bool| ch.permission_overwrites.iter().find(|o| o.id == id && o.is_member() == member).map(|o| (o.allow_bits(), o.deny_bits()));
+                let bits = access_bits(ch.kind);
+                let (allow, deny) = have(g, false).unwrap_or((0, 0));
+                let (allow, deny) = tri_set(allow, deny, bits, if on { -1 } else { 0 });
+                let everyone = OwDraft { id: g, kind: 0, allow, deny };
+                // Going private keeps you in: your own overwrite goes first, as @everyone's would shut you out of it.
+                let me = self.store.me_id().filter(|_| on && self.store.guild_perms(g) & ADMINISTRATOR == 0);
+                let own = me.and_then(|me| {
+                    let (allow, deny) = have(me, true).unwrap_or((0, 0));
+                    (allow & bits != bits).then_some(OwDraft { id: me, kind: 1, allow: allow | bits, deny })
+                });
+                match own {
+                    Some(own) => {
+                        let (path, body) = (format!("/channels/{c}/permissions/{}", own.id), overwrite_body(&own));
+                        self.ss_send(st, Pending::PrivateSelf(own, everyone, bits), Method::PUT, path, Some(body));
+                    }
+                    None => {
+                        let body = overwrite_body(&everyone);
+                        self.ss_send(st, Pending::SetPrivate(everyone, bits), Method::PUT, format!("/channels/{c}/permissions/{g}"), Some(body));
+                    }
+                }
             }
             Act::DeleteChannel => {
                 let Some(c) = channel else { return };
@@ -1723,12 +1861,7 @@ impl RustCord {
                     return;
                 }
                 let (emoji_id, emoji_name) = f.emoji.clone().unwrap_or_default();
-                let body = json!({
-                    "name": f.name.trim(),
-                    "emoji_id": emoji_id.map(|i| i.to_string()),
-                    "emoji_name": emoji_name,
-                    "moderated": f.moderated,
-                });
+                let body = forum_settings::tag_body(f.name.trim(), emoji_id, emoji_name, f.moderated);
                 let (method, path) = match f.id {
                     Some(id) => (Method::PUT, format!("/channels/{c}/tags/{id}")),
                     None => (Method::POST, format!("/channels/{c}/tags")),
@@ -1781,41 +1914,51 @@ impl RustCord {
         };
         match prepare_image(&path, 1920, 10 << 20) {
             Ok(img) => {
-                let body = json!({ field: img.data_uri });
-                self.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(body));
+                let kind = if field == "banner" { "GUILD_BANNER" } else { "GUILD_INVITE_SPLASH" };
+                self.ss_save_boost_image(g, field, json!(img.data_uri), discord::http::md5_header(&[(Some(kind), &img.source)]));
             }
             Err(e) => self.toast(e, true),
         }
     }
 
+    /// Set (or, with null, remove) a Boost Perks picture.
+    fn ss_save_boost_image(&mut self, g: Id, field: &str, value: Value, md5: Option<(&'static str, String)>) {
+        let Some(gs) = self.store.guilds.get(&g).filter(|gs| guild_value(&gs.guild).is_some()) else { return };
+        let body = boost_body(&gs.guild, Some((field, value)), gs.guild.premium_progress_bar_enabled);
+        self.api_with(&safety_pages::tag_guild_patch(g), Method::PATCH, format!("/guilds/{g}"), Some(body), md5);
+    }
+
     /// "Save Changes": send what changed on the page that's showing.
     fn ss_save(&mut self, st: &mut Ss) {
-        if st.saving() {
+        // (The Boost Perks pictures are sent whole too: one after the other.)
+        let picture = |g| st.page == Page::BoostPerks && self.guild_saving(g);
+        if st.saving() || self.ss_guild(st.target).is_some_and(picture) {
             return;
         }
         match (st.target, st.page) {
-            (Target::Server(g), Page::Overview | Page::Engagement | Page::BoostPerks) => {
+            (Target::Server(g), Page::Overview) => {
+                let Some(edit) = &st.profile else { return };
+                if let Err(error) = edit.cur.validate() {
+                    self.toast(error, true);
+                    return;
+                }
+                let body = edit.cur.body(&st.icon);
+                self.ss_send(st, Pending::SaveProfile, Method::PATCH, format!("/guilds/{g}/profile"), Some(body));
+            }
+            (Target::Server(g), Page::Engagement | Page::BoostPerks) => {
                 let Some(e) = &st.guild else { return };
-                let b = e.cur.body(&e.orig);
-                let profile = if st.page == Page::Overview {
-                    let Some(edit) = &st.profile else { return };
-                    if let Err(error) = edit.cur.validate() {
-                        self.toast(error, true);
-                        return;
-                    }
-                    Some(edit.cur.body(&st.icon))
-                } else {
-                    None
-                };
-                if b.is_empty() && profile.is_none() {
+                if !e.dirty() {
                     st.reset();
                     return;
                 }
-                if !b.is_empty() {
-                    self.ss_send(st, Pending::SaveGuild(profile), Method::PATCH, format!("/guilds/{g}"), Some(Value::Object(b)));
-                } else if let Some(body) = profile {
-                    self.ss_send(st, Pending::SaveProfile, Method::PATCH, format!("/guilds/{g}/profile"), Some(body));
-                }
+                let Some(gs) = self.store.guilds.get(&g) else { return };
+                let Some(current) = guild_value(&gs.guild) else { return };
+                let body = if st.page == Page::Engagement {
+                    GuildDraft::engagement_body(&GuildDraft::from_value(&current), &e.orig, &e.cur)
+                } else {
+                    boost_body(&gs.guild, None, Some(e.cur.progress_bar))
+                };
+                self.ss_send(st, Pending::SaveGuild(None), Method::PATCH, format!("/guilds/{g}"), Some(body));
             }
             (Target::Server(g), Page::Tag) => {
                 let Some(e) = &st.tag else { return };
@@ -1833,7 +1976,11 @@ impl RustCord {
                     self.toast(tr("Roles need a name."), true);
                     return;
                 }
-                let (id, body) = (e.cur.id, role_display::save_body(&e.orig, &e.cur));
+                let id = e.cur.id;
+                // The whole role goes out: what wasn't edited here comes from what Discord has now.
+                let Some(Ok(Value::Array(list))) = self.api_result(&tag_roles(g)) else { return };
+                let Some(role) = list.iter().find(|r| vid(r, "id") == Some(id)) else { return };
+                let body = role_display::save_body(&RoleDraft::from_value(role), &e.orig, &e.cur);
                 self.ss_send(st, Pending::SaveRole, Method::PATCH, format!("/guilds/{g}/roles/{id}"), Some(body));
             }
             (Target::Channel(ch), Page::ChOverview) => {
@@ -1844,60 +1991,18 @@ impl RustCord {
                     self.toast(tr("Channel names must be between 1 and 100 characters long."), true);
                     return;
                 }
-                let mut b = Map::new();
-                if c.name != o.name {
-                    b.insert("name".into(), json!(name));
-                }
-                if c.topic != o.topic {
-                    b.insert("topic".into(), json!(c.topic.trim()));
-                }
-                if c.slowmode != o.slowmode {
-                    b.insert("rate_limit_per_user".into(), json!(c.slowmode));
-                }
-                if c.nsfw != o.nsfw {
-                    b.insert("nsfw".into(), json!(c.nsfw));
-                }
-                if let (Some(n), true) = (c.bitrate, c.bitrate != o.bitrate) {
-                    b.insert("bitrate".into(), json!(n));
-                }
-                if let (Some(n), true) = (c.user_limit, c.user_limit != o.user_limit) {
-                    b.insert("user_limit".into(), json!(n));
-                }
-                if c.rtc_region != o.rtc_region {
-                    b.insert("rtc_region".into(), json!(c.rtc_region));
-                }
-                if c.flags != o.flags {
-                    b.insert("flags".into(), json!(c.flags));
-                }
-                if c.post_slowmode != o.post_slowmode {
-                    b.insert("default_thread_rate_limit_per_user".into(), json!(c.post_slowmode));
-                }
-                if c.archive_after != o.archive_after {
-                    b.insert("default_auto_archive_duration".into(), json!(c.archive_after));
-                }
-                if c.layout != o.layout {
-                    b.insert("default_forum_layout".into(), json!(c.layout));
-                }
-                if c.sort != o.sort {
-                    b.insert("default_sort_order".into(), json!(c.sort));
-                }
-                if c.tag_matching != o.tag_matching {
-                    b.insert("default_tag_setting".into(), json!(c.tag_matching));
-                }
-                if c.reaction != o.reaction {
-                    let emoji = c.reaction.as_ref().map(|(id, name)| json!({ "emoji_id": id.map(|i| i.to_string()), "emoji_name": name }));
-                    b.insert("default_reaction_emoji".into(), emoji.unwrap_or(Value::Null));
-                }
-                if b.is_empty() {
+                let Some(current) = self.store.channels.get(&ch) else { return };
+                if c == o {
                     st.reset();
                     return;
                 }
-                self.ss_send(st, Pending::SaveChannel, Method::PATCH, format!("/channels/{ch}"), Some(Value::Object(b)));
+                let body = channel_body(current, o, c);
+                self.ss_send(st, Pending::SaveChannel, Method::PATCH, format!("/channels/{ch}"), Some(body));
             }
             (Target::Channel(ch), Page::ChPerms) => {
                 let Some(e) = &st.ow else { return };
                 let d = e.cur.clone();
-                let body = json!({ "type": d.kind, "allow": d.allow.to_string(), "deny": d.deny.to_string() });
+                let body = overwrite_body(&d);
                 let path = format!("/channels/{ch}/permissions/{}", d.id);
                 self.ss_send(st, Pending::SaveOverwrite(d), Method::PUT, path, Some(body));
             }
@@ -2032,7 +2137,9 @@ impl RustCord {
                     "COMMUNITY",
                     &[
                         (Page::Community, if community { "Community Overview" } else { "Enable Community" }),
+                        (Page::Onboarding, "Onboarding"),
                         (Page::Insights, "Server Insights"),
+                        (Page::WebPage, "Server Web Page"),
                         (Page::Template, "Server Template"),
                     ],
                 );
@@ -2064,6 +2171,7 @@ impl RustCord {
                 item(ui, st, Page::ChOverview, "Overview");
                 item(ui, st, Page::ChPerms, "Permissions");
                 item(ui, st, Page::ChInvites, "Invites");
+                item(ui, st, Page::ChIntegrations, "Integrations");
                 if pages.contains(&Page::ChOverview) {
                     side_sep(ui, t);
                     let label = if ch.kind == channel_kind::GUILD_CATEGORY { "Delete Category" } else { "Delete Channel" };
@@ -2089,7 +2197,9 @@ impl RustCord {
             (Target::Server(g), Page::AuditLog) => self.ss_audit_log(ui, t, acts, g),
             (Target::Server(g), Page::AutoMod) => self.ss_automod(ui, t, acts, g),
             (Target::Server(g), Page::Community) => self.ss_community(ui, t, acts, g),
+            (Target::Server(g), Page::Onboarding) => self.ss_onboarding(ui, t, acts, g),
             (Target::Server(g), Page::Insights) => self.ss_insights(ui, t, acts, g),
+            (Target::Server(g), Page::WebPage) => self.ss_web_page(ui, t, acts, g),
             (Target::Server(g), Page::Template) => self.ss_template(ui, t, acts, g),
             (Target::Server(g), Page::Tag) => self.ss_tag(ui, t, st, acts, g),
             (Target::Server(g), Page::Roles) => self.ss_roles(ui, t, st, acts, g, now),
@@ -2103,6 +2213,7 @@ impl RustCord {
             (Target::Channel(c), Page::ChInvites) => {
                 self.ss_invites(ui, t, st, acts, &tag_ch_invites(c), &format!("/channels/{c}/invites"), false)
             }
+            (Target::Channel(c), Page::ChIntegrations) => self.ss_channel_integrations(ui, t, acts, c),
             _ => {}
         }
     }
@@ -2277,7 +2388,10 @@ impl RustCord {
 
     fn ss_boost_perks(&self, ui: &mut Ui, t: &Theme, st: &mut Ss, acts: &mut Vec<Act>, g: Id) {
         title(ui, t, "Boost Perks");
+        self.poll_guild_patch(acts, g);
         let Some(gs) = self.store.guilds.get(&g) else { return };
+        // (Each save sends both pictures: another waits until it's answered.)
+        let free = !st.saving() && !self.guild_saving(g);
         let Some(edit) = st.guild.as_mut() else {
             self.ss_loaded(ui, t, &tag_guild(g), &format!("/guilds/{g}"), acts);
             return;
@@ -2331,12 +2445,11 @@ impl RustCord {
             }
             let has = self.api_result(&tag_guild(g)).and_then(|r| r.as_ref().ok()).is_some_and(|v| v[field].is_string());
             ui.horizontal(|ui| {
-                if btn(ui, t, Btn::Primary, "Upload Image", true).clicked() {
+                if btn(ui, t, Btn::Primary, "Upload Image", free).clicked() {
                     acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_upload_guild_image(g, key))));
                 }
-                if has && btn(ui, t, Btn::Secondary, "Remove", true).clicked() {
-                    let body = json!({ key: Value::Null });
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.api(&tag_guild(g), Method::PATCH, format!("/guilds/{g}"), Some(body)))));
+                if has && btn(ui, t, Btn::Secondary, "Remove", free).clicked() {
+                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_save_boost_image(g, key, Value::Null, None))));
                 }
             });
         }
@@ -2458,7 +2571,7 @@ impl RustCord {
         ui.painter().text(hr.left_center(), Align2::LEFT_CENTER, trf("ROLES — {n}", &[("n", &total)]), bold_font(12.0), t.header_secondary);
         ui.painter().text(pos2(hr.right() - 170.0, hr.center().y), Align2::LEFT_CENTER, tr("MEMBERS"), bold_font(12.0), t.header_secondary);
         if self.api_busy(&tag_counts(g)) {
-            ui.put(Rect::from_center_size(pos2(hr.right() - 92.0, hr.center().y), vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
+            super::put_over(ui, Rect::from_center_size(pos2(hr.right() - 92.0, hr.center().y), vec2(12.0, 12.0)), egui::Spinner::new().size(12.0));
         }
         ui.painter().hline(hr.x_range(), hr.bottom(), Stroke::new(1.0_f32, t.border_subtle));
         if list.is_empty() {
@@ -2533,9 +2646,15 @@ impl RustCord {
                 }
                 ui.add_space(12.0);
                 let order = roles.iter().filter(|r| r.id != g).chain(roles.iter().filter(|r| r.id == g));
+                let places = self.ss_role_order(g, roles);
+                let start = ui.cursor().top();
                 for r in order {
                     let label = if r.id == g { "@everyone" } else { r.name.as_str() };
-                    if role_list_row(ui, t, label, r.color, r.id == sel).clicked() && r.id != sel && st.can_leave(now) {
+                    let row = role_list_row(ui, t, label, r.color, r.id == sel, places.can_move(r.id));
+                    if let Some(moves) = places.drag(ui, t, r.id, label, &row, start, ROLE_LIST_ROW + ROLE_LIST_GAP) {
+                        acts.push(Act::MoveRoles(moves));
+                    }
+                    if row.clicked() && r.id != sel && st.can_leave(now) {
                         st.role_sel = Some(r.id);
                         if r.id == g {
                             st.role_tab = TAB_PERMS;
@@ -2559,7 +2678,7 @@ impl RustCord {
                     acts.push(Act::ViewAs(sel));
                 }
                 ui.add_space(8.0);
-                let names: &[&str] = if everyone { &["Permissions"] } else { &["Display", "Permissions", "Manage Members"] };
+                let names: &[&str] = if everyone { &["Permissions"] } else { &["Display", "Permissions", "Links", "Manage Members"] };
                 let current = if everyone { 0 } else { *role_tab };
                 if let Some(i) = tabs(ui, t, names, current) {
                     // (Unsaved changes stay in the form while on another tab.)
@@ -2577,6 +2696,11 @@ impl RustCord {
                 }
                 if !everyone && *role_tab == TAB_MEMBERS {
                     self.ss_role_members(ui, t, acts, modal, members_search, g, sel, editable);
+                } else if !everyone && *role_tab == TAB_LINKS {
+                    let members = self.api_result(&tag_counts(g)).and_then(|r| r.as_ref().ok()).map_or(0, |v| vu64(v, &sel.to_string()));
+                    let mut later = Vec::new();
+                    self.ss_role_links(ui, t, &mut later, g, sel, members, editable);
+                    acts.extend(later.into_iter().map(Act::Run));
                 } else if everyone || *role_tab == TAB_PERMS {
                     perms_tab(ui, t, &mut edit.cur.perms, perm_search, grant, editable);
                 } else {
@@ -2674,7 +2798,7 @@ impl RustCord {
                     ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
                 }
                 let img = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), vec2(32.0, 32.0));
-                egui::Image::new(super::emoji_img(id, animated, 64)).paint_at(ui, img);
+                super::paint_contained(ui, img, egui::Image::new(super::emoji_img(id, animated, 64)));
 
                 // Name: click to rename (Enter or click away saves, Esc cancels).
                 let name_rect = Rect::from_min_max(pos2(name_x - 8.0, row.top() + 10.0), pos2(user_x - 16.0, row.bottom() - 10.0));
@@ -2721,7 +2845,7 @@ impl RustCord {
 
                 if let Some(u) = &user {
                     let av = Rect::from_center_size(pos2(user_x + 12.0, row.center().y), vec2(24.0, 24.0));
-                    super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), u.display_name());
+                    super::paint_avatar(ui, av, Some(self.avatar_in(Some(g), u, 64, false)), u.display_name());
                     let p = ui.painter_at(Rect::from_min_max(pos2(av.right() + 8.0, row.top()), pos2(row.right() - 40.0, row.bottom())));
                     p.text(pos2(av.right() + 8.0, row.center().y), Align2::LEFT_CENTER, u.display_name(), FontId::proportional(14.0), t.text_normal);
                 }
@@ -2730,7 +2854,7 @@ impl RustCord {
                 let xr = ui.interact(x, egui::Id::new(("ss_emoji_delete", id.0)), if can { Sense::click() } else { Sense::hover() }).on_hover_cursor(if can { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
                 let deleting = st.busy(|p| matches!(p, Pending::DeleteEmoji(d) if *d == id));
                 if deleting {
-                    ui.put(x, egui::Spinner::new().size(14.0));
+                    super::put_over(ui, x, egui::Spinner::new().size(14.0));
                 } else if can && (hovered || xr.hovered()) {
                     ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                     ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
@@ -2778,7 +2902,7 @@ impl RustCord {
             let av = Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), vec2(32.0, 32.0));
             let name = user.as_ref().map(|u| u.display_name().to_string()).unwrap_or_else(|| tr("Unknown").into());
             match &user {
-                Some(u) => super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), &name),
+                Some(u) => super::paint_avatar(ui, av, Some(self.avatar_in(self.ss_guild(st.target), u, 64, false)), &name),
                 None => super::paint_avatar(ui, av, None, &name),
             }
             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(row.left() + cols[1] - 8.0, row.bottom())));
@@ -2803,7 +2927,7 @@ impl RustCord {
             let xr = ui.interact(x, egui::Id::new(("ss_revoke", code)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let revoking = st.busy(|p| matches!(p, Pending::RevokeInvite { code: c, .. } if c == code));
             if revoking {
-                ui.put(x, egui::Spinner::new().size(14.0));
+                super::put_over(ui, x, egui::Spinner::new().size(14.0));
             } else if hovered || xr.hovered() {
                 ui.painter().circle_filled(x.center(), 12.0, if xr.hovered() { t.danger } else { overlay(0.12) });
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(10.0), if xr.hovered() { Color32::WHITE } else { t.danger });
@@ -2862,7 +2986,7 @@ impl RustCord {
             p.text(pos2(av.right() + 12.0, row.center().y - 9.0), Align2::LEFT_CENTER, crate::streamer::name(&user), bold_font(15.0), t.header_primary);
             p.text(pos2(av.right() + 12.0, row.center().y + 10.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(13.0), t.text_muted);
             if st.busy(|p| matches!(p, Pending::Unban(u) if *u == user.id)) {
-                ui.put(Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), vec2(16.0, 16.0)), egui::Spinner::new().size(14.0));
+                super::put_over(ui, Rect::from_center_size(pos2(row.right() - 20.0, row.center().y), vec2(16.0, 16.0)), egui::Spinner::new().size(14.0));
             }
             if resp.clicked() {
                 st.modal = Some(Modal::Unban { user: user.id, name: user.display_name().to_string(), reason: vstr(b, "reason").to_string() });
@@ -2883,6 +3007,10 @@ impl RustCord {
                 _ => None,
             })
             .unwrap_or(0);
+        // (Not the channels the server's rules and Discord's notices go to.)
+        let announcement_offered = ch.guild_id.and_then(|g| self.store.guilds.get(&g)).is_some_and(|g| {
+            g.guild.has_feature("NEWS") && g.guild.rules_channel_id != Some(c) && g.guild.public_updates_channel_id != Some(c)
+        });
         let Some(edit) = st.chan.as_mut() else {
             super::chat_placeholder::text_rows(ui, 4, t.text_normal, 5);
             return;
@@ -2896,9 +3024,18 @@ impl RustCord {
 
         section(ui, t, if category { "CATEGORY NAME" } else if thread { "THREAD NAME" } else { "CHANNEL NAME" });
         let w = ui.available_width();
-        if input(ui, t, egui::Id::new("ss_channel_name"), &mut d.name, "", 1, 100, w).changed() && (text || forum) {
-            d.name = channel_slug(&d.name);
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if input(ui, t, egui::Id::new("ss_channel_name"), &mut d.name, "", 1, 100, w - 40.0).changed() && (text || forum) {
+                d.name = channel_slug(&d.name);
+            }
+            let emoji = super::emoji_button(ui, t, egui::Id::new("ss_channel_name_emoji"), 32.0);
+            if emoji.clicked() {
+                let at = emoji.rect.left_bottom() + vec2(0.0, 8.0);
+                let target = crate::features::PickerTarget::Settings { channel: c, slot: crate::features::EmojiSlot::ChannelName };
+                acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.open_emoji_picker(target, at))));
+            }
+        });
         if forum {
             divider(ui, t);
             self.ss_forum_overview(ui, t, st, acts, ch);
@@ -2928,6 +3065,18 @@ impl RustCord {
             divider(ui, t);
             forum_settings::content_visibility(ui, t, d);
             divider(ui, t);
+            if announcement_offered {
+                switch_row(
+                    ui,
+                    t,
+                    "Announcement Channel",
+                    Some("Users can Follow this channel in their own servers. Posts you \"Publish\" from this channel will appear in those servers."),
+                    &mut d.news,
+                );
+                ui.add_space(8.0);
+                help(ui, t, "By creating an announcement channel, your server profile will be visible to others outside your server members. You can control Profile privacy in Server Settings > Profile.");
+                divider(ui, t);
+            }
             forum_settings::hide_after(ui, t, d, false);
         } else if voice {
             divider(ui, t);
@@ -2966,12 +3115,18 @@ impl RustCord {
                     super::chat_placeholder::text_rows(ui, 5, t.text_normal, 1);
                 }
             }
-            if kind == channel_kind::GUILD_VOICE {
+            divider(ui, t);
+            section(ui, t, "VIDEO QUALITY");
+            forum_settings::choice(ui, "ss_video_quality", &mut d.video_quality, &[(1u8, "Auto"), (2, "720p")], |_| "Auto".into());
+            ui.add_space(8.0);
+            help(ui, t, "Sets camera video quality for all channel participants. Choose Auto for optimal performance.");
+            {
+                let stage = kind == channel_kind::GUILD_STAGE_VOICE;
                 divider(ui, t);
                 section(ui, t, "USER LIMIT");
                 match d.user_limit {
                     Some(mut n) => {
-                        let stops: Vec<u32> = (0..=99).collect();
+                        let stops: Vec<u32> = (0..=if stage { 10_000 } else { 99 }).collect();
                         if notch_slider(ui, t, &stops, &mut n, |n| if n == 0 { "∞".to_string() } else { trf("{n} users", &[("n", &n)]) }, false) {
                             d.user_limit = Some(n);
                         }
@@ -2979,7 +3134,11 @@ impl RustCord {
                         help(
                             ui,
                             t,
-                            "Limits the number of users that can connect to this voice channel. Users with the Move Members permission ignore this limit and can move other users into the channel.",
+                            if stage {
+                                "Limits the number of users that can connect to this Stage channel. Users with the Move Members permission ignore this limit and can move other users into the channel."
+                            } else {
+                                "Limits the number of users that can connect to this voice channel. Users with the Move Members permission ignore this limit and can move other users into the channel."
+                            },
                         );
                     }
                     None => {
@@ -2990,8 +3149,9 @@ impl RustCord {
             if d.bitrate.is_some() {
                 divider(ui, t);
                 section(ui, t, "REGION OVERRIDE");
-                // Discord's regions (`/voice/regions`): id and name.
-                let regions: Vec<(&str, &str)> = match self.api_result(TAG_REGIONS) {
+                // The server's voice regions: id and name.
+                let region_list = ch.guild_id.and_then(|g| self.api_result(&tag_regions(g)));
+                let regions: Vec<(&str, &str)> = match region_list {
                     Some(Ok(Value::Array(list))) => list.iter().filter(|r| !vbool(r, "deprecated")).map(|r| (vstr(r, "id"), vstr(r, "name"))).collect(),
                     _ => Vec::new(),
                 };
@@ -3064,7 +3224,7 @@ impl RustCord {
         let everyone_ow = ch.permission_overwrites.iter().find(|o| o.id == g && !o.is_member());
         let private = everyone_ow.is_some_and(|o| o.deny_bits() & VIEW_CHANNEL != 0);
         let mut on = private;
-        let busy_private = st.busy(|p| matches!(p, Pending::SetPrivate(_)));
+        let busy_private = st.busy(|p| matches!(p, Pending::SetPrivate(..) | Pending::PrivateSelf(..)));
         let (label, about) = if category {
             (
                 "Private Category",
@@ -3142,7 +3302,7 @@ impl RustCord {
             .filter_map(|((_, uid), m)| {
                 let u = self.store.users.get(uid)?;
                 let shown = m.nick.clone().unwrap_or_else(|| u.display_name().to_string());
-                Some((*uid, shown, u.username.clone(), u.avatar_or_default(48)))
+                Some((*uid, shown, u.username.clone(), self.avatar_in(Some(g), u, 48, false)))
             })
             .collect();
         members.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
@@ -3172,19 +3332,14 @@ impl RustCord {
                             }
                             // A new search asks Discord for matching members.
                             let q: String = ui.data(|d| d.get_temp::<String>(query_id).unwrap_or_default());
-                            let asked_id = egui::Id::new("ss_add_overwrite_asked");
-                            let asked: String = ui.data(|d| d.get_temp::<String>(asked_id).unwrap_or_default());
-                            if !q.trim().is_empty() && q != asked {
-                                ui.data_mut(|d| d.insert_temp(asked_id, q.clone()));
-                                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.trim().to_string() });
-                            }
+                            self.member_search.borrow_mut().want(g, q.trim(), 20, Instant::now());
                         }
                         ui.data_mut(|d| d.insert_temp(open_id, open));
                     });
                 });
                 ui.add_space(8.0);
                 for r in &rows {
-                    if role_list_row(ui, t, &r.label, r.color.unwrap_or(0), r.id == sel).clicked() && r.id != sel && st.can_leave(now) {
+                    if role_list_row(ui, t, &r.label, r.color.unwrap_or(0), r.id == sel, false).clicked() && r.id != sel && st.can_leave(now) {
                         st.ow_sel = Some(r.id);
                     }
                 }
@@ -3441,16 +3596,12 @@ fn input(ui: &mut Ui, t: &Theme, id: egui::Id, text: &mut String, hint: &str, ro
         .stroke(Stroke::new(1.0_f32, overlay(0.2)))
         .inner_margin(Margin::symmetric(10.0, 8.0))
         .show(ui, |ui| {
-            let edit = if rows > 1 { TextEdit::multiline(text).desired_rows(rows) } else { TextEdit::singleline(text) };
-            ui.add(
-                edit.id(id)
-                    .frame(false)
-                    .hint_text(tr(hint))
-                    .char_limit(limit)
-                    .desired_width((width - 22.0).max(40.0))
-                    .font(FontId::proportional(15.0))
-                    .text_color(t.text_normal),
-            )
+            // (Emoji in a name or topic show as pictures.)
+            super::emoji_text_edit(ui, text, rows > 1, FontId::proportional(15.0), t.text_normal, |edit| {
+                let edit = if rows > 1 { edit.desired_rows(rows) } else { edit };
+                edit.id(id).frame(false).hint_text(tr(hint)).char_limit(limit).desired_width((width - 22.0).max(40.0))
+            })
+            .response
         });
     if out.inner.has_focus() {
         ui.painter().rect_stroke(out.response.rect, 8.0, Stroke::new(1.0_f32, t.text_link));
@@ -3645,8 +3796,9 @@ fn add_overwrite_popover(
     result
 }
 
-fn role_list_row(ui: &mut Ui, t: &Theme, label: &str, color: u32, selected: bool) -> Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+fn role_list_row(ui: &mut Ui, t: &Theme, label: &str, color: u32, selected: bool, movable: bool) -> Response {
+    let sense = if movable { Sense::click_and_drag() } else { Sense::click() };
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROLE_LIST_ROW), sense);
     if ui.is_rect_visible(r) {
         if selected {
             ui.painter().rect_filled(r, 6.0, t.bg_selected);
@@ -3657,7 +3809,7 @@ fn role_list_row(ui: &mut Ui, t: &Theme, label: &str, color: u32, selected: bool
         let fg = if selected || resp.hovered() { t.interactive_active } else { t.interactive_normal };
         ui.painter_at(r.shrink2(vec2(4.0, 0.0))).text(pos2(r.left() + 30.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.5), fg);
     }
-    ui.add_space(2.0);
+    ui.add_space(ROLE_LIST_GAP);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -4083,6 +4235,104 @@ fn vbool(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
+/// What a private switch takes from @everyone: view, and connect where there is voice.
+fn access_bits(kind: u8) -> u64 {
+    if channel_kind::is_voice(kind) {
+        VIEW_CHANNEL | CONNECT
+    } else {
+        VIEW_CHANNEL
+    }
+}
+
+/// A permission overwrite as web sends it.
+fn overwrite_body(d: &OwDraft) -> Value {
+    json!({ "id": d.id.to_string(), "type": d.kind, "allow": d.allow.to_string(), "deny": d.deny.to_string() })
+}
+
+/// A channel save: web sends every setting the channel has, in this order.
+/// What wasn't edited here comes from `ch`, the channel as Discord has it now.
+fn channel_body(ch: &discord::model::Channel, o: &ChanDraft, c: &ChanDraft) -> Value {
+    let forum = matches!(ch.kind, channel_kind::GUILD_FORUM | channel_kind::GUILD_MEDIA);
+    let mut b = Map::new();
+    let mut put = |key: &str, value: Value| {
+        b.insert(key.to_string(), value);
+    };
+    macro_rules! pick {
+        ($f:ident, $new:expr, $have:expr) => {
+            if c.$f != o.$f { json!($new) } else { json!($have) }
+        };
+    }
+    put("name", pick!(name, c.name.trim(), ch.name));
+    let converted = if c.news { channel_kind::GUILD_ANNOUNCEMENT } else { channel_kind::GUILD_TEXT };
+    put("type", pick!(news, converted, ch.kind));
+    put("topic", pick!(topic, c.topic.trim(), ch.topic.as_deref().unwrap_or("")));
+    put("bitrate", pick!(bitrate, c.bitrate, ch.bitrate.unwrap_or(64_000)));
+    put("user_limit", pick!(user_limit, c.user_limit, ch.user_limit));
+    put("nsfw", pick!(nsfw, c.nsfw, ch.nsfw));
+    put("flags", pick!(flags, c.flags, ch.flags));
+    put("rate_limit_per_user", pick!(slowmode, c.slowmode, ch.rate_limit_per_user));
+    if c.post_slowmode != o.post_slowmode || ch.default_thread_rate_limit_per_user.is_some() {
+        put("default_thread_rate_limit_per_user", pick!(post_slowmode, c.post_slowmode, ch.default_thread_rate_limit_per_user));
+    }
+    if c.archive_after != o.archive_after || ch.default_auto_archive_duration.is_some() {
+        put("default_auto_archive_duration", pick!(archive_after, c.archive_after, ch.default_auto_archive_duration));
+    }
+    if let Some(template) = &ch.template {
+        put("template", json!(template));
+    }
+    if channel_kind::is_voice(ch.kind) {
+        put("rtc_region", pick!(rtc_region, c.rtc_region, ch.rtc_region));
+    }
+    if c.video_quality != o.video_quality || ch.video_quality_mode.is_some() {
+        put("video_quality_mode", pick!(video_quality, c.video_quality, ch.video_quality_mode));
+    }
+    if let Some(thread) = ch.thread_metadata.as_ref().filter(|_| channel_kind::is_thread(ch.kind)) {
+        if let Some(minutes) = thread.auto_archive_duration {
+            put("auto_archive_duration", json!(minutes));
+        }
+        put("locked", json!(thread.locked));
+        if let Some(invitable) = thread.invitable {
+            put("invitable", json!(invitable));
+        }
+    }
+    let reaction = |id: Option<Id>, name: Option<&str>| {
+        let mut v = Map::new();
+        if let Some(id) = id {
+            v.insert("emoji_id".into(), json!(id.to_string()));
+        }
+        if let Some(name) = name.filter(|n| !n.is_empty()) {
+            v.insert("emoji_name".into(), json!(name));
+        }
+        Value::Object(v)
+    };
+    if c.reaction != o.reaction {
+        put("default_reaction_emoji", c.reaction.as_ref().map_or(Value::Null, |(id, name)| reaction(*id, name.as_deref())));
+    } else if let Some(r) = &ch.default_reaction_emoji {
+        put("default_reaction_emoji", reaction(r.emoji_id, r.emoji_name.as_deref()));
+    }
+    if forum {
+        let tags: Vec<Value> = ch
+            .available_tags
+            .iter()
+            .map(|t| json!({ "id": t.id.to_string(), "name": t.name, "emoji_id": opt_id(t.emoji_id), "emoji_name": t.emoji_name, "moderated": t.moderated }))
+            .collect();
+        put("available_tags", json!(tags));
+    }
+    if forum || c.sort != o.sort {
+        put("default_sort_order", pick!(sort, c.sort, ch.default_sort_order));
+    }
+    if c.layout != o.layout || ch.default_forum_layout.is_some() {
+        put("default_forum_layout", pick!(layout, c.layout, ch.default_forum_layout));
+    }
+    if c.tag_matching != o.tag_matching || ch.default_tag_setting.is_some() {
+        put("default_tag_setting", pick!(tag_matching, c.tag_matching, ch.default_tag_setting));
+    }
+    if let Some(app) = ch.application_id {
+        put("application_id", json!(app.to_string()));
+    }
+    Value::Object(b)
+}
+
 fn opt_id(id: Option<Id>) -> Value {
     id.map(|i| json!(i.to_string())).unwrap_or(Value::Null)
 }
@@ -4218,6 +4468,8 @@ fn sniff_mime(bytes: &[u8]) -> Option<&'static str> {
 pub(super) struct Picked {
     pub(super) data_uri: String,
     pub(super) bytes: Arc<[u8]>,
+    /// The picked file as read, which X-Discord-Original-MD5 speaks of.
+    pub(super) source: Arc<[u8]>,
     stem: String,
 }
 
@@ -4230,7 +4482,8 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
     if let Some(mime) = mime {
         if bytes.len() <= max_bytes {
             let data_uri = format!("data:{mime};base64,{}", base64(&bytes));
-            return Ok(Picked { data_uri, bytes: bytes.into(), stem });
+            let bytes: Arc<[u8]> = bytes.into();
+            return Ok(Picked { data_uri, source: bytes.clone(), bytes, stem });
         }
         if mime == "image/gif" {
             return Err(trf("Animated GIFs must be under {kb} KB.", &[("kb", &(max_bytes / 1024))]));
@@ -4261,12 +4514,107 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
         (jpg, "image/jpeg")
     };
     let data_uri = format!("data:{mime};base64,{}", base64(&out));
-    Ok(Picked { data_uri, bytes: out.into(), stem })
+    Ok(Picked { data_uri, bytes: out.into(), source: bytes.into(), stem })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_settings_preserve_the_servers_choices() {
+        let ch = serde_json::from_value(json!({
+            "id": "5", "type": 2, "guild_id": "1", "name": "Voice", "bitrate": 96000, "user_limit": 7, "rtc_region": "india"
+        })).unwrap();
+        let draft = ChanDraft::from_channel(&ch);
+        assert_eq!(draft.bitrate, Some(96000));
+        assert_eq!(draft.user_limit, Some(7));
+        assert_eq!(draft.rtc_region.as_deref(), Some("india"));
+        assert_ne!(tag_regions(Id(1)), tag_regions(Id(2)));
+    }
+
+    #[test]
+    fn a_channel_save_sends_every_setting_in_webs_order() {
+        let ch: discord::model::Channel = serde_json::from_value(json!({
+            "id": "5", "type": 2, "guild_id": "1", "name": "Voice", "bitrate": 96000, "user_limit": 7,
+            "rtc_region": null, "flags": 0, "rate_limit_per_user": 0, "video_quality_mode": 1
+        }))
+        .unwrap();
+        let o = ChanDraft::from_channel(&ch);
+        let mut c = o.clone();
+        c.name = " Lounge ".into();
+        assert_eq!(
+            channel_body(&ch, &o, &c).to_string(),
+            r#"{"name":"Lounge","type":2,"topic":"","bitrate":96000,"user_limit":7,"nsfw":false,"flags":0,"rate_limit_per_user":0,"rtc_region":null,"video_quality_mode":1}"#
+        );
+    }
+
+    #[test]
+    fn a_text_channel_turns_into_an_announcement_and_video_quality_is_sent() {
+        let ch: discord::model::Channel = serde_json::from_value(json!({ "id": "5", "type": 0, "name": "news" })).unwrap();
+        let o = ChanDraft::from_channel(&ch);
+        let mut c = o.clone();
+        assert!(channel_body(&ch, &o, &c).get("video_quality_mode").is_none());
+        c.news = true;
+        c.video_quality = 2;
+        let body = channel_body(&ch, &o, &c);
+        assert_eq!(body["type"], 5);
+        assert_eq!(body["video_quality_mode"], 2);
+    }
+
+    #[test]
+    fn a_forum_save_keeps_its_tags_and_reaction() {
+        let ch: discord::model::Channel = serde_json::from_value(json!({
+            "id": "5", "type": 15, "name": "help", "topic": "t", "flags": 16, "default_forum_layout": 1, "default_sort_order": null,
+            "default_reaction_emoji": { "emoji_id": null, "emoji_name": "x" },
+            "available_tags": [{ "id": "9", "name": "bug", "moderated": true, "emoji_id": "3", "emoji_name": null }]
+        }))
+        .unwrap();
+        let o = ChanDraft::from_channel(&ch);
+        assert_eq!(
+            channel_body(&ch, &o, &o).to_string(),
+            r#"{"name":"help","type":15,"topic":"t","bitrate":64000,"user_limit":0,"nsfw":false,"flags":16,"rate_limit_per_user":0,"default_reaction_emoji":{"emoji_name":"x"},"available_tags":[{"id":"9","name":"bug","emoji_id":"3","emoji_name":null,"moderated":true}],"default_sort_order":null,"default_forum_layout":1}"#
+        );
+    }
+
+    #[test]
+    fn overwrites_and_private_switch() {
+        let d = OwDraft { id: Id(7), kind: 1, allow: 1024, deny: 0 };
+        assert_eq!(overwrite_body(&d).to_string(), r#"{"id":"7","type":1,"allow":"1024","deny":"0"}"#);
+        assert_eq!(access_bits(channel_kind::GUILD_TEXT), VIEW_CHANNEL);
+        assert_eq!(access_bits(channel_kind::GUILD_VOICE), VIEW_CHANNEL | CONNECT);
+    }
+
+    #[test]
+    fn server_saves_send_whole_groups() {
+        let mut guild: discord::model::Guild = serde_json::from_value(json!({ "id": "1", "banner": "abc" })).unwrap();
+        assert!(guild_value(&guild).is_none(), "unknown settings are never shown");
+        guild.apply_extras(&json!({ "afk_timeout": 900, "default_message_notifications": 1, "explicit_content_filter": 2, "mfa_level": 0, "features": [], "system_channel_id": "4" }));
+        let current = GuildDraft::from_value(&guild_value(&guild).unwrap());
+        let mut d = current.clone();
+        d.notifications = 0;
+        assert_eq!(
+            GuildDraft::engagement_body(&current, &current, &d).to_string(),
+            r#"{"afk_channel_id":null,"afk_timeout":900,"system_channel_id":"4","default_message_notifications":0,"system_channel_flags":0}"#
+        );
+        assert_eq!(boost_body(&guild, None, Some(true)).to_string(), r#"{"splash":null,"banner":"abc","premium_progress_bar_enabled":true}"#);
+        assert_eq!(boost_body(&guild, Some(("banner", Value::Null)), None).to_string(), r#"{"splash":null,"banner":null}"#);
+        // A cleared field is cleared, and one that isn't named stays.
+        guild.apply_extras(&json!({ "system_channel_id": null }));
+        assert_eq!((guild.system_channel_id, guild.afk_timeout), (None, Some(900)));
+    }
+
+    #[test]
+    fn a_refused_move_puts_the_roles_back() {
+        let mut store = crate::store::Store::default();
+        let g = store.upsert_guild(&json!({ "id": "9", "name": "S", "channels": [], "roles": [{ "id": "1", "position": 1 }, { "id": "2", "position": 2 }, { "id": "3", "position": 3 }] })).unwrap();
+        let shown = |store: &crate::store::Store| parse_roles(&serde_json::to_value(&store.guilds[&g].guild.roles).unwrap()).iter().map(|r| r.id.0).collect::<Vec<_>>();
+        let first = shown(&store);
+        let before = store.move_roles(g, &[(Id(3), 1), (Id(1), 2), (Id(2), 3)]);
+        assert_eq!(shown(&store), [2, 1, 3]);
+        store.move_roles(g, &before);
+        assert_eq!(shown(&store), first);
+    }
 
     #[test]
     fn base64_matches_rfc4648() {

@@ -374,6 +374,11 @@ fn nav_bar(ui: &mut Ui, t: &Theme, nav: Rect, back: bool, help: &str, button: Bu
     (went_back, resp.clicked())
 }
 
+/// The read state of a server's onboarding questions (type 4).
+fn onboarding_ack_path(g: Id, up_to: Id) -> String {
+    format!("/guilds/{g}/ack/4/{up_to}")
+}
+
 impl RustCord {
     /// This server's onboarding is still to do (and wasn't finished here).
     pub(crate) fn onboarding_due(&self, gid: Id) -> bool {
@@ -572,7 +577,12 @@ impl RustCord {
                 self.send_onboarding_answers(g);
             }
             "join" => match result {
-                Ok(v) => self.onboarding_done(g, v),
+                Ok(v) => {
+                    self.onboarding_done(g, v);
+                    // Web then marks the server's onboarding questions read up to now.
+                    let now = Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64);
+                    self.api(&format!("onboard:{g}:ack:{now}"), Method::POST, onboarding_ack_path(g, now), Some(json!({})));
+                }
                 Err(e) => {
                     if state.sending.remove(&g).is_some_and(|s| s.by_itself) {
                         // (Not sent again by itself: the blocked page's
@@ -1029,7 +1039,7 @@ fn options(ui: &mut Ui, t: &Theme, pi: usize, p: &Prompt, flow: &Flow, counts: O
         p.rect_stroke(r.shrink(0.5), 12.0, Stroke::new(1.0_f32, edge));
         let mut x = r.left() + 17.0;
         if let Some(src) = &o.image {
-            egui::Image::new(src.as_str()).show_loading_spinner(false).paint_at(ui, Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(22.0, 22.0)));
+            super::super::paint_contained(ui, Rect::from_min_size(pos2(x, r.center().y - 11.0), vec2(22.0, 22.0)), egui::Image::new(src.as_str()).show_loading_spinner(false));
             x += 34.0;
         }
         let words = title.size().y + detail.as_ref().map_or(0.0, |d| 4.0 + d.size().y);
@@ -1100,6 +1110,11 @@ fn dropdown(ui: &mut Ui, g: Id, pi: usize, p: &Prompt, answers: &HashSet<Id>, w:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_is_marked_read_as_a_server_feature() {
+        assert_eq!(onboarding_ack_path(Id(5), Id(9)), "/guilds/5/ack/4/9");
+    }
     use crate::store::MyMember;
 
     fn questions() -> Questions {

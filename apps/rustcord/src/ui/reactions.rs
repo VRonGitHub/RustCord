@@ -12,9 +12,12 @@ use serde_json::Value;
 
 const PAGE: usize = 100;
 const EXPIRE: &str = "poll:expire";
+const CROSSPOST: &str = "crosspost";
 
 pub enum MessageConfirm {
     EndPoll,
+    /// To the servers that follow the announcement channel it's in.
+    Publish,
     Clear(Option<ReactionEmoji>),
     /// The ✕ beside a message's embeds (Shift skips this).
     SuppressEmbeds,
@@ -120,34 +123,37 @@ fn emoji_image(e: &ReactionEmoji) -> Option<String> {
 }
 
 impl RustCord {
+    pub(super) fn can_reply(&self, channel: Id) -> bool {
+        self.store.channels.get(&channel).is_none_or(|c| self.has_message_box(c))
+    }
+
     pub(super) fn can_manage_messages(&self, channel: Id) -> bool {
         const MANAGE_MESSAGES: u64 = 1 << 13;
         self.store.channels.get(&channel).and_then(|c| Some((c.guild_id?, self.store.channel_perms(c))))
             .is_some_and(|(g, p)| p.unwrap_or_else(|| self.store.guild_perms(g)) & MANAGE_MESSAGES != 0)
     }
 
-    /// Discord reopens an archived thread before removing reactions there.
+    /// Whether an announcement can still be published to the servers that
+    /// follow its channel: yours, or anyone's with Manage Messages.
+    pub(super) fn can_publish(&self, m: &Message) -> bool {
+        // (CROSSPOSTED, published already; IS_CROSSPOST, from another server.)
+        const PUBLISHED: u64 = 1 | 2;
+        let announcements = self.store.channels.get(&m.channel_id).is_some_and(|c| c.kind == discord::model::channel_kind::GUILD_ANNOUNCEMENT);
+        announcements && m.kind == 0 && m.flags & PUBLISHED == 0 && self.store.channels.get(&m.channel_id).is_some_and(|c| self.store.can_send(c)) && (Some(m.author.id) == self.store.me_id() || self.can_manage_messages(m.channel_id))
+    }
+
     /// "Remove All Embeds": the message's flags with SUPPRESS_EMBEDS (4).
     pub(super) fn suppress_embeds(&mut self, channel: Id, msg: Id) {
         let Some(flags) = self.store.message(channel, msg).map(|m| m.flags) else { return };
-        self.api("suppress_embeds", Method::PATCH, format!("/channels/{channel}/messages/{msg}"), Some(serde_json::json!({ "flags": flags | 4 })));
+        self.after_reopening(channel, move |app| app.api("suppress_embeds", Method::PATCH, format!("/channels/{channel}/messages/{msg}"), Some(serde_json::json!({ "flags": flags | 4 }))));
     }
 
     fn remove_reactions(&mut self, channel: Id, path: String) {
-        const MANAGE_THREADS: u64 = 1 << 34;
-        let Some(c) = self.store.channels.get(&channel) else { return };
-        let reopen = format!("reaction-unarchive:{path}");
         let delete = format!("reaction-remove:{path}");
-        if self.api_busy(&reopen) || self.api_busy(&delete) {
+        if self.api_busy(&delete) {
             return;
         }
-        if discord::model::channel_kind::is_thread(c.kind) && c.archived()
-            && (!c.locked() || self.store.channel_perms(c).is_some_and(|p| p & MANAGE_THREADS != 0))
-        {
-            self.api(&reopen, Method::PATCH, format!("/channels/{channel}"), Some(serde_json::json!({"archived":false})));
-        } else {
-            self.api(&delete, Method::DELETE, path, None);
-        }
+        self.after_reopening(channel, move |app| app.api(&delete, Method::DELETE, path, None));
     }
 
     pub fn open_reactions(&mut self, channel: Id, msg: Id, emoji: Option<&ReactionEmoji>) {
@@ -190,6 +196,19 @@ impl RustCord {
                 Err(e) => self.toast(e, true),
             }
         }
+        if let Some(result) = self.api_take(CROSSPOST) {
+            match result {
+                Ok(v) => {
+                    if let (Some(ch), Some(id), Some(flags)) = (Id::from_value(&v["channel_id"]), Id::from_value(&v["id"]), v["flags"].as_u64()) {
+                        if let Some(m) = self.store.message_mut(ch, id) {
+                            m.flags = flags;
+                        }
+                    }
+                    self.toast(tr("Message published."), false);
+                }
+                Err(e) => self.toast(e, true),
+            }
+        }
         let Some((channel, msg, action)) = self.message_confirm.take() else { return };
         let Some(m) = self.store.message(channel, msg).filter(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed) else { return };
         let (title, text, button) = match &action {
@@ -199,6 +218,12 @@ impl RustCord {
                     return;
                 }
                 ("End Poll Now?", "This will close the poll immediately and reveal the results.", Button::critical("End Poll Now").enabled(!self.api_busy(EXPIRE)))
+            }
+            MessageConfirm::Publish => {
+                if !self.can_publish(m) {
+                    return;
+                }
+                ("Publish this message?", "It will be sent to every server that follows this channel.", Button::primary("Publish").enabled(!self.api_busy(CROSSPOST)))
             }
             MessageConfirm::Clear(emoji) => {
                 if !self.can_manage_messages(channel) || m.reactions.is_empty() {
@@ -225,6 +250,7 @@ impl RustCord {
         if answer.confirm {
             match action {
                 MessageConfirm::EndPoll => self.api(EXPIRE, Method::POST, format!("/channels/{channel}/polls/{msg}/expire"), None),
+                MessageConfirm::Publish => self.api(CROSSPOST, Method::POST, format!("/channels/{channel}/messages/{msg}/crosspost"), None),
                 MessageConfirm::SuppressEmbeds => self.suppress_embeds(channel, msg),
                 MessageConfirm::Clear(emoji) => {
                     let suffix = emoji.map(|e| format!("/{}", e.api_path())).unwrap_or_default();
@@ -305,7 +331,7 @@ impl RustCord {
                                         let Some(a) = m.poll.as_ref().and_then(|p| p.answers.iter().find(|a| a.answer_id == *id)) else { continue };
                                         let mut x = pill.left() + 10.0;
                                         if let Some(url) = a.poll_media.emoji.as_ref().and_then(emoji_image) {
-                                            egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(x + 10.0, cy), vec2(20.0, 20.0)));
+                                            super::paint_contained(ui, Rect::from_center_size(pos2(x + 10.0, cy), vec2(20.0, 20.0)), egui::Image::new(url));
                                             x += 26.0;
                                         }
                                         let right = ui.painter().text(pos2(pill.right() - 10.0, cy), Align2::RIGHT_CENTER, count.to_string(), bold_font(14.0), color);
@@ -318,7 +344,7 @@ impl RustCord {
                                     }
                                     Target::Reaction { emoji, burst } => {
                                         if let Some(url) = emoji_image(emoji) {
-                                            egui::Image::new(url).paint_at(ui, Rect::from_center_size(pos2(pill.left() + 18.0, cy), vec2(20.0, 20.0)));
+                                            super::paint_contained(ui, Rect::from_center_size(pos2(pill.left() + 18.0, cy), vec2(20.0, 20.0)), egui::Image::new(url));
                                         }
                                         if *burst {
                                             ui.painter().text(pos2(pill.left() + 33.0, cy), Align2::CENTER_CENTER, icon::BOLT, icon_font(12.0), t.accent);
@@ -390,7 +416,7 @@ impl RustCord {
                                         ui.painter().hline(row.left() + 16.0..=row.right() - 16.0, row.top(), Stroke::new(1.0_f32, t.border_subtle));
                                     }
                                     let av = Rect::from_center_size(pos2(row.left() + 28.0, row.center().y), vec2(24.0, 24.0));
-                                    super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), u.display_name());
+                                    super::paint_avatar(ui, av, Some(self.avatar_in(guild, u, 64, false)), u.display_name());
                                     let shown = self.store.name_in(guild, Some(channel), u);
                                     let p = ui.painter_at(row.with_max_x(row.right() - if manage { 44.0 } else { 12.0 }));
                                     let name = super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, row.center().y), &shown, crate::style::medium(16.0), t.header_primary);

@@ -11,9 +11,8 @@
 //! Spotify says "The listening party is over!" and a game invite shrinks to
 //! "This invite has expired".
 //!
-//! RustCord can't start or join someone else's game, so game invites carry
-//! no Join button (web in a browser offers none either); Spotify's Join is
-//! RustCord's Listen Along.
+//! A game's "Join" hands the party's secret to the running game (`game_join.rs`);
+//! Spotify's is RustCord's Listen Along.
 
 use super::chat::UiAction;
 use crate::app::RustCord;
@@ -112,7 +111,19 @@ impl RustCord {
             info.extend(self.party_row(a, act.kind));
         }
         // Already in that party: "Joined", greyed.
-        let joined = self.my_activity_in(a);
+        let theirs = Some(m.author.id) != me;
+        let asked = act.kind == message_activity::JOIN_REQUEST && theirs;
+        let joined = !asked && self.my_activity_in(a);
+        let join = (act.kind == message_activity::JOIN && theirs && super::game_join::open_party(a)).then(|| super::game_join::GameJoin::new(m.author.id, a, Some((m.channel_id, m.id)))).flatten();
+        let button = if joined {
+            Some((tr("Joined").to_string(), false, None))
+        } else if asked && super::game_join::open_party(a) {
+            Some((tr("Send Invite").to_string(), true, Some(UiAction::InviteToGame(m.channel_id, Box::new(a.clone())))))
+        } else if join.is_some() && self.game_join == join {
+            Some((tr("Joining").to_string(), false, None))
+        } else {
+            join.map(|j| (tr("Join").to_string(), true, Some(UiAction::JoinGame(Box::new(j)))))
+        };
         let cover = a.assets.as_ref().and_then(|s| s.invite_cover_image.as_deref()).and_then(|k| a.application_id.and_then(|id| app_asset(id, k, 1024))).or_else(|| app.cover_image.as_deref().map(|c| format!("https://cdn.discordapp.com/app-icons/{}/{c}.png?size=1024", app.id)));
         let card = Card {
             header: Some(header),
@@ -120,12 +131,11 @@ impl RustCord {
             picture: icon.map(Picture::Url),
             banner: cover,
             info,
-            button: joined.then(|| (tr("Joined").to_string(), false, None)),
             link: None,
-            // Discord's footer: the platforms the game is on, "Join From a
-            // Supported Device" (RustCord can't start the game here; Discord
-            // web can't either), unless you're in the party already.
-            platforms: if joined { 0 } else { a.supported_platforms },
+            // Discord's footer where there's no button: the platforms the game is on,
+            // "Join From a Supported Device".
+            platforms: if button.is_some() { 0 } else { a.supported_platforms },
+            button,
         };
         self.paint_card(ui, m, card, actions);
     }
@@ -217,7 +227,7 @@ impl RustCord {
     }
 
     /// Is your own activity in this party?
-    fn my_activity_in(&self, theirs: &Activity) -> bool {
+    pub(super) fn my_activity_in(&self, theirs: &Activity) -> bool {
         let Some(party) = theirs.party.as_ref().and_then(|p| p.id.as_deref()) else { return false };
         self.store.my_activities.iter().any(|a| a.party.as_ref().and_then(|p| p.id.as_deref()) == Some(party))
     }
@@ -433,7 +443,7 @@ impl RustCord {
         let pic = Rect::from_min_size(pos2(x, row_top + 1.0), vec2(32.0, 32.0));
         ui.painter().rect_filled(pic, 8.0, Color32::from_black_alpha(163));
         if let Some(u) = &icon {
-            egui::Image::new(u.clone()).rounding(8.0).paint_at(ui, pic);
+            super::paint_cover(ui, pic, u, Rounding::same(8.0));
         }
         ui.painter().rect_stroke(pic.shrink(0.5), 8.0, Stroke::new(1.0_f32, Color32::from_black_alpha(51)));
         let tx = pic.right() + 8.0;

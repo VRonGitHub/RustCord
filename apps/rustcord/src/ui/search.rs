@@ -4,12 +4,16 @@
 //! `during:` and `after:` with a date, `pinned:true`, `authorType:bot`.
 
 mod filters;
+mod tabs;
 
 pub use filters::SearchFilters;
+pub(super) use tabs::tab_bar;
 
+use super::channel_gate::{preview_allowed, Agreed};
 use crate::app::RustCord;
-use discord::http::{SearchQuery, SearchSort};
-use discord::model::{Id, User, DISCORD_EPOCH};
+use crate::store::Store;
+use discord::http::{SearchQuery, SearchSort, SearchTab};
+use discord::model::{Id, Message, User, DISCORD_EPOCH};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rect, Sense, Stroke};
 
 /// A search as it was sent, so a page or another order can ask again.
@@ -24,26 +28,21 @@ pub struct SearchSent {
     pub total: Option<u64>,
 }
 
-impl SearchSuggest {
-    // Discord batches gateway member queries after 200 ms of quiet.
-    fn member_delay(&mut self, guild: Id, value: &str, now: std::time::Instant) -> Option<std::time::Duration> {
-        if self.asked.as_ref().is_some_and(|(g, q)| *g == guild && q == value) {
-            self.pending = None;
+impl SearchSent {
+    /// Keep the exact filters used to correlate this page with its response.
+    fn prepare(&mut self, store: &Store, agreed: &Agreed) -> Option<SearchQuery> {
+        let all_dms = self.dms && self.guild.is_none();
+        if (!all_dms && !preview_allowed(store, agreed, self.channel)) || self.filters.channel_id.iter().any(|&id| !preview_allowed(store, agreed, id)) {
             return None;
         }
-        let delay = std::time::Duration::from_millis(200);
-        if let Some((g, q, at)) = &self.pending {
-            if *g == guild && q == value {
-                let left = delay.saturating_sub(now.duration_since(*at));
-                if left.is_zero() {
-                    self.asked = self.pending.take().map(|(g, q, _)| (g, q));
-                }
-                return Some(left);
-            }
-        }
-        self.pending = Some((guild, value.to_owned(), now));
-        Some(delay)
+        self.filters.include_nsfw = self.guild.is_some_and(|g| agreed.of_age(store, g));
+        Some(self.filters.clone())
     }
+}
+
+/// Is `url` a video or audio file of this message's (attached, or an embed's file)?
+fn plays(m: &Message, url: &str) -> bool {
+    m.attachments.iter().any(|a| a.url == url) || m.embeds.iter().filter_map(|e| e.video.as_ref()).any(|v| v.proxy_url.as_deref() == Some(url))
 }
 
 impl RustCord {
@@ -67,9 +66,52 @@ impl RustCord {
         self.send_search(sent, query);
     }
 
-    fn send_search(&mut self, sent: SearchSent, query: String) {
+    /// The search showing, under another of its tabs, from the first page.
+    pub(crate) fn search_tab(&mut self, tab: SearchTab) {
+        let (Some(mut sent), Some((query, _))) = (self.search_sent.clone(), self.search.clone()) else { return };
+        sent.filters.tab = tab;
+        sent.filters.offset = 0;
+        sent.total = None;
+        self.send_search(sent, query);
+    }
+
+    /// Stops a video, audio file or voice message playing in a result, before
+    /// the results go, unless the open channel's chat has the message too:
+    /// nothing else could stop it.
+    pub(crate) fn stop_search_players(&mut self) {
+        let Some((_, Some(Ok((_, hits))))) = &self.search else { return };
+        let playing = self.embed_view.as_ref().and_then(|v| v.playing).map(|((msg, _), _)| msg);
+        let url = self.video_player.as_ref().map(|p| p.url.as_str());
+        let chat = self.current_channel.and_then(|c| self.store.messages.get(&c)).map_or(&[][..], |c| &c.list[..]);
+        let only_here = |plays: &dyn Fn(&Message) -> bool| hits.iter().any(plays) && !chat.iter().any(plays);
+        let embed = playing.is_some_and(|id| only_here(&|m| m.id == id));
+        let video = url.is_some_and(|url| only_here(&|m| plays(m, url)));
+        let audio = self.audio.current.as_ref().is_some_and(|p| only_here(&|m| plays(m, &p.url)));
+        // (Clicked, still downloading: it would start with nothing to stop it.)
+        let audio_soon = self.audio.waiting_for.as_ref().is_some_and(|url| only_here(&|m| plays(m, url)));
+        if let Some(v) = self.embed_view.as_mut().filter(|_| embed) {
+            v.stop();
+        }
+        if video {
+            self.video_player = None;
+        }
+        if audio {
+            self.audio.current = None;
+        }
+        if audio_soon {
+            self.audio.waiting_for = None;
+        }
+    }
+
+    fn send_search(&mut self, mut sent: SearchSent, query: String) {
+        self.stop_search_players();
+        let Some(filters) = sent.prepare(&self.store, &self.prefs.agreed) else {
+            self.search_sent = None;
+            self.search = Some((query, Some(Err(crate::i18n::tr("Open the channel before searching its messages.").to_string()))));
+            return;
+        };
         self.search = Some((query.clone(), None));
-        self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters: sent.filters.clone() });
+        self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters });
         self.search_sent = Some(sent);
     }
 }
@@ -207,7 +249,7 @@ fn current(text: &str) -> (&str, Option<Filter>, &str) {
 enum Row {
     /// A filter to start: icon, what it does, its key, what follows the key.
     Filter { filter: Option<Filter>, icon: Option<&'static str>, title: &'static str, key: &'static str, hint: &'static str },
-    User(User, Option<String>),
+    User(User, Option<String>, String),
     Channel(String),
     Value(String),
     /// A search made here before (Discord web's "History").
@@ -249,9 +291,6 @@ pub struct SearchSuggest {
     len: usize,
     /// Where the list was last frame: a press there keeps it open.
     rect: Option<Rect>,
-    /// The member search last asked of the gateway for `from:` / `mentions:`.
-    asked: Option<(Id, String)>,
-    pending: Option<(Id, String, std::time::Instant)>,
     /// A search picked from the history: run it.
     pub run: bool,
 }
@@ -364,6 +403,29 @@ impl RustCord {
         self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_none()) && self.account_proto.bool(&[6, 36]).unwrap_or(false)
     }
 
+    /// The results put away.
+    pub(super) fn close_search(&mut self) {
+        self.stop_search_players();
+        self.search = None;
+        self.search_sent = None;
+        self.search_filters = None;
+    }
+
+    /// The search text Ctrl + F starts with: "in:" and the open channel, where
+    /// a search could go further than that (not in a DM searched by itself).
+    pub(super) fn search_here(&self, ch: Id) -> Option<String> {
+        let name = if self.cross_dm_search(ch) {
+            self.dm_pool().into_iter().find(|(id, _)| *id == ch)?.1
+        } else {
+            let pool = self.channel_pool(ch);
+            let name = pool.iter().find(|c| c.id == ch)?.name.clone()?;
+            // (Two channels of one name: the search would take the first.)
+            pool.iter().find(|c| c.name.as_deref().is_some_and(|n| same(n, &name))).filter(|c| c.id == ch)?;
+            name
+        };
+        Some(format!("{} {} ", Filter::In.key(), filter_value(&name)))
+    }
+
     /// The DMs `in:` can name in a search across all DMs, by the names
     /// Discord takes: a DM by the other person's username, a group by its
     /// name.
@@ -375,7 +437,7 @@ impl RustCord {
                 _ => Some(crate::store::Store::channel_label(c)),
             }
         };
-        self.store.dm_list().into_iter().filter_map(|id| Some((id, name(id)?))).collect()
+        self.store.dm_list().iter().copied().filter_map(|id| Some((id, name(id)?))).collect()
     }
 
     /// Where searches from `ch` are remembered: its server, the DM, or (a
@@ -490,7 +552,12 @@ impl RustCord {
                 let mut users: Vec<(u8, User, Option<String>)> =
                     self.mention_pool(ch).into_iter().filter_map(|(u, nick)| Some((rank(&u, &nick)?, u, nick))).collect();
                 users.sort_by_key(|(r, _, _)| *r);
-                users.into_iter().take(MAX_VALUES).map(|(_, u, nick)| Row::User(u, nick)).collect()
+                let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+                let row = |(_, u, nick)| {
+                    let avatar = self.avatar_in(guild, &u, 32, false);
+                    Row::User(u, nick, avatar)
+                };
+                users.into_iter().take(MAX_VALUES).map(row).collect()
             }
             Filter::In if self.cross_dm_search(ch) => {
                 let names = self.dm_pool().into_iter().map(|(_, n)| n).filter(|n| n.to_lowercase().contains(&q));
@@ -560,7 +627,7 @@ impl RustCord {
             }
         }
         if !s.open {
-            *s = SearchSuggest { asked: s.asked.take(), ..Default::default() };
+            *s = SearchSuggest::default();
             return;
         }
         let text = &self.search_input;
@@ -569,15 +636,7 @@ impl RustCord {
             _ => "",
         };
         if let Some(guild) = self.store.channels.get(&ch).and_then(|c| c.guild_id).filter(|_| !query.is_empty()) {
-            if let Some(delay) = s.member_delay(guild, query, std::time::Instant::now()) {
-                if delay.is_zero() {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild, query: query.to_owned() });
-                } else {
-                    ctx.request_repaint_after(delay);
-                }
-            }
-        } else {
-            s.pending = None;
+            self.member_search.borrow_mut().want(guild, query, crate::member_search::USUAL, std::time::Instant::now());
         }
         let rows = self.search_rows(ch, text);
         self.search_suggest.len = rows.len();
@@ -693,7 +752,7 @@ impl RustCord {
                 text.clone()
             }
             Row::Filter { key, .. } => format!("{before}{key}"),
-            Row::User(u, _) => format!("{before}{key}{} ", u.username),
+            Row::User(u, ..) => format!("{before}{key}{} ", u.username),
             Row::Channel(name) => format!("{before}{key}{} ", filter_value(name)),
             Row::Value(v) => format!("{before}{key}{v} "),
             // (Run at once, as on Discord.)
@@ -749,10 +808,10 @@ fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
             }
             p.text(pos2(x, r.top() + 31.0), Align2::LEFT_CENTER, *hint, medium, t.channel_default);
         }
-        Row::User(u, nick) => {
+        Row::User(u, nick, avatar) => {
             let av = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(24.0, 24.0));
             let name = nick.clone().unwrap_or_else(|| u.display_name().to_string());
-            super::paint_avatar(ui, av, Some(super::avatar_uri(u, 32, false)), &name);
+            super::paint_avatar(ui, av, Some(avatar.clone()), &name);
             let g = p.layout_no_wrap(name, medium.clone(), t.text_normal);
             let w = g.size().x;
             p.galley(pos2(r.left() + 40.0, r.center().y - g.size().y / 2.0), g, t.text_normal);
@@ -779,6 +838,48 @@ fn paint_row(ui: &egui::Ui, t: &crate::style::Theme, r: Rect, row: &Row) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sent_search_keeps_the_consent_of_this_account_and_server() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        store.upsert_channel(&serde_json::json!({"id":"10","type":0,"guild_id":"5"}));
+        store.upsert_channel(&serde_json::json!({"id":"11","type":0,"guild_id":"5","nsfw":true}));
+        let agreed: Agreed = serde_json::from_value(serde_json::json!({"age_by_account":[["1","5"]]})).unwrap();
+        let mut sent = SearchSent { guild: Some(Id(5)), channel: Id(10), dms: false, filters: SearchQuery::default(), total: None };
+        let filters = sent.prepare(&store, &agreed).unwrap();
+        assert!(filters.include_nsfw);
+        assert_eq!(sent.filters, filters, "the response must match the saved request");
+        sent.filters.channel_id.push(Id(11));
+        assert!(sent.prepare(&store, &agreed).is_some());
+        store.me.as_mut().unwrap().id = Id(2);
+        assert!(sent.prepare(&store, &agreed).is_none(), "never widen a restricted in: filter");
+        sent.filters.channel_id.clear();
+        assert!(!sent.prepare(&store, &agreed).unwrap().include_nsfw);
+    }
+
+    #[test]
+    fn a_search_across_all_dms_needs_no_origin_channel() {
+        let store = Store::default();
+        let agreed = Agreed::default();
+        let mut sent = SearchSent { guild: None, channel: Id(0), dms: true, filters: SearchQuery::default(), total: None };
+        assert!(sent.prepare(&store, &agreed).is_some());
+        sent.dms = false;
+        assert!(sent.prepare(&store, &agreed).is_none());
+    }
+
+    #[test]
+    fn a_results_video_is_found_by_its_address() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "1", "channel_id": "2", "author": { "id": "3", "username": "a" }, "content": "", "timestamp": "2026-01-01T00:00:00+00:00",
+            "attachments": [{ "id": "4", "filename": "a.mp4", "size": 1, "url": "https://x/a.mp4", "proxy_url": "https://p/a.mp4" }],
+            "embeds": [{ "type": "video", "video": { "url": "https://x/b.mp4", "proxy_url": "https://p/b.mp4" } }],
+        }))
+        .unwrap();
+        // An attachment plays from its own address, an embed's from Discord's copy.
+        assert!(plays(&m, "https://x/a.mp4") && plays(&m, "https://p/b.mp4"));
+        assert!(!plays(&m, "https://p/a.mp4") && !plays(&m, "https://x/b.mp4"));
+    }
 
     #[test]
     fn search_history_is_kept_like_discords() {
@@ -824,19 +925,6 @@ mod tests {
         // A name with spaces in quotes, as a pick from the list writes it.
         assert_eq!(words(&format!("in:{} hi", filter_value("Road Trip"))), vec![(Some(Filter::In), "Road Trip".into()), (None, "hi".into())]);
         assert_eq!(words("in: \"a b\""), vec![(Some(Filter::In), "a b".into())]);
-    }
-
-    #[test]
-    fn member_queries_wait_for_quiet_and_deduplicate() {
-        use std::time::{Duration, Instant};
-        let mut state = SearchSuggest::default();
-        let start = Instant::now();
-        let delay = Duration::from_millis(200);
-        assert_eq!(state.member_delay(Id(1), "a", start), Some(delay));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay), Some(delay));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 2), Some(Duration::ZERO));
-        assert_eq!(state.member_delay(Id(1), "ab", start + delay * 3), None);
-        assert_eq!(state.member_delay(Id(2), "ab", start + delay * 3), Some(delay));
     }
 
     #[test]

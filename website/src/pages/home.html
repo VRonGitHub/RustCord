@@ -17,7 +17,8 @@
         </h1>
         <p class="hero-sub rise d2">{{t:home.sub}}</p>
         <div class="hero-actions rise d3">
-          <a class="btn btn-primary btn-lg" href="/download/windows" data-download
+          <a class="btn btn-primary btn-lg" href="{{v:urlWindows}}" data-download
+             data-url-windows="{{v:urlWindows}}" data-url-macos="{{v:urlMacos}}"
              data-label-windows="{{a:home.downloadWindows}}" data-label-linux="{{a:home.downloadLinux}}"
              data-label-macos="{{a:home.downloadMacos}}" data-label-other="{{a:home.downloadOther}}"
              data-page="{{href:/download}}">
@@ -27,6 +28,7 @@
             <svg class="os-icon os-other" width="16" height="16" aria-hidden="true"><use href="/icons.svg#download"/></svg>
             <span data-download-label>{{t:home.downloadWindows}}</span>
           </a>
+          <p class="dl-started" role="status" hidden>{{t:download.started}}</p>
           <a class="source-link" href="https://github.com/VRonGitHub/RustCord">
             <svg width="15" height="15" aria-hidden="true"><use href="/icons.svg#github"/></svg>
             <span>{{t:home.steal}}</span>
@@ -110,6 +112,7 @@
           <li class="reveal"><span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p></li>
           <li class="reveal"><span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p></li>
           <li class="reveal"><span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p></li>
+          <li class="reveal"><span class="index-n">06</span><h3>{{t:home.f6Title}}</h3><p>{{t:home.f6Text}}</p></li>
         </ol>
       </div>
     </section>
@@ -148,12 +151,26 @@
       </div>
     </section>
 
+    <section class="section" id="changelog">
+      <div class="container">
+        <div class="changelog-head">
+          <div>
+            <h2 class="reveal">{{t:home.changelogTitle}}</h2>
+            <p class="lede reveal">{{t:home.changelogLede}}</p>
+          </div>
+          <a class="text-link reveal" href="https://github.com/VRonGitHub/RustCord/releases">{{t:home.changelogAll}} <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+        </div>
+        {{raw:changelog}}
+      </div>
+    </section>
+
     <section class="cta">
       <div class="container center">
         <h2 class="cta-title reveal">{{t:home.ctaTitle1}}<br>{{t:home.ctaTitle2}}</h2>
         <p class="lede reveal">{{t:home.ctaLede}}</p>
         <div class="cta-actions reveal">
-          <a class="btn btn-primary btn-lg" href="/download/windows" data-download
+          <a class="btn btn-primary btn-lg" href="{{v:urlWindows}}" data-download
+             data-url-windows="{{v:urlWindows}}" data-url-macos="{{v:urlMacos}}"
              data-label-windows="{{a:home.downloadWindows}}" data-label-linux="{{a:home.downloadLinux}}"
              data-label-macos="{{a:home.downloadMacos}}" data-label-other="{{a:home.downloadOther}}"
              data-page="{{href:/download}}">
@@ -164,6 +181,7 @@
             <span data-download-label>{{t:home.downloadWindows}}</span>
           </a>
           <a class="btn btn-ghost btn-lg" href="{{href:/download}}">{{t:home.otherPlatforms}}</a>
+          <p class="dl-started" role="status" hidden>{{t:download.started}}</p>
         </div>
       </div>
     </section>

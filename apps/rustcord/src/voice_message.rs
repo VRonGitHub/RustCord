@@ -54,6 +54,11 @@ pub struct Hold {
     /// A dev-input hold (`voice-message <secs>`): let go at this time, wherever the
     /// pointer is.
     pub dev_release: Option<Instant>,
+    /// Started with Alt + R: nothing is held, Enter (or the keys again, or a
+    /// click on the button) sends it.
+    pub by_key: bool,
+    /// ...which happened.
+    pub send: bool,
     /// The strip's moving waveform.
     pub strip: crate::ui::voice_message::Strip,
 }
@@ -159,11 +164,32 @@ impl RustCord {
         if self.voice_messages.hold.as_ref().is_some_and(|h| h.channel == ch) {
             return true;
         }
-        self.rencord.enabled(rencord::plugins::voice_messages::ID).is_some()
-            && !has_uploads
+        self.rencord.enabled(rencord::plugins::voice_messages::ID).is_some() && self.takes_voice_message(ch, channel, has_uploads)
+    }
+
+    /// Whether `ch`'s message box could send a voice message as it is now.
+    fn takes_voice_message(&self, ch: Id, channel: &Channel, has_uploads: bool) -> bool {
+        !has_uploads
             && !self.compose.command.as_ref().is_some_and(|c| c.channel == ch)
             && !self.compose.schedule.is_some_and(|(c, _)| c == ch)
             && may_send(channel, self.store.channel_perms(channel))
+    }
+
+    /// Discord's Alt + R (its own client's, so without the plugin too): starts
+    /// recording in `ch`, or sends what that recorded.
+    pub(crate) fn voice_message_key(&mut self, ctx: &egui::Context, ch: Id) {
+        if let Some(hold) = &mut self.voice_messages.hold {
+            hold.send |= hold.by_key;
+            return;
+        }
+        let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
+        if self.voice_messages.finishing.is_some() || !self.store.channels.get(&ch).is_some_and(|c| self.takes_voice_message(ch, c, has_uploads)) {
+            return;
+        }
+        self.start_voice_message(ctx, ch, egui::Pos2::ZERO);
+        if let Some(hold) = &mut self.voice_messages.hold {
+            hold.by_key = true;
+        }
     }
 
     /// The button was pressed: start recording in `ch` (unless slowmode says to wait).
@@ -177,7 +203,7 @@ impl RustCord {
         let wake = ctx.clone();
         match VoiceMessageRecorder::start(source(), move || wake.request_repaint()) {
             Ok(recorder) => {
-                self.voice_messages.hold = Some(Hold { channel: ch, recorder, gesture: Gesture::default(), button, had_focus: false, dev_release: None, strip: Default::default() });
+                self.voice_messages.hold = Some(Hold { channel: ch, recorder, gesture: Gesture::default(), button, had_focus: false, dev_release: None, by_key: false, send: false, strip: Default::default() });
             }
             Err(e) => {
                 log::warn!("voice message: {e}");
@@ -209,15 +235,16 @@ impl RustCord {
             return false;
         }
         hold.recorder.keep_alive();
-        let (escape, focused, down, pointer) = ui.input_mut(|i| {
+        let (escape, enter, focused, down, pointer) = ui.input_mut(|i| {
             let escape = i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            let enter = i.key_pressed(egui::Key::Enter);
             // Typing doesn't reach the draft while recording (Enter would send it).
             i.events.retain(|e| !matches!(e, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { .. } | egui::Event::Copy | egui::Event::Cut | egui::Event::Ime(_)));
-            (escape, i.focused, i.pointer.primary_down(), i.pointer.latest_pos())
+            (escape, enter, i.focused, i.pointer.primary_down(), i.pointer.latest_pos())
         });
         let dev_held = hold.dev_release.map(|at| Instant::now() < at);
-        let down = dev_held.unwrap_or(down);
-        if let (Some(p), None) = (pointer, dev_held) {
+        let down = if hold.by_key { !(enter || hold.send) } else { dev_held.unwrap_or(down) };
+        if let (Some(p), None) = (pointer.filter(|_| !hold.by_key), dev_held) {
             hold.gesture.pointer_at(p.distance(hold.button));
         }
         if escape {
@@ -225,7 +252,7 @@ impl RustCord {
             return false;
         }
         hold.had_focus |= focused;
-        if hold.had_focus && !focused {
+        if hold.had_focus && !focused && !hold.by_key {
             // The window lost the keyboard (another window came up, Alt+Tab): the release
             // won't come here, so the recording stops, as Discord's does.
             self.voice_messages.hold = None;
@@ -295,7 +322,7 @@ impl RustCord {
             return;
         }
         log::info!("voice message: sending {} bytes, {:.2} s, {} waveform values", rec.ogg.len(), rec.duration_secs, rec.waveform.len());
-        let file = Upload { filename: FILE_NAME.into(), description: None, data: UploadData::Memory(rec.ogg.into()) };
+        let file = Upload { filename: FILE_NAME.into(), description: None, data: UploadData::Memory(rec.ogg.into()), anonymise: Some(false) };
         self.send_prepared_with(ch, String::new(), Some(vec![file]), None, Some(meta(rec.duration_secs, &rec.waveform)));
     }
 }

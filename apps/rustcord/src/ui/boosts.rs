@@ -60,7 +60,7 @@ const POSITIVE: Color32 = Color32::from_rgb(61, 158, 96);
 const POSITIVE_TEXT: Color32 = Color32::from_rgb(94, 180, 121);
 /// --text-feedback-warning / --status-warning / --icon-feedback-critical.
 const WARNING_TEXT: Color32 = Color32::from_rgb(234, 152, 0);
-const WARNING: Color32 = Color32::from_rgb(253, 184, 51);
+pub(super) const WARNING: Color32 = Color32::from_rgb(253, 184, 51);
 const CRITICAL: Color32 = Color32::from_rgb(248, 126, 122);
 
 const SIDEBAR_W: f32 = 376.0;
@@ -1548,7 +1548,7 @@ impl RustCord {
                 Act::Faq => self.ctx.open_url(egui::OpenUrl::new_tab(FAQ_URL)),
                 Act::Video => {
                     // Discord's explainer, in the app's own video pop-up.
-                    let mut v = crate::quest_video::QuestVideo::start(&self.ctx, Id(0), crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), 30.0, 0.0, (1920, 1080));
+                    let mut v = crate::quest_video::QuestVideo::start(&self.ctx, Id(0), crate::i18n::tr("How Boosting Works").into(), VIDEO_URL.into(), 30.0, 0.0, (1920, 1080), self.prefs.media_muted, self.prefs.media_volume);
                     v.report = false;
                     v.plain = true;
                     self.quest_video = Some(v);
@@ -1802,13 +1802,13 @@ impl RustCord {
             Some(Go::BoostDialog) => self.boost_dialog_open(gid),
             Some(Go::Apply(slot)) => {
                 if !self.api_busy("gp:boost-apply") {
-                    let body = serde_json::json!({ "user_premium_guild_subscription_slot_ids": [slot] });
+                    let body = serde_json::json!({ "user_premium_guild_subscription_slot_ids": [slot], "disable_powerup_auto_apply": false });
                     self.api("gp:boost-apply", Method::PUT, format!("/guilds/{gid}/premium/subscriptions"), Some(body));
                 }
             }
             Some(Go::Checkout) => {
                 self.guild_pages.boosts.modal = None;
-                self.ctx.open_url(egui::OpenUrl::new_tab(format!("https://discord.com/channels/{gid}/boosts")));
+                self.open_checkout(crate::checkout_view::Page::Boosts { guild: gid });
             }
             None => {}
         }

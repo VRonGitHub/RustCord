@@ -117,7 +117,7 @@ fn round_button(ui: &Ui, rect: Rect, id: egui::Id, glyph: &str, tip: &str) -> eg
 }
 
 /// One line of text cut to `width` with "…".
-fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+pub(super) fn elided(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     ui.fonts(|f| f.layout_job(job))
@@ -149,7 +149,7 @@ impl RustCord {
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
         let pic_id = egui::Id::new("media_viewer_picture");
-        let play_gif = super::gif_should_play(was_zoomed || super::gif_was_hovered(ctx, pic_id));
+        let play_gif = super::gif_should_play(was_zoomed || ctx.read_response(pic_id).is_some_and(|r| r.hovered()));
         let uri = v
             .video
             .as_deref()
@@ -189,7 +189,6 @@ impl RustCord {
                     };
                     let min = pos2(place(size.x, screen.left(), screen.right(), at.x), place(size.y, screen.top(), screen.bottom(), at.y));
                     egui::Image::new(uri.clone()).paint_at(ui, Rect::from_min_size(min, size));
-                    super::note_gif_hover(ctx, pic_id, false);
                     if scrim.clicked() && more.is_none() {
                         zoom = 0.0;
                     }
@@ -199,7 +198,6 @@ impl RustCord {
                     let rect = Rect::from_center_size(room.center(), fitted);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
                     let picture = ui.interact(rect, pic_id, scrim_sense).on_hover_cursor(CursorIcon::ZoomIn);
-                    super::note_gif_hover(ctx, pic_id, picture.hovered());
                     if picture.clicked() && more.is_none() {
                         zoom = ZOOM;
                     }
@@ -209,7 +207,6 @@ impl RustCord {
                     // A stand-in picture until it arrives.
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_center_size(room.center(), vec2(320.0, 240.0))));
                     super::chat_placeholder::block(&mut child, vec2(320.0, 240.0), self.theme.text_normal, 6.0);
-                    super::note_gif_hover(ctx, pic_id, false);
                     close |= scrim.clicked() && more.is_none();
                 }
             }
@@ -217,7 +214,7 @@ impl RustCord {
             // Top left: who sent it, and when (not clickable, like Discord's).
             if let Some(m) = &source {
                 let avatar = Rect::from_min_size(grid.min, vec2(40.0, 40.0));
-                super::paint_avatar(ui, avatar, Some(super::avatar_uri(&m.author, 80, false)), m.display_name());
+                super::paint_avatar(ui, avatar, Some(self.author_avatar(m, 80, false)), m.display_name());
                 let name = elided(ui, &self.author_name(m), crate::style::medium(16.0), ICON_HOVER, 184.0);
                 ui.painter().galley(pos2(avatar.right() + 12.0, grid.top() + 1.0 + (22.0 - name.size().y) / 2.0), name, ICON_HOVER);
                 let time = elided(ui, &super::format_timestamp(&m.timestamp), crate::style::medium(12.0), TIME, 184.0);

@@ -384,6 +384,39 @@ fn choice_score(name: &str, q: &str) -> Option<u8> {
     Some(score)
 }
 
+/// An option that takes any text: no list of its own to pick from, and not a
+/// built-in's name or reason ([`super::compose_tools`]), which goes as typed.
+fn is_free_text(def: &Value) -> bool {
+    kind(def) == STRING && def["literal"].as_bool() != Some(true) && def["autocomplete"].as_bool() != Some(true) && def["choices"].as_array().is_none_or(Vec::is_empty)
+}
+
+/// A plain text option's pick: `text[start..]` is "@query" or "#query" at
+/// the caret; puts `label` and a space there instead, and returns the new
+/// text with where the caret goes (in characters).
+fn replace_free_query(text: &str, start: usize, query: &str, label: &str) -> (String, usize) {
+    let mut chars: Vec<char> = text.chars().collect();
+    let end = (start + 1 + query.chars().count()).min(chars.len());
+    let inserted: Vec<char> = format!("{} ", label.trim_end()).chars().collect();
+    let caret = start + inserted.len();
+    chars.splice(start.min(end)..end, inserted);
+    (chars.into_iter().collect(), caret)
+}
+
+/// What a pick goes in the text as: `label` ("#general"), remembered in
+/// `named` with its `mention`, or the mention itself when another of that name
+/// is in the text already.
+fn name_picked(named: &mut Vec<(char, String, String)>, label: &str, mention: String) -> String {
+    let mut chars = label.trim_end().chars();
+    let (Some(sigil), name) = (chars.next(), chars.as_str().to_string()) else { return mention };
+    if !matches!(sigil, '@' | '#') || named.iter().any(|(s, n, m)| *s == sigil && n.eq_ignore_ascii_case(&name) && *m != mention) {
+        return mention;
+    }
+    if !named.iter().any(|(s, n, _)| *s == sigil && *n == name) {
+        named.push((sigil, name, mention));
+    }
+    label.to_string()
+}
+
 /// The list's title over an option's values: "Options", or "Options
 /// matching …" once something is typed.
 fn options_title(typed: &str) -> String {
@@ -487,10 +520,22 @@ impl RustCord {
         let defs = Self::command_defs(d);
         let Some(def) = defs.iter().find(|def| name(def) == opt.name) else { return };
         // (An empty pill is only wrong once Enter is pressed.)
-        let error = if opt.pick.is_none() && opt.text.trim().is_empty() { None } else { check(def, Some(opt), &self.command_lookup(ch)).err() };
+        let sent = self.option_sent(d, def, opt);
+        let error = if opt.pick.is_none() && opt.text.trim().is_empty() { None } else { check(def, Some(sent.as_ref().unwrap_or(opt)), &self.command_lookup(ch)).err() };
         if let Some(d) = self.compose.command.as_mut() {
             d.options[i].error = error;
         }
+    }
+
+    /// A text option as it's sent, its names made mentions as in a message (a
+    /// mention can be longer than the name, or shorter). None for one that
+    /// goes as typed: a built-in's, unless it's (part of) a message that's
+    /// sent at once.
+    fn option_sent(&self, d: &CommandDraft, def: &Value, opt: &CommandOption) -> Option<CommandOption> {
+        let sends = matches!(d.cmd["name"].as_str(), Some("msg" | "shrug" | "tableflip" | "unflip" | "me" | "spoiler"));
+        let as_typed = d.cmd["builtin"].as_bool() == Some(true) && !sends;
+        (!as_typed && opt.pick.is_none() && is_free_text(def))
+            .then(|| CommandOption { name: opt.name.clone(), text: self.resolve_picked(&opt.text, &opt.named, d.channel), ..Default::default() })
     }
 
     /// Enter: every option checked; the command goes, or the caret goes to
@@ -507,7 +552,8 @@ impl RustCord {
                 values.push((name(def).to_string(), v));
                 continue;
             }
-            match check(def, opt, &look) {
+            let sent = opt.and_then(|o| self.option_sent(d, def, o));
+            match check(def, sent.as_ref().or(opt), &look) {
                 Ok(Some(v)) => values.push((name(def).to_string(), v)),
                 Ok(None) => {}
                 Err(e) => {
@@ -699,6 +745,10 @@ impl RustCord {
                     Some(i) if d.options[i].pick.is_some() && d.options[i].text.is_empty() => d.options[i].pick = None,
                     Some(i) if d.options[i].text.is_empty() => {
                         d.options.remove(i);
+                        // The caret is after the pills now: the list below must
+                        // not look for the pill that was at `i` (with the last
+                        // pill gone that was past the end, and RustCord crashed).
+                        d.at = None;
                         d.focus = Some(None);
                     }
                     Some(i) if i > 0 => d.focus = Some(Some(i - 1)),
@@ -839,8 +889,14 @@ impl RustCord {
                             }
                         }
                     }
-                    // The text after the pills, and Discord's "+2 more" after it.
-                    let room = ui.available_width().max(40.0);
+                    // The text after the pills, and Discord's "+2 more" after it:
+                    // on the pills' row while the hint fits beside them. (In a
+                    // wrapping row egui's available_width() is a whole row, which
+                    // always put this on a second row and doubled the box.)
+                    let hint = if d.tail.is_empty() { trailing_hint(&defs, &d.options) } else { None };
+                    let need = hint.as_ref().map_or(40.0, |h| ui.painter().layout_no_wrap(h.clone(), FontId::proportional(16.0), t.text_muted).size().x + 16.0);
+                    let left = ui.available_size_before_wrap().x;
+                    let room = if left >= need { left } else { ui.available_width() }.max(40.0);
                     let out = ui.add(
                         TextEdit::singleline(&mut d.tail)
                             .id(tail_id(ch))
@@ -854,10 +910,8 @@ impl RustCord {
                     if out.has_focus() {
                         keep_keys(ui, tail_id(ch));
                     }
-                    if d.tail.is_empty() {
-                        if let Some(hint) = trailing_hint(&defs, &d.options) {
-                            ui.painter().text(pos2(out.rect.left() + 6.0, out.rect.center().y), Align2::LEFT_CENTER, hint, FontId::proportional(16.0), t.text_muted);
-                        }
+                    if let Some(hint) = hint {
+                        ui.painter().text(pos2(out.rect.left() + 6.0, out.rect.center().y), Align2::LEFT_CENTER, hint, FontId::proportional(16.0), t.text_muted);
                     }
                     tail_resp = Some(out);
                 });
@@ -920,6 +974,10 @@ impl RustCord {
     /// What the option the caret is in can be, or the options still to add,
     /// in Discord's list above the bar. A pick fills the pill (or adds one).
     fn command_suggestions(&mut self, ui: &mut Ui, ch: Id, d: &mut CommandDraft, defs: &[Value], pick: &mut crate::features::CommandPick) {
+        // (A pill the keys removed this frame isn't one to suggest for.)
+        if d.at.is_some_and(|i| i >= d.options.len()) {
+            d.at = None;
+        }
         // An empty file option (or files dragged over the window while one
         // waits): Discord's upload box instead of a list.
         let dragging = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
@@ -948,7 +1006,26 @@ impl RustCord {
             *pick = crate::features::CommandPick { field: field.clone(), text: text.clone(), follow: true, ..Default::default() };
         }
         let closed = pick.closed.as_deref() == Some(text.as_str());
-        let sections = if closed { Vec::new() } else { self.command_sections(ch, d, defs) };
+        // A plain text option: "@name" or "#name" being typed at the caret
+        // offers members, roles and channels, as the message box does.
+        let free = if closed {
+            None
+        } else {
+            d.at.and_then(|i| {
+                let opt = &d.options[i];
+                let def = defs.iter().find(|def| name(def) == opt.name)?;
+                if !is_free_text(def) || opt.pick.is_some() {
+                    return None;
+                }
+                let caret = caret(ui, pill_id(ch, &opt.name))?;
+                super::mentions::query_at(&opt.text, caret).filter(|(sigil, _, _)| matches!(sigil, '@' | '#'))
+            })
+        };
+        let sections = if closed {
+            Vec::new()
+        } else {
+            self.command_sections(ch, d, defs, free.as_ref().map(|(sigil, _, query)| (*sigil, query.as_str())))
+        };
         let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
         // (Keys go to the list only while something in it can be picked:
         // under a message or the grey rows, Enter runs the command.)
@@ -1084,20 +1161,47 @@ impl RustCord {
                 d.focus = Some(Some(d.options.len() - 1));
             }
             (row, Some(i)) => {
-                let opt = &mut d.options[i];
-                opt.pick = row.pick();
-                opt.text.clear();
-                opt.error = None;
-                // On to the next pill, or after them.
-                d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+                let Some(picked) = row.pick() else { return };
+                if let Some((_, start, query)) = free.as_ref() {
+                    // A plain text option: put "@name" / "#name" in its text,
+                    // in place of what was typed after the sigil. (It goes
+                    // out as a mention: see `submit_command`.)
+                    let (label, mention) = match &row {
+                        Row::Member { id, .. } => (self.picked_person(*id, ch).unwrap_or_default(), format!("<@{id}>")),
+                        // (The role everyone has is named "@everyone" itself.)
+                        Row::Role { name, .. } if name == "@everyone" => (name.clone(), name.clone()),
+                        Row::Role { id, .. } => (picked.label.clone(), format!("<@&{id}>")),
+                        Row::Channel { id, .. } => (picked.label.clone(), format!("<#{id}>")),
+                        _ => return,
+                    };
+                    let opt = &mut d.options[i];
+                    let label = name_picked(&mut opt.named, &label, mention);
+                    let (text, new_caret) = replace_free_query(&opt.text, *start, query, &label);
+                    opt.text = text;
+                    opt.pick = None;
+                    opt.error = None;
+                    let id = pill_id(ch, &opt.name);
+                    let mut st = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(new_caret))));
+                    st.store(ui.ctx(), id);
+                    ui.memory_mut(|m| m.request_focus(id));
+                } else {
+                    let opt = &mut d.options[i];
+                    opt.pick = Some(picked);
+                    opt.text.clear();
+                    opt.error = None;
+                    // On to the next pill, or after them.
+                    d.focus = Some((i + 1 < d.options.len()).then_some(i + 1));
+                }
             }
             _ => {}
         }
         *pick = Default::default();
     }
 
-    /// The list's groups for where the caret is.
-    fn command_sections(&mut self, ch: Id, d: &CommandDraft, defs: &[Value]) -> Vec<Section> {
+    /// The list's groups for where the caret is. `free` is the "@name" or
+    /// "#name" being typed in a plain text option, if any.
+    fn command_sections(&mut self, ch: Id, d: &CommandDraft, defs: &[Value], free: Option<(char, &str)>) -> Vec<Section> {
         let Some(i) = d.at else {
             let (req, other) = options_to_add(defs, &d.options, &d.tail);
             let rows = |list: Vec<&Value>| -> Vec<Row> { list.into_iter().map(|def| Row::Option { name: name(def).to_string(), description: def["description"].as_str().unwrap_or("").to_string() }).collect() };
@@ -1136,15 +1240,60 @@ impl RustCord {
             return if rows.is_empty() { Vec::new() } else { vec![Section { title: options_title(&opt.text), rows }] };
         }
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+        // A plain text option with no choices or app autocomplete: what's
+        // typed after "@" (members and roles) or "#" (channels) is offered.
+        if k == STRING {
+            let Some((sigil, query)) = free else { return Vec::new() };
+            let q = query.to_lowercase();
+            if sigil == '#' {
+                let channels = self.command_channels(ch);
+                let mut list: Vec<&(Id, String, u8)> = channels.iter().filter(|c| rank(&c.1, &q).is_some()).collect();
+                list.sort_by_key(|c| (rank(&c.1, &q), c.1.to_lowercase()));
+                let rows: Vec<Row> = list.into_iter().take(MAX_ROWS).map(|c| Row::Channel { id: c.0, name: c.1.clone(), kind: c.2 }).collect();
+                return if rows.is_empty() { Vec::new() } else { vec![Section { title: crate::i18n::tr("Channels").to_string(), rows }] };
+            }
+            let mut out = Vec::new();
+            if sigil == '@' {
+                // Members RustCord hasn't met yet: asked for as the typed
+                // user / mentionable options ask.
+                if let Some(g) = guild {
+                    self.member_search.borrow_mut().want(g, &q, crate::member_search::USUAL, std::time::Instant::now());
+                }
+                let mut members: Vec<(u8, Row)> = self
+                    .mention_pool(ch)
+                    .into_iter()
+                    .filter_map(|(u, nick)| {
+                        let names = [u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or("")];
+                        let r = names.iter().filter(|n| !n.is_empty()).filter_map(|n| rank(n, &q)).min()?;
+                        let shown = nick.as_deref().filter(|n| !n.is_empty()).map_or_else(|| crate::streamer::name(&u).into_owned(), str::to_string);
+                        Some((r, Row::Member { id: u.id, tag: crate::streamer::tag(&u, crate::streamer::Identifiable::Auto), avatar: u.avatar_url(64), name: shown }))
+                    })
+                    .collect();
+                members.sort_by_key(|(r, _)| *r);
+                let rows: Vec<Row> = members.into_iter().map(|(_, r)| r).take(MAX_ROWS).collect();
+                if !rows.is_empty() {
+                    let title = if q.is_empty() { crate::i18n::tr("Members").to_string() } else { crate::i18n::trf("Members matching @{query}", &[("query", &q)]) };
+                    out.push(Section { title, rows });
+                }
+                let rows: Vec<Row> = guild
+                    .and_then(|g| self.store.guilds.get(&g))
+                    .map(|g| {
+                        let mut roles: Vec<&discord::model::Role> = g.guild.roles.iter().filter(|r| rank(&r.name, &q).is_some()).collect();
+                        roles.sort_by_key(|r| (rank(&r.name, &q), std::cmp::Reverse(r.position)));
+                        roles.into_iter().take(MAX_ROWS).map(|r| Row::Role { id: r.id, name: r.name.clone(), color: r.color }).collect()
+                    })
+                    .unwrap_or_default();
+                if !rows.is_empty() {
+                    out.push(Section { title: crate::i18n::tr("Roles").to_string(), rows });
+                }
+            }
+            return out;
+        }
         let mut out = Vec::new();
         if matches!(k, USER | MENTIONABLE) {
             // Members RustCord hasn't met yet: asked for as Discord's list asks.
             if let Some(g) = guild.filter(|_| !q.is_empty()) {
-                let key = (g, q.clone());
-                if self.compose.mention_searched.as_ref() != Some(&key) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
-                    self.compose.mention_searched = Some(key);
-                }
+                self.member_search.borrow_mut().want(g, &q, crate::member_search::USUAL, std::time::Instant::now());
             }
             let mut members: Vec<(u8, Row)> = self
                 .mention_pool(ch)
@@ -1281,17 +1430,8 @@ impl RustCord {
             }
         }
         let nonce = Id::from_timestamp_ms(crate::app::now_ms()).0.to_string();
-        let mut body = json!({
-            "type": 4,
-            "application_id": d.cmd["application_id"],
-            "channel_id": ch.to_string(),
-            "session_id": session_id,
-            "data": command_data(&d.cmd, &d.path, options),
-            "nonce": nonce,
-        });
-        if let Some(g) = self.store.channels.get(&ch).and_then(|c| c.guild_id) {
-            body["guild_id"] = json!(g.to_string());
-        }
+        let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+        let body = super::context_apps::interaction_body(4, &d.cmd["application_id"], guild, ch, &session_id, command_data(&d.cmd, &d.path, options), &nonce);
         self.api("cmd:ac", reqwest::Method::POST, "/interactions", Some(body));
         if let Some(state) = self.compose.command_auto.options.get_mut(focused) {
             state.pending = Some((nonce, query.to_string(), Instant::now()));
@@ -1445,7 +1585,7 @@ fn is_file_option(defs: &[Value], opt: &CommandOption) -> bool {
 /// Where a dropped file goes: the file option the caret is in, or the first
 /// one still empty.
 fn file_target(d: &CommandDraft, defs: &[Value]) -> Option<usize> {
-    d.at.filter(|&i| is_file_option(defs, &d.options[i])).or_else(|| d.options.iter().position(|o| o.pick.is_none() && is_file_option(defs, o)))
+    d.at.filter(|&i| d.options.get(i).is_some_and(|o| is_file_option(defs, o))).or_else(|| d.options.iter().position(|o| o.pick.is_none() && is_file_option(defs, o)))
 }
 
 /// "/name group sub", as the command shows in the box.
@@ -1621,5 +1761,49 @@ mod tests {
         assert_eq!(order("never"), ["Never"]);
         assert_eq!(order("week every"), ["Every week"]);
         assert!(fuzzy("rmv", "role remove") && !fuzzy("vmr", "role remove") && fuzzy("ab", "ab") && !fuzzy("abc", "ab"));
+    }
+
+    #[test]
+    fn only_options_without_a_list_of_their_own_are_free_text() {
+        assert!(is_free_text(&json!({ "type": 3 })) && is_free_text(&json!({ "type": 3, "choices": [], "autocomplete": false })));
+        assert!(!is_free_text(&json!({ "type": 3, "autocomplete": true })));
+        assert!(!is_free_text(&json!({ "type": 3, "choices": [{ "name": "@home", "value": "home" }] })));
+        assert!(!is_free_text(&json!({ "type": 6 })));
+        // A built-in's name or reason goes as typed.
+        assert!(!is_free_text(&json!({ "type": 3, "literal": true })));
+    }
+
+    #[test]
+    fn a_picked_name_keeps_whose_it_is() {
+        let mut named = Vec::new();
+        assert_eq!(name_picked(&mut named, "#general", "<#1>".into()), "#general");
+        assert_eq!(name_picked(&mut named, "#general", "<#1>".into()), "#general");
+        assert_eq!(name_picked(&mut named, "#general", "<#2>".into()), "<#2>", "another of the same name");
+        assert_eq!(name_picked(&mut named, "@general ", "<@3>".into()), "@general ");
+        assert_eq!(name_picked(&mut named, "", "<@4>".into()), "<@4>");
+        assert_eq!(name_picked(&mut named, "<@5> ", "<@5>".into()), "<@5>");
+        assert_eq!(named, [('#', "general".to_string(), "<#1>".to_string()), ('@', "general".to_string(), "<@3>".to_string())]);
+    }
+
+    #[test]
+    fn a_free_text_pick_replaces_the_typed_sigil_and_word() {
+        assert_eq!(replace_free_query("hello @al", 6, "al", "@Alice"), ("hello @Alice ".into(), 13));
+        assert_eq!(replace_free_query("@a", 0, "a", "#general"), ("#general ".into(), 9));
+        let (text, at) = replace_free_query("see #gen now", 4, "gen", "#general");
+        assert_eq!(text, "see #general  now");
+        assert_eq!(text.chars().nth(at), Some(' '));
+        // A pick in the middle of the text keeps what follows.
+        assert_eq!(replace_free_query("hello @al there", 6, "al", "@Alice"), ("hello @Alice  there".into(), 13));
+    }
+
+    #[test]
+    fn a_removed_last_pill_is_no_file_target() {
+        // Backspace in the last, empty pill removed it; the caret's pill
+        // was still that one for the rest of the frame.
+        let defs = [serde_json::json!({ "type": ATTACHMENT, "name": "image" })];
+        let mut d = CommandDraft { channel: Id(1), cmd: Value::Null, app_name: String::new(), app_icon: None, path: Vec::new(), options: vec![opt("image", "")], tail: String::new(), at: Some(1), focus: None, error: None };
+        assert_eq!(file_target(&d, &defs), Some(0), "the empty file option instead");
+        d.options.clear();
+        assert_eq!(file_target(&d, &defs), None);
     }
 }

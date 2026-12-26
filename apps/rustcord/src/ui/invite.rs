@@ -9,6 +9,7 @@ use crate::backend::Command;
 use crate::style::{bold_font, icon, icon_font, medium, rgba, Theme};
 use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Key, Order, Rect, Sense, Stroke, Ui};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -28,8 +29,34 @@ const USES: &[(u32, &str)] = &[(0, "No limit"), (1, "1 use"), (5, "5 uses"), (10
 /// `api_results` tag for Discord's user affinities.
 const AFFINITIES: &str = "invite_affinities";
 
-/// Discord's defaults for a fresh invite: 30 days, no use limit.
-const DEFAULT_MAX_AGE: u32 = 2_592_000;
+/// Discord's defaults for a fresh invite: 7 days, no use limit.
+const DEFAULT_MAX_AGE: u32 = 604_800;
+
+/// `api_results` tag holding the last code made for a channel this session.
+fn code_tag(channel: Id, activity: Option<Id>) -> String {
+    let of = activity.map(|a| format!(":{a}")).unwrap_or_default();
+    format!("invite_code:{channel}{of}")
+}
+
+/// The dialog's request as it opens: the code it already has goes along to be
+/// reused while it still works.
+fn open_body(code: Option<&str>, max_age: u32, max_uses: u32, temporary: bool, activity: Option<Id>) -> Value {
+    for_activity(activity, json!({ "validate": code, "max_age": max_age, "max_uses": max_uses, "target_type": null, "temporary": temporary, "flags": 0 }))
+}
+
+/// An invite to an Activity names its app (Discord's target type 2).
+fn for_activity(app: Option<Id>, mut body: Value) -> Value {
+    if let Some(app) = app {
+        body["target_type"] = json!(2);
+        body["target_application_id"] = json!(app.to_string());
+    }
+    body
+}
+
+/// "Generate a New Link" (web leaves `role_ids` out when no role is picked).
+fn new_link_body(max_age: u32, max_uses: u32, temporary: bool, activity: Option<Id>) -> Value {
+    for_activity(activity, json!({ "max_age": max_age, "max_uses": max_uses, "target_type": null, "temporary": temporary, "flags": 0 }))
+}
 
 const WIDTH: f32 = 480.0;
 /// Content inset: the 1 px border plus 24 px of padding.
@@ -39,6 +66,10 @@ const LIST_MAX: f32 = 419.0;
 
 pub struct InviteModal {
     pub channel: Id,
+    /// The Activity it invites to (its app).
+    activity: Option<Id>,
+    /// Where it was opened, by Discord web's names.
+    source: &'static str,
     /// The link: None while Discord makes it.
     pub link: Option<Result<String, String>>,
     pub max_age: u32,
@@ -55,6 +86,17 @@ pub struct InviteModal {
     /// Its open dropdown: 0 expiry, 1 uses.
     pub dropdown: Option<u8>,
     opened_frame: u64,
+}
+
+impl InviteModal {
+    /// Where its code is kept (`api_results`).
+    pub(crate) fn code_tag(&self) -> String {
+        code_tag(self.channel, self.activity)
+    }
+
+    pub(crate) fn is_default_link(&self) -> bool {
+        self.max_age == DEFAULT_MAX_AGE && self.max_uses == 0 && !self.temporary
+    }
 }
 
 /// Someone the list can invite: their DM with you, if there is one.
@@ -86,8 +128,24 @@ fn field(painter: &egui::Painter, r: Rect, focused: bool, t: &Theme) {
 impl RustCord {
     /// Open the invite modal for `channel` and ask Discord for a link.
     pub fn open_invite(&mut self, channel: Id) {
+        self.open_invite_from(channel, "Guild Header");
+    }
+
+    /// [`Self::open_invite`] from `source` (`X-Context-Properties`' location).
+    pub(super) fn open_invite_from(&mut self, channel: Id, source: &'static str) {
+        self.open_invite_to(channel, None, source);
+    }
+
+    /// The same for the Activity of `activity`, running in that channel.
+    pub(super) fn open_activity_invite(&mut self, channel: Id, activity: Id) {
+        self.open_invite_to(channel, Some(activity), "Activity RPC");
+    }
+
+    fn open_invite_to(&mut self, channel: Id, activity: Option<Id>, source: &'static str) {
         let m = InviteModal {
             channel,
+            activity,
+            source,
             link: None,
             max_age: DEFAULT_MAX_AGE,
             max_uses: 0,
@@ -100,7 +158,9 @@ impl RustCord {
             dropdown: None,
             opened_frame: self.ctx.cumulative_pass_nr(),
         };
-        self.backend.send(Command::CreateInvite { channel, max_age: m.max_age, max_uses: m.max_uses, temporary: m.temporary });
+        let code = self.api_result(&m.code_tag()).and_then(|r| r.as_ref().ok()?.as_str());
+        let options = open_body(code, m.max_age, m.max_uses, m.temporary, activity);
+        self.backend.send(Command::CreateInvite { channel, options, location: source });
         self.invite = Some(m);
         // Discord orders the list by who you talk to most (its user affinities).
         self.api_get_once(AFFINITIES, "/users/@me/affinities/v2/users");
@@ -123,7 +183,7 @@ impl RustCord {
         let me = self.store.me_id();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for id in self.store.dm_list() {
+        for id in self.store.dm_list().iter().copied() {
             let Some(c) = self.store.channels.get(&id).filter(|c| c.kind == channel_kind::DM) else { continue };
             let Some(u) = c.recipients.first() else { continue };
             if u.bot || u.system || Some(u.id) == me || !seen.insert(u.id) {
@@ -351,7 +411,7 @@ impl RustCord {
             if copied {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
-            // "Your invite link expires in 30 days. Edit invite link."
+            // "Your invite link expires in 7 days. Edit invite link."
             let note_y = input.bottom() + 16.0 + 8.0;
             let expiry = match EXPIRY.iter().find(|(s, _)| *s == m.max_age).map_or(2592000, |(s, _)| *s) {
                 1800 => "in 30 minutes",
@@ -385,7 +445,7 @@ impl RustCord {
         for (user, dm) in send {
             if let Some(Ok(link)) = &m.link {
                 let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
-                self.backend.send(Command::SendInvite { user, dm, content: link.clone(), nonce });
+                self.backend.send(Command::SendInvite { user, dm, content: link.clone(), nonce, location: Some(m.source) });
             }
         }
         if let Some((max_age, max_uses, temporary)) = regenerate {
@@ -395,7 +455,7 @@ impl RustCord {
             m.link = None;
             m.copied = None;
             m.sent.clear();
-            self.backend.send(Command::CreateInvite { channel: m.channel, max_age, max_uses, temporary });
+            self.backend.send(Command::CreateInvite { channel: m.channel, options: new_link_body(max_age, max_uses, temporary, m.activity), location: m.source });
         }
         if !close {
             self.invite = Some(m);
@@ -499,4 +559,20 @@ fn settings_view(ui: &mut Ui, p: &egui::Painter, rect: Rect, left: f32, inner_w:
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invite_bodies_are_written_as_web_does() {
+        assert_eq!(open_body(None, 604_800, 0, false, None).to_string(), r#"{"validate":null,"max_age":604800,"max_uses":0,"target_type":null,"temporary":false,"flags":0}"#);
+        assert_eq!(open_body(Some("abc"), 0, 1, true, None)["validate"], "abc");
+        // An Activity's names its app, and isn't kept as the channel's own.
+        let of = open_body(None, 0, 0, false, Some(Id(7)));
+        assert_eq!((&of["target_type"], &of["target_application_id"]), (&json!(2), &json!("7")));
+        assert_ne!(code_tag(Id(1), None), code_tag(Id(1), Some(Id(7))));
+        assert_eq!(new_link_body(1800, 5, false, None).to_string(), r#"{"max_age":1800,"max_uses":5,"target_type":null,"temporary":false,"flags":0}"#);
+    }
 }

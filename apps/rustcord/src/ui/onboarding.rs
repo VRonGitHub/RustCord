@@ -311,6 +311,13 @@ fn completed(v: &Value) -> HashSet<Id> {
 }
 
 impl RustCord {
+    /// What web marks a server's onboarding read up to (`ackIdForGuild`): the
+    /// newest question or answer of those loaded.
+    pub(super) fn onboarding_ack_id(&self, g: Id) -> Option<Id> {
+        let Some(Ok(q)) = self.guild_pages.onboarding.questions.get(&g) else { return None };
+        q.prompts.iter().flat_map(|p| p.options.iter().map(|o| o.id).chain([p.id])).max()
+    }
+
     pub(crate) fn clear_onboarding(&mut self) {
         self.guild_pages.onboarding = State::default();
         if matches!(self.guild_pages.open, Some((_, GuildPage::Guide | GuildPage::Customize | GuildPage::Browse, _))) {
@@ -407,6 +414,15 @@ impl RustCord {
                 state.progress.insert(gid, result.map(|v| completed(&v)));
             }
             "counts" | "rules" | "agree" | "join" => self.onboarding_flow_result(gid, op, result),
+            _ if op.starts_with("ack:") => match result {
+                Ok(_) => {
+                    if let Ok(id) = op[4..].parse() {
+                        let last = self.store.server_acks.entry((gid, 4)).or_default();
+                        *last = (*last).max(Id(id));
+                    }
+                }
+                Err(e) => self.toast(format!("{}: {e}", tr("Couldn't mark onboarding as read")), true),
+            },
             "save" => {
                 let Some(Ok(q)) = state.questions.get_mut(&gid) else { return };
                 let Some(sent) = q.sending.take() else { return };

@@ -78,6 +78,16 @@ fn header(path: &Path) -> rencord::theme::Meta {
 /// Copy a theme file into the folder (over one of the same name: a newer
 /// copy of the same theme). Where it is now.
 pub fn add(from: &Path) -> Result<PathBuf, String> {
+    add_to(&ensure_dir().map_err(|e| e.to_string())?, from, true)
+}
+
+/// [`add`], but a different theme of the same name stays as it is: the copy
+/// gets a number.
+pub fn add_beside(from: &Path) -> Result<PathBuf, String> {
+    add_to(&ensure_dir().map_err(|e| e.to_string())?, from, false)
+}
+
+fn add_to(dir: &Path, from: &Path, over: bool) -> Result<PathBuf, String> {
     if !is_css(from) {
         return Err(crate::i18n::tr("Only .css files are themes.").into());
     }
@@ -85,9 +95,17 @@ pub fn add(from: &Path) -> Result<PathBuf, String> {
     if size > MAX_BYTES {
         return Err(crate::i18n::trf("The file is over {mb} MB, too big for a theme.", &[("mb", &(MAX_BYTES / (1024 * 1024)))]));
     }
-    let dir = ensure_dir().map_err(|e| e.to_string())?;
     let name = from.file_name().ok_or_else(|| crate::i18n::tr("That isn't a file.").to_string())?;
-    let to = dir.join(name);
+    let mut to = dir.join(name);
+    if !over && to.exists() {
+        let new = std::fs::read(from).map_err(|e| e.to_string())?;
+        let stem = from.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut n = 2;
+        while to.exists() && std::fs::read(&to).map_or(true, |old| old != new) {
+            to = dir.join(format!("{stem} {n}.css"));
+            n += 1;
+        }
+    }
     // (Already in the folder: nothing to copy.)
     let same = matches!((std::fs::canonicalize(from), std::fs::canonicalize(&to)), (Ok(a), Ok(b)) if a == b);
     if !same {
@@ -133,6 +151,20 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_imported_theme_leaves_yours_of_the_same_name() {
+        let (mine, theirs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (mine.path().join("foo.css"), theirs.path().join("foo.css"));
+        std::fs::write(&a, "mine").unwrap();
+        std::fs::write(&b, "theirs").unwrap();
+        let copy = add_to(mine.path(), &b, false).unwrap();
+        assert_eq!(copy, mine.path().join("foo 2.css"));
+        assert_eq!((std::fs::read_to_string(&a).unwrap(), std::fs::read_to_string(&copy).unwrap()), ("mine".into(), "theirs".into()));
+        assert_eq!(add_to(mine.path(), &b, false).unwrap(), copy, "the same one again needs no third");
+        assert_eq!(add_to(mine.path(), &a, false).unwrap(), a);
+        assert_eq!(std::fs::read_to_string(add_to(mine.path(), &b, true).unwrap()).unwrap(), "theirs");
+    }
 
     #[test]
     fn pasted_paths_and_links() {

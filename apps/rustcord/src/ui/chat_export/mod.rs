@@ -179,6 +179,8 @@ pub struct JobState {
     pub progress: ExportProgress,
     /// Set when the job ends: message count, `Ok(None)` if canceled, or error message.
     pub done: Option<Result<Option<u64>, String>>,
+    /// Forum posts that couldn't be read, left out of the file.
+    pub skipped: usize,
 }
 
 pub struct ExportJob {
@@ -571,17 +573,21 @@ impl RustCord {
     fn export_jobs_ui(&mut self, ctx: &egui::Context) {
         let mut finished = Vec::new();
         self.exports.retain(|job| {
-            let done = job.state.lock().unwrap_or_else(|e| e.into_inner()).done.take();
+            let (done, skipped) = {
+                let mut state = job.state.lock().unwrap_or_else(|e| e.into_inner());
+                (state.done.take(), state.skipped)
+            };
             if let Some(result) = done {
-                finished.push((job.name.clone(), job.is_dm, job.is_forum, job.path.clone(), result));
+                finished.push((job.name.clone(), job.is_dm, job.is_forum, job.path.clone(), result, skipped));
                 false
             } else {
                 true
             }
         });
-        for (name, is_dm, is_forum, path, result) in finished {
+        for (name, is_dm, is_forum, path, result, skipped) in finished {
             let label = channel_label(&name, is_dm, is_forum);
             match result {
+                Ok(Some(n)) if skipped > 0 => self.toast_failure(format!("Exported {n} messages from {label} to {}, but {skipped} of its posts couldn't be read", path.display())),
                 Ok(Some(n)) => self.toast_success(format!("Exported {n} messages from {label} to {}", path.display())),
                 Ok(None) => self.toast_message(format!("Export of {label} canceled")),
                 Err(e) => self.toast_failure(format!("Export of {label} failed: {e}")),
@@ -825,12 +831,12 @@ fn discover_forum_posts(
             }
             let val = match rt.block_on(http.forum_threads_page(forum, archived, offset)) {
                 Ok(v) => v,
-                Err(e) => {
-                    log::warn!("chat export: forum threads fetch failed (archived={archived}, offset={offset}): {e:#}");
-                    break;
-                }
+                // (Half a list would make an export that looks whole.)
+                Err(e) => return Err(ExportError::Fetch(format!("couldn't list the posts ({e:#})"))),
             };
-            let Some(arr) = val.get("threads").and_then(Value::as_array) else { break };
+            let Some(arr) = val.get("threads").and_then(Value::as_array) else {
+                return Err(ExportError::Fetch("Discord is still getting the list of posts ready. Try again in a moment.".into()));
+            };
             if arr.is_empty() {
                 break;
             }
@@ -924,7 +930,8 @@ fn run_forum(
             Ok(n) => n,
             Err(ExportError::Canceled) => return Err(ExportError::Canceled),
             Err(e) => {
-                log::warn!("chat export: skipping forum post {} ({}): {e}", post.id, post.title);
+                log::warn!("chat export: skipping forum post {}: {e}", post.id);
+                state.lock().unwrap_or_else(|e| e.into_inner()).skipped += 1;
                 continue;
             }
         };

@@ -43,6 +43,8 @@ pub struct AddServer {
     keyboard: Option<Step>,
     icon: Option<PickedIcon>,
     invite: String,
+    /// The template a `discord.new` link named: the server is made from it.
+    link: Option<String>,
     error: Option<String>,
     /// A request is on its way (buttons wait).
     pub busy: bool,
@@ -104,6 +106,26 @@ const TEMPLATES: [Template; 7] = [
     },
 ];
 
+/// What is known of the template a link named.
+enum Linked {
+    Loading,
+    Ready(String),
+    Invalid(String),
+}
+
+fn template_tag(code: &str) -> String {
+    format!("template-link:{code}")
+}
+
+/// The body of POST /guilds: the name and icon, then the template's own fields.
+fn create_body(name: &str, icon: Option<&str>, template: &str) -> serde_json::Result<serde_json::Value> {
+    let mut body = serde_json::Map::new();
+    body.insert("name".into(), name.into());
+    body.insert("icon".into(), icon.into());
+    body.extend(serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(template)?);
+    Ok(body.into())
+}
+
 const ARROW: &[u8] = include_bytes!("../../assets/add-server/arrow.svg");
 const UPLOAD: &[u8] = include_bytes!("../../assets/add-server/upload.svg");
 const DISCOVERY: &[u8] = include_bytes!("../../assets/add-server/discovery.svg");
@@ -121,6 +143,7 @@ enum Act {
     Create,
     Join,
     OpenUrl(&'static str),
+    Discover,
 }
 
 /// An SVG from the app's assets.
@@ -268,7 +291,7 @@ fn close_button(ui: &mut Ui, t: &Theme, modal: Rect) -> bool {
 
 impl AddServer {
     fn new() -> Self {
-        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, invite: String::new(), error: None, busy: false }
+        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, invite: String::new(), link: None, error: None, busy: false }
     }
 
     /// The dialog opened on `page` (`RUSTCORD_DEV_VIEW=add-server:<page>`).
@@ -308,6 +331,17 @@ impl RustCord {
         self.add_server = Some(AddServer::new());
     }
 
+    /// A server template's link: the window that makes a server from it.
+    pub(super) fn open_template(&mut self, code: String) {
+        let tag = template_tag(&code);
+        // (One that failed before is asked for again.)
+        if matches!(self.api_results.get(&tag), Some(Err(_))) {
+            self.api_results.remove(&tag);
+        }
+        self.api_get_once(&tag, format!("/guilds/templates/{code}"));
+        self.add_server = Some(AddServer { step: Step::Customize, link: Some(code), ..AddServer::new() });
+    }
+
     /// The answer to a create / join: open the server, or say why not.
     pub fn add_server_done(&mut self, request: AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64>) {
         if let (AddServerRequest::Accept { key, .. }, None) = (&request, &captcha) {
@@ -318,7 +352,7 @@ impl RustCord {
         }
         match (result, captcha) {
             (Ok(guild), _) => {
-                log::info!("add server: {} {guild}", if matches!(request, AddServerRequest::Create(_)) { "created" } else { "joined" });
+                log::info!("add server: {} {guild}", if matches!(request, AddServerRequest::Create(_) | AddServerRequest::FromTemplate { .. }) { "created" } else { "joined" });
                 self.add_server = None;
                 self.gate.joined = Some(guild);
                 if self.store.guilds.contains_key(&guild) {
@@ -336,6 +370,8 @@ impl RustCord {
                     friend_name: None,
                     server: Some(request),
                     profile_save: false,
+                    api: None,
+                    gift: None,
                     challenge,
                     view: None,
                     rect: None,
@@ -372,13 +408,18 @@ impl RustCord {
         let h = st.height(screen.height());
         let modal = Rect::from_center_size(screen.center(), vec2(W, h));
         let mut act = None;
+        let template = st.link.as_ref().map(|code| match self.api_results.get(&template_tag(code)) {
+            Some(Ok(v)) => Linked::Ready(v["name"].as_str().unwrap_or_default().to_string()),
+            Some(Err(e)) => Linked::Invalid(e.clone()),
+            None => Linked::Loading,
+        });
         egui::Area::new(egui::Id::new("add_server")).order(Order::Tooltip).fixed_pos(modal.min).show(ctx, |ui| {
             let (rect, _) = ui.allocate_exact_size(modal.size(), Sense::hover());
             ui.painter().rect(rect, 12.0, t.surface_high, Stroke::new(1.0_f32, super::modal_border(&t)));
             act = match st.step {
                 Step::Landing => landing(ui, &t, rect),
                 Step::Intent => intent(ui, &t, rect),
-                Step::Customize => customize(ui, &t, rect, &mut st),
+                Step::Customize => customize(ui, &t, rect, &mut st, template.as_ref()),
                 Step::Join => join(ui, &t, rect, &mut st),
             };
             if close_button(ui, &t, rect) {
@@ -411,12 +452,18 @@ impl RustCord {
                 }
             }
             Some(Act::Create) => {
-                if let Ok(mut body) = serde_json::from_str::<serde_json::Value>(TEMPLATES[st.template].body) {
-                    body["name"] = st.name.trim().into();
-                    body["icon"] = st.icon.as_ref().map(|i| i.data_uri.clone()).into();
-                    st.busy = true;
-                    st.error = None;
-                    self.backend.send(Command::AddServer { request: AddServerRequest::Create(body), captcha: None });
+                let icon = st.icon.as_ref().map(|i| i.data_uri.as_str());
+                let request = match &st.link {
+                    Some(code) => Ok(AddServerRequest::FromTemplate { code: code.clone(), body: serde_json::json!({ "name": st.name, "icon": icon }) }),
+                    None => create_body(&st.name, icon, TEMPLATES[st.template].body).map(AddServerRequest::Create),
+                };
+                match request {
+                    Ok(request) => {
+                        st.busy = true;
+                        st.error = None;
+                        self.backend.send(Command::AddServer { request, captcha: None });
+                    }
+                    Err(e) => st.error = Some(e.to_string()),
                 }
             }
             Some(Act::Join) => match discord::http::invite_code(&st.invite) {
@@ -429,6 +476,11 @@ impl RustCord {
                 None => st.error = Some("The invite is invalid or has expired.".into()),
             },
             Some(Act::OpenUrl(url)) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            // (Discover takes this window's place.)
+            Some(Act::Discover) => {
+                self.open_discover();
+                return;
+            }
             None => {}
         }
         // The name starts as Discord's "<your name>'s server" (once: clearing
@@ -507,12 +559,18 @@ fn intent(ui: &mut Ui, t: &Theme, m: Rect) -> Option<Act> {
 }
 
 /// "Customize Your Server": icon and name, then Create.
-fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
+fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer, template: Option<&Linked>) -> Option<Act> {
     let mut act = None;
     let cx = m.center().x;
     let left = m.left() + 25.0;
     centered(ui, m.top() + 25.0, cx, 394.0, "Customize Your Server", heavy(24.0), t.header_primary);
-    centered(ui, m.top() + 65.0, cx, 394.0, "Give your new server a personality with a name and an icon. You can always change it later.", regular(16.0), t.text_normal);
+    let about = match template {
+        None => "Give your new server a personality with a name and an icon. You can always change it later.".to_string(),
+        Some(Linked::Loading) => crate::i18n::tr("Loading Server Template").to_string(),
+        Some(Linked::Ready(name)) => format!("{}: {name}", crate::i18n::tr("Server Template")),
+        Some(Linked::Invalid(e)) => format!("{}\n{e}", crate::i18n::tr("Invalid Server Template")),
+    };
+    centered(ui, m.top() + 65.0, cx, 394.0, &about, regular(16.0), if matches!(template, Some(Linked::Invalid(_))) { t.danger } else { t.text_normal });
 
     // The icon: Discord's dashed "Upload" circle, or the picture chosen.
     let up = Rect::from_min_size(pos2(cx - 40.0, m.top() + 133.0), vec2(80.0, 80.0));
@@ -549,9 +607,10 @@ fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act>
     }
 
     if text_button(ui, pos2(left, m.bottom() - 47.0), "back", "Back", medium(16.0), t.header_primary) && !st.busy {
-        act = Some(Act::Go(Step::Intent));
+        // (A link's window has no page before this one.)
+        act = Some(if template.is_some() { Act::Close } else { Act::Go(Step::Intent) });
     }
-    let ok = !st.name.trim().is_empty() && !st.busy;
+    let ok = !st.name.trim().is_empty() && !st.busy && matches!(template, None | Some(Linked::Ready(_)));
     let b = Rect::from_min_size(pos2(m.right() - 25.0 - 100.0, m.bottom() - 57.0), vec2(100.0, 40.0));
     if button(ui, t, b, "create", if st.busy { "…" } else { "Create" }, true, ok) || (enter && ok) {
         act = Some(Act::Create);
@@ -592,7 +651,7 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
         chip_y += 36.0;
     }
 
-    // "Don't have an invite?": Server Discovery (on discord.com).
+    // "Don't have an invite?": Server Discovery.
     let row = Rect::from_min_size(pos2(left, chip_y + 4.0), vec2(394.0, 76.0));
     let resp = ui.interact(row, egui::Id::new("add_server_discovery"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(row, 8.0, if resp.hovered() { t.bg_secondary } else { t.bg_tertiary });
@@ -602,7 +661,7 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
     ui.painter().galley(pos2(row.left() + 64.0, row.top() + 32.0), desc, t.text_normal);
     egui::Image::new(svg("arrow", ARROW)).paint_at(ui, Rect::from_min_size(pos2(row.right() - 48.0, row.top() + 28.0), vec2(20.0, 20.0)));
     if resp.clicked() {
-        act = Some(Act::OpenUrl("https://discord.com/discovery/servers"));
+        act = Some(Act::Discover);
     }
 
     if text_button(ui, pos2(left, m.bottom() - 46.0), "back", "Back", medium(14.0), t.text_link) && !st.busy {
@@ -614,4 +673,17 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
         act = Some(Act::Join);
     }
     act
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_body_is_webs() {
+        assert_eq!(
+            create_body("A's server", None, TEMPLATES[0].body).unwrap().to_string(),
+            r#"{"name":"A's server","icon":null,"channels":[],"system_channel_id":null,"guild_template_code":"2TffvPucqHkN"}"#
+        );
+    }
 }

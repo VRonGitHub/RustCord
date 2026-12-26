@@ -40,6 +40,8 @@ pub enum Event {
 }
 
 pub struct EmbedView {
+    /// The volume Spotify's players get in it.
+    pub spotify: Option<f32>,
     view: WebView,
     _context: Box<WebContext>,
     /// The page the `rustcord` protocol serves: swapped for every player, so
@@ -81,6 +83,14 @@ fn esc(s: &str) -> String {
 /// player says it's ready it is told to play: its embed protocol, the one
 /// Spotify's iFrame API speaks (`{type: "ready"}` in, `{command: "play"}` out).
 const SPOTIFY_AUTOPLAY: &str = "const f=document.getElementById('f'),sp='https://open.spotify.com';let played=false;window.addEventListener('message',e=>{if(e.source!==f.contentWindow||e.origin!==sp||!e.data||e.data.type!=='ready')return;f.contentWindow.postMessage({command:'load_complete_ack'},sp);if(!played){played=true;f.contentWindow.postMessage({command:'play'},sp);}});";
+
+/// Spotify's player has no volume of its own: every sound it starts gets this
+/// one, 0 to 1 (Rencord's FixSpotifyEmbeds). Every frame of the webview runs
+/// it before its own scripts.
+fn spotify_volume(volume: f32) -> String {
+    let volume = volume.clamp(0.0, 1.0);
+    format!("(()=>{{if(location.hostname!=='open.spotify.com')return;const media=HTMLMediaElement.prototype,start=media.play;media.play=function(){{this.volume={volume:.3};return start.call(this)}}}})();")
+}
 
 fn page(src: &str, bg: egui::Color32) -> String {
     format!(
@@ -125,9 +135,41 @@ fn is_wrapper(url: &str) -> bool {
     })
 }
 
+/// Whether the webview may go to `url`. On Linux wry asks about the frames in
+/// the page too (`frames`), without saying so: there the player's own pages
+/// have to pass, and [`hold_page`] keeps the page itself where it is.
+fn may_open(url: &str, frames: bool) -> bool {
+    is_wrapper(url) || matches!(url, "about:blank" | "about:srcdoc") || frames && url::Url::parse(url).is_ok_and(|u| u.scheme() == "https")
+}
+
+/// Nothing but what `allowed` takes as the top-level document: `load-changed`
+/// is only about that one, not about the frames in it.
+#[cfg(target_os = "linux")]
+pub(crate) fn hold_page(view: &WebView, allowed: fn(&str) -> bool) {
+    use webkit2gtk::{LoadEvent, WebViewExt};
+    use wry::WebViewExtUnix;
+    view.webview().connect_load_changed(move |page, event| {
+        let there = page.uri().unwrap_or_default();
+        if matches!(event, LoadEvent::Started | LoadEvent::Redirected) && !allowed(&there) {
+            log::warn!("web view: the page tried to leave for {}", crate::net_images::log_url(&there));
+            page.stop_loading();
+        }
+    });
+}
+
+/// Shows `html` as the page at [`ORIGIN`]. YouTube wants to know the page a
+/// player is in ("Error 153" otherwise) and Twitch checks it, but WebKitGTK
+/// tells them nothing about a page of the `rustcord` scheme.
+#[cfg(target_os = "linux")]
+fn show_page(view: &WebView, html: &str) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    view.webview().load_html(html, Some(&format!("{ORIGIN}/")));
+}
+
 impl EmbedView {
     /// A hidden webview showing `html`, at `b` (physical pixels).
-    fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4]) -> Result<Self, String> {
+    fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4], spotify: Option<f32>) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         crate::linux::web_pages_available()?;
         let (send, events) = sync_channel(8);
@@ -138,7 +180,11 @@ impl EmbedView {
         // YouTube sign-in) apart from everything else.
         let dir = crate::paths::cache_dir().map(|d| d.join("embed-player"));
         let mut context = Box::new(WebContext::new(dir));
-        let builder = WebViewBuilder::new_with_web_context(&mut context)
+        let builder = WebViewBuilder::new_with_web_context(&mut context);
+        // (Linux gets its page in `show_page`.)
+        #[cfg(not(target_os = "linux"))]
+        let builder = builder.with_url("rustcord://localhost/");
+        let builder = builder
             .with_custom_protocol("rustcord".into(), move |_, _| {
                 let body = served.lock().unwrap_or_else(|e| e.into_inner()).clone().into_bytes();
                 wry::http::Response::builder()
@@ -147,8 +193,8 @@ impl EmbedView {
                     .body(Cow::Owned(body))
                     .unwrap_or_else(|_| wry::http::Response::new(Cow::Borrowed(&b""[..])))
             })
-            .with_url("rustcord://localhost/")
             .with_autoplay(true)
+            .with_initialization_script_for_main_only(spotify.map(spotify_volume).unwrap_or_default(), false)
             .with_devtools(false)
             // Shown by `place`. It may be made on a mere hover, which mustn't
             // take the keyboard away from the chat.
@@ -156,7 +202,7 @@ impl EmbedView {
             .with_focused(false)
             .with_background_color((bg.r(), bg.g(), bg.b(), 255))
             // Only the wrapper page may be the top-level document.
-            .with_navigation_handler(|url| is_wrapper(&url) || url == "about:blank")
+            .with_navigation_handler(|url| may_open(&url, cfg!(target_os = "linux")))
             .with_new_window_req_handler(move |url, _| {
                 if is_web(&url) {
                     let _ = send_popup.try_send(Event::Open(url));
@@ -181,13 +227,21 @@ impl EmbedView {
             builder.with_https_scheme(true)
         };
         let view = builder.build_as_child(parent).map_err(|e| crate::i18n::trf("Couldn't open the player: {e}", &[("e", &e)]))?;
-        Ok(Self { view, _context: context, html, loads: 0, playing: None, channel, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
+        #[cfg(target_os = "linux")]
+        {
+            // (wry 0.57 leaves the window it makes for a hidden one mapped: a
+            // black box over RustCord's corner until something played.)
+            let _ = view.set_visible(false);
+            hold_page(&view, |url| may_open(url, false));
+            show_page(&view, &html.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+        Ok(Self { view, _context: context, spotify, html, loads: 0, playing: None, channel, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
     }
 
     /// A hidden webview on the blank page, made ahead of a likely click in
     /// `channel`.
-    pub fn warm(parent: &impl HasWindowHandle, channel: Id) -> Result<Self, String> {
-        Self::create(parent, channel, blank(), egui::Color32::BLACK, [0, 0, 640, 360])
+    pub fn warm(parent: &impl HasWindowHandle, channel: Id, spotify: Option<f32>) -> Result<Self, String> {
+        Self::create(parent, channel, blank(), egui::Color32::BLACK, [0, 0, 640, 360], spotify)
     }
 
     /// The pointer is on a play button again: keep the idle webview longer.
@@ -198,11 +252,12 @@ impl EmbedView {
     }
 
     /// Open a player for `src` (an https iframe URL), to be put over `rect`.
-    pub fn open(parent: &impl HasWindowHandle, key: Key, channel: Id, src: &str, bg: egui::Color32, rect: egui::Rect, ppp: f32) -> Result<Self, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(parent: &impl HasWindowHandle, key: Key, channel: Id, src: &str, bg: egui::Color32, rect: egui::Rect, ppp: f32, spotify: Option<f32>) -> Result<Self, String> {
         if !src.starts_with("https://") {
             return Err("This player's address isn't secure (https).".into());
         }
-        let mut v = Self::create(parent, channel, page(src, bg), bg, physical(rect, ppp))?;
+        let mut v = Self::create(parent, channel, page(src, bg), bg, physical(rect, ppp), spotify)?;
         v.playing = Some((key, channel));
         Ok(v)
     }
@@ -235,9 +290,12 @@ impl EmbedView {
     }
 
     fn load(&mut self, html: String) {
-        *self.html.lock().unwrap_or_else(|e| e.into_inner()) = html;
         self.loads += 1;
         self.fullscreen = false;
+        #[cfg(target_os = "linux")]
+        show_page(&self.view, &html);
+        *self.html.lock().unwrap_or_else(|e| e.into_inner()) = html;
+        #[cfg(not(target_os = "linux"))]
         let _ = self.view.load_url(&format!("{ORIGIN}/?n={}", self.loads));
     }
 
@@ -285,6 +343,13 @@ impl EmbedView {
         let shape = |p: &Placed| (p.0[2], p.0[3], p.1, p.2);
         if self.placed.as_ref().map(shape) != Some(shape(&now)) {
             self.set_region([bounds[2], bounds[3]], region, radius, ppp / zoom);
+        }
+        // (GTK gives a hidden page no size: shown first there.)
+        #[cfg(target_os = "linux")]
+        if !self.visible {
+            self.visible = true;
+            let _ = self.view.set_visible(true);
+            self.placed = None;
         }
         if self.placed.map(|p| p.0) != Some(bounds) {
             let _ = self.view.set_bounds(wry::Rect {
@@ -353,8 +418,50 @@ impl EmbedView {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    fn set_region(&self, size: [i32; 2], region: Option<[i32; 4]>, radius: i32, _scale: f32) {
+        use gtk::cairo::{RectangleInt, Region};
+        use gtk::prelude::WidgetExt;
+        use wry::WebViewExtUnix;
+        let Some(window) = self.view.webview().toplevel().and_then(|w| w.window()) else { return };
+        let k = window.scale_factor().max(1);
+        let shape = Region::create();
+        for [x, y, w, h] in shown_rows(size, region, radius) {
+            if let Err(e) = shape.union_rectangle(&RectangleInt::new(x / k, y / k, w / k, (h / k).max(1))) {
+                log::warn!("embed player: couldn't cut it to the chat ({e})");
+                return;
+            }
+        }
+        window.shape_combine_region(Some(&shape), 0, 0);
+    }
+
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     fn set_region(&self, _size: [i32; 2], _region: Option<[i32; 4]>, _radius: i32, _scale: f32) {}
+}
+
+/// What [`EmbedView::set_region`] leaves of a `size` window, as rectangles
+/// (x, y, width, height): one per line where the corners are round.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn shown_rows(size: [i32; 2], region: Option<[i32; 4]>, radius: i32) -> Vec<[i32; 4]> {
+    let [w, h] = size;
+    let [left, top, right, bottom] = region.unwrap_or([0, 0, w, h]);
+    let r = radius.clamp(0, w.min(h) / 2);
+    let mut rows = Vec::new();
+    let mut add = |y: i32, height: i32, inset: i32| {
+        let (x0, x1) = (left.max(inset), right.min(w - inset));
+        let (y0, y1) = (y.max(top), (y + height).min(bottom));
+        if x1 > x0 && y1 > y0 {
+            rows.push([x0, y0, x1 - x0, y1 - y0]);
+        }
+    };
+    for y in 0..r {
+        let up = r as f32 - y as f32 - 0.5;
+        let inset = (r as f32 - (r as f32 * r as f32 - up * up).max(0.0).sqrt()).round() as i32;
+        add(y, 1, inset);
+        add(h - 1 - y, 1, inset);
+    }
+    add(r, h - 2 * r, 0);
+    rows
 }
 
 /// The hosts whose players open in RustCord, as in Discord. An embed's video
@@ -464,6 +571,40 @@ pub fn apple_music_embed(link: &str) -> Option<(String, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_shows_only_inside_the_chat_and_with_round_corners() {
+        assert_eq!(shown_rows([400, 200], None, 0), [[0, 0, 400, 200]]);
+        // Half scrolled out at the top.
+        assert_eq!(shown_rows([400, 200], Some([0, 120, 400, 200]), 0), [[0, 120, 400, 80]]);
+        let round = shown_rows([400, 200], None, 8);
+        assert_eq!(round.iter().map(|r| r[3]).sum::<i32>(), 200, "every line once");
+        let line = |y: i32| *round.iter().find(|r| (r[1]..r[1] + r[3]).contains(&y)).unwrap();
+        assert!(line(0)[0] > line(4)[0] && line(100) == [0, 8, 400, 184]);
+        assert_eq!((line(0)[0], line(0)[2]), (line(199)[0], line(199)[2]), "the bottom like the top");
+        // Scrolled away altogether.
+        assert!(shown_rows([400, 200], Some([0, 200, 400, 200]), 8).is_empty());
+    }
+
+    #[test]
+    fn only_the_page_with_the_player_opens_and_on_linux_the_player_in_it() {
+        for ours in ["https://rustcord.localhost/", "https://rustcord.localhost/?n=2", "rustcord://localhost/", "about:blank"] {
+            assert!(may_open(ours, false) && may_open(ours, true), "{ours}");
+        }
+        let player = "https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1";
+        assert!(may_open(player, true), "wry asks about the player's frame on Linux");
+        assert!(!may_open(player, false), "never as the page itself");
+        for never in ["http://www.youtube.com/", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", ""] {
+            assert!(!may_open(never, true) && !may_open(never, false), "{never}");
+        }
+    }
+
+    #[test]
+    fn spotifys_volume_stays_between_silent_and_full() {
+        assert!(spotify_volume(0.1).contains("this.volume=0.100;"));
+        assert!(spotify_volume(7.0).contains("this.volume=1.000;"));
+        assert!(spotify_volume(-1.0).contains("this.volume=0.000;"));
+    }
 
     #[test]
     fn youtube_gets_autoplay() {

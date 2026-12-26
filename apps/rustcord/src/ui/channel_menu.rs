@@ -28,10 +28,16 @@ fn join_groups<const N: usize>(groups: [Vec<Row<ChannelAct>>; N]) -> Vec<Row<Cha
 /// Something a channel menu row does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ChannelAct {
+    Permissions,
     Thread(super::thread::ThreadAct),
     MarkRead,
+    RehideSpoilers,
     Invite,
+    /// The voice channel's status goes ("Clear Channel Status").
+    ClearStatus,
     CopyLink,
+    NewTab,
+    Split,
     OpenChat,
     /// Mute for this many seconds (-1: until unmuted).
     Mute(i64),
@@ -43,6 +49,7 @@ pub enum ChannelAct {
     Create(u8),
     Delete,
     CopyId,
+    CopyRaw,
     /// Category: fold it in the channel list, or unfold it.
     Collapse,
     /// Category: fold every category of the server.
@@ -88,6 +95,13 @@ fn title_menu_id() -> egui::Id {
 }
 
 impl RustCord {
+    /// A voice channel's chat, without joining its call.
+    pub(super) fn open_voice_chat(&mut self, channel: Id) {
+        self.guild_pages.open = None;
+        self.select_channel(Some(channel));
+        self.golive_ui.chat_open = true;
+    }
+
     /// Right-click on a channel in the server's channel list.
     pub fn open_channel_menu(&mut self, channel: Id, at: Pos2) {
         self.server_menu = None;
@@ -142,8 +156,13 @@ impl RustCord {
             let label = if channel_kind::is_forum(c.kind) { "Export Forum" } else { "Export Chat" };
             item(None, label, ChannelAct::ExportChat)
         });
+        let rehide = (c.flags & Channel::FLAG_SPOILER != 0 && self.store.me_id().is_some_and(|me| self.prefs.agreed.shows_spoilers(me, ch)))
+            .then(|| item(None, crate::i18n::tr("Re-hide Spoiler Channel"), ChannelAct::RehideSpoilers));
         if channel_kind::is_thread(c.kind) {
-            let mut rows = self.thread_menu_rows(c);
+            let mut rows = self.tab_rows(c.id, ChannelAct::NewTab, ChannelAct::Split);
+            rows.push(Row::Sep);
+            rows.extend(self.thread_menu_rows(c));
+            rows.extend(rehide);
             rows.extend(export);
             return Some(rows);
         }
@@ -157,7 +176,9 @@ impl RustCord {
         let unread = self.store.is_unread(ch) || self.store.mentions(ch) > 0;
         let favorite = self.store.is_favorite(ch);
 
-        let read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
+        let mut read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
+
+        read.extend(rehide);
 
         // Add to Favorites: not for a server you're only previewing; with
         // Favorites categories, a submenu to pick where.
@@ -190,6 +211,7 @@ impl RustCord {
             actions.push(item(None, crate::i18n::tr(if pinned { "Unpin Channel" } else { "Pin Channel to Top" }), ChannelAct::Pin(!pinned)));
         }
         actions.push(item(None, "Copy Link", ChannelAct::CopyLink));
+        actions.extend(self.tab_rows(ch, ChannelAct::NewTab, ChannelAct::Split));
 
         let mut voice_rows = Vec::new();
         if voice {
@@ -200,6 +222,9 @@ impl RustCord {
             }
             if has(1 << 20) {
                 voice_rows.push(item(None, crate::i18n::tr("Open Chat"), ChannelAct::OpenChat));
+            }
+            if has(super::sidebar::SET_VOICE_CHANNEL_STATUS) && self.store.voice_status_raw(c).is_some() {
+                voice_rows.push(item(None, crate::i18n::tr("Clear Channel Status"), ChannelAct::ClearStatus));
             }
             voice_rows.push(Row::Check { glyph: None, label: crate::i18n::tr("Hide Names").into(), on: self.voice_names_hidden.contains(&ch), act: ChannelAct::HideNames });
         }
@@ -214,7 +239,13 @@ impl RustCord {
         }
 
         let unfavorite = if favorite { vec![Row::Item { glyph: None, label: crate::i18n::tr("Remove from Favourites").into(), sub: None, act: ChannelAct::Unfavorite, danger: true, enabled: true }] } else { Vec::new() };
-        let copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
+        let mut copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
+        if self.permissions_viewer() && self.store.channels.get(&ch).is_some_and(|c| c.guild_id.is_some()) {
+            copy.insert(0, item(Some(icon::SHIELD), "Permissions", ChannelAct::Permissions));
+        }
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            copy.push(item(None, crate::i18n::tr("Copy Channel JSON"), ChannelAct::CopyRaw));
+        }
 
         // Opened in the Favorites server: Discord's Favorites rows instead of
         // the server's (Go to Server, Move to… within Favorites, a nickname).
@@ -222,7 +253,8 @@ impl RustCord {
             let mut nav = vec![item(None, "Go to Server", ChannelAct::GoToServer)];
             nav.extend(self.favorite_move_row(ch, ChannelAct::FavoriteMoveTo, ChannelAct::FavoritePlace));
             nav.push(item(None, "Change Nickname", ChannelAct::Nickname));
-            let mut link = vec![item(None, "Copy Link", ChannelAct::CopyLink)];
+            let mut link = self.tab_rows(ch, ChannelAct::NewTab, ChannelAct::Split);
+            link.push(item(None, "Copy Link", ChannelAct::CopyLink));
             link.extend(export);
             return Some(join_groups([read, nav, link, voice_rows, notify, unfavorite, copy]));
         }
@@ -239,6 +271,8 @@ impl RustCord {
             let kind = if voice { 2 } else { 0 };
             admin.push(item(None, crate::i18n::tr(if voice { "Create Voice Channel" } else { "Create Text Channel" }), ChannelAct::Create(kind)));
             admin.push(Row::Item { glyph: None, label: "Delete Channel".into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
+        } else if self.channel_has_integrations(c) {
+            admin.push(item(None, "Edit Channel", ChannelAct::Edit));
         }
 
         Some(join_groups([read, favorites, actions, voice_rows, notify, move_to, admin, unfavorite, copy]))
@@ -345,7 +379,10 @@ impl RustCord {
             admin.push(Row::Item { glyph: None, label: crate::i18n::tr("Delete Category").into(), sub: None, act: ChannelAct::Delete, danger: true, enabled: true });
         }
 
-        let copy = vec![item(Some(icon::ID), crate::i18n::tr("Copy Category ID"), ChannelAct::CopyId)];
+        let mut copy = vec![item(Some(icon::ID), crate::i18n::tr("Copy Category ID"), ChannelAct::CopyId)];
+        if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+            copy.push(item(None, crate::i18n::tr("Copy Category JSON"), ChannelAct::CopyRaw));
+        }
 
         join_groups([read, list, notify, move_to, admin, copy])
     }
@@ -379,7 +416,7 @@ impl RustCord {
     }
 
     /// A server's categories, top to bottom.
-    fn guild_categories(&self, guild: Id) -> Vec<Id> {
+    pub(super) fn guild_categories(&self, guild: Id) -> Vec<Id> {
         let mut cats: Vec<&Channel> = self
             .store
             .guilds
@@ -428,17 +465,17 @@ impl RustCord {
                 }
             }
             ChannelAct::MarkRead => self.mark_channel_read(ch),
-            ChannelAct::Invite => self.open_invite(ch),
+            ChannelAct::RehideSpoilers => self.rehide_spoilers(ch),
+            ChannelAct::Invite => self.open_invite_from(ch, "Context Menu"),
+            ChannelAct::ClearStatus => self.clear_voice_status(ch),
+            ChannelAct::NewTab => self.open_in_new_tab(super::tab_bar::Wanted::Channel(ch)),
+            ChannelAct::Split => self.open_beside(ch),
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
                 // (Copied without a toast, as on Discord; the same for IDs.)
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
             }
-            ChannelAct::OpenChat => {
-                self.guild_pages.open = None;
-                self.select_channel(Some(ch));
-                self.golive_ui.chat_open = true;
-            }
+            ChannelAct::OpenChat => self.open_voice_chat(ch),
             ChannelAct::Mute(secs) => {
                 // Discord folds a category as it mutes it.
                 if category {
@@ -456,6 +493,12 @@ impl RustCord {
             }
             ChannelAct::Delete => self.server_dialog = Some(crate::features::ServerDialog::DeleteChannel { channel: ch, category }),
             ChannelAct::CopyId => self.ctx.copy_text(ch.to_string()),
+            ChannelAct::Permissions => self.open_permissions(super::permissions_view::Subject::Channel(ch)),
+            ChannelAct::CopyRaw => {
+                if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
+                    if let Ok(json) = serde_json::to_string_pretty(c) { self.ctx.copy_text(json); }
+                }
+            }
             ChannelAct::Collapse => self.set_category_collapsed(ch, !self.collapsed.contains(&ch)),
             ChannelAct::CollapseAll => {
                 if let Some(guild) = guild {

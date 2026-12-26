@@ -8,6 +8,7 @@
 //! `robots.txt` (so the widget runs on discord.com, the host the site key belongs to)
 //! with its content replaced by the widget.
 
+use crate::login_view::https_host;
 use eframe::egui;
 use std::sync::mpsc::{sync_channel, Receiver};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
@@ -19,6 +20,8 @@ use wry::{WebContext, WebView, WebViewBuilder};
 pub enum Service {
     HCaptcha,
     Turnstile,
+    /// Google's, on the "Verification Required" screen only.
+    Recaptcha,
 }
 
 impl Service {
@@ -26,6 +29,7 @@ impl Service {
         match self {
             Self::HCaptcha => "hCaptcha",
             Self::Turnstile => "Cloudflare Turnstile",
+            Self::Recaptcha => "reCAPTCHA",
         }
     }
 }
@@ -70,15 +74,11 @@ pub struct CaptchaView {
     service: Service,
 }
 
-fn https_host(value: &str) -> Option<String> {
-    let url = url::Url::parse(value).ok()?;
-    (url.scheme() == "https").then(|| url.host_str().map(str::to_ascii_lowercase)).flatten()
-}
-
 fn allowed_navigation(value: &str) -> bool {
     match https_host(value) {
-        Some(h) => h == "discord.com" || h == "hcaptcha.com" || h.ends_with(".hcaptcha.com") || h == "challenges.cloudflare.com",
-        None => value == "about:blank",
+        Some(h) => h == "discord.com" || h == "hcaptcha.com" || h.ends_with(".hcaptcha.com") || h == "challenges.cloudflare.com" || value.starts_with("https://www.google.com/recaptcha/"),
+        // (Only a frame can be the second: wry asks about those too on Linux.)
+        None => matches!(value, "about:blank" | "about:srcdoc"),
     }
 }
 
@@ -111,6 +111,17 @@ fn widget(challenge: &Challenge, capability: &str) -> (&'static str, String) {
                 ),
             )
         }
+        Service::Recaptcha => (
+            "https://www.google.com/recaptcha/api.js?render=explicit&onload=__rustcordCaptcha",
+            format!(
+                r#"grecaptcha.render("c", {{
+        sitekey: "{sitekey}",
+        theme: "dark",
+        callback: function (token) {{ window.ipc.postMessage("{capability}" + token); }}
+      }});"#,
+                sitekey = challenge.sitekey,
+            ),
+        ),
         Service::Turnstile => (
             "https://challenges.cloudflare.com/turnstile/v0/api.js?onload=__rustcordCaptcha&render=explicit",
             format!(
@@ -240,6 +251,7 @@ mod tests {
         // Turnstile takes no request data, and nothing of hCaptcha's is loaded.
         assert!(!page.contains("rqdata") && !page.contains("hcaptcha"));
         assert!(allowed_navigation("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x"));
+        assert!(!allowed_navigation("https://discord.com:8888/") && !allowed_navigation("https://other@discord.com/"));
         assert!(!allowed_navigation("https://cloudflare.com/") && !allowed_navigation("https://challenges.cloudflare.com.example.com/"));
     }
 }

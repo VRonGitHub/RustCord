@@ -157,6 +157,8 @@ static UI: OnceLock<eframe::egui::Context> = OnceLock::new();
 /// What a launch sends the RustCord already running.
 const QUIT: &[u8] = b"quit\n";
 const SHOW: &[u8] = b"show\n";
+const MUTE: &[u8] = b"mute\n";
+const DEAFEN: &[u8] = b"deaf\n";
 const OPEN_PREFIX: &[u8] = b"open ";
 const MAX_URI_LEN: usize = 2048;
 const MAX_PENDING_URIS: usize = 16;
@@ -205,6 +207,39 @@ fn ask_to_open(name: &SocketAddr, uid: u32, uri: &str, timeout: Duration) -> boo
         Ok(()) => reply == *b"ok",
         Err(e) => !matches!(e.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset),
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Request {
+    Quit,
+    Show,
+    Toggle(crate::hotkey::Toggle),
+}
+
+pub fn voice_shortcut(arg: &str) -> Option<&'static [u8]> {
+    match arg {
+        "--toggle-mute" => Some(MUTE),
+        "--toggle-deafen" => Some(DEAFEN),
+        _ => None,
+    }
+}
+
+pub fn ask_other_to_toggle(word: &[u8]) -> bool {
+    let uid = unsafe { libc::getuid() };
+    let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return false };
+    send_shortcut(&name, uid, word)
+}
+
+fn send_shortcut(name: &SocketAddr, uid: u32, word: &[u8]) -> bool {
+    let Ok(mut stream) = UnixStream::connect_addr(name) else { return false };
+    let timeout = Some(Duration::from_secs(2));
+    let mut reply = [0; 2];
+    peer_uid(&stream) == Some(uid)
+        && stream.set_read_timeout(timeout).is_ok()
+        && stream.set_write_timeout(timeout).is_ok()
+        && stream.write_all(word).is_ok()
+        && stream.read_exact(&mut reply).is_ok()
+        && &reply == b"ok"
 }
 
 /// Ask a compatible running instance to restore its window.
@@ -266,13 +301,10 @@ pub fn replace_running() {
     };
     let can_show = crate::app::single_instance();
     let spawned = std::thread::Builder::new().name("rustcord-instance".into()).spawn(move || loop {
-        let quit = wait_for_request(&listener, uid, can_show);
-        if quit {
-            log::info!("RustCord was launched again: closing this one");
-            QUIT_ASKED.store(true, Ordering::Relaxed);
-        } else {
-            log::info!("RustCord was launched again: showing the running window");
-            SHOW_ASKED.store(true, Ordering::Relaxed);
+        match wait_for_request(&listener, uid, can_show) {
+            Request::Quit => QUIT_ASKED.store(true, Ordering::Relaxed),
+            Request::Show => SHOW_ASKED.store(true, Ordering::Relaxed),
+            Request::Toggle(action) => crate::hotkey::queue_shortcut(action),
         }
         if let Some(ui) = UI.get() {
             ui.request_repaint();
@@ -320,8 +352,8 @@ fn take(name: &SocketAddr, wait: Duration) -> std::io::Result<UnixListener> {
     }
 }
 
-/// Wait for a quit or show request from this user; ignore other users.
-fn wait_for_request(listener: &UnixListener, uid: u32, can_show: bool) -> bool {
+/// Only the signed-in desktop user can send a launch request.
+fn wait_for_request(listener: &UnixListener, uid: u32, can_show: bool) -> Request {
     loop {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
@@ -331,30 +363,41 @@ fn wait_for_request(listener: &UnixListener, uid: u32, can_show: bool) -> bool {
                 continue;
             }
         };
-        if peer_uid(&stream) != Some(uid) {
+        if peer_uid(&stream) != Some(uid) || stream.set_read_timeout(Some(Duration::from_secs(1))).is_err() {
             continue;
         }
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
         let mut word = [0; QUIT.len()];
-        if stream.read_exact(&mut word).is_ok() {
-            if word[..] == *QUIT { return true; }
-            if word[..] == *SHOW && can_show {
-                // A slow launch may have stopped waiting for the acknowledgement.
-                let _ = stream.write_all(b"ok");
-                return false;
-            }
-            if word[..] == *OPEN_PREFIX && can_show {
-                let mut line = String::new();
-                if BufReader::new(Read::take(&mut stream, (MAX_URI_LEN + 1) as u64)).read_line(&mut line).is_ok() {
-                    let uri = line.trim();
-                    if uri.len() <= MAX_URI_LEN && crate::ui::leaving::discord_uri_to_web(uri).is_some() {
-                        queue_open_uri(uri.to_owned());
-                        let _ = stream.write_all(b"ok");
-                        return false;
-                    }
-                }
-            }
+        if stream.read_exact(&mut word).is_err() {
+            continue;
         }
+        if word == QUIT {
+            return Request::Quit;
+        }
+        if !can_show {
+            continue;
+        }
+        let request = match &word[..] {
+            SHOW => Request::Show,
+            MUTE => Request::Toggle(crate::hotkey::Toggle::Mute),
+            DEAFEN => Request::Toggle(crate::hotkey::Toggle::Deafen),
+            OPEN_PREFIX => {
+                let mut line = String::new();
+                if BufReader::new(Read::take(&mut stream, (MAX_URI_LEN + 1) as u64)).read_line(&mut line).is_err() || !line.ends_with('\n') {
+                    continue;
+                }
+                let uri = line.trim();
+                if crate::ui::leaving::discord_uri_to_web(uri).is_none() {
+                    continue;
+                }
+                queue_open_uri(uri.to_owned());
+                Request::Show
+            }
+            _ => continue,
+        };
+        if let Err(e) = stream.write_all(b"ok") {
+            log::debug!("linux: launch acknowledgement failed ({e})");
+        }
+        return request;
     }
 }
 
@@ -402,9 +445,9 @@ mod tests {
         assert_eq!(foreign.read(&mut [0]).unwrap(), 0);
         // Leave the request queued until after the client times out.
         assert!(ask_to_show(&name, uid, Duration::from_millis(20)));
-        assert!(!wait_for_request(&listener, uid, true));
+        assert_eq!(wait_for_request(&listener, uid, true), Request::Show);
         let server = std::thread::spawn(move || {
-            assert!(!wait_for_request(&listener, uid, true));
+            assert_eq!(wait_for_request(&listener, uid, true), Request::Show);
             let (mut old, _) = listener.accept().unwrap();
             let mut word = [0; SHOW.len()];
             old.read_exact(&mut word).unwrap();
@@ -413,6 +456,26 @@ mod tests {
         assert!(ask_to_show(&name, uid, wait));
         assert!(!ask_to_show(&name, uid, wait));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn voice_shortcuts_are_acknowledged_without_showing_the_window() {
+        let name = SocketAddr::from_abstract_name(format!("rustcord-voice-{}", std::process::id())).unwrap();
+        let uid = unsafe { libc::getuid() };
+        let listener = take(&name, Duration::ZERO).unwrap();
+        let server = std::thread::spawn(move || {
+            for action in [crate::hotkey::Toggle::Mute, crate::hotkey::Toggle::Deafen] {
+                assert_eq!(wait_for_request(&listener, uid, true), Request::Toggle(action));
+            }
+        });
+        for flag in ["--toggle-mute", "--toggle-deafen"] {
+            let word = voice_shortcut(flag).unwrap();
+            assert!(!send_shortcut(&name, uid.wrapping_add(1), word));
+            assert!(send_shortcut(&name, uid, word));
+        }
+        server.join().unwrap();
+        assert!(voice_shortcut("--toggle").is_none());
+        assert!(!send_shortcut(&name, uid, voice_shortcut("--toggle-mute").unwrap()));
     }
 
     #[test]
@@ -426,7 +489,7 @@ mod tests {
         // The name is held while it runs.
         assert!(take(&name, Duration::from_millis(100)).is_err());
         let answered = std::thread::spawn(move || {
-            assert!(wait_for_request(&running, uid, true));
+            assert_eq!(wait_for_request(&running, uid, true), Request::Quit);
             // Exiting lets go of the name.
             drop(running);
         });
@@ -484,7 +547,7 @@ mod tests {
         let wait = Duration::from_secs(2);
         assert!(!ask_to_open(&name, uid, "discord://evil.com/channels/@me", wait));
         let server = std::thread::spawn(move || {
-            assert!(!wait_for_request(&listener, uid, true));
+            assert_eq!(wait_for_request(&listener, uid, true), Request::Show);
         });
         let uri = "discord://-/channels/1/2/3";
         assert!(ask_to_open(&name, uid, uri, wait));
@@ -502,8 +565,8 @@ mod tests {
         let listener = take(&name, Duration::ZERO).unwrap();
         let wait = Duration::from_secs(2);
         let server = std::thread::spawn(move || {
-            assert!(!wait_for_request(&listener, uid, true));
-            assert!(!wait_for_request(&listener, uid, true));
+            assert_eq!(wait_for_request(&listener, uid, true), Request::Show);
+            assert_eq!(wait_for_request(&listener, uid, true), Request::Show);
         });
         assert!(ask_to_open(&name, uid, "  discord://-/channels/1/2  ", wait));
         assert!(ask_to_open(&name, uid, "discord://-/users/42", wait));

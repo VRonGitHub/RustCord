@@ -4,7 +4,6 @@
 
 use super::{paint_avatar, paint_status_dot};
 use super::button::{Alert, Button, Size};
-use super::guild_menu::{draw_menu, item, Row};
 use super::profile_editor::{pick_picture, Picture};
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
@@ -13,8 +12,6 @@ use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Margin, Modifiers, Rect, Sense, Stroke, TextEdit, Ui};
 use serde_json::json;
 
-/// Discord's limit: ten people in a group DM, you included.
-pub(super) const MAX_MEMBERS: usize = 10;
 /// The owner's crown (`--icon-feedback-warning`, read from the page).
 pub(super) const CROWN: Color32 = Color32::from_rgb(206, 129, 0);
 const CRITICAL: Color32 = Color32::from_rgb(0xd2, 0x2d, 0x39);
@@ -27,7 +24,8 @@ const ADMIN_TAG: &str = "group-dm-admin";
 
 pub enum GroupAdmin {
     Edit { channel: Id, original: String, name: String, icon: Option<Option<Picture>>, focus: bool, discard: bool },
-    Member { channel: Id, user: Id, at: egui::Pos2, opened: u64, action: Option<MemberAction> },
+    /// The owner's "Make Group Owner" or "Remove From Group", being asked about.
+    Member { channel: Id, user: Id, action: MemberAction },
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +73,73 @@ pub struct GroupInvite {
     opened: u64,
 }
 
+/// How long a group's invite link lasts (Discord's default).
+const INVITE_SECONDS: u32 = 86_400;
+
+fn invite_tag(ch: Id) -> String {
+    format!("gdm-invite:{ch}")
+}
+
+/// The address of the invite just made, or why there is none.
+fn invite_link(answer: &Result<serde_json::Value, String>) -> Result<String, String> {
+    let invite = answer.as_ref().map_err(Clone::clone)?;
+    invite["code"].as_str().map(|code| format!("https://discord.gg/{code}")).ok_or_else(|| crate::i18n::tr("Discord sent no invite code.").to_string())
+}
+
+/// "Or, send an invite link": the address with Create, then Copy. True when a
+/// link is asked for.
+fn group_invite_link(ui: &mut Ui, t: &crate::style::Theme, ch: Id, busy: bool, made: Option<&Result<String, String>>) -> bool {
+    let link = made.and_then(|m| m.as_ref().ok());
+    ui.add_space(12.0);
+    let (head, _) = ui.allocate_exact_size(vec2(DIALOG_W, 20.0), Sense::hover());
+    let left = head.left() + 24.0;
+    ui.painter().text(pos2(left, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Or, send an invite link"), medium(14.0), t.header_primary);
+    ui.add_space(8.0);
+    let (row, _) = ui.allocate_exact_size(vec2(DIALOG_W, 40.0), Sense::hover());
+    let field = Rect::from_min_max(pos2(left, row.top()), pos2(row.right() - 24.0, row.bottom()));
+    ui.painter().rect(field, 8.0, t.bg_tertiary, Stroke::new(1.0_f32, rgba(151, 151, 159, 41)));
+    let shown = link.map_or("https://discord.gg/example", String::as_str);
+    let color = if link.is_some() { t.text_normal } else { t.text_muted };
+    let button = Rect::from_min_size(pos2(field.right() - 84.0, field.top() + 4.0), vec2(80.0, 32.0));
+    ui.painter_at(field.with_max_x(button.left() - 4.0)).text(pos2(field.left() + 12.0, field.center().y), Align2::LEFT_CENTER, shown, FontId::proportional(16.0), color);
+    let copied_id = egui::Id::new(("group_invite_copied", ch.0));
+    let now = ui.input(|i| i.time);
+    let copied = ui.data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|at| now - at < 1.0);
+    let label = crate::i18n::tr(match (link, copied) {
+        (None, _) => "Create",
+        (Some(_), false) => "Copy",
+        (Some(_), true) => "Copied",
+    });
+    let r = ui.interact(button, egui::Id::new(("group_invite_link", ch.0)), if busy { Sense::hover() } else { Sense::click() }).on_hover_cursor(CursorIcon::PointingHand);
+    super::a11y(&r, egui::WidgetType::Button, label);
+    let fill = if r.hovered() { t.accent_hover() } else { t.accent };
+    ui.painter().rect_filled(button, 8.0, if busy { fill.gamma_multiply(0.5) } else { fill });
+    ui.painter().text(button.center(), Align2::CENTER_CENTER, label, medium(14.0), Color32::WHITE);
+    ui.add_space(4.0);
+    let (hint, _) = ui.allocate_exact_size(vec2(DIALOG_W, 16.0), Sense::hover());
+    let note = match made {
+        Some(Ok(_)) => Some((crate::i18n::tr("Your invite link expires in 24 hours.").to_string(), t.header_secondary)),
+        Some(Err(e)) => Some((e.clone(), t.danger)),
+        None => None,
+    };
+    if let Some((note, color)) = note {
+        ui.painter_at(hint).text(pos2(left, hint.center().y), Align2::LEFT_CENTER, note, FontId::proportional(12.0), color);
+    }
+    ui.add_space(20.0);
+    if !r.clicked() {
+        return false;
+    }
+    match link {
+        Some(link) => {
+            ui.ctx().copy_text(link.clone());
+            ui.data_mut(|d| d.insert_temp(copied_id, now));
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            false
+        }
+        None => true,
+    }
+}
+
 fn add_tag(user: Id) -> String {
     format!("group-dm-add:{user}")
 }
@@ -102,6 +167,7 @@ impl RustCord {
         let owner = self.store.channels.get(&ch).and_then(|c| c.owner_id);
         let me = self.store.me_id();
         let mut open: Option<(User, egui::Pos2)> = None;
+        let mut menu: Option<(User, egui::Pos2)> = None;
         let mut invite = false;
         crate::ui::scroll::vertical().id_salt(("group_members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -172,16 +238,13 @@ impl RustCord {
                 ui.set_opacity(opacity);
                 if resp.clicked() {
                     open = Some((user.clone(), rect.left_top()));
-                } else if resp.secondary_clicked() && owner == me && me.is_some() && Some(user.id) != me {
-                    self.group_admin = Some(GroupAdmin::Member {
-                        channel: ch, user: user.id, at: resp.interact_pointer_pos().unwrap_or(rect.left_bottom()),
-                        opened: ui.ctx().cumulative_pass_nr(), action: None,
-                    });
+                } else if resp.secondary_clicked() {
+                    menu = Some((user.clone(), resp.interact_pointer_pos().unwrap_or(rect.left_bottom())));
                 }
             }
             // Discord: 16 px under the list, 16 px in from the left, 8 from
             // the right: a 40 px button with the icon before its label.
-            if people.len() < MAX_MEMBERS {
+            if people.len() < self.store.group_limit() {
                 ui.add_space(16.0);
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                 let r = Rect::from_min_max(pos2(row.left() + 16.0, row.top()), pos2(row.right() - 8.0, row.bottom()));
@@ -197,7 +260,10 @@ impl RustCord {
             ui.add_space(super::USER_PANEL_SPACE / 2.0);
         });
         if let Some((user, at)) = open {
-            self.open_profile(user, None, at - vec2(352.0, 0.0));
+            self.open_profile(user, None, self.beside_member_list(at));
+        }
+        if let Some((user, at)) = menu {
+            self.open_person_menu(ch, user, at);
         }
         if invite {
             self.open_group_invite(ch);
@@ -292,53 +358,37 @@ impl RustCord {
                     *discard = true;
                 }
             }
-            GroupAdmin::Member { user, at, opened, action, .. } => {
+            GroupAdmin::Member { user, action, .. } => {
                 let Some(me) = self.store.me_id() else { return };
                 if c.owner_id != Some(me) || *user == me {
                     return;
                 }
                 let Some(person) = c.recipients.iter().find(|u| u.id == *user) else { return };
-                if let Some(act) = *action {
-                    let name = self.store.name_in(None, Some(channel), person);
-                    let (title, body, button) = match act {
-                        MemberAction::Transfer if person.bot => return,
-                        MemberAction::Transfer => (
-                            tr("Transfer Group Ownership").to_owned(),
-                            trf("Transfer ownership of this group to {usernameHook}?", &[("usernameHook", &name)]),
-                            Button::critical("Transfer"),
-                        ),
-                        MemberAction::Remove => (
-                            trf("Remove {username}?", &[("username", &name)]),
-                            trf("Are you sure you want to remove {username} from this group?", &[("username", &name)]),
-                            Button::critical("Remove"),
-                        ),
-                    };
-                    let answer = Alert::new("group_member_confirm", &title, button.enabled(!busy)).subtitle(&body).show(ctx, t, |_| {});
-                    if answer.confirm && !busy {
-                        match act {
-                            MemberAction::Transfer => self.api(ADMIN_TAG, reqwest::Method::PATCH, format!("/channels/{channel}"), Some(json!({"owner": user.to_string()}))),
-                            MemberAction::Remove => self.api(ADMIN_TAG, reqwest::Method::DELETE, format!("/channels/{channel}/recipients/{user}"), None),
-                        }
-                        return;
+                let act = *action;
+                let name = self.store.name_in(None, Some(channel), person);
+                let (title, body, button) = match act {
+                    MemberAction::Transfer if person.bot => return,
+                    MemberAction::Transfer => (
+                        tr("Transfer Group Ownership").to_owned(),
+                        trf("Transfer ownership of this group to {usernameHook}?", &[("usernameHook", &name)]),
+                        Button::critical("Transfer"),
+                    ),
+                    MemberAction::Remove => (
+                        trf("Remove {username}?", &[("username", &name)]),
+                        trf("Are you sure you want to remove {username} from this group?", &[("username", &name)]),
+                        Button::critical("Remove"),
+                    ),
+                };
+                let answer = Alert::new("group_member_confirm", &title, button.enabled(!busy)).subtitle(&body).show(ctx, t, |_| {});
+                if answer.confirm && !busy {
+                    match act {
+                        MemberAction::Transfer => self.api(ADMIN_TAG, reqwest::Method::PATCH, format!("/channels/{channel}"), Some(json!({"owner": user.to_string()}))),
+                        MemberAction::Remove => self.api(ADMIN_TAG, reqwest::Method::DELETE, format!("/channels/{channel}/recipients/{user}"), None),
                     }
-                    if answer.cancel {
-                        return;
-                    }
-                } else {
-                    let mut rows = Vec::new();
-                    if !person.bot {
-                        rows.push(item(Some(icon::CROWN), tr("Make Group Owner"), MemberAction::Transfer));
-                    }
-                    rows.push(Row::Item {
-                        glyph: None, label: tr("Remove From Group").into(), sub: None, act: MemberAction::Remove, danger: true, enabled: true,
-                    });
-                    let mut rects = Vec::new();
-                    draw_menu(ctx, t, egui::Id::new("group_member_menu"), *at, &rows, 0, action, &mut rects);
-                    let outside = ctx.cumulative_pass_nr() > *opened + 1
-                        && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r| r.contains(p))));
-                    if outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
-                        return;
-                    }
+                    return;
+                }
+                if answer.cancel {
+                    return;
                 }
             }
         }
@@ -393,7 +443,8 @@ impl RustCord {
     /// 16/20 "You can add N more people." under it; a search field beside a
     /// 100 × 40 Add button, a 12/16 hint, then the friends in 48 px rows
     /// (32 px avatar, name over username, a 20 px check box on the right).
-    /// Discord's invite-link footer is left out: opening it creates a link.
+    /// A group with room also has "Or, send an invite link" (see
+    /// `group_invite_link`).
     ///
     /// From the "+" of the Direct Messages list it is Discord's "New Message"
     /// (measured 2026-12-07): "Group DMs can have up to 10 members." under the
@@ -417,7 +468,8 @@ impl RustCord {
         let t = self.theme.clone();
         let is_group = channel.as_ref().is_some_and(|c| c.kind == channel_kind::GROUP_DM);
         // A new group from a DM holds you, them and whoever is picked.
-        let room = MAX_MEMBERS.saturating_sub(channel.as_ref().map_or(0, |c| c.recipients.len()) + 1);
+        let limit = self.store.group_limit();
+        let room = limit.saturating_sub(channel.as_ref().map_or(0, |c| c.recipients.len()) + 1);
         let candidates = self.invite_candidates(ch, &dialog.search);
         let creating = self.api_pending.contains(CREATE_TAG);
         let search_id = egui::Id::new(("group_invite_search", ch.map_or(0, |c| c.0)));
@@ -441,6 +493,9 @@ impl RustCord {
         } else {
             Vec::new()
         };
+        // Discord's footer for a group with room: the link, once asked for.
+        let link = channel.as_ref().filter(|_| is_group && room > 0).map(|c| (c.id, self.api_busy(&invite_tag(c.id)), self.api_results.get(&invite_tag(c.id)).map(invite_link)));
+        let mut create_link = None;
         let dialog = self.group_invite.as_mut().expect("checked above");
         let picked_now = dialog.picked.len();
         let left_to_add = room.saturating_sub(picked_now);
@@ -461,6 +516,8 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
             let room_line = match left_to_add {
+                _ if fresh && limit != 10 => crate::i18n::trf("Group DMs can have up to {number} members.", &[("number", &limit)]),
+                0 if limit != 10 => crate::i18n::trf("This group has a {number} member limit.", &[("number", &limit)]),
                 _ if fresh => crate::i18n::tr("Group DMs can have up to 10 members.").to_string(),
                 0 => crate::i18n::tr("This group has reached its limit of 10 members.").to_string(),
                 1 => crate::i18n::tr("You can add 1 more person.").to_string(),
@@ -605,6 +662,10 @@ impl RustCord {
                 close |= cr.clicked();
                 add |= main_button(ui, Rect::from_min_size(pos2(cancel.right() + 8.0, row.top()), vec2(w, 40.0)), "Create Message");
                 ui.add_space(24.0);
+            } else if let Some((ch, busy, made)) = &link {
+                if group_invite_link(ui, &t, *ch, *busy, made.as_ref()) {
+                    create_link = Some(*ch);
+                }
             } else {
                 ui.add_space(16.0);
             }
@@ -612,23 +673,69 @@ impl RustCord {
 
         if add {
             let picked = dialog.picked.clone();
-            if let (Some(ch), true) = (ch, is_group) {
-                // One request per person, as Discord's client does.
-                for user in &picked {
-                    log::info!("group dm: adding {user} to {ch}");
-                    self.api(&add_tag(*user), reqwest::Method::PUT, format!("/channels/{ch}/recipients/{user}"), None);
+            // Web adds to a friend's DM the way it adds to a group (the first
+            // add makes the new group).
+            let into = channel.as_ref().filter(|c| {
+                is_group || c.recipients.first().is_some_and(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1))
+            });
+            if let (Some(ch), Some((first, rest))) = (into.map(|c| c.id), picked.split_first()) {
+                self.add_recipient(ch, *first);
+                if !rest.is_empty() {
+                    self.group_adds_after.push((*first, ch, rest.to_vec()));
                 }
-                self.group_adds.extend(picked);
                 self.group_invite = None;
             } else {
-                let mut recipients: Vec<Id> = channel.iter().flat_map(|c| c.recipients.iter().map(|u| u.id)).collect();
-                recipients.extend(picked);
+                let mut recipients = picked;
+                recipients.extend(channel.iter().flat_map(|c| c.recipients.iter().map(|u| u.id)));
                 log::info!("group dm: starting a conversation of {} people", recipients.len() + 1);
-                self.api(CREATE_TAG, reqwest::Method::POST, "/users/@me/channels", Some(json!({ "recipients": recipients })));
+                self.api_context(CREATE_TAG, reqwest::Method::POST, "/users/@me/channels", Some(json!({ "recipients": recipients })), json!({ "location": "New Group DM" }));
             }
         } else if close {
             ctx.memory_mut(|m| m.surrender_focus(search_id));
             self.group_invite = None;
+        }
+        if let Some(ch) = create_link {
+            let context = json!({ "location": "Group DM Invite Create" });
+            self.api_context(&invite_tag(ch), reqwest::Method::POST, format!("/channels/{ch}/invites"), Some(json!({ "max_age": INVITE_SECONDS })), context);
+        }
+    }
+
+    /// One person into a group (or out of a DM, a new group).
+    fn add_recipient(&mut self, ch: Id, user: Id) {
+        log::info!("group dm: adding {user} to {ch}");
+        self.api_context(&add_tag(user), reqwest::Method::PUT, format!("/channels/{ch}/recipients/{user}"), None, json!({ "location": "Add Friends to DM" }));
+        self.group_adds.push(user);
+    }
+
+    /// The first add of a lot has answered: send the others, to the group it
+    /// made if it made one.
+    fn add_the_rest(&mut self, first: Id, result: &Result<serde_json::Value, String>) {
+        let Some(at) = self.group_adds_after.iter().position(|(u, ..)| *u == first) else { return };
+        let (_, mut ch, rest) = self.group_adds_after.remove(at);
+        let from_dm = self.store.channels.get(&ch).is_some_and(|c| c.kind == channel_kind::DM);
+        match result {
+            Ok(v) => {
+                if let Some(id) = Id::from_value(&v["id"]).filter(|_| from_dm) {
+                    self.store.upsert_channel(v);
+                    self.current_guild = None;
+                    self.select_channel(Some(id));
+                    ch = id;
+                }
+            }
+            // No group came of the DM: the next one makes it. (All at once
+            // would each make a group of their own.)
+            Err(_) if from_dm => {
+                if let Some((next, others)) = rest.split_first() {
+                    self.add_recipient(ch, *next);
+                    self.group_adds_after.push((*next, ch, others.to_vec()));
+                }
+                return;
+            }
+            // (Web goes on with the others too.)
+            Err(_) => {}
+        }
+        for user in rest {
+            self.add_recipient(ch, user);
         }
     }
 
@@ -642,10 +749,11 @@ impl RustCord {
             let user = self.group_adds[i];
             match self.api_take(&add_tag(user)) {
                 Some(result) => {
+                    self.group_adds.swap_remove(i);
+                    self.add_the_rest(user, &result);
                     if let Err(e) = result {
                         failed.push(e);
                     }
-                    self.group_adds.swap_remove(i);
                 }
                 None => i += 1,
             }
@@ -777,6 +885,13 @@ mod tests {
         assert_eq!(group_changes("Old", "", &None), json!({"name": ""}));
         assert_eq!(group_changes("Old", "Old", &Some(None)), json!({"icon": null}));
         assert_eq!(group_changes("", "New", &Some(None)), json!({"name":"New","icon":null}));
+    }
+
+    #[test]
+    fn an_invite_answer_is_a_link_or_the_reason_there_is_none() {
+        assert_eq!(invite_link(&Ok(json!({ "code": "abc123" }))), Ok("https://discord.gg/abc123".into()));
+        assert_eq!(invite_link(&Err("Missing Access".into())), Err("Missing Access".into()));
+        assert!(invite_link(&Ok(json!({}))).is_err());
     }
 
     #[test]

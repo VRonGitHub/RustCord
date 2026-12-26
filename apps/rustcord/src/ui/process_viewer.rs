@@ -255,6 +255,8 @@ impl RustCord {
             Some(crate::i18n::tr("Login page").into())
         } else if self.captcha.as_ref().is_some_and(|c| c.view.is_some()) {
             Some(crate::i18n::tr("Captcha").into())
+        } else if self.checkout.as_ref().is_some_and(|c| c.live()) {
+            Some(crate::i18n::tr("Payment page").into())
         } else {
             None
         };

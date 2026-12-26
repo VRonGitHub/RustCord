@@ -7,11 +7,11 @@ use crate::ui::button::{Alert, Button};
 use crate::ui::guild_menu::{draw_menu, item, Row};
 use discord::model::Id;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Margin, Rect, Response, Sense, Stroke, Ui};
-use rencord::plugins::pin_dms::{Category, Pins, CATEGORIES, DM_COLLAPSED};
+use rencord::plugins::pin_dms::{Category, DmRow, Pins, CATEGORIES, DM_COLLAPSED};
 use rencord::SettingValue;
 
 pub enum DmAction {
-    Native(u8),
+    Native(u16),
     Pin(usize),
     PinNew,
     Unpin,
@@ -90,7 +90,9 @@ const MENU: &str = "pin_category_menu_state";
 
 /// The sidebar hands a right-clicked category header to [`RustCord::category_menu`].
 pub(super) fn open_category_menu(ctx: &egui::Context, index: usize, at: egui::Pos2) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU), (index, at, ctx.cumulative_pass_nr())));
+    // (Asked before the lock: inside `data_mut` it would wait for itself for ever.)
+    let now = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(MENU), (index, at, now)));
 }
 
 /// The DM menu's Pin DMs submenu (Vencord: categories or Add Category, then Unpin, and Move Up/Down in Custom order).
@@ -152,6 +154,19 @@ impl RustCord {
                 None
             }
         }
+    }
+
+    /// The DM list from the top. A collapsed category still shows the DM
+    /// that's open and those with new messages.
+    pub(super) fn dm_rows(&self, pins: &Pins) -> Vec<DmRow> {
+        let open = self.current_channel.filter(|_| !self.friends_open);
+        pins.rows(self.store.dm_list().to_vec(), &self.store.pinned_dms, |c| Some(c) == open || self.store.mentions(c) > 0)
+    }
+
+    /// The DMs the list shows, from the top.
+    pub(super) fn dms_shown(&self) -> Vec<Id> {
+        let rows = self.dm_rows(&self.dm_pins().unwrap_or_default());
+        rows.into_iter().filter_map(|r| if let DmRow::Channel(id) = r { Some(id) } else { None }).collect()
     }
 
     pub(super) fn save_dm_pins(&mut self, pins: Pins) {
@@ -399,6 +414,21 @@ impl RustCord {
 mod tests {
     use super::*;
     use rencord::PluginSettings;
+
+    /// Right-clicking a category froze RustCord: egui's lock was asked for by
+    /// whoever already held it.
+    #[test]
+    fn a_right_clicked_category_gets_its_menu() {
+        let ctx = egui::Context::default();
+        let (done, opened) = std::sync::mpsc::channel();
+        let theirs = ctx.clone();
+        std::thread::spawn(move || {
+            open_category_menu(&theirs, 2, pos2(5.0, 6.0));
+            let _ = done.send(());
+        });
+        opened.recv_timeout(std::time::Duration::from_secs(5)).expect("the menu never opened: RustCord hangs");
+        assert_eq!(ctx.data(|d| d.get_temp::<(usize, egui::Pos2, u64)>(egui::Id::new(MENU))), Some((2, pos2(5.0, 6.0), 0)));
+    }
 
     #[test]
     fn custom_menu_swaps_the_right_dm_and_last_message_hides_move_actions() {

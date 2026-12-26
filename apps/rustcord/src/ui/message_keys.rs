@@ -29,6 +29,8 @@ pub struct MessageFocus {
     /// keyboard mode): what ↑ / ↓ step through, so folded and hidden ones
     /// are passed over as they are on screen.
     pub(super) order: RefCell<(Id, Vec<Id>)>,
+    /// Where the focused message was last drawn (for Shift + F10).
+    pub(super) ring: Cell<Option<Rect>>,
 }
 
 impl MessageFocus {
@@ -58,12 +60,81 @@ impl MessageFocus {
 
     /// Discord's ring around the focused message, over the rows next to it
     /// (it reaches 4 px above and below) and inside the chat's clip.
-    pub(super) fn paint_ring(ui: &Ui, rect: Rect) {
+    pub(super) fn paint_ring(&self, ui: &Ui, rect: Rect) {
+        self.ring.set(Some(rect.intersect(ui.clip_rect())));
         let ring = Rect::from_min_max(pos2(rect.left() + 2.0, rect.top() - 2.0), pos2(rect.right() - 2.0, rect.bottom() + 2.0));
         let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("message_focus_ring"));
         let rounding = Rounding { nw: 2.0, sw: 2.0, ne: 6.0, se: 6.0 };
         ui.ctx().layer_painter(layer).with_clip_rect(ui.clip_rect()).rect_stroke(ring, rounding, Stroke::new(4.0_f32, RING));
     }
+}
+
+/// Discord's focus ring around a row outside the chat.
+pub(super) fn ring(p: &egui::Painter, rect: Rect) {
+    p.rect_stroke(rect, 8.0, Stroke::new(3.0_f32, RING));
+}
+
+/// What Escape does in the chat with nothing over it.
+#[derive(Debug, PartialEq, Eq)]
+enum Escape {
+    CloseSearch,
+    StopEdit,
+    StopReply,
+    StopSchedule,
+    CloseNewThread,
+    EndKeyboardMode,
+    /// Both chats on screen read, or back at their newest messages.
+    CatchUp,
+    CloseBeside,
+    CloseCallChat,
+    ToPresent,
+}
+
+/// What there is for Escape to leave.
+#[derive(Clone, Copy, Debug, Default)]
+struct ChatState {
+    searching: bool,
+    editing: bool,
+    replying: bool,
+    scheduling: bool,
+    new_thread: bool,
+    keyboard: bool,
+    /// Unread messages, or older ones than the newest on screen.
+    behind: bool,
+    /// A thread or channel beside the open one.
+    beside: bool,
+    call_chat: bool,
+}
+
+/// Discord's order (web module 92960), one step a press.
+fn escape(s: ChatState) -> Escape {
+    [
+        (s.searching, Escape::CloseSearch),
+        (s.editing, Escape::StopEdit),
+        (s.replying, Escape::StopReply),
+        (s.scheduling, Escape::StopSchedule),
+        (s.new_thread, Escape::CloseNewThread),
+        (s.keyboard, Escape::EndKeyboardMode),
+        (s.behind, Escape::CatchUp),
+        (s.beside, Escape::CloseBeside),
+        (s.call_chat, Escape::CloseCallChat),
+    ]
+    .into_iter()
+    .find_map(|(there, step)| there.then_some(step))
+    .unwrap_or(Escape::ToPresent)
+}
+
+/// Layers that stay over the chat by themselves: Escape isn't theirs.
+const PASSIVE: [&str; 5] = ["chat_export_jobs", "stream_card", "call_effect_bar", "forum_media_row", "application_coachmark"];
+
+/// Whether a menu, list or popout was up as this frame began.
+fn menu_up(ctx: &egui::Context) -> bool {
+    let layers = ctx.memory(|m| m.areas().visible_layer_ids());
+    layers.into_iter().any(|l| {
+        l.order == egui::Order::Foreground
+            && !PASSIVE.iter().any(|p| l.id == egui::Id::new(p))
+            && egui::AreaState::load(ctx, l.id).is_some_and(|a| a.interactable && a.rect().is_positive())
+    })
 }
 
 /// What a key press does to the focused message.
@@ -117,11 +188,119 @@ fn act(key: Key, m: Modifiers) -> Option<Act> {
 }
 
 impl RustCord {
+    /// Escape, before anything is drawn: `true` when the chat took it. What
+    /// is over the chat, or reads the key itself, goes first.
+    pub(super) fn escape_chat(&mut self, ctx: &egui::Context) -> bool {
+        if super::covered(ctx) || menu_up(ctx) || self.chat_covered(ctx) {
+            return false;
+        }
+        if self.leave_section() {
+            return true;
+        }
+        let Some(ch) = self.current_channel.filter(|_| !self.guild_page_active() && !self.onboarding_covers_chat()) else { return false };
+        let on_message = self.msg_focus.keyboard && self.msg_focus.msg.is_some();
+        let reads_it = on_message
+            || self.incoming_call().is_some()
+            || self.voice_messages.hold.is_some()
+            || self.compose.command.is_some()
+            || self.compose.text_menu.is_some()
+            || self.compose.upload_edit.is_some()
+            || self.compose.remove_attachment.is_some()
+            || self.forum.drafting()
+            || self.moderation.view.is_some()
+            || !self.verify.is_empty()
+            || !self.picked_msgs.1.is_empty()
+            || ctx.input(|i| i.pointer.any_down());
+        // (Escape in the search box with no results just leaves the box.)
+        let searching = self.search.is_some();
+        if reads_it || (!searching && ctx.memory(|m| m.had_focus_last_frame(egui::Id::new("chat_search_input")))) {
+            return false;
+        }
+        let beside = self.split_thread();
+        let shown = [Some(ch), beside];
+        let on = |c: Id| shown.contains(&Some(c));
+        let behind: Vec<Id> = shown.into_iter().flatten().filter(|c| self.behind(*c)).collect();
+        let step = escape(ChatState {
+            searching,
+            editing: self.editing.as_ref().is_some_and(|e| on(e.channel)),
+            replying: self.reply.as_ref().is_some_and(|r| on(r.channel)),
+            scheduling: self.compose.schedule.is_some_and(|(c, _)| on(c)),
+            new_thread: self.compose.new_thread.as_ref().is_some_and(|d| d.channel == ch),
+            keyboard: self.msg_focus.keyboard,
+            behind: !behind.is_empty(),
+            beside: beside.is_some(),
+            call_chat: self.showing_call_view() && self.golive_ui.chat_open,
+        });
+        match step {
+            Escape::CloseSearch => self.close_search(),
+            Escape::StopEdit => self.apply_action(super::chat::UiAction::CancelEdit),
+            Escape::StopReply => {
+                self.reply = None;
+                self.msg_focus.keyboard = false;
+            }
+            Escape::StopSchedule => self.compose.schedule = None,
+            Escape::CloseNewThread => self.compose.new_thread = None,
+            Escape::EndKeyboardMode => self.msg_focus.keyboard = false,
+            Escape::CatchUp => {
+                for c in behind {
+                    if self.store.messages.get(&c).is_some_and(|cm| cm.newer) {
+                        self.scroll_to_present(c);
+                    }
+                    self.mark_channel_read(c);
+                }
+            }
+            Escape::CloseBeside => {
+                if let Some(c) = beside {
+                    self.close_beside(c);
+                }
+            }
+            Escape::CloseCallChat => self.golive_ui.chat_open = false,
+            Escape::ToPresent => self.scroll_to_present(ch),
+        }
+        // (egui took the caret on Escape; Discord's message box keeps it.)
+        self.compose.focus_composer |= self.compose.blurred != Some(ch);
+        true
+    }
+
+    /// Whether `ch` has something unread, or shows older messages than its newest.
+    fn behind(&self, ch: Id) -> bool {
+        self.new_since.is_some_and(|n| n.channel == ch)
+            || self.unread_marker.contains_key(&ch)
+            || self.store.is_unread(ch)
+            || self.store.mentions(ch) > 0
+            || self.store.messages.get(&ch).is_some_and(|cm| cm.newer)
+    }
+
+    /// Whether a dialog, menu or picker over the chat has the keys.
+    pub(super) fn chat_covered(&self, ctx: &egui::Context) -> bool {
+        self.settings_open
+            || self.shortcuts_open
+            || self.switcher.is_some()
+            || self.context_menu.is_some()
+            || self.friend_menu.is_some()
+            || self.account_menu.is_some()
+            || self.emoji_picker.is_some()
+            || self.gif_picker.is_some()
+            || self.compose.launcher.is_some()
+            || self.profile.is_some()
+            || self.full_profile.is_some()
+            || self.viewer.is_some()
+            || self.inbox.is_some()
+            || self.pins.is_some()
+            || self.threads_popout.is_some()
+            || self.server_dialog.is_some()
+            || self.pin_confirm.is_some()
+            || self.message_confirm.is_some()
+            || ctx.memory(|m| m.any_popup_open())
+            || super::shortcuts::other_dialog_up(ctx)
+    }
+
     /// Before the chat is drawn: keyboard mode's end and the focused
     /// message's keys (taken out of the input, so nothing else sees them).
     pub(super) fn message_keys(&mut self, ch: Id) {
         let ctx = self.ctx.clone();
-        if ctx.input(|i| i.pointer.any_pressed()) {
+        // (Not by the right click Shift + F10 makes.)
+        if self.queued_input.is_empty() && ctx.input(|i| i.pointer.any_pressed()) {
             self.msg_focus.keyboard = false;
         }
         let Some((c, id)) = self.msg_focus.msg else { return };
@@ -131,17 +310,7 @@ impl RustCord {
         }
         // A dialog, menu or picker up keeps the focus for after it, as on
         // Discord, but has the keys (and maybe a focused button of its own).
-        let busy = self.settings_open
-            || self.shortcuts_open
-            || self.switcher.is_some()
-            || self.context_menu.is_some()
-            || self.emoji_picker.is_some()
-            || self.pin_confirm.is_some()
-            || self.message_confirm.is_some()
-            || self.editing.is_some()
-            || ctx.memory(|m| m.any_popup_open())
-            || super::shortcuts::other_dialog_up(&ctx);
-        if busy {
+        if self.editing.is_some() || self.chat_covered(&ctx) {
             return;
         }
         // A text box (an edit, the message box) took the keys.
@@ -174,8 +343,10 @@ impl RustCord {
             });
         });
         let me = self.store.me_id();
-        let mine = Some(m.author.id) == me;
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        // (A thread's first message stands for one sent elsewhere.)
+        let starter = m.kind == crate::system_messages::THREAD_STARTER;
+        let mine = Some(m.author.id) == me && !starter;
+        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed && !starter;
         for a in acts {
             match a {
                 Act::Move(step) => self.step_message_focus(ch, id, step),
@@ -204,7 +375,7 @@ impl RustCord {
                     }
                 }
                 Act::Reply => {
-                    if live {
+                    if live && self.can_reply(ch) {
                         self.start_reply(ch, id);
                     }
                 }
@@ -297,6 +468,48 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escape_takes_one_step_at_a_time_in_discords_order() {
+        let mut s = ChatState { searching: true, editing: true, replying: true, scheduling: true, new_thread: true, keyboard: true, behind: true, beside: true, call_chat: true };
+        let mut steps = Vec::new();
+        loop {
+            let step = escape(s);
+            match step {
+                Escape::CloseSearch => s.searching = false,
+                Escape::StopEdit => s.editing = false,
+                Escape::StopReply => s.replying = false,
+                Escape::StopSchedule => s.scheduling = false,
+                Escape::CloseNewThread => s.new_thread = false,
+                Escape::EndKeyboardMode => s.keyboard = false,
+                Escape::CatchUp => s.behind = false,
+                Escape::CloseBeside => s.beside = false,
+                Escape::CloseCallChat => s.call_chat = false,
+                Escape::ToPresent => break,
+            }
+            steps.push(step);
+        }
+        use Escape::*;
+        assert_eq!(steps, [CloseSearch, StopEdit, StopReply, StopSchedule, CloseNewThread, EndKeyboardMode, CatchUp, CloseBeside, CloseCallChat]);
+    }
+
+    #[test]
+    fn a_menu_takes_escape_and_a_passive_card_does_not() {
+        let up = |id: &'static str, order: egui::Order| {
+            let ctx = egui::Context::default();
+            let mut seen = false;
+            for _ in 0..3 {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    seen = menu_up(ctx);
+                    egui::Area::new(egui::Id::new(id)).order(order).fixed_pos(pos2(5.0, 5.0)).show(ctx, |ui| ui.allocate_space(vec2(50.0, 50.0)));
+                });
+            }
+            seen
+        };
+        assert!(up("server_menu", egui::Order::Foreground));
+        assert!(!up("chat_export_jobs", egui::Order::Foreground));
+        assert!(!up("new_messages_bar", egui::Order::Middle));
+    }
 
     #[test]
     fn keys_as_discord_reads_them() {

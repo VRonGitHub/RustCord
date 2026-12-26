@@ -82,7 +82,7 @@ pub async fn acquire(route: &str) {
         if delay.is_zero() {
             return;
         }
-        log::info!("rate limit: holding {route} for {:.1}s", delay.as_secs_f64());
+        log::info!("rate limit: holding {} for {:.1}s", crate::http::route_shape(route), delay.as_secs_f64());
         tokio::time::sleep(delay.min(MAX_WAIT)).await;
     }
 }

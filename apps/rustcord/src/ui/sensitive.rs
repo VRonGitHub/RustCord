@@ -137,7 +137,7 @@ impl RustCord {
     /// the eye shows and covers again.
     pub(crate) fn reveal(&mut self, id: Id, k: usize) {
         if k == LOCKED {
-            self.toast(crate::i18n::tr("Confirm your age group on discord.com to see this."), false);
+            self.open_age_check();
         } else if k >= KEY && !self.revealed.insert((id, k)) {
             self.revealed.remove(&(id, k));
             self.stop_covered_video(id);
@@ -242,6 +242,7 @@ impl RustCord {
             .chain(pins.iter().filter(is))
             .chain(search.iter().filter(is))
             .chain(self.inbox.as_ref().and_then(|i| i.message(channel, id)))
+            .chain(self.recent_mentions.message(channel, id))
             .chain(self.saved.message(channel, id))
             .chain(self.request_previews.get(&channel).filter(is))
     }
@@ -260,6 +261,9 @@ impl RustCord {
             list.iter_mut().filter(|m| is(m)).for_each(&mut f);
         }
         if let Some(m) = self.inbox.as_mut().and_then(|i| i.message_mut(channel, id)) {
+            f(m);
+        }
+        if let Some(m) = self.recent_mentions.message_mut(channel, id) {
             f(m);
         }
         if let Some(m) = self.request_previews.get_mut(&channel).filter(|m| is(m)) {
@@ -382,8 +386,8 @@ impl RustCord {
     /// (Mature Sexual Media, Graphic Media), each with its three places.
     pub(super) fn content_filters_ui(&mut self, ui: &mut Ui, t: &Theme) {
         let age = self.store.age;
-        if age.show_locked() && age.nsfw_allowed {
-            age_notice(ui, t);
+        if age.show_locked() && age.nsfw_allowed && age_notice(ui, t, !age.verified_teen()) {
+            self.open_age_check();
         }
         ui.add_space(8.0);
         ui.label(egui::RichText::new(crate::i18n::tr("Sensitive content filters")).font(crate::style::bold_font(16.0)).color(t.header_primary));
@@ -447,7 +451,7 @@ impl RustCord {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rows.with_max_y(rows.top() + 4000.0)).layout(egui::Layout::top_down(Align::Min)));
         let mut pick = None;
         let filter = self.account_proto.uint(&[6, 19]);
-        let ready = self.demo || !self.account_proto.is_empty();
+        let ready = self.proto_ready();
         let levels: Vec<u64> = Place::ALL.iter().map(|&p| filters::level(harm, p, self.account_proto.uint(&[6, filters::section(harm), p.field()]), filter, &age)).collect();
         for (k, (&place, &current)) in Place::ALL.iter().zip(&levels).enumerate() {
             let title = match place {
@@ -536,9 +540,9 @@ fn tab_rects_bottom(top: f32) -> f32 {
 pub(crate) const SCAN_TAG: &str = "sensitive-scan:";
 
 /// Discord's info notice above the filters where showing needs the adult
-/// age group (Discord's "Confirm Age" opens its age check, which RustCord
-/// leaves to Discord's own apps).
-fn age_notice(ui: &mut Ui, t: &Theme) {
+/// age group. True when its "Confirm Age Group" is pressed.
+fn age_notice(ui: &mut Ui, t: &Theme, confirm: bool) -> bool {
+    let mut pressed = false;
     let blue = Color32::from_rgb(88, 101, 242);
     egui::Frame::none()
         .fill(crate::style::rgba(88, 101, 242, 26))
@@ -554,8 +558,12 @@ fn age_notice(ui: &mut Ui, t: &Theme) {
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, "i", crate::style::bold_font(11.0), Color32::WHITE);
                 ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("Some settings can only be changed if you’re in the adult age group.")).size(14.0).color(t.text_normal)).wrap());
             });
+            if confirm {
+                pressed = super::button::text_button(ui, "Confirm Age Group", 14.0, t.text_link).clicked();
+            }
         });
     ui.add_space(16.0);
+    pressed
 }
 
 /// The icon and name of a level.
