@@ -1543,6 +1543,11 @@ pub struct UnfurledMedia {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub content_type: Option<String>,
+    /// Discord's tiny blurred preview (a base64 ThumbHash).
+    pub placeholder: Option<String>,
+    /// Discord's media flags (32: an animated picture).
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
     /// What Discord's sensitive-media scan found (flags 1 explicit, 2 gore).
     pub content_scan_metadata: Option<ScanMetadata>,
 }
@@ -1559,6 +1564,35 @@ pub struct ScanMetadata {
 impl UnfurledMedia {
     pub fn best_url(&self) -> String {
         self.proxy_url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| self.url.clone())
+    }
+
+    /// Whether this component media is a video (by its `content_type`, or by
+    /// file extension when Discord omitted it).
+    pub fn is_video(&self) -> bool {
+        if let Some(ct) = self.content_type.as_deref() {
+            let mime = ct.split(';').next().unwrap_or(ct).trim().to_ascii_lowercase();
+            if mime.starts_with("video/") {
+                return true;
+            }
+            if mime.starts_with("image/") {
+                return false;
+            }
+        }
+        let has_video_ext = |u: &str| {
+            let path = u.split(['?', '#']).next().unwrap_or(u).to_ascii_lowercase();
+            [".mp4", ".mov", ".webm", ".m4v"].iter().any(|ext| path.ends_with(ext))
+        };
+        has_video_ext(&self.url) || self.proxy_url.as_deref().is_some_and(has_video_ext)
+    }
+
+    /// The address to play a video component from: Discord's own CDN file for
+    /// attachments, otherwise Discord's media proxy (or `url` if unproxied).
+    pub fn playback_url(&self) -> String {
+        if self.url.starts_with("https://cdn.discordapp.com/") {
+            self.url.clone()
+        } else {
+            self.best_url()
+        }
     }
 }
 
@@ -2442,5 +2476,98 @@ mod guild_image_tests {
     fn image_extension_follows_the_animated_prefix() {
         assert_eq!(image_extension("a_123"), "gif");
         assert_eq!(image_extension("123"), "png");
+    }
+}
+
+#[cfg(test)]
+mod unfurled_media_tests {
+    use super::*;
+
+    #[test]
+    fn unfurled_media_distinguishes_videos_from_images() {
+        // Explicit video MIME type, even with an extensionless proxy URL (e.g. Instagram Reels).
+        let reel: UnfurledMedia = serde_json::from_value(serde_json::json!({
+            "url": "https://scontent.cdninstagram.com/o1/v/t16/f2/m86/reel",
+            "proxy_url": "https://images-ext-1.discordapp.net/external/abc/https/scontent.cdninstagram.com/o1/v/t16/f2/m86/reel",
+            "content_type": "video/mp4",
+            "width": 720,
+            "height": 1280
+        }))
+        .unwrap();
+        assert!(reel.is_video());
+
+        // MIME type with parameters and uppercase.
+        let webm = UnfurledMedia { content_type: Some("VIDEO/WEBM; codecs=vp9".into()), ..Default::default() };
+        assert!(webm.is_video());
+
+        // Missing content_type falls back to URL path extension (ignoring query/fragment).
+        let signed_mp4 = UnfurledMedia {
+            url: "https://cdn.discordapp.com/attachments/1/2/clip.mp4?ex=1&is=2&hm=3".into(),
+            ..Default::default()
+        };
+        assert!(signed_mp4.is_video());
+
+        let mov_frag = UnfurledMedia {
+            proxy_url: Some("https://media.discordapp.net/attachments/1/2/clip.MOV#t=1".into()),
+            ..Default::default()
+        };
+        assert!(mov_frag.is_video());
+
+        // Explicit image MIME type is never treated as a video, even with .mp4 in the URL.
+        let poster = UnfurledMedia {
+            url: "https://media.discordapp.net/attachments/1/2/clip.mp4?format=webp".into(),
+            content_type: Some("image/webp".into()),
+            ..Default::default()
+        };
+        assert!(!poster.is_video());
+
+        let photo = UnfurledMedia {
+            url: "https://cdn.discordapp.com/attachments/1/2/photo.jpg?ex=1".into(),
+            ..Default::default()
+        };
+        assert!(!photo.is_video());
+    }
+
+    #[test]
+    fn unfurled_media_playback_url_uses_cdn_for_attachments_and_proxy_for_external() {
+        let attachment = UnfurledMedia {
+            url: "https://cdn.discordapp.com/attachments/1/2/reel.mp4?ex=1".into(),
+            proxy_url: Some("https://media.discordapp.net/attachments/1/2/reel.mp4?ex=1".into()),
+            ..Default::default()
+        };
+        assert_eq!(attachment.playback_url(), "https://cdn.discordapp.com/attachments/1/2/reel.mp4?ex=1");
+
+        let external = UnfurledMedia {
+            url: "https://scontent.cdninstagram.com/reel.mp4".into(),
+            proxy_url: Some("https://images-ext-1.discordapp.net/external/h/https/scontent.cdninstagram.com/reel.mp4".into()),
+            ..Default::default()
+        };
+        assert_eq!(external.playback_url(), "https://images-ext-1.discordapp.net/external/h/https/scontent.cdninstagram.com/reel.mp4");
+
+        let unproxied = UnfurledMedia {
+            url: "https://cdn.example.com/reel.mp4".into(),
+            proxy_url: Some(String::new()),
+            ..Default::default()
+        };
+        assert_eq!(unproxied.playback_url(), "https://cdn.example.com/reel.mp4");
+    }
+
+    #[test]
+    fn unfurled_media_deserializes_placeholder_and_flags() {
+        let m: UnfurledMedia = serde_json::from_value(serde_json::json!({
+            "url": "https://cdn.discordapp.com/attachments/1/2/anim.webp",
+            "placeholder": "dGVzdA==",
+            "flags": 32
+        }))
+        .unwrap();
+        assert_eq!(m.placeholder.as_deref(), Some("dGVzdA=="));
+        assert_eq!(m.flags, 32);
+
+        let null_flags: UnfurledMedia = serde_json::from_value(serde_json::json!({
+            "url": "https://example.com/a.png",
+            "flags": null
+        }))
+        .unwrap();
+        assert_eq!(null_flags.flags, 0);
     }
 }
