@@ -1,4 +1,4 @@
-//! Built-in Rencord plugins. To add one: implement [`crate::Plugin`] in a new
+﻿//! Built-in Rencord plugins. To add one: implement [`crate::Plugin`] in a new
 //! module and register it in [`builtin`].
 
 mod always_trust;
@@ -8,6 +8,7 @@ pub mod better_gif_picker;
 pub mod better_sessions;
 mod better_nsfw_tag;
 mod clear_urls;
+mod first_time_chat;
 mod compress_to_fit;
 pub mod do_not_track;
 pub mod fake_nitro;
@@ -48,6 +49,7 @@ pub use better_gif_picker::BetterGifPicker;
 pub use better_sessions::BetterSessions;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
+pub use first_time_chat::FirstTimeChat;
 pub use compress_to_fit::CompressToFit;
 pub use do_not_track::DoNotTrack;
 pub use fake_nitro::FakeNitro;
@@ -134,6 +136,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
+        Box::new(FirstTimeChat::new()),
         Box::new(BetterFolders),
         Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
