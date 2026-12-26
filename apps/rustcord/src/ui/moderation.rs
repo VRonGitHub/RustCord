@@ -1120,7 +1120,7 @@ impl RustCord {
                         let mut v = volume;
                         let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_volume", uid.0)), "User Volume", &mut v, 200.0);
                         let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-                        rows.other_hovered |= ui.rect_contains_pointer(slider);
+                        rows.other_hovered |= eframe::pointer_over(ui, slider);
                         if changed || done {
                             rows.pick = Some(Pick::Volume(v, done));
                         }
@@ -1128,7 +1128,7 @@ impl RustCord {
                             let top = ui.cursor().top();
                             let (changed, done) = super::voice_menu::slider_row(ui, rows.t, egui::Id::new(("member_menu_stream_volume", uid.0)), "Stream Volume", &mut v, 200.0);
                             let slider = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
-                            rows.other_hovered |= ui.rect_contains_pointer(slider);
+                            rows.other_hovered |= eframe::pointer_over(ui, slider);
                             if changed || done {
                                 rows.pick = Some(Pick::StreamVolume(v, done));
                             }

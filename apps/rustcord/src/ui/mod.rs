@@ -83,8 +83,10 @@ mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
 mod slash;
+mod typing_dots;
 mod typing_fx;
 pub mod ui_theme;
+pub mod app_icon;
 mod dock;
 pub mod layout;
 pub mod voice_menu;
@@ -1132,7 +1134,7 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
 pub fn chat_gif_plays(ui: &Ui, rect: Rect) -> bool {
     // (The pointer's place, not a response's hover: the star and the ALT tag
     // on a GIF take that from it.)
-    gif_plays(animating(), GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed), ui.rect_contains_pointer(rect))
+    gif_plays(animating(), GIF_AUTO_PLAY.load(std::sync::atomic::Ordering::Relaxed), eframe::pointer_over(ui, rect))
 }
 
 fn gif_plays(animating: bool, auto_play: bool, pointed_at: bool) -> bool {
@@ -2243,14 +2245,10 @@ pub fn fill_squircle(painter: &egui::Painter, r: Rect, color: Color32) {
 /// and the member list do, the messages, the message box and the account
 /// panel don't, and their text is visibly softer and free of colour fringes.
 pub fn gray_text(ui: &Ui, on: bool) {
-    use std::sync::atomic::Ordering;
-    use std::sync::{Arc, OnceLock};
-    type Callback = Arc<eframe::egui_glow::CallbackFn>;
-    static CALLBACKS: OnceLock<(Callback, Callback)> = OnceLock::new();
-    let (start, end) = CALLBACKS.get_or_init(|| {
-        let switch = |on: bool| Arc::new(eframe::egui_glow::CallbackFn::new(move |_, _| eframe::egui_glow::painter::TEXT_GRAY.store(on, Ordering::Relaxed)));
-        (switch(true), switch(false))
-    });
+    use eframe::egui_glow::painter::TextGray;
+    use std::sync::{Arc, LazyLock};
+    static SWITCHES: LazyLock<[Arc<TextGray>; 2]> = LazyLock::new(|| [Arc::new(TextGray(true)), Arc::new(TextGray(false))]);
+    let [start, end] = &*SWITCHES;
     // Over the whole window, so the switch is never clipped away.
     let rect = ui.ctx().screen_rect();
     let callback = if on { start.clone() } else { end.clone() };
@@ -3239,7 +3237,7 @@ pub(crate) fn paint_platform_indicators(
         paint_platform_icon(painter, r, kind, col);
         cx += SIZE + GAP;
     }
-    if ui.rect_contains_pointer(strip) {
+    if eframe::pointer_over(ui, strip) {
         let tip = active.iter().map(|(_, name, st)| format!("{name}: {st}")).collect::<Vec<_>>().join(" · ");
         resp.clone().on_hover_text(tip);
     }

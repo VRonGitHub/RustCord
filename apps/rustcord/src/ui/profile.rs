@@ -426,7 +426,7 @@ fn status_quote(replied: bool, name: &str, source: ReplySource, details: &str) -
 /// pointer is on `over` or the bar. Some((react, the button)) when clicked.
 fn interaction_bar(ui: &mut Ui, t: &crate::style::Theme, id: egui::Id, over: Rect, corner: egui::Pos2, source: ReplySource, fill: Color32, edge: Stroke) -> Option<(bool, Rect)> {
     let bar = Rect::from_min_size(pos2(corner.x - 60.0, corner.y), vec2(60.0, 30.0));
-    if !ui.rect_contains_pointer(over.union(bar)) {
+    if !eframe::pointer_over(ui, over.union(bar)) {
         return None;
     }
     let (react, reply) = match source {
@@ -1074,7 +1074,7 @@ impl RustCord {
                     ui.painter().circle_filled(badge_rect.center(), badge / 2.0 + 2.0, if t.light { t.bg_secondary } else { t.bg_floating });
                     super::paint_cover(ui, badge_rect, u, Rounding::same(badge / 2.0));
                 }
-                let over_small = small.is_some() && ui.rect_contains_pointer(badge_rect.expand(2.0));
+                let over_small = small.is_some() && eframe::pointer_over(ui, badge_rect.expand(2.0));
                 let tip = if over_small { assets.and_then(|x| x.small_text.as_deref()) } else { assets.and_then(|x| x.large_text.as_deref()) };
                 if let Some(tip) = tip.filter(|s| !s.is_empty()) {
                     art_resp.on_hover_text(tip);
@@ -1395,7 +1395,7 @@ impl RustCord {
                 CardKind::Full => (slot.left() + 172.0, slot.top() + FULL_BANNER_H - 8.0, w - 172.0 - 16.0),
                 CardKind::Account => (av.right() + 14.0, banner.bottom() - 10.0, w - av_size - 46.0),
             };
-            let hovered = is_me && ui.rect_contains_pointer(Rect::from_min_size(pos2(left, top), vec2(widest, 36.0)));
+            let hovered = is_me && eframe::pointer_over(ui, Rect::from_min_size(pos2(left, top), vec2(widest, 36.0)));
             let said = status.as_ref().map(|(_, text)| text.clone());
             let (emoji, text, color) = match status {
                 Some((e, text)) => (e, text, t.text_normal),
@@ -1414,7 +1414,7 @@ impl RustCord {
             let content_h = if emoji_w == 32.0 { 32.0 } else { galley.rows.len().max(1) as f32 * 18.0 };
             let bubble = Rect::from_min_size(pos2(left, top), vec2((galley.size().x + emoji_w + 26.0).clamp(42.0, widest), content_h + 18.0));
             let fill = self.themed_surface(user.id, guild, 0x2c2d32).unwrap_or_else(|| surface_highest(&self.theme));
-            let fill = if hovered && ui.rect_contains_pointer(bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
+            let fill = if hovered && eframe::pointer_over(ui, bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
             // --border-muted, or --border-strong on a profile theme.
             let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { t.border_subtle });
             let p = ui.painter();
@@ -2379,7 +2379,7 @@ impl RustCord {
         });
         // (The panel's effect starts over for each person it shows.)
         if let Some(sku) = effect {
-            let hovered = ui.rect_contains_pointer(card);
+            let hovered = eframe::pointer_over(ui, card);
             self.paint_profile_effect(ui, card.shrink(2.0), sku, user.id.0, CardKind::Panel as u8, hovered);
         }
         around.extend(frame.front);
@@ -2431,11 +2431,24 @@ impl RustCord {
         }
     }
 
+    /// What a popout wears: its effect over the card and its frame around it,
+    /// with `behind` the place kept for the frame's part under the card.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_worn(&self, ui: &mut Ui, behind: egui::layers::ShapeIdx, rect: Rect, inset: f32, (effect, frame): (Option<Id>, Option<Id>), opened: u64, kind: CardKind) {
+        // (Inside a profile theme's border, like Discord's.)
+        if let Some(sku) = effect {
+            let hovered = eframe::pointer_over(ui, rect);
+            self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, kind as u8, hovered);
+        }
+        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 480.0);
+        ui.painter().set(behind, egui::Shape::Vec(around.back));
+        ui.painter().extend(around.front);
+    }
+
     pub fn profile_ui(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.profile else { return };
         let (user, guild, pos, opened) = (p.user.clone(), p.guild, p.pos, p.opened_frame);
-        let effect = self.want_profile_effect(user.id, guild);
-        let worn_frame = self.want_profile_frame(user.id, guild);
+        let worn = (self.want_profile_effect(user.id, guild), self.want_profile_frame(user.id, guild));
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
@@ -2463,14 +2476,7 @@ impl RustCord {
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(rect, user.id, guild), rect));
-                // (Inside a profile theme's frame, like Discord's.)
-                if let Some(sku) = effect {
-                    let hovered = ui.rect_contains_pointer(rect);
-                    self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, CardKind::Popout as u8, hovered);
-                }
-                let around = self.profile_frame_shapes(ctx, rect, worn_frame, 480.0);
-                ui.painter().set(behind, egui::Shape::Vec(around.back));
-                ui.painter().extend(around.front);
+                self.paint_worn(ui, behind, rect, inset, worn, opened, CardKind::Popout);
             });
         if out.edit_status {
             self.profile = None;
@@ -2908,7 +2914,7 @@ impl RustCord {
     pub(crate) fn status_interaction(&mut self, user: Id, source: ReplySource, status: &str, replied: bool, input: &str) {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
         let content = status_quote(replied, &name, source, status) + input;
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce });
         self.toast_success(crate::i18n::tr(if replied { "Reply sent" } else { "Reaction sent" }));
@@ -2918,7 +2924,7 @@ impl RustCord {
     /// panel, the full profile): the quote goes into your DM's message box.
     fn reply_to_status_in_dm(&mut self, user: Id, source: ReplySource, status: &str) {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         self.full_profile = None;
         match dm {
             Some(ch) => {
@@ -2968,7 +2974,7 @@ impl RustCord {
             Ok(link) => link,
             Err(e) => return self.toast(crate::i18n::trf("Couldn't create an invite: {error}", &[("error", &e)]), true),
         };
-        let dm = self.store.channels.values().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
+        let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
         // (No toast: on Discord the menu closes and the invite shows up in the DM.)
         self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce });
@@ -2977,8 +2983,12 @@ impl RustCord {
     // ---- account menu (your own card + status) ------------------------------
 
     pub fn account_menu_ui(&mut self, ctx: &egui::Context) {
-        let Some(menu) = &self.account_menu else { return };
+        if self.account_menu.is_none() {
+            return;
+        }
         let Some(me) = self.store.me.clone() else { return };
+        let worn = (self.want_profile_effect(me.id, None), self.want_profile_frame(me.id, None));
+        let Some(menu) = &self.account_menu else { return };
         let t = self.theme.clone();
         let (anchor, opened, mut status_open, mut switch_open) = (menu.pos, menu.opened_frame, menu.status_open, menu.switch_open);
         let bg = self.popout_background(me.id, None);
@@ -3049,6 +3059,7 @@ impl RustCord {
             .show(ctx, |ui| {
                 // (Discord's opens above its anchor: it comes down into place.)
                 motion::tag(ui, Motion::Slide(vec2(0.0, -10.0)), 0);
+                let behind = ui.painter().add(egui::Shape::Noop);
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(me.id, None);
                 // Like Discord's: its foot stays just above your panel, it is
@@ -3148,6 +3159,7 @@ impl RustCord {
                 });
                 let rect = frame.response.rect;
                 ui.painter().set(bg_slot, with_popout_shadow(self.popout_shapes(rect, me.id, None), rect));
+                self.paint_worn(ui, behind, rect, inset, worn, opened, CardKind::Account);
             });
 
         // Flyouts to the right of their row, like Discord's.
@@ -3576,7 +3588,7 @@ impl RustCord {
                 }
                 // (Over the column itself: it stays put while the card scrolls.)
                 if let Some(sku) = effect {
-                    let hovered = ui.rect_contains_pointer(left);
+                    let hovered = eframe::pointer_over(ui, left);
                     self.paint_profile_effect(ui, left, sku, opened, CardKind::Full as u8, hovered);
                 }
                 // Dev aid: open scrolled to the bottom (screenshots can't scroll).
@@ -3885,7 +3897,7 @@ impl RustCord {
         };
         ui.painter().set(slot, fill);
         if let Some(sku) = effect {
-            let hovered = ui.rect_contains_pointer(rect);
+            let hovered = eframe::pointer_over(ui, rect);
             self.paint_profile_effect(ui, rect, sku, 0, EDITOR_EFFECT_SLOT, hovered);
         }
         let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 0.0);
@@ -4250,7 +4262,7 @@ impl RustCord {
     /// `PUT /users/@me/clan`. Shown right away; the gateway's USER_UPDATE
     /// confirms it.
     pub fn set_server_tag(&mut self, choice: Option<Id>) {
-        let pg = choice.map(|g| self.primary_guild_of(g));
+        let pg = choice.map(|g| Box::new(self.primary_guild_of(g)));
         self.api("set_server_tag", reqwest::Method::PUT, "/users/@me/clan", Some(super::profile_editor::server_tag_body(choice)));
         if let Some(me) = self.store.me.as_mut() {
             me.primary_guild = pg.clone();

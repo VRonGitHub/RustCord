@@ -932,7 +932,7 @@ impl RustCord {
                                     let resp = if ok { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
                                     // Hover by position: the preview button on top would otherwise take the
                                     // tile's hover away, hide itself, and let the click play the sound.
-                                    let over = ui.rect_contains_pointer(r);
+                                    let over = eframe::pointer_over(ui, r);
                                     let fill = if over && ok { overlay(0.24) } else { overlay(0.12) };
                                     ui.painter().rect_filled(r, 8.0, fill);
                                     let fg = if ok { t.header_primary } else { t.text_muted };

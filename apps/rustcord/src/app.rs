@@ -132,6 +132,29 @@ fn ready_place(
 /// (which is quitting) rather than asking it to show its window.
 pub const REPLACE_RUNNING: &str = "--replace";
 
+/// Has OpenGL draw the windows where Direct3D would, for a graphics driver
+/// that gets Direct3D wrong. (Everywhere but on Windows OpenGL draws them
+/// anyway.)
+pub const OPENGL: &str = "--opengl";
+
+/// Starts a RustCord with this one's command line, which takes over from it:
+/// it is passed [`REPLACE_RUNNING`], and `more`.
+pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Result<()> {
+    // (A restart isn't a sign-in: the new window doesn't start in the tray.)
+    let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING && !more.contains(&a.as_str())).collect();
+    // On Windows the new RustCord would otherwise ask this one to show its
+    // window and end (see `main`).
+    if cfg!(windows) {
+        args.push(REPLACE_RUNNING.into());
+    }
+    args.extend(more.iter().map(|a| a.to_string()));
+    #[cfg(target_os = "linux")]
+    let mut cmd = crate::linux::desktop_command(exe);
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args).spawn().map(drop)
+}
+
 /// Whether this RustCord takes part in the single-instance hand-over (a
 /// second launch shows the running one's window and ends, see `main`). A
 /// demo (`--demo`), a test window (`RUSTCORD_KEEP_OTHERS`) or a developer
@@ -360,6 +383,9 @@ pub struct RustCord {
     pub member_drag: Option<(Id, Id)>,
     /// Server or folder being dragged on the server rail.
     pub rail_drag: Option<RailDrag>,
+    /// Whether anything changed in the last frame that moved
+    /// [`Store::version`] on, and when that was (see [`Self::note_changes`]).
+    store_noted: (bool, Instant),
     /// Middle-click autoscroll (see ui/autoscroll.rs).
     pub autoscroll: crate::ui::autoscroll::Autoscroll,
     /// Server pages from the channel list header (Members, Server Boosts,
@@ -913,6 +939,7 @@ pub fn now_ms() -> u64 {
 impl RustCord {
     pub fn new(cc: &eframe::CreationContext, demo: bool, backend: Backend, launch: Launch) -> Self {
         crate::diagnostics::trim_after_graphics_setup();
+        voice::set_takes_nv12(crate::live_picture::takes_nv12());
         backend.attach(cc.egui_ctx.clone());
         egui_extras::install_image_loaders(&cc.egui_ctx);
         crate::net_images::NetImages::install(&cc.egui_ctx);
@@ -937,6 +964,12 @@ impl RustCord {
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
         crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
+        if !prefs.app_icon.is_default() {
+            crate::tray::set_app_icon(0, prefs.app_icon.spec());
+        }
+        if !demo {
+            crate::desktop_icon::at_start(prefs.app_icon.spec());
+        }
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
         let Launch { accounts, session } = launch;
@@ -945,11 +978,7 @@ impl RustCord {
         let tray_usable = tray.is_some();
         let window_file = crate::window_place::file(demo);
         let window_place = crate::window_place::load(window_file.as_deref());
-        let gpu = cc.gl.as_ref().map(|gl| {
-            use eframe::glow::HasContext;
-            let (renderer, version) = unsafe { (gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION)) };
-            format!("{renderer}, OpenGL {version}")
-        }).unwrap_or_default();
+        let gpu = eframe::graphics();
         if !gpu.is_empty() {
             log::info!("graphics: {gpu}");
         }
@@ -1038,6 +1067,7 @@ impl RustCord {
             channel_drag: None,
             member_drag: None,
             rail_drag: None,
+            store_noted: (true, Instant::now()),
             autoscroll: Default::default(),
             guild_pages: Default::default(),
             pending_dm: None,
@@ -1717,28 +1747,14 @@ impl RustCord {
         }
     }
 
-    /// Start a fresh RustCord and close this one (the new one takes over).
-    /// The new one is passed [`REPLACE_RUNNING`].
+    /// Start a fresh RustCord and close this one (see [`start_successor`]).
     /// An installed copy starts the installed program: after an update, the
     /// new version. A test window's stays a test window (`RUSTCORD_KEEP_OTHERS`
     /// is passed on): it leaves the other RustCords and their settings alone.
     pub fn restart(&mut self, ctx: &egui::Context) {
         if let Some(exe) = self.updater.as_ref().and_then(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
-            // (A restart isn't a sign-in: the new window doesn't start in
-            // the tray.)
-            let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING).collect();
-            // On Windows the new RustCord would otherwise ask this one to show
-            // its window and end (see `main`).
-            if cfg!(windows) {
-                args.push(REPLACE_RUNNING.into());
-            }
-            #[cfg(target_os = "linux")]
-            let mut cmd = crate::linux::desktop_command(exe);
-            #[cfg(not(target_os = "linux"))]
-            let mut cmd = std::process::Command::new(exe);
-            cmd.args(args);
-            match cmd.spawn() {
-                Ok(_) => {
+            match start_successor(exe, &[]) {
+                Ok(()) => {
                     log::info!("tray: restarting");
                     self.quit(ctx);
                     return;
@@ -1984,8 +2000,15 @@ impl RustCord {
         // A login the page handed over moments ago: logging in again and
         // again is what Discord may count against the account (#75, #153).
         let fresh = self.login_handed_at.take().is_some_and(|t| t.elapsed() < Duration::from_secs(120));
+        // Discord stopped a join and then ended every login of the account:
+        // "Log in again" would only send people back to the same invite (#643).
+        let stopped = name.as_ref().filter(|_| self.invites.stopped_before(Instant::now()));
+        let stopped = stopped.map(|n| crate::i18n::trf("Discord stopped {name} from joining a server and signed the account out. That usually means Discord flagged it. Before you try again, change your password and contact Discord Support.", &[("name", n)]));
         self.account_gone();
-        let text = if fresh {
+        let text = if let Some(text) = stopped {
+            log::warn!("login: Discord ended it right after stopping a join");
+            text
+        } else if fresh {
             log::warn!("login: Discord ended a login that started moments ago");
             crate::i18n::tr("Discord ended this login moments after it started. Repeated logins can get an account flagged, so don't keep retrying. See issue #153 on RustCord's GitHub.").to_string()
         } else {
@@ -2036,6 +2059,8 @@ impl RustCord {
         self.relationship_undo.clear();
         self.poll_undo.clear();
         self.settings_retry = None;
+        // (A join Discord stopped was this account's.)
+        self.invites.stopped_at = None;
         // (Its answer, if one was on its way, is dropped with the session.)
         self.usrbg_loading = false;
         // Scans asked for, and filters read, for the account that left.
@@ -2045,17 +2070,41 @@ impl RustCord {
 
     // ---- events -----------------------------------------------------------
 
-    pub fn pump_events(&mut self) {
+    /// Whether there were any.
+    pub fn pump_events(&mut self) -> bool {
         // (What a replaced session still sends is dropped. Each event is
         // checked as its turn comes: one can end the session the rest of the
         // batch came from.)
         let events: Vec<_> = self.backend.rx.try_iter().collect();
+        if events.is_empty() {
+            return false;
+        }
         // (Any of them may have brought or changed messages with invites.)
-        self.invites.dirty |= !events.is_empty();
+        self.invites.dirty = true;
+        // Nothing kept from before is right for one that comes after another
+        // (see [`Store::version`]).
+        let version = std::mem::take(&mut self.store.version);
         for (session, e) in events {
             if session.is_none_or(|s| s == self.session) {
                 self.handle_event(e);
             }
+        }
+        self.store.version = version;
+        true
+    }
+
+    /// Moves [`Store::version`] on if anything in the store may have changed
+    /// since the last frame: something has `arrived`, or you did something
+    /// but move the pointer or scroll, now or while the last frame ran. (A few
+    /// things only take time, such as a mute that ends, so twice a second too.)
+    fn note_changes(&mut self, ctx: &egui::Context, arrived: bool) {
+        use egui::Event as E;
+        let idle = |e: &E| matches!(e, E::PointerMoved(_) | E::MouseMoved(_) | E::PointerGone | E::MouseWheel { .. });
+        let busy = arrived || ctx.input(|i| i.pointer.any_down() || !i.events.iter().all(idle));
+        let (was_busy, at) = self.store_noted;
+        if busy || was_busy || at.elapsed() > Duration::from_millis(500) {
+            self.store.version += 1;
+            self.store_noted = (busy, Instant::now());
         }
     }
 
@@ -5233,6 +5282,19 @@ impl RustCord {
         crate::style::use_theme_fonts(&self.ctx, &fonts);
     }
 
+    /// Shows the app icon just picked: on the window, in the tray and in the
+    /// Dock, and where the desktop shows RustCord by itself (a shortcut, the
+    /// app menu).
+    pub(crate) fn apply_app_icon(&self) {
+        let icon = self.prefs.app_icon.spec();
+        crate::tray::set_app_icon(self.hwnd, icon);
+        if !self.demo {
+            crate::desktop_icon::apply(icon);
+        }
+        #[cfg(target_os = "linux")]
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(self.prefs.app_icon.window_icon())));
+    }
+
     /// The RGB colour choice's accent where the wheel is now, as
     /// Accessibility → Saturation shows it (None: RGB isn't picked).
     fn rgb_accent(&self) -> Option<egui::Color32> {
@@ -5676,7 +5738,7 @@ pub struct Perf {
     pub parts: Vec<(&'static str, f64)>,
     /// The painter's counts (frames, draw calls, vertices, and microseconds
     /// spent checking, tessellating, painting, presenting) at the last log line.
-    painted: [u64; 7],
+    painted: [u64; 8],
 }
 
 impl Perf {
@@ -5726,17 +5788,18 @@ impl Perf {
             let painted = {
                 use std::sync::atomic::Ordering::Relaxed;
                 let c = &eframe::egui_glow::painter::PAINTED;
-                [&c.frames, &c.draws, &c.vertices, &c.check_us, &c.tessellate_us, &c.paint_us, &c.swap_us].map(|a| a.load(Relaxed))
+                [&c.frames, &c.draws, &c.vertices, &c.check_us, &c.tessellate_us, &c.paint_us, &c.swap_us, &c.again].map(|a| a.load(Relaxed))
             };
-            let [frames, draws, vertices, check, tessellate, paint, swap] = std::array::from_fn(|i| painted[i].saturating_sub(self.painted[i]));
+            let [frames, draws, vertices, check, tessellate, paint, swap, again] = std::array::from_fn(|i| painted[i].saturating_sub(self.painted[i]));
             self.painted = painted;
             let per = |x: u64| x as f64 / frames.max(1) as f64;
             // Steps in ms per frame: the check runs every frame, the rest only in painted ones.
             let per_ms = |us: u64, of: f64| us as f64 / 1000.0 / of.max(1.0);
             log::info!(
-                "perf: {:.1} fps ({:.1} painted, {:.0} draws, {:.0} vertices each; check {:.3}ms a frame, tessellate {:.3}ms, paint {:.3}ms, present {:.3}ms a painted frame); per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
+                "perf: {:.1} fps ({:.1} painted, {:.1} more for new pictures only, {:.0} draws, {:.0} vertices each; check {:.3}ms a frame, tessellate {:.3}ms, paint {:.3}ms, present {:.3}ms a painted frame); per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
                 n / since.elapsed().as_secs_f64(),
                 frames as f64 / since.elapsed().as_secs_f64(),
+                again as f64 / since.elapsed().as_secs_f64(),
                 per(draws),
                 per(vertices),
                 per_ms(check, n),
@@ -5864,7 +5927,7 @@ impl RustCord {
             if let Some(view) = &prompt.view {
                 view.hide();
             }
-            log::info!("captcha: solved ({} characters); sending the message again", key.len());
+            log::info!("captcha: solved ({} characters); sending the request again", key.len());
             if matches!(crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref(), Ok("captcha" | "captcha-turnstile")) {
                 self.toast(crate::i18n::tr("Captcha solved (test)."), false);
                 return;
@@ -6182,8 +6245,10 @@ impl RustCord {
         if self.video_player.is_some() && self.video_channel != self.current_channel {
             self.video_player = None;
         }
-        if let Some(p) = &mut self.video_player {
-            p.pump(ctx, &mut self.audio);
+        self.play_dev_video();
+        if self.video_player.as_mut().is_some_and(|p| p.pump(ctx, &mut self.audio)) {
+            // (It is laid out already, for the picture before.)
+            ctx.request_repaint();
         }
         use crate::embed_view::{EmbedView, KEEP_WARM};
         let here = self.current_channel;
@@ -6334,7 +6399,17 @@ impl eframe::App for RustCord {
         }
     }
 
+    fn pictures_due(&self) -> Option<f64> {
+        crate::video::next_picture()
+    }
+
+    fn show_pictures(&mut self, ctx: &egui::Context, time: f64) {
+        self.show_live_pictures(ctx);
+        crate::video::show_pictures(ctx, time);
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::video::new_frame();
         self.poll_compression();
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
@@ -6349,7 +6424,7 @@ impl eframe::App for RustCord {
                     #[cfg(windows)]
                     crate::window_resize::enable(self.hwnd, !self.native_frame);
                     crate::tray::round_corners(w.hwnd.get());
-                    crate::tray::set_window_icons(w.hwnd.get());
+                    crate::tray::set_app_icon(w.hwnd.get(), self.prefs.app_icon.spec());
                     // Where it was last closed. Still hidden: eframe shows
                     // the window once this first frame is drawn. (Started
                     // minimized, it isn't maximized now: showing it so would
@@ -6443,7 +6518,9 @@ impl eframe::App for RustCord {
         }
         self.close_to_tray(ctx);
         self.handle_shortcuts(ctx);
-        self.pump_events();
+        let arrived = self.pump_events();
+        self.note_changes(ctx, arrived);
+        crate::backend::set_open_channel(self.current_channel);
         self.translator.poll();
         self.translate_online_tick();
         self.invites_tick(ctx);
@@ -6471,9 +6548,6 @@ impl eframe::App for RustCord {
         }
         self.save_folds_when_due(ctx);
         self.save_onboarding_when_due(ctx);
-        // Watched every frame (edges only count once), used by the message box.
-        let paste = crate::clipboard::paste_pressed();
-        self.compose.paste_key = paste && ctx.input(|i| i.focused);
         self.track_missed(ctx);
         self.update_badge();
         self.update_tray();
@@ -6485,7 +6559,6 @@ impl eframe::App for RustCord {
         // Before drawing, so that what changes shows in this very frame.
         self.hibernation_tick(ctx);
         let hibernated = crate::hibernate::active();
-        self.store.frame = ctx.cumulative_pass_nr() + 1;
         if hibernated {
             self.game_mode_ui(ctx);
         } else {
@@ -6585,7 +6658,7 @@ impl eframe::App for RustCord {
             }
         }
         // (A call's own window stays as it is in Game Mode.)
-        self.call_popout_ui(ctx, paste);
+        self.call_popout_ui(ctx);
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
         // call or stream), a slow heartbeat is enough: everything else

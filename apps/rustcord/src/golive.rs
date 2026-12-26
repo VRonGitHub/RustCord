@@ -10,6 +10,7 @@
 
 use crate::app::RustCord;
 use crate::backend::Command;
+use crate::live_picture::LivePicture;
 use crate::ui::button::{Button, Look, Size};
 use crate::style::{bold_font, icon_font, overlay, POPOUT_SHADOW, Theme};
 use discord::model::Id;
@@ -143,8 +144,7 @@ pub struct GoLive {
     pub viewers: Vec<Id>,
     requested_at: Instant,
     /// Your own picture on your tile.
-    pub preview: Option<egui::TextureHandle>,
-    preview_seq: u64,
+    preview: LivePicture,
 }
 
 impl GoLive {
@@ -187,8 +187,7 @@ pub struct Watching {
     pub connected: bool,
     pub handle: Option<Arc<voice::WatchHandle>>,
     requested_at: Instant,
-    pub frame: Option<egui::TextureHandle>,
-    seq: u64,
+    pub frame: LivePicture,
     pub size: (u32, u32),
     pub volume: f32,
     /// Muted for you (the stream's "Mute"); `volume` stays for unmuting.
@@ -396,54 +395,6 @@ enum Playing {
 enum PickerMsg {
     Sources(Result<Vec<voice::ScreenSource>, String>),
     Thumb(String, voice::VideoFrame),
-}
-
-/// Copy a frame into a texture (a video frame is opaque, so straight RGBA is
-/// already "premultiplied").
-pub(crate) fn upload(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
-    let (w, h) = (f.width as usize, f.height as usize);
-    if w == 0 || h == 0 || f.rgba.len() < w * h * 4 {
-        return;
-    }
-    // Opaque RGBA bytes are already Color32's layout: one memcpy, not a
-    // per-pixel conversion (a 1440p frame is 14.7 MB, many times a second).
-    let pixels: Vec<Color32> = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]).to_vec();
-    show(ctx, slot, name, egui::ColorImage { size: [w, h], pixels });
-}
-
-/// [`upload`], flipped left to right: your own camera as a mirror shows you.
-pub(crate) fn upload_mirrored(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, f: &voice::VideoFrame) {
-    if let Some(img) = mirrored(f) {
-        show(ctx, slot, name, img);
-    }
-}
-
-fn mirrored(f: &voice::VideoFrame) -> Option<egui::ColorImage> {
-    let (w, h) = (f.width as usize, f.height as usize);
-    if w == 0 || h == 0 || f.rgba.len() < w * h * 4 {
-        return None;
-    }
-    let pixels = bytemuck::cast_slice::<u8, Color32>(&f.rgba[..w * h * 4]);
-    let pixels = pixels.chunks_exact(w).flat_map(|row| row.iter().rev().copied()).collect();
-    Some(egui::ColorImage { size: [w, h], pixels })
-}
-
-fn show(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>, name: &str, img: egui::ColorImage) {
-    match slot {
-        Some(t) => t.set(img, egui::TextureOptions::LINEAR),
-        None => *slot = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
-    }
-}
-
-#[test]
-fn a_mirrored_picture_flips_each_row_only() {
-    let rgba: Vec<u8> = (1..=6u8).flat_map(|p| [p, 0, 0, 255]).collect();
-    let frame = voice::VideoFrame { width: 3, height: 2, rgba: rgba.into(), seq: 1 };
-    let img = mirrored(&frame).unwrap();
-    assert_eq!(img.size, [3, 2]);
-    assert_eq!(img.pixels.iter().map(|p| p.r()).collect::<Vec<_>>(), [3, 2, 1, 6, 5, 4]);
-    // A picture that stops short is left alone.
-    assert!(mirrored(&voice::VideoFrame { height: 3, ..frame }).is_none());
 }
 
 /// A watched stream's picture in `rect`: fitted (or filling it, `cover`),
@@ -778,8 +729,7 @@ impl RustCord {
             changing: None,
             viewers: Vec::new(),
             requested_at: Instant::now(),
-            preview: None,
-            preview_seq: 0,
+            preview: LivePicture::default(),
         });
     }
 
@@ -935,8 +885,7 @@ impl RustCord {
             connected: false,
             handle: None,
             requested_at: Instant::now(),
-            frame: None,
-            seq: 0,
+            frame: LivePicture::default(),
             size: (16, 9),
             volume: self.voice_ui.prefs.stream_volumes.get(&streamer.0).map_or(1.0, |v| v / 100.0),
             muted: self.voice_ui.prefs.stream_mutes.contains(&streamer.0),
@@ -951,6 +900,22 @@ impl RustCord {
         } else if self.watching.len() == 1 {
             // The first of several: it plays in its tile, in the grid.
             self.focus_stream(None);
+        }
+    }
+
+    /// Developer aid for the demo, with RUSTCORD_DEV_CALL=connected:
+    /// RUSTCORD_DEV_STREAM=1920x1080@60 watches a stream that nobody sends.
+    pub fn watch_pretend_stream(&mut self) {
+        let Ok(kind) = crate::diagnostics::dev_var("RUSTCORD_DEV_STREAM") else { return };
+        let numbers: Vec<usize> = kind.split(['x', '@']).filter_map(|n| n.parse().ok()).collect();
+        let (&[width, height, fps], true) = (&numbers[..], self.watching.is_empty()) else { return };
+        let Some(channel) = self.voice.as_ref().map(|v| v.channel) else { return };
+        let people = self.store.voice.get(&channel).into_iter().flatten().copied();
+        let Some(streamer) = people.into_iter().find(|u| self.store.voice_flags_in(channel, *u).streaming) else { return };
+        self.watch_stream(streamer);
+        if let Some(w) = self.watching.last_mut() {
+            w.connected = true;
+            w.handle = Some(Arc::new(voice::WatchHandle::pretend(width, height, fps as u32, eframe::new_picture)));
         }
     }
 
@@ -1296,18 +1261,41 @@ impl RustCord {
 
     /// Fresh pixels for the textures that are on screen.
     fn refresh_frames(&mut self, ctx: &egui::Context) {
-        for w in self.watching.iter_mut() {
-            if let Some(f) = w.handle.as_ref().and_then(|h| h.latest_frame()).filter(|f| f.seq != w.seq) {
-                w.seq = f.seq;
+        if self.refresh_streams(ctx, |_| true) {
+            // (One of them may be laid out already.)
+            ctx.request_repaint();
+        }
+    }
+
+    /// The newest frames into the `wanted` pictures. Says whether one has to
+    /// be laid out again.
+    fn refresh_streams(&mut self, ctx: &egui::Context, wanted: impl Fn(&LivePicture) -> bool) -> bool {
+        let mut more = false;
+        for w in self.watching.iter_mut().filter(|w| wanted(&w.frame)) {
+            if let Some(f) = w.handle.as_ref().and_then(|h| h.latest_frame()) {
                 w.size = (f.width, f.height);
-                upload(ctx, &mut w.frame, &format!("go-live-watch-{}", w.streamer), &f);
+                more |= w.frame.show(ctx, "go-live-watch", &f, false);
             }
         }
-        if let Some(g) = self.go_live.as_mut() {
-            if let Some(f) = g.handle.as_ref().and_then(|h| h.preview()).filter(|f| f.seq != g.preview_seq) {
-                g.preview_seq = f.seq;
-                upload(ctx, &mut g.preview, "go-live-preview", &f);
+        if let Some(g) = self.go_live.as_mut().filter(|g| wanted(&g.preview)) {
+            if let Some(f) = g.handle.as_ref().and_then(|h| h.preview()) {
+                more |= g.preview.show(ctx, "go-live-preview", &f, false);
             }
+        }
+        more
+    }
+
+    /// There are new pictures of what plays on screen, and nothing else to do
+    /// (see `eframe::new_picture`): they go into the textures the last frame
+    /// drew. Where that isn't enough, a whole frame follows.
+    pub fn show_live_pictures(&mut self, ctx: &egui::Context) {
+        let mut more = self.refresh_streams(ctx, |picture| picture.on_screen(ctx));
+        more |= self.refresh_cameras(ctx);
+        if let Some(player) = &mut self.video_player {
+            more |= player.pump(ctx, &mut self.audio);
+        }
+        if more {
+            ctx.request_repaint();
         }
     }
 
@@ -1316,7 +1304,7 @@ impl RustCord {
     /// Your picture on your own tile while you're live (else None).
     pub fn own_stream_texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         self.refresh_frames(ctx);
-        self.go_live.as_ref().and_then(|g| g.preview.clone())
+        self.go_live.as_ref().and_then(|g| g.preview.drawn(ctx))
     }
 
     /// "1440p 60FPS" for a stream's stats (what Discord's badge says).
@@ -1399,7 +1387,7 @@ impl RustCord {
         let ctx = ui.ctx().clone();
         let mut out = StreamCell::default();
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
-        let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.clone(), w.channel, w.muted);
+        let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.drawn(&ctx), w.channel, w.muted);
         let (zoom, cover, mut pan) = (w.zoom, w.cover, w.pan);
         let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         // Zoomed in, the picture can be dragged about (Discord's repositioning).
@@ -1418,7 +1406,7 @@ impl RustCord {
         if let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) {
             w.pan = pan;
         }
-        let hovered = ui.rect_contains_pointer(rect);
+        let hovered = eframe::pointer_over(ui, rect);
         let p = ui.painter_at(rect.expand(3.0));
         p.rect_filled(rect, 12.0, Color32::BLACK);
         let (video, uv) = stream_view(rect, size.0 as f32, size.1 as f32, cover, zoom, pan);
@@ -1604,7 +1592,7 @@ impl RustCord {
         let Some(streamer) = self.focused_watch().map(|w| w.streamer) else { return };
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
-        let (tex, size, channel) = (w.frame.clone(), w.size, w.channel);
+        let (tex, size, channel) = (w.frame.drawn(ctx), w.size, w.channel);
         let screen = ctx.screen_rect();
         let pip = vec2(PIP_WIDTH.min(screen.width() * 0.4), PIP_WIDTH.min(screen.width() * 0.4) * 9.0 / 16.0);
         // Clear of the title bar above and the message box below.
@@ -1682,7 +1670,7 @@ impl RustCord {
         let streamer = w.streamer;
         self.refresh_frames(ctx);
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return };
-        let (tex, size, zoom, cover, pan) = (w.frame.clone(), w.size, w.zoom, w.cover, w.pan);
+        let (tex, size, zoom, cover, pan) = (w.frame.drawn(ctx), w.size, w.zoom, w.cover, w.pan);
         let screen = ctx.screen_rect();
         // Esc closes an open menu first.
         let menu_open = self.voice_menu_open(crate::ui::voice_menu::VoiceMenuKind::Stream(streamer));
@@ -1696,7 +1684,7 @@ impl RustCord {
                 let (video, uv) = stream_view(r, size.0 as f32, size.1 as f32, cover, zoom, pan);
                 egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
             }
-            if ui.rect_contains_pointer(r) {
+            if eframe::pointer_over(ui, r) {
                 ui.painter().text(pos2(r.right() - 20.0, r.top() + 20.0), Align2::RIGHT_TOP, crate::i18n::tr("Esc to exit full screen"), FontId::proportional(13.0), crate::style::rgba(255, 255, 255, 140));
             }
             leave |= resp.double_clicked();
@@ -1928,9 +1916,9 @@ impl RustCord {
             match msg {
                 PickerMsg::Sources(s) => pk.sources = Some(s),
                 PickerMsg::Thumb(id, f) => {
-                    let mut slot = None;
-                    upload(ctx, &mut slot, &format!("share-thumb-{id}"), &f);
-                    if let Some(tex) = slot {
+                    let mut still = LivePicture::default();
+                    still.show(ctx, "share-thumb", &f, false);
+                    if let Some(tex) = still.drawn(ctx) {
                         pk.thumbs.insert(id, tex);
                     }
                 }

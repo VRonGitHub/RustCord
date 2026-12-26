@@ -4,7 +4,8 @@
     "homeDescription": "Un client Discord natif et léger pour Windows, Linux et macOS, écrit en Rust. Un petit programme au lieu d'un navigateur, avec la voix, la vidéo, Go Live et aucune télémétrie.",
     "ogDescription": "Un petit programme au lieu d'un navigateur. Windows, Linux et macOS.",
     "downloadTitle": "Télécharger RustCord",
-    "downloadDescription": "Téléchargez RustCord pour Windows, Linux ou macOS : la dernière version ou la dernière bêta, directement depuis GitHub."
+    "downloadDescription": "Téléchargez RustCord pour Windows, Linux ou macOS : la dernière version ou la dernière bêta, directement depuis GitHub.",
+    "donateDescription": "Aidez à financer le développement de RustCord : les dons jusqu'ici, les plus gros dons et tous les donateurs."
   },
   "nav": {
     "skip": "Aller au contenu",
@@ -28,7 +29,7 @@
     "alsoFor": "Aussi pour {systems}",
     "shotAlt": "RustCord avec le thème Sombre de Discord : le chat d'un serveur, avec la liste des salons à gauche et la liste des membres à droite",
     "lightTitle": "Un processus, pas un navigateur.",
-    "lightLede": "L'application officielle et les clients basés sur Electron font tourner un navigateur Chromium complet dans plusieurs processus. RustCord est un seul programme natif, dessiné avec OpenGL.",
+    "lightLede": "L'application officielle et les clients basés sur Electron font tourner un navigateur Chromium complet dans plusieurs processus. RustCord est un seul programme natif, dessiné avec Direct3D sous Windows et avec OpenGL sous Linux et macOS.",
     "statProcesses": "Processus",
     "statProcessesNote": "plus WebView2, seulement pendant la connexion",
     "statRam": "RAM, inactif en arrière-plan",
@@ -118,6 +119,22 @@
     "allBuilds": "Toutes les versions, bêtas et sommes de contrôle sont sur la [page des versions GitHub](releases).",
     "warnFake": "**Ne téléchargez RustCord que depuis cette page ou ses versions GitHub.** Les autres sites qui le proposent, comme rustcord.net, sont des faux, et celui-ci propage des logiciels malveillants.",
     "warnTos": "RustCord n'est pas officiel et n'est ni créé ni approuvé par Discord. Les clients tiers vont à l'encontre des [Conditions d'utilisation](discordTerms) de Discord et pourraient faire signaler votre compte. Utilisez-le à vos propres risques."
+  },
+  "donate": {
+    "heading": "Soutenir RustCord",
+    "lede": "RustCord est gratuit, sans publicité ni version payante. Si vous l'appréciez, vous pouvez aider à financer son développement.",
+    "button": "Faire un don sur Buy Me a Coffee",
+    "buttonNote": "Le paiement passe par Buy Me a Coffee. Aucun compte n'y est nécessaire.",
+    "goal": "sur {goal}",
+    "barLabel": "Dons jusqu'ici",
+    "topTitle": "Plus gros dons",
+    "everyoneTitle": "Tous les donateurs",
+    "unnamed": "Dons sans nom public : {count}",
+    "empty": "Aucun don pour l'instant. Le premier ouvrira la liste.",
+    "names": "Les noms apparaissent ici tels qu'ils ont été saisis sur Buy Me a Coffee. Laissez-y le nom vide ou rendez votre message privé pour ne pas être nommé. Les nouveaux dons apparaissent en quelques minutes.",
+    "help": "Autres façons d'aider : [ajouter une étoile à RustCord sur GitHub](repo), [signaler un problème](issues) ou [améliorer une traduction](translations).",
+    "strip": "Les dons financent son développement.",
+    "stripButton": "Faire un don"
   },
   "footer": {
     "label": "Pied de page",

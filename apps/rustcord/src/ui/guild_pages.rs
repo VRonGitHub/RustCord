@@ -742,7 +742,7 @@ pub(super) fn paint_sidebar_banner(ui: &Ui, area: Rect, url: &str, scroll: f32) 
     }
     let shift = (scroll * 90.0 / 88.0).clamp(0.0, 90.0);
     let rect = Rect::from_min_size(pos2(area.left(), area.top() - shift), vec2(area.width(), BANNER_H));
-    let img = egui::Image::new(super::anim_if(url, super::animating() && ui.rect_contains_pointer(rect.intersect(area))));
+    let img = egui::Image::new(super::anim_if(url, super::animating() && eframe::pointer_over(ui, rect.intersect(area))));
     if let Ok(egui::load::TexturePoll::Ready { texture }) = img.load_for_size(ui.ctx(), rect.size()) {
         // object-fit: cover.
         let (tw, th) = (texture.size.x.max(1.0), texture.size.y.max(1.0));

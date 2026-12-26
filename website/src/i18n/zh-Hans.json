@@ -4,7 +4,8 @@
     "homeDescription": "一款用 Rust 编写的轻量级原生 Discord 客户端，支持 Windows、Linux 和 macOS。只用一个小程序，而不是一整个浏览器，支持语音、视频和 Go Live，没有遥测。",
     "ogDescription": "一个小程序，而不是一整个浏览器。支持 Windows、Linux 和 macOS。",
     "downloadTitle": "下载 RustCord",
-    "downloadDescription": "下载适用于 Windows、Linux 或 macOS 的 RustCord：最新正式版或最新测试版，直接来自 GitHub。"
+    "downloadDescription": "下载适用于 Windows、Linux 或 macOS 的 RustCord：最新正式版或最新测试版，直接来自 GitHub。",
+    "donateDescription": "资助 RustCord 的开发：目前收到的捐款、捐款排行和所有捐款者。"
   },
   "nav": {
     "skip": "跳到正文",
@@ -28,7 +29,7 @@
     "alsoFor": "也支持 {systems}",
     "shotAlt": "使用 Discord 酷黑主题的 RustCord：服务器聊天界面，左侧为频道列表，右侧为成员列表",
     "lightTitle": "一个进程，而不是一个浏览器。",
-    "lightLede": "官方应用和基于 Electron 的客户端会在多个进程中运行一个完整的 Chromium 浏览器。RustCord 是一个使用 OpenGL 绘制的原生程序。",
+    "lightLede": "官方应用和基于 Electron 的客户端会在多个进程中运行一个完整的 Chromium 浏览器。RustCord 是一个原生程序，在 Windows 上使用 Direct3D 绘制，在 Linux 和 macOS 上使用 OpenGL 绘制。",
     "statProcesses": "进程",
     "statProcessesNote": "另有 WebView2，仅在登录时运行",
     "statRam": "RAM，后台空闲时",
@@ -118,6 +119,22 @@
     "allBuilds": "所有正式版、测试版和校验和都在 [GitHub 发布页面](releases)上。",
     "warnFake": "**请只从本页面或其 GitHub 发布页面下载 RustCord。** 其他提供 RustCord 的网站（例如 rustcord.net）都是假冒的，而 rustcord.net 会传播恶意软件。",
     "warnTos": "RustCord 是非官方应用，并非由 Discord 制作或认可。第三方客户端违反 Discord 的[服务条款](discordTerms)，可能导致你的账号被标记。使用风险自负。"
+  },
+  "donate": {
+    "heading": "支持 RustCord",
+    "lede": "RustCord 是免费的，没有广告，也没有付费版。如果你喜欢用它，可以资助它的开发。",
+    "button": "在 Buy Me a Coffee 上捐款",
+    "buttonNote": "付款由 Buy Me a Coffee 处理，无需在那里注册账号。",
+    "goal": "/ 目标 {goal}",
+    "barLabel": "目前收到的捐款",
+    "topTitle": "捐款排行",
+    "everyoneTitle": "所有捐款者",
+    "unnamed": "未公开姓名的捐款：{count}",
+    "empty": "还没有捐款。第一笔捐款会出现在这里。",
+    "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。新的捐款会在几分钟内显示。",
+    "help": "其他支持方式：[在 GitHub 上给 RustCord 加星](repo)、[报告问题](issues)或[改进翻译](translations)。",
+    "strip": "捐款用于资助它的开发。",
+    "stripButton": "捐款"
   },
   "footer": {
     "label": "页脚",

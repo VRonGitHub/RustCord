@@ -4,7 +4,8 @@
     "homeDescription": "Rust로 만든 Windows, Linux, macOS용 가벼운 네이티브 Discord 클라이언트입니다. 브라우저 대신 작은 프로그램 하나로 실행되며, 음성, 영상, Go Live를 지원하고 텔레메트리가 없습니다.",
     "ogDescription": "브라우저 대신 작은 프로그램 하나. Windows, Linux, macOS 지원.",
     "downloadTitle": "RustCord 다운로드",
-    "downloadDescription": "Windows, Linux, macOS용 RustCord를 다운로드하세요. 최신 릴리스나 최신 베타를 GitHub에서 바로 받을 수 있습니다."
+    "downloadDescription": "Windows, Linux, macOS용 RustCord를 다운로드하세요. 최신 릴리스나 최신 베타를 GitHub에서 바로 받을 수 있습니다.",
+    "donateDescription": "RustCord 개발을 후원해 주세요. 지금까지의 후원금, 후원 금액 순위, 후원해 주신 모든 분을 볼 수 있습니다."
   },
   "nav": {
     "skip": "본문으로 건너뛰기",
@@ -28,7 +29,7 @@
     "alsoFor": "{systems}용도 있습니다",
     "shotAlt": "Discord의 어두운 테마로 표시한 RustCord: 서버 채팅, 왼쪽에 채널 목록, 오른쪽에 멤버 목록",
     "lightTitle": "브라우저가 아닌, 프로세스 하나.",
-    "lightLede": "공식 앱과 Electron 기반 클라이언트는 완전한 Chromium 브라우저를 여러 프로세스로 실행합니다. RustCord는 OpenGL로 그리는 네이티브 프로그램 하나입니다.",
+    "lightLede": "공식 앱과 Electron 기반 클라이언트는 완전한 Chromium 브라우저를 여러 프로세스로 실행합니다. RustCord는 Windows에서는 Direct3D로, Linux와 macOS에서는 OpenGL로 그리는 네이티브 프로그램 하나입니다.",
     "statProcesses": "프로세스",
     "statProcessesNote": "로그인하는 동안에만 WebView2 추가",
     "statRam": "RAM, 백그라운드 대기 시",
@@ -118,6 +119,22 @@
     "allBuilds": "모든 릴리스, 베타, 체크섬은 [GitHub 릴리스 페이지](releases)에 있습니다.",
     "warnFake": "**RustCord는 이 페이지나 GitHub 릴리스에서만 다운로드하세요.** rustcord.net 등 RustCord를 제공하는 다른 사이트는 가짜이며, rustcord.net은 악성 코드를 퍼뜨립니다.",
     "warnTos": "RustCord는 비공식 앱이며 Discord가 만들거나 보증한 것이 아닙니다. 서드파티 클라이언트는 Discord [이용 약관](discordTerms)에 위배되며, 계정에 플래그가 지정될 수 있습니다. 사용에 따른 책임은 본인에게 있습니다."
+  },
+  "donate": {
+    "heading": "RustCord 후원하기",
+    "lede": "RustCord는 무료이며 광고도 유료 버전도 없습니다. 마음에 드신다면 개발 비용을 후원하실 수 있습니다.",
+    "button": "Buy Me a Coffee에서 후원하기",
+    "buttonNote": "결제는 Buy Me a Coffee에서 처리합니다. 계정은 필요하지 않습니다.",
+    "goal": "/ 목표 {goal}",
+    "barLabel": "지금까지의 후원금",
+    "topTitle": "후원 금액 순위",
+    "everyoneTitle": "후원해 주신 모든 분",
+    "unnamed": "이름을 공개하지 않은 후원: {count}",
+    "empty": "아직 후원이 없습니다. 첫 후원부터 목록에 표시됩니다.",
+    "names": "이름은 Buy Me a Coffee에 입력한 그대로 표시됩니다. 이름을 공개하고 싶지 않다면 그곳에서 이름을 비워 두거나 메시지를 비공개로 설정하세요. 새 후원은 몇 분 안에 표시됩니다.",
+    "help": "다른 방법으로 돕기: [GitHub에서 RustCord에 별표 주기](repo), [문제 신고하기](issues), [번역 개선하기](translations).",
+    "strip": "후원금은 개발에 사용됩니다.",
+    "stripButton": "후원하기"
   },
   "footer": {
     "label": "푸터",

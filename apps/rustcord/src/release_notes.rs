@@ -10,9 +10,9 @@
 
 /// The headings of Discord's change logs, each in its colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // (Not every release has all of them.)
 pub enum Kind {
     New,
-    #[allow(dead_code)] // (Not every release has one.)
     Improved,
     Fixed,
 }
@@ -32,23 +32,27 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.58",
+    version: "0.4.59",
     date: (2026, 12, 25),
     sections: &[
         Section {
-            kind: Kind::New,
+            kind: Kind::Improved,
             changes: &[
-                ("Game Mode.", "A blank window or one chat as plain text while a game is open. Turn it on in Settings → System."),
-                ("Select text across messages.", "Drag over several messages to copy them."),
-                ("A new Forward window.", "Recent chats first, with server icons and a preview of the picture."),
-                ("Five more plugins.", "CustomRPC, MusicRichPresence, BetterSessions, USRBG and FakeMessage, in Settings → Rencord Plugins."),
-                ("An app's sound through your microphone.", "In the settings of the MicSoundboard plugin. Not on macOS."),
+                ("Much less work for your PC.", "Reading a chat takes about a quarter of the processor time it took, and a 1080p stream about an eighth."),
+                ("Less memory.", "About 45 MB less with a chat open, and 80 MB less while you watch a stream."),
+                ("Quicker.", "Messages in the open channel show at once, and RustCord starts with half the work."),
+                ("Direct3D on Windows.", "Lighter than OpenGL, which still takes over by itself where Direct3D can't start."),
             ],
+        },
+        Section {
+            kind: Kind::New,
+            changes: &[("App icons.", "Five to pick from in Settings → Appearance: for the taskbar or Dock, the tray and RustCord's shortcuts.")],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Direct messages keep the right person.", "A chat no longer turns into one with yourself."),
+                ("Pictures from Win + V.", "A picture you pick from Windows' clipboard history goes into the message box."),
+                ("Your own profile card.", "Your profile effect and frame show when you click your name at the bottom left."),
             ],
         },
     ],

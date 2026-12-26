@@ -492,9 +492,10 @@ pub struct User {
     pub discriminator: Option<String>,
     pub avatar: Option<String>,
     pub bot: bool,
-    pub primary_guild: Option<PrimaryGuild>,
+    // (Boxed, as most have none: there is a user in every message.)
+    pub primary_guild: Option<Box<PrimaryGuild>>,
     /// Older name for `primary_guild`.
-    pub clan: Option<PrimaryGuild>,
+    pub clan: Option<Box<PrimaryGuild>>,
     pub avatar_decoration_data: Option<AvatarDecoration>,
     /// Nitro tier (only sent for your own account): 0 none, 1 Classic,
     /// 2 Nitro, 3 Basic.
@@ -506,7 +507,7 @@ pub struct User {
     pub system: bool,
     pub public_flags: u64,
     /// Shop cosmetics (nameplate).
-    pub collectibles: Option<Collectibles>,
+    pub collectibles: Option<Box<Collectibles>>,
     /// Nitro display name style (font, effect, colours).
     pub display_name_styles: Option<DisplayNameStyle>,
 }
@@ -1779,8 +1780,8 @@ pub struct Message {
     pub webhook_id: Option<Id>,
     pub flags: u64,
     /// "used /command" header on slash-command replies.
-    pub interaction_metadata: Option<InteractionMetadata>,
-    pub poll: Option<Poll>,
+    pub interaction_metadata: Option<Box<InteractionMetadata>>,
+    pub poll: Option<Box<Poll>>,
     /// An invite to someone's game or Spotify ("Listen Along"). (Boxed, as
     /// most messages have none: a pointer's room in each one.)
     pub activity: Option<Box<MessageActivity>>,
@@ -2083,7 +2084,7 @@ impl Message {
     /// Apply a (possibly partial) MESSAGE_UPDATE payload.
     pub fn apply_partial(&mut self, v: &Value) {
         if let Some(poll) = v.get("poll") {
-            if let Ok(poll) = Option::<Poll>::deserialize(poll) {
+            if let Ok(poll) = Option::<Box<Poll>>::deserialize(poll) {
                 self.poll = poll;
             }
         }

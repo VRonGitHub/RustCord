@@ -5,7 +5,11 @@ use discord::gateway::{self, GatewayCommand, GatewayEvent};
 use discord::model::{Id, Message, OutgoingMessage, ReactionEmoji, UserProfile};
 use discord::Http;
 use eframe::egui;
+use serde_json::Value;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
@@ -455,6 +459,27 @@ pub fn guild_subscription(guild: Id) -> serde_json::Value {
     })
 }
 
+/// How long events wait for a frame they can share with others.
+const TOGETHER: Duration = Duration::from_millis(100);
+
+/// The channel that is open in the window (0: none).
+static OPEN_CHANNEL: AtomicU64 = AtomicU64::new(0);
+
+/// Tells the network thread which channel is open in the window: what happens
+/// there is shown at once.
+pub fn set_open_channel(channel: Option<Id>) {
+    OPEN_CHANNEL.store(channel.map_or(0, |c| c.0), Relaxed);
+}
+
+/// How long something in the open channel waits for its frame: not at all,
+/// unless the last one is less than [`TOGETHER`] ago. `planned` is when that
+/// is, or was.
+fn soon(planned: &mut Option<Instant>, now: Instant) -> Duration {
+    let at = planned.map_or(now, |at| if at < now { now.max(at + TOGETHER) } else { at });
+    *planned = Some(at);
+    at - now
+}
+
 /// Sends events to the app. Events of a session carry its number
 /// (see `Command::Login`); the rest (Rich Presence) none.
 #[derive(Clone)]
@@ -471,16 +496,6 @@ impl Emitter {
         self.ctx.get()
     }
 
-    /// Asks the window for a frame (for callbacks off the async threads).
-    pub fn waker(&self) -> impl Fn() + Clone + Send + Sync + 'static {
-        let ctx = self.ctx.clone();
-        move || {
-            if let Some(ctx) = ctx.get() {
-                ctx.request_repaint();
-            }
-        }
-    }
-
     /// This emitter for one session's events.
     pub fn for_session(&self, session: u64) -> Self {
         Self { session: Some(session), ..self.clone() }
@@ -491,11 +506,12 @@ impl Emitter {
         // traffic (constant on a big account: presence changes from every
         // server, member list churn…) mustn't each cost one. Events that
         // change something you're likely looking at are drawn within
-        // 100 ms; the rest wait for the regular once-a-second frame.
-        // Replies to things you did still show immediately.
+        // 100 ms, the open channel's sooner; the rest wait for the regular
+        // once-a-second frame. Replies to things you did still show
+        // immediately.
         let delay = match &e {
-            Event::Gateway(GatewayEvent::Dispatch { name, .. }) => match name.as_str() {
-                "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(0),
+            Event::Gateway(GatewayEvent::Dispatch { name, data }) => match name.as_str() {
+                "READY" | "READY_SUPPLEMENTAL" | "RESUMED" | "VOICE_CHANNEL_EFFECT_SEND" | "APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE" => Some(Duration::ZERO),
                 "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" | "MESSAGE_ACK"
                 | "TYPING_START" | "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" | "THREAD_CREATE" | "THREAD_UPDATE" | "THREAD_DELETE" | "CHANNEL_PINS_UPDATE"
                 | "GUILD_CREATE" | "GUILD_DELETE" | "GUILD_MEMBERS_CHUNK" | "GUILD_MEMBER_LIST_UPDATE"
@@ -503,21 +519,29 @@ impl Emitter {
                 | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE"
                 | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE"
                 | "RELATIONSHIP_REMOVE" | "INTERACTION_FAILURE" | "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE"
-                | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(100),
-                n if n.starts_with("MESSAGE_REACTION") => Some(100),
+                | "SAVED_MESSAGE_CREATE" | "SAVED_MESSAGE_DELETE" => Some(Self::wait(data)),
+                n if n.starts_with("MESSAGE_REACTION") => Some(Self::wait(data)),
                 // PRESENCE_UPDATE, GUILD_MEMBER_UPDATE, SESSIONS_REPLACE,
                 // settings, role and emoji changes…
                 _ => None,
             },
-            _ => Some(0),
+            _ => Some(Duration::ZERO),
         };
         let _ = self.tx.send((self.session, e));
         // (Before the window exists, its first frame picks the events up.)
-        let Some(ctx) = self.ctx.get() else { return };
-        match delay {
-            Some(0) => ctx.request_repaint(),
-            Some(ms) => ctx.request_repaint_after(std::time::Duration::from_millis(ms)),
-            None => {}
+        if let (Some(ctx), Some(delay)) = (self.ctx.get(), delay) {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    /// How long an event that may show in the window waits for its frame.
+    fn wait(data: &Value) -> Duration {
+        static PLANNED: Mutex<Option<Instant>> = Mutex::new(None);
+        let open = OPEN_CHANNEL.load(Relaxed);
+        match PLANNED.lock() {
+            // (No less than a moment: asked for one right now, egui draws two.)
+            Ok(mut planned) if open != 0 && Id::from_value(&data["channel_id"]) == Some(Id(open)) => soon(&mut planned, Instant::now()).max(Duration::from_millis(1)),
+            _ => TOGETHER,
         }
     }
 }
@@ -635,7 +659,6 @@ const REL_BACKOFF: std::time::Duration = std::time::Duration::from_secs(30);
 /// clicked) got an account locked by Discord until its password was reset.
 /// A captcha or an account error drops the rest of the queue.
 async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
-    use std::time::Instant;
     let mut recent: VecDeque<Instant> = VecDeque::new();
     let mut last: Option<Instant> = None;
     let mut backoff_until: Option<Instant> = None;
@@ -757,7 +780,6 @@ const INVITE_GAP: std::time::Duration = std::time::Duration::from_millis(1200);
 /// makes (and they could arrive out of order). Messages with files skip the
 /// queue (see `Command::Send`), so a big upload doesn't hold up the chat.
 async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
-    use std::time::Instant;
     let mut last_invite: Option<Instant> = None;
     while let Some(SendJob { http, em, kind }) = rx.recv().await {
         match kind {
@@ -1499,7 +1521,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
                 // Other people's cameras: the app reads their pictures from here.
                 let feeds = handle.camera_feeds();
-                feeds.set_wake(em.waker());
+                feeds.set_wake(eframe::new_picture);
                 em.emit(Event::CameraFeeds(feeds));
                 call = Some(handle);
                 call_gen = gen;
@@ -1747,7 +1769,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Ok(None)
                     }
                     Some(device) => {
-                        let wake = em.waker();
                         // Opening a camera takes up to a second: off the async threads. A camera
                         // another preview just let go of can need a moment, hence the retries.
                         let opened = tokio::task::spawn_blocking(move || {
@@ -1761,8 +1782,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                                 if attempt > 0 {
                                     std::thread::sleep(std::time::Duration::from_millis(400));
                                 }
-                                let wake = wake.clone();
-                                match voice::Camera::open(&device, wake) {
+                                match voice::Camera::open(&device, eframe::new_picture) {
                                     Ok(camera) => return Ok(camera),
                                     Err(e) => last = e,
                                 }
@@ -2049,20 +2069,20 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 }
             }
             Command::GoLiveConnect { gen, cfg, source, quality, audio } => {
-                let (em2, wake) = (em.clone(), em.waker());
+                let em2 = em.clone();
                 match &call {
                     Some(c) => {
-                        let h = c.start_stream(cfg, source, quality, audio, tokio::runtime::Handle::current(), wake, move |e| em2.emit(Event::Stream(gen, e)));
+                        let h = c.start_stream(cfg, source, quality, audio, tokio::runtime::Handle::current(), eframe::new_picture, move |e| em2.emit(Event::Stream(gen, e)));
                         em.emit(Event::StreamHandle(gen, Some(std::sync::Arc::new(h)), None));
                     }
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
                 }
             }
             Command::WatchConnect { gen, cfg } => {
-                let (em2, wake) = (em.clone(), em.waker());
+                let em2 = em.clone();
                 match &call {
                     Some(c) => {
-                        let h = c.watch_stream(cfg, tokio::runtime::Handle::current(), wake, move |e| em2.emit(Event::Stream(gen, e)));
+                        let h = c.watch_stream(cfg, tokio::runtime::Handle::current(), eframe::new_picture, move |e| em2.emit(Event::Stream(gen, e)));
                         em.emit(Event::StreamHandle(gen, None, Some(std::sync::Arc::new(h))));
                     }
                     None => em.emit(Event::Stream(gen, voice::StreamEvent::Disconnected { reason: Some("you're not connected to voice".into()) })),
@@ -2768,6 +2788,17 @@ mod tests {
         let at = toggles.deadline().unwrap();
         assert!(toggles.send_now(at));
         assert_eq!(toggles.deadline(), None);
+    }
+
+    #[test]
+    fn the_open_channel_s_events_share_frames_only_when_they_come_fast() {
+        let start = std::time::Instant::now();
+        let mut planned = None;
+        let mut waits = |ms| super::soon(&mut planned, start + std::time::Duration::from_millis(ms)).as_millis();
+        assert_eq!(waits(0), 0, "the first shows at once");
+        assert_eq!([10, 50, 100].map(&mut waits), [90, 50, 0], "those right after it, together");
+        assert_eq!([101, 150].map(&mut waits), [99, 50], "and so on");
+        assert_eq!(waits(400), 0, "until it is quiet for a while");
     }
 
     #[test]

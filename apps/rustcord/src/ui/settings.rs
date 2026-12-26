@@ -2698,7 +2698,12 @@ impl RustCord {
         }
 
         section(ui, t, 2, "App Icon");
-        note(ui, t, "RustCord has one app icon.");
+        note(ui, t, "Choose which icon RustCord uses.");
+        if let Some(icon) = super::app_icon::picker(ui, t, &self.prefs.app_icon) {
+            self.prefs.app_icon = icon;
+            self.save_prefs();
+            self.apply_app_icon();
+        }
 
         section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");
@@ -3242,7 +3247,7 @@ impl RustCord {
                 // Under the pointer, a × on the last key's corner takes
                 // the shortcut away.
                 let at = Rect::from_center_size(area.right_top(), egui::Vec2::splat(16.0));
-                if ui.rect_contains_pointer(area.union(at)) {
+                if eframe::pointer_over(ui, area.union(at)) {
                     let r = ui.interact(at, ui.id().with(("keybind_remove", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove Keybind"));
                     ui.painter().circle_filled(at.center(), 8.0, if r.hovered() { t.danger } else { t.interactive_normal });
                     let c = if r.hovered() { Color32::WHITE } else { t.bg_primary };

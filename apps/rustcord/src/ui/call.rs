@@ -610,7 +610,7 @@ impl RustCord {
         // without its picture looked like the streamer's own a second time).
         let on_stage = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
         let watched: Vec<(Id, Option<egui::TextureHandle>)> =
-            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.clone())).collect();
+            self.watching.iter().filter(|w| w.channel == channel).map(|w| (w.streamer, w.frame.drawn(&ctx))).collect();
         let in_this_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);
         for tile in tiles.iter_mut() {
             if !tile.screen {
@@ -782,7 +782,7 @@ impl RustCord {
         if previews.channel != Some(channel) || previews.shown.is_empty() || self.voice_ui.prefs.message_previews_off.contains(&channel.0) {
             return false;
         }
-        let held = previews.drawn.is_some_and(|r| ui.rect_contains_pointer(r));
+        let held = previews.drawn.is_some_and(|r| eframe::pointer_over(ui, r));
         let left = previews.until.map(|u| u.saturating_duration_since(std::time::Instant::now()));
         if left.is_none_or(|d| d.is_zero()) && !held {
             self.golive_ui.message_previews.clear();
@@ -1171,7 +1171,7 @@ fn watch_button_rects(rect: Rect, beside: bool) -> (Rect, Option<Rect>, bool) {
 /// while you watch it there, or "Start watching multiple streams" beside
 /// Watch Stream.
 fn tile_buttons(ui: &mut Ui, rect: Rect, tile: &Tile, active: bool) -> Option<TileAct> {
-    let hovered = ui.rect_contains_pointer(rect);
+    let hovered = eframe::pointer_over(ui, rect);
     if !tile.screen {
         if !hovered || !active || tile.ringing {
             return None;
@@ -1302,7 +1302,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         crate::golive::paint_live(&p, pos2(rect.left() + 12.0, rect.top() + 20.0), 11.0);
         // Someone else's stream: always show "Watch Stream" on full tiles, and on hover in compact strips
         // (the pointer may be on the button beside it).
-        if !tile.me && !watched && (rect.height() >= 130.0 || ui.rect_contains_pointer(rect)) {
+        if !tile.me && !watched && (rect.height() >= 130.0 || eframe::pointer_over(ui, rect)) {
             let (b, _, compact) = watch_button_rects(rect, tile.beside);
             p.rect_filled(b, 10.0, Color32::from_black_alpha(if resp.hovered() { 225 } else { 175 }));
             p.rect_stroke(b, 10.0, Stroke::new(1.0_f32, rgba(255, 255, 255, if resp.hovered() { 70 } else { 28 })));
