@@ -1,5 +1,6 @@
-//! Unicode emoji detection and Twemoji image URLs (what Discord itself uses),
-//! since egui can't render colour emoji fonts.
+//! Unicode emoji detection and emoji picture URLs: macOS's own Apple Color
+//! Emoji font where it has the glyph, and Discord's Twemoji elsewhere (since
+//! egui can't render colour emoji fonts itself).
 
 /// (17.x has Unicode 16 and 17's emoji; 15.1 showed those as broken images.)
 const TWEMOJI_BASE: &str = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@17.0.2/assets/72x72";
@@ -57,7 +58,7 @@ const RETRY_FAILED: std::time::Duration = std::time::Duration::from_secs(120);
 
 static TEXT_EMOJI: std::sync::Mutex<Option<TextEmoji>> = std::sync::Mutex::new(None);
 
-/// Draw the emoji in every text as Twemoji pictures. Call once at startup.
+/// Draw the emoji in every text as pictures. Call once at startup.
 pub fn install_text_emoji(ctx: &eframe::egui::Context) {
     // The renderer asks while the context is locked, so a first sighting
     // can't request the repaint that loads it: a helper thread does.
@@ -327,9 +328,19 @@ pub fn qualified(emoji: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// Image for an emoji sequence: Discord's Twemoji, as in its own clients.
+/// URI prefix for an emoji picture drawn natively (on macOS, with the
+/// system's Apple Color Emoji font).
+pub const APPLE_EMOJI_PREFIX: &str = "appleemoji://";
+
+/// Image for an emoji sequence: native Apple emoji on macOS, and Discord's
+/// Twemoji elsewhere (or when macOS doesn't have that emoji yet).
 pub fn twemoji_url(seq: &str) -> String {
-    let url = twemoji_png(seq);
+    let code = twemoji_code(seq);
+    #[cfg(target_os = "macos")]
+    if apple::supports(&code) {
+        return format!("{APPLE_EMOJI_PREFIX}{code}");
+    }
+    let url = format!("{TWEMOJI_BASE}/{code}.png");
     if ANY_MISSING.load(std::sync::atomic::Ordering::Relaxed) && MISSING.lock().is_ok_and(|m| m.as_ref().is_some_and(|m| m.contains(&url))) {
         // (Up to the first joiner; failing that, the first character alone.)
         let head = seq.split('\u{200D}').next().unwrap_or(seq);
@@ -348,6 +359,12 @@ pub fn twemoji_url(seq: &str) -> String {
 /// selectors people's keyboards add or leave out (🤷‍♂ vs 🤷‍♂️) are dropped
 /// and put back the way Twemoji names its files.
 pub fn twemoji_png(seq: &str) -> String {
+    format!("{TWEMOJI_BASE}/{}.png", twemoji_code(seq))
+}
+
+/// The codepoint sequence Twemoji names a file with, also the key in an
+/// `appleemoji://` picture URI.
+fn twemoji_code(seq: &str) -> String {
     let cps: Vec<u32> = seq.chars().map(|c| c as u32).filter(|c| !matches!(c, 0xFE0F | 0xFE0E)).collect();
     let zwj = cps.contains(&0x200D);
     let mut code: Vec<String> = Vec::with_capacity(cps.len() + 2);
@@ -358,7 +375,143 @@ pub fn twemoji_png(seq: &str) -> String {
             code.push("fe0f".into());
         }
     }
-    format!("{TWEMOJI_BASE}/{}.png", code.join("-"))
+    code.join("-")
+}
+
+/// Turn an `appleemoji://` key back into the emoji's text.
+#[cfg(target_os = "macos")]
+fn emoji_from_code(code: &str) -> Option<String> {
+    code.split('-').map(|h| u32::from_str_radix(h, 16).ok().and_then(char::from_u32)).collect()
+}
+
+/// Render one emoji (its codepoint key, as in an `appleemoji://` URI) as a
+/// native macOS Apple Color Emoji picture.
+#[cfg(target_os = "macos")]
+pub fn apple_emoji_image(code: &str) -> Result<eframe::egui::ColorImage, String> {
+    apple::render(code)
+}
+
+/// (Other platforms never ask for one; the URI only exists on macOS.)
+#[cfg(not(target_os = "macos"))]
+pub fn apple_emoji_image(_code: &str) -> Result<eframe::egui::ColorImage, String> {
+    Err("native Apple emoji are only available on macOS".into())
+}
+
+/// Rasterizing Apple Color Emoji through CoreText/CoreGraphics.
+#[cfg(target_os = "macos")]
+mod apple {
+    use super::*;
+    use objc2_core_foundation::{CFAttributedString, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect};
+    use objc2_core_graphics::{
+        kCGColorSpaceSRGB, CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
+    };
+    use objc2_core_text::{kCTFontAttributeName, CTFont, CTLine, CTLineBoundsOptions};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+
+    /// Pixel size of the rendered emoji texture (Twemoji's files are 72 px).
+    const SIZE: usize = 72;
+
+    fn font() -> CFRetained<CTFont> {
+        thread_local! {
+            static FONT: RefCell<Option<CFRetained<CTFont>>> = const { RefCell::new(None) };
+        }
+        FONT.with(|cached| {
+            let mut cached = cached.borrow_mut();
+            cached
+                .get_or_insert_with(|| unsafe {
+                    let name = CFString::from_str("Apple Color Emoji");
+                    CTFont::with_name(&name, SIZE as f64, std::ptr::null())
+                })
+                .clone()
+        })
+    }
+
+    fn line(font: &CTFont, text: &str) -> Option<CFRetained<CTLine>> {
+        let string = CFString::from_str(text);
+        let value: &CFType = font.as_ref();
+        let key = unsafe { kCTFontAttributeName };
+        let attributes = CFDictionary::<CFString, CFType>::from_slices(&[key], &[value]);
+        let attributed = unsafe { CFAttributedString::new(None, Some(&string), Some(attributes.as_opaque())) }?;
+        Some(unsafe { CTLine::with_attributed_string(&attributed) })
+    }
+
+    /// Whether Apple Color Emoji actually draws the whole text as one emoji
+    /// glyph (not a fallback/missing box, and not separate component emoji).
+    fn line_supported(font: &CTFont, text: &str, line: &CTLine) -> bool {
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        if units.is_empty() {
+            return false;
+        }
+        let mut glyphs = vec![0u16; units.len()];
+        let mapped = unsafe {
+            font.glyphs_for_characters(
+                NonNull::new_unchecked(units.as_mut_ptr()),
+                NonNull::new_unchecked(glyphs.as_mut_ptr()),
+                units.len() as _,
+            )
+        };
+        mapped && unsafe { line.glyph_count() } == 1
+    }
+
+    /// Whether the installed macOS has this emoji (newer Unicode emoji stay
+    /// Twemoji instead of showing a missing-glyph box).
+    pub fn supports(code: &str) -> bool {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(Default::default);
+        if let Some(supported) = cache.lock().ok().and_then(|c| c.get(code).copied()) {
+            return supported;
+        }
+        let ok = emoji_from_code(code).is_some_and(|text| {
+            let font = font();
+            line(&font, &text).is_some_and(|line| line_supported(&font, &text, &line))
+        });
+        if let Ok(mut c) = cache.lock() {
+            c.insert(code.to_string(), ok);
+        }
+        ok
+    }
+
+    pub fn render(code: &str) -> Result<eframe::egui::ColorImage, String> {
+        let text = emoji_from_code(code).ok_or_else(|| "invalid emoji codepoint key".to_string())?;
+        let font = font();
+        let line = line(&font, &text).ok_or_else(|| "could not shape emoji".to_string())?;
+        if !line_supported(&font, &text, &line) {
+            return Err(format!("Apple Color Emoji has no glyph for {code}"));
+        }
+        let bounds: CGRect = unsafe { line.bounds_with_options(CTLineBoundsOptions::UseGlyphPathBounds) };
+        if !(bounds.size.width > 0.0 && bounds.size.height > 0.0) {
+            return Err("emoji has empty bounds".into());
+        }
+        let mut rgba = vec![0u8; SIZE * SIZE * 4];
+        {
+            let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
+                .ok_or_else(|| "no sRGB color space".to_string())?;
+            // (Premultiplied RGBA in memory, what egui's ColorImage expects.)
+            let info = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+            let ctx = unsafe {
+                CGBitmapContextCreate(
+                    rgba.as_mut_ptr().cast(),
+                    SIZE,
+                    SIZE,
+                    8,
+                    SIZE * 4,
+                    Some(&space),
+                    info,
+                )
+            }
+            .ok_or_else(|| "could not create bitmap context".to_string())?;
+            let position = CGPoint {
+                x: (SIZE as f64 - bounds.size.width) / 2.0 - bounds.origin.x,
+                y: (SIZE as f64 - bounds.size.height) / 2.0 - bounds.origin.y,
+            };
+            CGContext::set_text_position(Some(&ctx), position.x, position.y);
+            unsafe { line.draw(&ctx) };
+        }
+        Ok(eframe::egui::ColorImage::from_rgba_premultiplied([SIZE, SIZE], &rgba))
+    }
 }
 
 #[cfg(test)]
@@ -407,6 +560,32 @@ mod tests {
         assert!(twemoji_png("\u{1F441}\u{FE0F}\u{200D}\u{1F5E8}\u{FE0F}").ends_with("/1f441-200d-1f5e8.png"));
         assert!(twemoji_png("\u{1F469}\u{200D}\u{2764}\u{200D}\u{1F468}").ends_with("/1f469-200d-2764-fe0f-200d-1f468.png"));
         assert!(twemoji_png("1\u{FE0F}\u{20E3}").ends_with("/31-20e3.png"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_apple_emoji_renders() {
+        assert_eq!(twemoji_url("😂"), format!("{APPLE_EMOJI_PREFIX}1f602"));
+        assert_eq!(twemoji_url("👨‍💻"), format!("{APPLE_EMOJI_PREFIX}1f468-200d-1f4bb"));
+        assert_eq!(twemoji_url("👍🏽"), format!("{APPLE_EMOJI_PREFIX}1f44d-1f3fd"));
+        assert_eq!(twemoji_url("🇨🇿"), format!("{APPLE_EMOJI_PREFIX}1f1e8-1f1ff"));
+        assert_eq!(twemoji_url("1️⃣"), format!("{APPLE_EMOJI_PREFIX}31-20e3"));
+        assert_eq!(twemoji_url("❤️"), format!("{APPLE_EMOJI_PREFIX}2764"));
+        assert_eq!(twemoji_url("🏳️‍🌈"), format!("{APPLE_EMOJI_PREFIX}1f3f3-fe0f-200d-1f308"));
+        assert_eq!(twemoji_url("👨‍👩‍👧‍👦"), format!("{APPLE_EMOJI_PREFIX}1f468-200d-1f469-200d-1f467-200d-1f466"));
+        // (An emoji Apple's font doesn't have yet stays Twemoji.)
+        assert!(twemoji_url("🫩").ends_with("/1fae9.png"));
+        assert!(twemoji_url("🪉").ends_with("/1fa89.png"));
+        let image = apple_emoji_image("1f602").expect("Apple Color Emoji should draw 😂");
+        assert_eq!(image.size, [72, 72]);
+        let opaque = image.pixels.iter().filter(|p| p.a() > 200).count();
+        assert!(opaque > 1000, "only {opaque} opaque pixels");
+        assert!(
+            image.pixels.iter().any(|p| p.a() > 240 && p.r() > 200 && p.g() > 150 && p.b() < 120),
+            "the grinning face should have its yellow colour"
+        );
+        // (Not an emoji character: the font must not claim it.)
+        assert!(!apple::supports("10ffff"));
     }
 
     #[test]

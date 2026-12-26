@@ -29,9 +29,12 @@ const BYTES_TTL: Duration = Duration::from_secs(30);
 const TEXTURE_TTL: Duration = Duration::from_secs(45);
 const EMOJI_TTL: Duration = Duration::from_secs(600);
 
-/// Windows-rendered or Discord custom emoji.
+/// Windows-rendered, native Apple or Discord custom emoji.
 fn is_emoji(uri: &str) -> bool {
-    uri.starts_with("winemoji://") || uri.contains("/emojis/") || uri.contains("twemoji")
+    uri.starts_with("winemoji://")
+        || uri.starts_with(crate::emoji::APPLE_EMOJI_PREFIX)
+        || uri.contains("/emojis/")
+        || uri.contains("twemoji")
 }
 
 enum Entry {
@@ -101,15 +104,37 @@ pub struct FastImages {
 /// take a hundred times longer, as it did first come, first served.
 type Jobs = Arc<(Mutex<Vec<Job>>, std::sync::Condvar)>;
 
-/// A file to decode: its address, bytes, and (for an SVG) the size to draw it at.
-type Job = (String, Arc<[u8]>, SizeHint);
+/// A picture to decode: its address, what to decode, and (for an SVG) the
+/// size to draw it at.
+struct Job {
+    uri: String,
+    data: JobData,
+    hint: SizeHint,
+}
+
+enum JobData {
+    /// Downloaded file bytes.
+    Bytes(Arc<[u8]>),
+    /// An emoji's codepoint key, drawn with macOS's Apple Color Emoji.
+    AppleEmoji(String),
+}
+
+impl JobData {
+    /// Decode the smallest first: emoji and little avatars ahead of big files.
+    fn weight(&self) -> usize {
+        match self {
+            JobData::Bytes(bytes) => bytes.len(),
+            JobData::AppleEmoji(_) => 0,
+        }
+    }
+}
 
 /// The next picture to decode (the smallest), waiting for one if none is queued.
 fn next_job(jobs: &Jobs) -> Job {
     let (queue, ready) = &**jobs;
     let mut q = queue.lock().expect("decode queue");
     loop {
-        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].1.len()) {
+        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].data.weight()) {
             return q.swap_remove(i);
         }
         q = ready.wait(q).expect("decode queue");
@@ -221,7 +246,7 @@ impl FastImages {
         for i in 0..2 {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
-                let (uri, bytes, hint) = next_job(&jobs);
+                let Job { uri, data, hint } = next_job(&jobs);
                 let wanted = cache.lock().is_ok_and(|mut c| match c.get(&uri) {
                     Some(Decoded::Pending(asked)) if asked.elapsed() < UNWANTED_AFTER => true,
                     Some(Decoded::Pending(_)) => {
@@ -236,23 +261,26 @@ impl FastImages {
                     ctx.request_repaint();
                     continue;
                 }
-                let decoded = survive_panic("picture", || {
-                    if is_svg(&uri) {
-                        return crate::svg::rasterize(&bytes, hint);
+                let decoded = survive_panic("picture", || match &data {
+                    JobData::AppleEmoji(code) => crate::emoji::apple_emoji_image(code),
+                    JobData::Bytes(bytes) => {
+                        if is_svg(&uri) {
+                            return crate::svg::rasterize(bytes, hint);
+                        }
+                        let picture = decode_limited(bytes).map_err(|e| e.to_string())?;
+                        let rgba = match fit_of(&uri) {
+                            Some(box_size) => shrink_to_cover(picture, box_size),
+                            None => picture,
+                        }
+                        .into_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        // An avatar: its dominant colour, for profiles without a
+                        // banner; an invite's picture: the two it's shaded with.
+                        if crate::palette::wants(&uri) {
+                            crate::palette::remember(&uri, crate::palette::pair(rgba.as_raw(), size[0], size[1]));
+                        }
+                        Ok(rgba_into_image(size, rgba.into_raw()))
                     }
-                    let picture = decode_limited(&bytes).map_err(|e| e.to_string())?;
-                    let rgba = match fit_of(&uri) {
-                        Some(box_size) => shrink_to_cover(picture, box_size),
-                        None => picture,
-                    }
-                    .into_rgba8();
-                    let size = [rgba.width() as usize, rgba.height() as usize];
-                    // An avatar: its dominant colour, for profiles without a
-                    // banner; an invite's picture: the two it's shaded with.
-                    if crate::palette::wants(&uri) {
-                        crate::palette::remember(&uri, crate::palette::pair(rgba.as_raw(), size[0], size[1]));
-                    }
-                    Ok(rgba_into_image(size, rgba.into_raw()))
                 });
                 let decoded = match decoded {
                     Ok(image) => Decoded::Ready(Arc::new(image), Instant::now()),
@@ -263,7 +291,7 @@ impl FastImages {
                         c.insert(uri, decoded);
                     }
                 }
-                drop(bytes);
+                drop(data);
                 crate::diagnostics::tidy_this_thread();
                 crate::diagnostics::release_this_threads_memory();
                 ctx.request_repaint();
@@ -280,9 +308,10 @@ impl ImageLoader for FastImages {
 
     fn load(&self, ctx: &egui::Context, uri: &str, hint: SizeHint) -> ImageLoadResult {
         let web = uri.starts_with("https://");
+        let apple = uri.strip_prefix(crate::emoji::APPLE_EMOJI_PREFIX);
         // The player's frames aren't this loader's. (A GIF is: its first frame.)
         let video_frame = crate::video::split_frame_uri(uri).is_some();
-        if !web || video_frame {
+        if (!web && apple.is_none()) || video_frame {
             return Err(LoadError::NotSupported);
         }
         match self.cache.lock().expect("decoded").get_mut(uri) {
@@ -297,12 +326,27 @@ impl ImageLoader for FastImages {
             Some(Decoded::Failed(e)) => return Err(LoadError::Loading(e.clone())),
             None => {}
         }
+        if let Some(code) = apple {
+            self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending(Instant::now()));
+            let (queue, ready) = &*self.jobs;
+            queue.lock().expect("decode queue").push(Job {
+                uri: uri.to_string(),
+                data: JobData::AppleEmoji(code.to_string()),
+                hint,
+            });
+            ready.notify_one();
+            return Ok(ImagePoll::Pending { size: None });
+        }
         match ctx.try_load_bytes(uri)? {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
                 self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending(Instant::now()));
                 let (queue, ready) = &*self.jobs;
-                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes), hint));
+                queue.lock().expect("decode queue").push(Job {
+                    uri: uri.to_string(),
+                    data: JobData::Bytes(shared_bytes(bytes)),
+                    hint,
+                });
                 ready.notify_one();
                 Ok(ImagePoll::Pending { size: None })
             }
@@ -315,7 +359,7 @@ impl ImageLoader for FastImages {
         }
         // (And its queued copy of the file, if it was still waiting.)
         if let Ok(mut q) = self.jobs.0.lock() {
-            q.retain(|(u, _, _)| u != uri);
+            q.retain(|job| job.uri != uri);
         }
     }
 
@@ -1092,10 +1136,19 @@ mod decode_order_tests {
     fn the_smallest_picture_is_decoded_first() {
         let jobs: Jobs = Default::default();
         for (name, size) in [("banner", 900), ("avatar", 9), ("picture", 90)] {
-            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size]), SizeHint::default()));
+            jobs.0.lock().unwrap().push(Job {
+                uri: name.to_string(),
+                data: JobData::Bytes(Arc::from(vec![0u8; size])),
+                hint: SizeHint::default(),
+            });
         }
-        let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
-        assert_eq!(order, ["avatar", "picture", "banner"]);
+        jobs.0.lock().unwrap().push(Job {
+            uri: "emoji".to_string(),
+            data: JobData::AppleEmoji("1f602".to_string()),
+            hint: SizeHint::default(),
+        });
+        let order: Vec<String> = (0..4).map(|_| next_job(&jobs).uri).collect();
+        assert_eq!(order, ["emoji", "avatar", "picture", "banner"]);
     }
 }
 
