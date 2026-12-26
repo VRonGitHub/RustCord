@@ -263,6 +263,38 @@ pub struct ComposeTools {
     pub recent_stickers: Option<Vec<Id>>,
 }
 
+impl ComposeTools {
+    /// Whether the message box of `ch` was clicked away from and nothing else
+    /// has the keyboard, a dialog over the chat included.
+    pub fn back_in(&self, ctx: &egui::Context, ch: Id) -> bool {
+        self.blurred == Some(ch) && self.upload_edit.is_none() && !crate::ui::covered(ctx) && ctx.memory(|m| m.focused().is_none())
+    }
+}
+
+#[cfg(test)]
+mod back_in_tests {
+    use super::*;
+
+    #[test]
+    fn a_paste_goes_back_into_the_box_but_not_behind_a_dialog() {
+        let compose = ComposeTools { blurred: Some(Id(1)), ..Default::default() };
+        let back_in = |ch: u64, under: &dyn Fn(&egui::Context)| {
+            let (ctx, mut back) = (egui::Context::default(), false);
+            for _ in 0..3 {
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0)));
+                let _ = ctx.run(egui::RawInput { screen_rect, ..Default::default() }, |ctx| {
+                    back = compose.back_in(ctx, Id(ch));
+                    under(ctx);
+                });
+            }
+            back
+        };
+        assert!(back_in(1, &|_| {}));
+        assert!(!back_in(2, &|_| {}), "another channel's box");
+        assert!(!back_in(1, &|ctx| drop(crate::style::backdrop(ctx, "dim", egui::Order::Foreground, 170))), "a dialog covers it");
+    }
+}
+
 /// An "@word" being typed in a message box: where it is (in characters,
 /// from the "@" to the caret) and the word so far.
 #[derive(Clone, Debug, PartialEq)]

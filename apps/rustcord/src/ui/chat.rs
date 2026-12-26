@@ -6888,7 +6888,7 @@ impl RustCord {
     /// Whether typing or pasting now goes back into the message box of `ch`:
     /// it was clicked away from, and nothing else has the keyboard.
     fn back_in_composer(&self, ui: &Ui, ch: Id) -> bool {
-        self.compose.blurred == Some(ch) && self.editing.is_none() && self.compose.upload_edit.is_none() && ui.memory(|m| m.focused().is_none())
+        self.editing.is_none() && self.compose.back_in(ui.ctx(), ch)
     }
 
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
