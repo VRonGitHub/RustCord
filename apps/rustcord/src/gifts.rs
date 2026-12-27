@@ -293,7 +293,8 @@ const WINDOW: Duration = Duration::from_secs(2);
 /// Codes that may turn out not to exist within the hour.
 const MOST_MISSING: usize = 30;
 const HOUR: Duration = Duration::from_secs(3600);
-/// How long lookups wait after one got no answer.
+/// How long lookups wait after one got no answer: twice as long each time in
+/// a row, up to an hour.
 const NO_ANSWER_WAIT: Duration = Duration::from_secs(30);
 
 /// The gift window: what's being claimed, and how far that is.
@@ -327,6 +328,8 @@ pub struct Gifts {
     /// When the current two-second window started, and how many started in it.
     started: Option<(Instant, u32)>,
     paused_until: Option<Instant>,
+    /// How often in a row there was no answer.
+    unanswered: u32,
     /// When codes turned out not to exist, oldest first.
     missing: VecDeque<Instant>,
     /// Claims on their way: whether the plugin made them.
@@ -422,20 +425,28 @@ impl Gifts {
         };
         match state {
             Some(state) => {
+                self.unanswered = 0;
                 self.known.insert(code.to_string(), state);
             }
             None => {
-                // No answer to go by: asked again after a while.
-                let wait = match answer {
-                    Answer::Status {
-                        retry_after: Some(s),
-                        ..
-                    } if s.is_finite() && *s > 0.0 => {
-                        Duration::from_secs_f64(s.min(3600.0)).max(NO_ANSWER_WAIT)
+                // No answer to go by: asked again after a while. (The ones
+                // asked together count once.)
+                if self.paused_until.is_none_or(|until| until <= now) {
+                    self.unanswered += 1;
+                }
+                let doubled = self.unanswered.saturating_sub(1).min(7);
+                let mut wait = (NO_ANSWER_WAIT * (1 << doubled)).min(HOUR);
+                if let Answer::Status {
+                    retry_after: Some(s),
+                    ..
+                } = answer
+                {
+                    if s.is_finite() && *s > 0.0 {
+                        wait = wait.max(Duration::from_secs_f64(s.min(3600.0)));
                     }
-                    _ => NO_ANSWER_WAIT,
-                };
-                self.paused_until = Some(now + wait);
+                }
+                // (Discord may have asked one of them to wait longer.)
+                self.paused_until = self.paused_until.max(Some(now + wait));
                 self.known.remove(code);
             }
         }
@@ -677,6 +688,36 @@ mod tests {
             (vec![], Some(Duration::from_secs(30)))
         );
         assert_eq!(gifts.due(t + Duration::from_secs(91)).0.len(), 1);
+        // One asked with it that got no answer doesn't cut the wait short.
+        gifts.answered("a", &Answer::Held, t + Duration::from_secs(1));
+        assert_eq!(
+            gifts.due(t + Duration::from_secs(60)).1,
+            Some(Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn lookups_without_an_answer_get_rarer() {
+        let mut gifts = Gifts {
+            here: vec![seen("a"), seen("b")],
+            ..Default::default()
+        };
+        let mut now = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..9 {
+            assert_eq!(gifts.due(now).0.len(), 2);
+            gifts.answered("a", &Answer::Held, now);
+            gifts.answered("b", &Answer::Held, now);
+            let wait = gifts.due(now).1.unwrap();
+            waits.push(wait.as_secs());
+            now += wait;
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1920, 3600, 3600]);
+        // Discord answers again: the next silence starts over.
+        assert_eq!(gifts.due(now).0.len(), 2);
+        gifts.answered("a", &ok(nitro("a")), now);
+        gifts.answered("b", &Answer::Held, now);
+        assert_eq!(gifts.due(now).1, Some(NO_ANSWER_WAIT));
     }
 
     #[test]

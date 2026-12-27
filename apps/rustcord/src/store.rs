@@ -1911,19 +1911,31 @@ impl Store {
         Self::channel_label(c).into()
     }
 
+    /// "Show All Channels" off in a Community server: your channel list holds
+    /// only the channels and categories you picked. (A server that is no
+    /// Community has no such choice, whatever is left of one: as in Discord,
+    /// all its channels show.)
+    pub fn picks_channels(&self, gid: Id) -> bool {
+        self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0)
+            && self.guilds.get(&gid).is_some_and(|g| g.guild.has_feature("COMMUNITY"))
+    }
+
     /// Filter before comparing. Permission changes matter when they change
     /// which channels are visible or whether an empty category is shown.
     fn channel_inputs(&self, gid: Id) -> impl Iterator<Item = (RowShape, std::borrow::Cow<'_, str>)> {
         let hide_muted = self.hide_muted.contains(&gid);
-        let opt_in = self.guild_notify.get(&gid).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0);
+        let opt_in = self.picks_channels(gid);
         let picked = move |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+        // (Discord lists the voice channels you didn't pick too, while
+        // someone is in them: a bot's temporary ones can't be picked at all.)
+        let in_use = move |c: &Channel| channel_kind::is_voice(c.kind) && self.voice.get(&c.id).is_some_and(|users| !users.is_empty());
         let base = self.base_perms(gid);
         let channels = self.guild_channel_ids(gid).filter_map(move |id| {
             let c = self.channels.get(&id)?;
             let category = c.kind == channel_kind::GUILD_CATEGORY;
             if !channel_kind::is_listed(c.kind) || (!self.show_hidden && c.flags & Channel::FLAG_OBFUSCATED != 0)
                 || (hide_muted && self.muted_channels.contains(&id))
-                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked))
+                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked) && !in_use(c))
             {
                 return None;
             }
@@ -4847,7 +4859,7 @@ mod tests {
         let mut store = Store::default();
         store.me = Some(User { id: Id(1), ..Default::default() });
         let gid = store.upsert_guild(&json!({
-            "id":"500", "name":"Server", "owner_id":"2",
+            "id":"500", "name":"Server", "owner_id":"2", "features":["COMMUNITY"],
             "roles":[{"id":"500", "name":"@everyone", "permissions":"1024", "position":0}],
             "channels":[
                 {"id":"30", "type":4, "name":"Category"},
@@ -4865,6 +4877,38 @@ mod tests {
         assert!(store.channel_rows_shared(gid).is_empty());
         store.channel_flags.insert(Id(30), GuildNotify::CHANNEL_OPT_IN);
         assert_eq!(rows(&store, gid), ["[Category]", "general"]);
+    }
+
+    /// #687: someone joins a "Join to Create" channel, and a bot makes one for
+    /// them, which nobody can have picked.
+    #[test]
+    fn a_voice_channel_in_use_shows_among_picked_channels() {
+        let mut store = Store::default();
+        store.me = Some(User { id: Id(1), ..Default::default() });
+        let gid = store.upsert_guild(&json!({
+            "id":"500", "name":"Server", "owner_id":"2", "features":["COMMUNITY"],
+            "roles":[{"id":"500", "name":"@everyone", "permissions":"1024", "position":0}],
+            "channels":[
+                {"id":"30", "type":4, "name":"Rooms"},
+                {"id":"10", "type":0, "name":"general"},
+                {"id":"11", "type":0, "name":"memes"},
+                {"id":"12", "type":2, "name":"Join to Create", "parent_id":"30"}
+            ]
+        })).unwrap();
+        store.my_roles.insert(gid, vec![]);
+        store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
+        store.channel_flags.insert(Id(10), GuildNotify::CHANNEL_OPT_IN);
+        assert_eq!(rows(&store, gid), ["general"]);
+        store.upsert_channel(&json!({"id":"13", "guild_id":"500", "type":2, "name":"Corro's room", "parent_id":"30"}));
+        assert_eq!(rows(&store, gid), ["general"]);
+        store.voice_state_update(&json!({"guild_id":"500", "channel_id":"13", "user_id":"7"}));
+        assert_eq!(rows(&store, gid), ["general", "[Rooms]", "Corro's room"]);
+        store.voice_state_update(&json!({"guild_id":"500", "channel_id":null, "user_id":"7"}));
+        assert_eq!(rows(&store, gid), ["general"]);
+
+        // No Community (any more): there's no switch to show the rest with.
+        store.guilds.get_mut(&gid).unwrap().guild.features = Some(vec![]);
+        assert_eq!(rows(&store, gid), ["general", "memes", "[Rooms]", "Join to Create", "Corro's room"]);
     }
 
     #[test]

@@ -125,8 +125,19 @@ impl RustCord {
         let Some(bytes) = self.sound_bytes(&sound.file) else { return };
         let volume = (sound.volume / 100.0).clamp(0.0, 1.0);
         if volume > 0.0 && self.sound_file_to_mic(bytes.clone(), volume) {
-            self.audio.own_sound(bytes, volume * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0);
+            self.audio.own_sound(bytes, self.own_volume(&sound));
         }
+    }
+
+    /// How loud you hear a sound of yours.
+    fn own_volume(&self, sound: &MessageSound) -> f32 {
+        let volume = (sound.volume / 100.0).clamp(0.0, 1.0);
+        if sound.of == SoundFor::Joining {
+            // (As a soundboard sound, which is how the others get it.)
+            return volume * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
+        }
+        // (As loud as Discord plays its own message sound.)
+        crate::audio::Cue::Message.gain(self.cue_volume()) * volume
     }
 
     /// Settings → Voice & Video → Soundboard: that sound.
@@ -144,9 +155,7 @@ impl RustCord {
         }
         // Gone from the folder: Discord's sound rather than none.
         let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume()) };
-        // (As loud as Discord plays its own message sound.)
-        let volume = crate::audio::Cue::Message.gain(self.cue_volume()) * (sound.volume / 100.0).clamp(0.0, 1.0);
-        self.audio.own_sound(bytes, volume);
+        self.audio.own_sound(bytes, self.own_volume(sound));
     }
 
     /// "Notification Sound…" of a person, channel or server.

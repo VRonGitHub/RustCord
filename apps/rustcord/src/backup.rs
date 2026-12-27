@@ -27,8 +27,9 @@ const HERE: [&str; 3] = ["discord_links", "discord_links_before", "call_window"]
 /// Where a checked backup waits for the restart.
 const WAITING: &str = "restore";
 const NEWEST: u32 = 1;
-/// No settings come close to this; a file that does isn't read at all.
-const LARGEST: u64 = 256 * 1024 * 1024;
+/// Settings with many pictures and sounds of yours stay well below this; a
+/// file that doesn't isn't read at all.
+const LARGEST: u64 = 1024 * 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Backup {
@@ -106,7 +107,18 @@ fn checked(bytes: &[u8]) -> Option<Backup> {
     let mut backup: Backup = serde_json::from_slice(bytes).ok()?;
     backup.files.retain(|name, data| {
         let Some(bytes) = allowed(name).then(|| base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).ok()).flatten() else { return false };
-        !name.ends_with(".json") || serde_json::from_slice::<Value>(&bytes).is_ok()
+        if !name.ends_with(".json") {
+            return true;
+        }
+        let Ok(json) = serde_json::from_slice::<Value>(&bytes) else { return false };
+        // (One this RustCord can't read, damaged or a much newer one's, would
+        // reset the settings it replaces. An empty list reads as all defaults.)
+        match name.as_str() {
+            "prefs.json" => json.is_object() && serde_json::from_value::<crate::features::LocalPrefs>(json).is_ok(),
+            "voice.json" => json.is_object() && serde_json::from_value::<crate::voice_call::VoicePrefs>(json).is_ok(),
+            "rencord.json" => json.is_object() && rencord::for_backup(&bytes).is_some(),
+            _ => true,
+        }
     });
     ((1..=NEWEST).contains(&backup.rustcord_backup) && !backup.files.is_empty()).then_some(backup)
 }
@@ -145,6 +157,15 @@ pub fn put_back() {
     }
 }
 
+/// What the file holds, None if there is none.
+fn current(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn put_back_in(dir: &Path) -> std::io::Result<usize> {
     let waiting = dir.join(WAITING);
     let mut files: Vec<String> = FILES.iter().map(|f| f.to_string()).collect();
@@ -162,10 +183,12 @@ fn put_back_in(dir: &Path) -> std::io::Result<usize> {
             std::fs::create_dir_all(folder)?;
         }
         // (With what stays: written into the waiting file first, so that the
-        // settings in use are replaced in one go.)
+        // settings in use are replaced in one go. If those can't be read, say
+        // because another program has them open, the rest waits for the next
+        // start, or API keys would be lost.)
         let merged = match name.as_str() {
-            "prefs.json" => with_own(&std::fs::read(&from)?, std::fs::read(&to).ok().as_deref()),
-            "rencord.json" => std::fs::read(&to).ok().and_then(|now| rencord::restored(&std::fs::read(&from).ok()?, &now)),
+            "prefs.json" => with_own(&std::fs::read(&from)?, current(&to)?.as_deref()),
+            "rencord.json" => current(&to)?.and_then(|now| rencord::restored(&std::fs::read(&from).ok()?, &now)),
             _ => None,
         };
         if let Some(merged) = merged {
@@ -251,5 +274,11 @@ mod tests {
         // (A settings file that can't be read would reset the settings.)
         assert!(checked(br#"{"rustcord_backup":1,"version":"","files":{"prefs.json":"YQ==","../x.css":"YQ=="}}"#).is_none());
         assert!(checked(br#"{"rustcord_backup":1,"version":"","files":{"dictionary.txt":"YQ=="}}"#).is_some());
+        for (name, bad) in [("prefs.json", "[]"), ("prefs.json", r#"{"zoom":"big"}"#), ("voice.json", r#"{"input_volume":[]}"#), ("rencord.json", r#"{"plugins":[]}"#), ("rencord.json", "[]")] {
+            let files = |json: &str| BTreeMap::from([(name.to_string(), base64::engine::general_purpose::STANDARD.encode(json))]);
+            let backup = |json| serde_json::to_vec(&Backup { rustcord_backup: 1, version: String::new(), files: files(json) }).unwrap();
+            assert!(checked(&backup(bad)).is_none(), "{name}: {bad}");
+            assert!(checked(&backup("{}")).is_some(), "{name}");
+        }
     }
 }

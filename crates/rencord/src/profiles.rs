@@ -36,14 +36,22 @@ pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `rencord.json` from such a backup, with the secrets and the records of the
-/// one it replaces.
+/// one it replaces, and the plugins the backup doesn't know as they are there.
 pub fn restored(backup: &[u8], current: &[u8]) -> Option<Vec<u8>> {
+    use std::collections::btree_map::Entry::{Occupied, Vacant};
     let mut config: ConfigFile = serde_json::from_slice(backup).ok()?;
     let current: ConfigFile = serde_json::from_slice(current).ok()?;
     for (id, now) in current.plugins {
-        let p = config.plugins.entry(id).or_default();
-        p.state = now.state;
-        p.settings.extend(now.settings.into_iter().filter(|(k, _)| secret(k)));
+        match config.plugins.entry(id) {
+            Vacant(place) => {
+                place.insert(now);
+            }
+            Occupied(mut p) => {
+                let p = p.get_mut();
+                p.state = now.state;
+                p.settings.extend(now.settings.into_iter().filter(|(k, _)| secret(k)));
+            }
+        }
     }
     serde_json::to_vec_pretty(&config).ok()
 }
@@ -134,6 +142,18 @@ fn files_cannot_transfer_secrets_state_or_unrecognised_values() {
     r.apply_profile(&profile);
     assert!(!r.entries[i].enabled);
     assert_eq!(r.entries[i].settings.text("apiKey"), "sensitive");
+}
+
+#[test]
+fn a_backup_leaves_the_plugins_it_does_not_know() {
+    let backup = br#"{"plugins":{"Old":{"enabled":false,"settings":{"size":2.0}}}}"#;
+    let now = br#"{"plugins":{"Old":{"enabled":true,"settings":{"size":1.0,"apiKey":"mine"},"state":"kept"},"New":{"enabled":true,"settings":{"size":3.0},"state":"its own"}}}"#;
+    let config: ConfigFile = serde_json::from_slice(&restored(backup, now).unwrap()).unwrap();
+    let (old, new) = (&config.plugins["Old"], &config.plugins["New"]);
+    assert!(!old.enabled && old.state.as_deref() == Some("kept"));
+    assert_eq!((old.settings.get("size"), old.settings.get("apiKey")), (Some(&SettingValue::Number(2.0)), Some(&SettingValue::Text("mine".into()))));
+    assert!(new.enabled && new.state.as_deref() == Some("its own"));
+    assert_eq!(new.settings.get("size"), Some(&SettingValue::Number(3.0)));
 }
 
 #[test]

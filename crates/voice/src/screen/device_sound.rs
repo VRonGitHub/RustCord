@@ -3,6 +3,9 @@
 //! device's container id, which is what Discord's desktop app goes by); where it doesn't,
 //! and on Linux, the names tell: "Digital Audio Interface (Game Capture HD60 X)" is the
 //! card "Game Capture HD60 X".
+//!
+//! A webcam's may be the microphone of the call, or become it (`call_microphone.rs`): then
+//! nothing of it is sent.
 
 use crate::screen::AudioChunk;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -11,15 +14,32 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
+use std::time::Duration;
 use tokio::sync::mpsc::Sender;
 
 /// Interleaved samples in one chunk: 20 ms of 48 kHz stereo.
 const CHUNK: usize = 960 * 2;
+/// How often a sound input that was lost is looked for again.
+const RETRY: Duration = Duration::from_secs(2);
 
 /// A running capture. Dropping it stops it.
 pub(super) struct DeviceSound {
+    /// Nothing is sent from then on, whatever the system still delivers.
+    closed: Arc<AtomicBool>,
     stop: Option<mpsc::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    /// Disconnected once the capture's thread is done.
+    done: mpsc::Receiver<()>,
+}
+
+/// What a capture needs each time its input is opened.
+#[derive(Clone)]
+struct Share {
+    send: Sender<AudioChunk>,
+    ready: Arc<AtomicBool>,
+    epoch: Arc<AtomicU64>,
+    closed: Arc<AtomicBool>,
+    /// Set once the input fails.
+    lost: Arc<AtomicBool>,
 }
 
 impl DeviceSound {
@@ -32,27 +52,50 @@ impl DeviceSound {
         epoch: Arc<AtomicU64>,
     ) -> Result<Self, &'static str> {
         let (stop, stopped) = mpsc::channel::<()>();
+        let (done_send, done) = mpsc::channel::<()>();
         let (opened_send, opened) = mpsc::sync_channel(1);
+        let closed = Arc::new(AtomicBool::new(false));
+        let share = Share {
+            send,
+            ready,
+            epoch,
+            closed: closed.clone(),
+            lost: Arc::default(),
+        };
         // A thread of its own: the capture's thread keeps the COM apartment it has.
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("rustcord-device-sound".into())
             .spawn(move || {
-                let stream = open(id, Output::new(send, ready, epoch));
-                let failed = stream.is_err();
-                let _ = opened_send.send(stream.as_ref().map(|_| ()).map_err(|error| *error));
-                if !failed {
-                    // Until the share is over (the other end goes with it).
-                    let _ = stopped.recv();
+                let _done = done_send;
+                let used = crate::call_microphone::Input::shared();
+                let mut stream = match open(id, &share, &used) {
+                    Ok(stream) => Some(stream),
+                    Err(error) => {
+                        let _ = opened_send.send(Err(error));
+                        return;
+                    }
+                };
+                let _ = opened_send.send(Ok(()));
+                // Until the share is over (the other end goes with it). The input can go and
+                // come back meanwhile, as when what a card records changes its format.
+                while stopped.recv_timeout(RETRY) == Err(mpsc::RecvTimeoutError::Timeout) {
+                    if share.lost.load(Ordering::Acquire) {
+                        stream = None;
+                    }
+                    if stream.is_none() {
+                        stream = open(id, &share, &used).ok();
+                    }
                 }
                 drop(stream);
             })
             .map_err(|_| "the sound's thread could not start")?;
         let sound = Self {
+            closed,
             stop: Some(stop),
-            thread: Some(thread),
+            done,
         };
         opened
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(5))
             .map_err(|_| "the device's sound input did not open")??;
         Ok(sound)
     }
@@ -60,33 +103,37 @@ impl DeviceSound {
 
 impl Drop for DeviceSound {
     fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
         self.stop = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // Closed before the next share opens it: some inputs can't be open twice. A thread
+        // the system holds up in a call is left to itself.
+        let _ = self.done.recv_timeout(Duration::from_secs(1));
     }
 }
 
-fn open(id: u64, output: Output) -> Result<cpal::Stream, &'static str> {
+fn open(id: u64, share: &Share, used: &crate::call_microphone::Input) -> Result<cpal::Stream, &'static str> {
     let host = cpal::default_host();
     let input = input_of(&host, id).ok_or("the device has no sound input of its own")?;
-    if is_call_microphone(&host, &input) {
+    used.uses(input.id().ok().map(|id| id.to_string()).as_deref());
+    if crate::call_microphone::is_shared() || is_call_microphone(&host, &input) {
         // (A webcam's: your voice is in the call already, and would be heard twice.)
         return Err("its sound input is the microphone of the call");
     }
+    share.lost.store(false, Ordering::Release);
     let config = config(&input)?;
     let stream_config = crate::audio::input_stream_config(&config);
     let capture = Capture {
         left: crate::mic::Resampler::new(config.sample_rate()),
         right: crate::mic::Resampler::new(config.sample_rate()),
         waiting: Vec::with_capacity(8),
-        output,
+        output: Output::new(share.clone()),
     };
+    let lost = share.lost.clone();
     let stream = match config.sample_format() {
-        cpal::SampleFormat::F32 => stream::<f32>(&input, stream_config, capture),
-        cpal::SampleFormat::I16 => stream::<i16>(&input, stream_config, capture),
-        cpal::SampleFormat::I32 => stream::<i32>(&input, stream_config, capture),
-        cpal::SampleFormat::U16 => stream::<u16>(&input, stream_config, capture),
+        cpal::SampleFormat::F32 => stream::<f32>(&input, stream_config, capture, lost),
+        cpal::SampleFormat::I16 => stream::<i16>(&input, stream_config, capture, lost),
+        cpal::SampleFormat::I32 => stream::<i32>(&input, stream_config, capture, lost),
+        cpal::SampleFormat::U16 => stream::<u16>(&input, stream_config, capture, lost),
         _ => Err("the device's sound format is not supported"),
     }?;
     stream.play().map_err(|_| "the device's sound could not start")?;
@@ -141,7 +188,8 @@ fn belongs(input: &str, video: &str) -> bool {
     video.len() >= 5 && (input.contains(&video) || (inner.len() >= 5 && video.contains(&inner)))
 }
 
-/// The microphone you speak with in the call: chosen in Voice & Video, or the system's.
+/// The microphone you'd speak with in the call: chosen in Voice & Video, or the system's.
+/// (The call itself may have another one open: `call_microphone.rs`.)
 fn is_call_microphone(host: &cpal::Host, input: &cpal::Device) -> bool {
     let id = |device: &cpal::Device| device.id().ok().map(|id| id.to_string());
     let chosen = crate::settings::wanted_devices().0;
@@ -153,13 +201,13 @@ fn stream<T>(
     input: &cpal::Device,
     config: cpal::StreamConfig,
     mut capture: Capture,
+    lost: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, &'static str>
 where
     T: cpal::SizedSample,
     f32: cpal::FromSample<T>,
 {
     let channels = usize::from(config.channels).max(1);
-    let mut reported = false;
     input
         .build_input_stream(
             config,
@@ -172,7 +220,7 @@ where
                 }
             },
             move |error| {
-                if crate::audio::is_fatal_error(&error) && !std::mem::replace(&mut reported, true) {
+                if crate::audio::is_fatal_error(&error) && !lost.swap(true, Ordering::AcqRel) {
                     log::warn!("go live: the device's sound stopped: {error}");
                 }
             },
@@ -209,36 +257,42 @@ impl Capture {
 
 /// 20 ms chunks to the share, while it is ready for them.
 struct Output {
-    send: Sender<AudioChunk>,
-    ready: Arc<AtomicBool>,
-    epoch: Arc<AtomicU64>,
+    share: Share,
     chunk: Vec<f32>,
     /// The generation the chunk's first sample was captured under.
     started: u64,
+    /// The input was the call's microphone then.
+    voice: bool,
 }
 
 impl Output {
-    fn new(send: Sender<AudioChunk>, ready: Arc<AtomicBool>, epoch: Arc<AtomicU64>) -> Self {
+    fn new(share: Share) -> Self {
         Self {
-            send,
-            ready,
-            epoch,
+            share,
             chunk: Vec::with_capacity(CHUNK),
             started: 0,
+            voice: false,
         }
     }
 
     fn push(&mut self, left: f32, right: f32) {
+        let share = &self.share;
         if self.chunk.is_empty() {
-            self.started = self.epoch.load(Ordering::Acquire);
+            self.started = share.epoch.load(Ordering::Acquire);
+            self.voice = crate::call_microphone::is_shared();
         }
         self.chunk.extend([left, right]);
         if self.chunk.len() < CHUNK {
             return;
         }
-        // Nobody may hear it yet, or the share changed meanwhile: these 20 ms are dropped.
-        let wanted = self.ready.load(Ordering::Acquire) && self.started == self.epoch.load(Ordering::Acquire);
-        if let Some(room) = wanted.then(|| self.send.try_reserve().ok()).flatten() {
+        // Nobody may hear it yet, the share changed meanwhile or is over, or this is your own
+        // voice: these 20 ms are dropped.
+        let wanted = share.ready.load(Ordering::Acquire)
+            && self.started == share.epoch.load(Ordering::Acquire)
+            && !share.closed.load(Ordering::Acquire)
+            && !self.voice
+            && !crate::call_microphone::is_shared();
+        if let Some(room) = wanted.then(|| share.send.try_reserve().ok()).flatten() {
             room.send(AudioChunk {
                 samples: self.chunk.clone(),
                 epoch: self.started,
@@ -251,6 +305,16 @@ impl Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn share(send: Sender<AudioChunk>, ready: bool, epoch: u64) -> Share {
+        Share {
+            send,
+            ready: Arc::new(AtomicBool::new(ready)),
+            epoch: Arc::new(AtomicU64::new(epoch)),
+            closed: Arc::default(),
+            lost: Arc::default(),
+        }
+    }
 
     #[test]
     fn a_cards_sound_is_found_by_its_name() {
@@ -279,13 +343,12 @@ mod tests {
     #[test]
     fn sound_leaves_in_chunks_of_20_ms_once_the_share_is_ready() {
         let (send, mut receive) = tokio::sync::mpsc::channel(4);
-        let ready = Arc::new(AtomicBool::new(false));
-        let epoch = Arc::new(AtomicU64::new(3));
+        let share = share(send, false, 3);
         let mut capture = Capture {
             left: None,
             right: None,
             waiting: Vec::new(),
-            output: Output::new(send, ready.clone(), epoch.clone()),
+            output: Output::new(share.clone()),
         };
         let second = |capture: &mut Capture, frames: usize| {
             for _ in 0..frames {
@@ -294,7 +357,7 @@ mod tests {
         };
         second(&mut capture, 960);
         assert!(receive.try_recv().is_err(), "nobody may hear it yet");
-        ready.store(true, Ordering::Release);
+        share.ready.store(true, Ordering::Release);
         second(&mut capture, 959);
         assert!(receive.try_recv().is_err());
         second(&mut capture, 1);
@@ -303,9 +366,38 @@ mod tests {
         assert_eq!(chunk.samples[..4], [0.25, -0.5, 0.25, -0.5]);
         // A chunk begun before a change is not sent after it.
         second(&mut capture, 10);
-        epoch.store(4, Ordering::Release);
+        share.epoch.store(4, Ordering::Release);
         second(&mut capture, 950);
         assert!(receive.try_recv().is_err());
+        second(&mut capture, 960);
+        assert_eq!(receive.try_recv().unwrap().epoch, 4);
+        // Nor one of a share that's over, however long the system goes on.
+        share.closed.store(true, Ordering::Release);
+        second(&mut capture, 960);
+        assert!(receive.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_share_ends_without_waiting_for_a_stuck_device() {
+        let (stop, stopped) = mpsc::channel();
+        let (done_send, done) = mpsc::channel();
+        let (go_on, held_up) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _done = done_send;
+            let _ = held_up.recv();
+            stopped.recv_timeout(RETRY)
+        });
+        let sound = DeviceSound {
+            closed: Arc::default(),
+            stop: Some(stop),
+            done,
+        };
+        let closed = sound.closed.clone();
+        let start = std::time::Instant::now();
+        drop(sound);
+        assert!(start.elapsed() < Duration::from_secs(3) && closed.load(Ordering::Acquire));
+        drop(go_on);
+        assert_eq!(thread.join().unwrap(), Err(mpsc::RecvTimeoutError::Disconnected));
     }
 
     #[test]
@@ -315,7 +407,7 @@ mod tests {
             left: crate::mic::Resampler::new(44_100),
             right: crate::mic::Resampler::new(44_100),
             waiting: Vec::new(),
-            output: Output::new(send, Arc::new(AtomicBool::new(true)), Arc::default()),
+            output: Output::new(share(send, true, 0)),
         };
         for _ in 0..44_100 / 2 {
             capture.frame(0.5, -0.25);

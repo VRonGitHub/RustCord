@@ -39,6 +39,9 @@
 mod activity;
 mod agc;
 mod audio;
+// (macOS shares no device's sound.)
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+mod call_microphone;
 mod ogg_opus;
 mod ogg_writer;
 mod capture;

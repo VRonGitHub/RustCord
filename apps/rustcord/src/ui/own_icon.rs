@@ -4,7 +4,7 @@
 //! that read icons from files.
 
 use super::app_icon::{AppIconSpec, ALL};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use image::{Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -179,8 +179,14 @@ fn as_icon(picture: &RgbaImage) -> RgbaImage {
     out
 }
 
+/// A picture larger than this isn't taken.
+const MAX_BYTES: u64 = 24 * 1024 * 1024;
+
 /// Makes the picture at `path` an icon and keeps it. What it's saved as.
 pub fn take(path: &Path) -> Result<String, String> {
+    if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > MAX_BYTES {
+        return Err(trf("it is larger than {n} MB", &[("n", &(MAX_BYTES / 1024 / 1024))]));
+    }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let picture = crate::net_images::decode_limited(&bytes).map_err(|_| tr("it isn't a picture RustCord can show").to_owned())?;
     let icon = as_icon(&picture.into_rgba8());

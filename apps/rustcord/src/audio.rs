@@ -714,16 +714,21 @@ impl AudioPlayer {
         self.effects.push((Some(OWN_SOUND), sink));
     }
 
-    /// A spoken line, after the ones still being said.
+    /// A spoken line, after the ones still being said: left out when enough of
+    /// them wait already.
     pub fn say(&mut self, wav: Arc<[u8]>, volume: f32) {
+        let volume = volume.clamp(0.0, 2.0);
         let Ok(source) = open(wav) else { return };
         if let Some((_, sink)) = self.effects.iter().find(|(user, sink)| *user == Some(SPOKEN) && !sink.empty()) {
-            sink.append(source);
+            sink.set_volume(volume);
+            if sink.len() <= crate::narrator::WAITING {
+                sink.append(source);
+            }
             return;
         }
         let Some(output) = self.open_output() else { return };
         let sink = Sink::connect_new(&output);
-        sink.set_volume(volume.clamp(0.0, 2.0));
+        sink.set_volume(volume);
         sink.append(source);
         self.effects.push((Some(SPOKEN), sink));
     }

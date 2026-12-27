@@ -132,18 +132,19 @@ fn keep(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     crate::net_images::decode_limited(&bytes).map_err(|_| tr("it isn't a picture RustCord can show").to_owned())?;
     let dir = dir().ok_or_else(|| tr("RustCord has no folder to keep it in").to_owned())?;
-    forget();
     // (Named by what's in it, so that another picture is another name.)
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
     let name = format!("{hash:016x}");
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(&name), &bytes)).map_err(|e| e.to_string())?;
+    // (Only now: on a full disk the picture before it stays.)
+    forget(&name);
     Ok(name)
 }
 
-/// Deletes the kept picture.
-fn forget() {
+/// Deletes every kept picture but the one called `keep` ("" for all).
+fn forget(keep: &str) {
     let Some(files) = dir().and_then(|d| std::fs::read_dir(d).ok()) else { return };
-    for f in files.flatten() {
+    for f in files.flatten().filter(|f| f.file_name() != keep) {
         let _ = std::fs::remove_file(f.path());
     }
 }
@@ -253,7 +254,7 @@ impl RustCord {
             }
             if self.prefs.background.is_some() && Button::secondary("Remove").size(Size::Sm).show(ui, t).clicked() {
                 self.prefs.background = None;
-                forget();
+                forget("");
                 self.save_prefs();
                 self.apply_theme();
             }

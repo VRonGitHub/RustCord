@@ -718,7 +718,6 @@ pub struct LocalPrefs {
     /// Settings → System → Game Mode: what the window shows while a game is open.
     pub game_mode: crate::hibernate::GameMode,
     /// Games with a Game Mode of their own.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_modes: Vec<crate::hibernate::ForGame>,
     /// ... and whether pictures are let go while RustCord is minimized or in the tray.
     pub tray_saves_memory: bool,
@@ -2668,6 +2667,17 @@ mod tests {
         let now = json!({ "zoom": 1.2, "sidebar_width": 340.0 });
         let disk = json!({ "zoom": 1.1, "sidebar_width": 312.0 });
         assert_eq!(merge_changed(Some(disk), Some(&seen), &now), json!({ "zoom": 1.1, "sidebar_width": 340.0 }));
+    }
+
+    /// A field left out of the file when it's empty would keep what the file has.
+    #[test]
+    fn a_save_can_empty_every_setting() {
+        let all = serde_json::to_value(super::LocalPrefs::default()).unwrap();
+        for key in ["game_modes", "message_sounds"] {
+            assert!(all.get(key).is_some_and(|v| v.is_array()), "{key} is written while empty");
+        }
+        let seen = json!({ "game_modes": [{ "exe": "a.exe", "name": "A", "mode": "Blank" }] });
+        assert_eq!(merge_changed(Some(seen.clone()), Some(&seen), &json!({ "game_modes": [] })), json!({ "game_modes": [] }));
     }
 
     #[test]

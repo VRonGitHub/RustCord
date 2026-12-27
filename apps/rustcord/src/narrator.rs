@@ -10,7 +10,7 @@ use std::time::Duration;
 /// How long the thread waits for another line.
 const IDLE: Duration = Duration::from_secs(60);
 /// Lines waiting to be said: a crowd coming in isn't read out one by one.
-const WAITING: usize = 4;
+pub const WAITING: usize = 4;
 
 struct Line {
     text: String,

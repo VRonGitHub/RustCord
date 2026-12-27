@@ -263,7 +263,7 @@ impl RustCord {
             Some(cat) => self.store.channel_perms(cat).is_some_and(|p| p & permissions::MANAGE_CHANNELS != 0),
             None => self.store.has_perm(guild, permissions::MANAGE_CHANNELS),
         };
-        if channel_kind::is_thread(c.kind) || self.store.is_pinned_channel(c.id) || self.picking_channels(guild) || !can_manage(c.parent_id) {
+        if channel_kind::is_thread(c.kind) || self.store.is_pinned_channel(c.id) || self.store.picks_channels(guild) || !can_manage(c.parent_id) {
             return None;
         }
         let can_view = |cat: &Channel| self.store.channel_perms(cat).is_none_or(|p| p & permissions::VIEW_CHANNEL != 0);
@@ -319,7 +319,7 @@ impl RustCord {
         let perms = self.store.channel_perms(cat).unwrap_or(0);
         let has = |p: u64| perms & p != 0;
         let categories = self.guild_categories(guild);
-        let picking = self.picking_channels(guild);
+        let picking = self.store.picks_channels(guild);
         let unread = self.category_channels(cat.id).iter().any(|&c| self.store.is_unread(c) || self.store.mentions(c) > 0);
 
         let read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
@@ -411,12 +411,6 @@ impl RustCord {
         children.into_iter().chain(threads).collect()
     }
 
-    /// "Show All Channels" off in a Community server: your channel list holds
-    /// only the channels and categories you picked.
-    fn picking_channels(&self, guild: Id) -> bool {
-        let community = self.store.guilds.get(&guild).is_some_and(|g| super::guild_pages::has_feature(&g.guild, "COMMUNITY"));
-        community && self.store.guild_notify.get(&guild).is_some_and(|n| n.flags & GuildNotify::OPT_IN_CHANNELS_ON != 0)
-    }
 
     /// The level a channel without its own setting follows: its category's,
     /// else the server's.
