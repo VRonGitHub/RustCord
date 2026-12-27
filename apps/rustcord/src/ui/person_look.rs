@@ -127,7 +127,7 @@ fn parse_hex(text: &str) -> Option<u32> {
     let value = u32::from_str_radix(hex, 16).ok()?;
     match hex.len() {
         6 => Some(value),
-        3 => Some([value >> 8, value >> 4 & 15, value & 15].iter().fold(0, |all, digit| all << 8 | digit * 17)),
+        3 => Some([value >> 8, (value >> 4) & 15, value & 15].iter().fold(0, |all, digit| (all << 8) | (digit * 17))),
         _ => None,
     }
 }

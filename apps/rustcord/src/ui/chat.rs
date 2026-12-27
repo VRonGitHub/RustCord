@@ -6867,9 +6867,14 @@ impl RustCord {
     // ---- composer -------------------------------------------------------
 
     /// Whether typing or pasting now goes back into the message box of `ch`:
-    /// it was clicked away from, and nothing else has the keyboard.
+    /// it was clicked away from, nothing else has the keyboard, and no window
+    /// (Settings, a dialog) covers it: typed behind one, Enter sent it unseen.
     fn back_in_composer(&self, ui: &Ui, ch: Id) -> bool {
-        self.compose.blurred == Some(ch) && self.editing.is_none() && self.compose.upload_edit.is_none() && ui.memory(|m| m.focused().is_none())
+        self.compose.blurred == Some(ch)
+            && self.editing.is_none()
+            && self.compose.upload_edit.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && !super::shortcuts::other_dialog_up(ui.ctx())
     }
 
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
@@ -7576,7 +7581,7 @@ impl RustCord {
             || self.christmas
             || self.whats_new
             || super::translate_send::modal_open(ui.ctx());
-        if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() && self.msg_focus.msg.is_none() {
+        if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() && self.msg_focus.msg.is_none() && !super::shortcuts::other_dialog_up(ui.ctx()) {
             ui.memory_mut(|m| m.request_focus(id));
         }
 

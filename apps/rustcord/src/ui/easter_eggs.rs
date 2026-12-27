@@ -35,7 +35,7 @@ fn next(typed: usize, key: Key) -> usize {
         return typed + 1;
     }
     // (A third ↑ still leaves two.)
-    if key == Key::ArrowUp { typed.min(2).max(1) } else { 0 }
+    if key == Key::ArrowUp { typed.clamp(1, 2) } else { 0 }
 }
 
 impl Eggs {

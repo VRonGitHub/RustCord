@@ -57,7 +57,7 @@ fn codes_in(text: &str) -> Vec<String> {
     let mut codes = Vec::new();
     // ("gift" is in every gift link; most messages stop here.)
     if find_ci(text, "gift", 0).is_some() {
-        collect(text, &GIFT_LINKS, |rest| Some(rest), &mut codes);
+        collect(text, &GIFT_LINKS, Some, &mut codes);
     }
     if find_ci(text, "promo", 0).is_some() {
         // `(/|(/)?\?code=)<code>`

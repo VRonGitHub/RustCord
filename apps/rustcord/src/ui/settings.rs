@@ -242,6 +242,7 @@ fn mfa_codes_drop_grouping_but_passwords_do_not() {
 pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
     ui.add_space(8.0);
+    mark_sought(ui, t, text);
     ui.label(RichText::new(text).font(bold_font(16.0)).color(t.header_primary));
     ui.add_space(8.0);
 }
@@ -336,6 +337,7 @@ pub(super) fn switch(ui: &mut Ui, t: &Theme, on: &mut bool) -> egui::Response {
 /// A row's left side: title (16 px medium) with the description under it.
 fn row_text(ui: &mut Ui, t: &Theme, title: &str, desc: &str, width: f32, dim: bool) {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
+    mark_sought(ui, t, title);
     let fade = |c: Color32| if dim { c.gamma_multiply(0.5) } else { c };
     ui.vertical(|ui| {
         ui.set_width(width);
@@ -511,6 +513,7 @@ pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc
 /// Discord's slider with marks. Returns the mark picked, when it changed.
 fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str], at: usize) -> Option<usize> {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
+    mark_sought(ui, t, title);
     ui.label(RichText::new(title).font(crate::style::medium(16.0)).color(t.header_primary));
     if !desc.is_empty() {
         ui.add(egui::Label::new(RichText::new(desc).size(14.0).color(t.text_muted)).wrap());
@@ -793,6 +796,67 @@ pub(super) fn jump_to(ctx: &egui::Context, i: usize) {
     });
 }
 
+/// A single setting (its English name) the open page brings into view: the
+/// search and the command palette go to the setting, not only its section.
+#[derive(Clone, Copy)]
+struct Sought {
+    name: &'static str,
+    /// When it was asked for (egui's time).
+    asked: f64,
+    /// When the page drew it: a bar marks it for a moment.
+    found: Option<f64>,
+}
+
+/// How long the bar stays, and how much of that it takes to fade (seconds).
+const SOUGHT_BAR: (f64, f64) = (2.0, 0.4);
+
+/// Settings that are only there while another one is a certain way: that one
+/// is shown when they aren't.
+const SOUGHT_ELSE: [(&str, &str); 3] =
+    [("Noise Suppression", "Input Profile"), ("Echo Cancellation", "Input Profile"), ("Automatic Gain Control", "Input Profile")];
+
+fn sought_id() -> egui::Id {
+    egui::Id::new("settings_sought")
+}
+
+/// Has Settings open at the setting `name`, in section `i` of its page.
+pub(super) fn jump_to_setting(ctx: &egui::Context, i: usize, name: &'static str) {
+    jump_to(ctx, i);
+    let asked = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(sought_id(), Sought { name, asked, found: None }));
+}
+
+/// The name of a setting is about to be drawn here (`title`, translated).
+pub(super) fn mark_sought(ui: &Ui, t: &Theme, title: &str) {
+    let Some(sought) = ui.data(|d| d.get_temp::<Sought>(sought_id())).filter(|s| title == crate::i18n::tr(s.name)) else { return };
+    let (now, at) = (ui.input(|i| i.time), ui.cursor().min);
+    if sought.found.is_none() {
+        // (With what's above it in view too: its section's title, mostly.)
+        ui.scroll_to_rect(Rect::from_min_size(at - vec2(0.0, 120.0), vec2(1.0, 1.0)), Some(Align::TOP));
+        ui.data_mut(|d| d.insert_temp(sought_id(), Sought { found: Some(now), ..sought }));
+    }
+    let left = sought.found.unwrap_or(now) + SOUGHT_BAR.0 - now;
+    if left <= 0.0 {
+        ui.data_mut(|d| d.remove::<Sought>(sought_id()));
+        return;
+    }
+    let fade = (left / SOUGHT_BAR.1).min(1.0) as f32;
+    ui.painter().rect_filled(Rect::from_min_size(at - vec2(14.0, 0.0), vec2(3.0, 20.0)), 1.5, t.accent.gamma_multiply(fade));
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((left - SOUGHT_BAR.1).max(0.0)));
+}
+
+/// The open page was drawn: a setting it didn't have isn't looked for on
+/// (it gets a moment, as the page may wait for your Discord settings).
+fn forget_sought(ctx: &egui::Context) {
+    let Some(sought) = ctx.data(|d| d.get_temp::<Sought>(sought_id())).filter(|s| s.found.is_none()) else { return };
+    if let Some((_, name)) = SOUGHT_ELSE.iter().find(|(name, _)| *name == sought.name) {
+        ctx.data_mut(|d| d.insert_temp(sought_id(), Sought { name, ..sought }));
+        ctx.request_repaint();
+    } else if ctx.input(|i| i.time) - sought.asked > 2.0 {
+        ctx.data_mut(|d| d.remove::<Sought>(sought_id()));
+    }
+}
+
 /// A sidebar icon in a 20 px box centred on `c`.
 pub(super) fn nav_icon(ui: &Ui, name: &str, c: egui::Pos2, color: Color32) {
     match super::settings_icons::icon(name, color) {
@@ -950,6 +1014,15 @@ impl RustCord {
         let was_open = ctx.data(|d| d.get_temp::<bool>(opened_id).unwrap_or(false));
         if was_open != self.settings_open {
             ctx.data_mut(|d| d.insert_temp(opened_id, self.settings_open));
+            if self.settings_open {
+                // Opened with the keyboard, the message box behind would keep
+                // what's typed, and Enter would send it.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
             if self.settings_open && !self.demo {
                 self.api("us:proto-get", reqwest::Method::GET, "/users/@me/settings-proto/1", None);
             }
@@ -1108,7 +1181,7 @@ impl RustCord {
                             continue;
                         }
                         // (While searching, its single settings too.)
-                        let mut subs: Vec<(usize, &str)> = p.subs.iter().copied().enumerate().filter(|(_, s)| !searching || named(s)).collect();
+                        let mut subs: Vec<(usize, &'static str)> = p.subs.iter().copied().enumerate().filter(|(_, s)| !searching || named(s)).collect();
                         let sections = subs.len();
                         if searching {
                             subs.extend(singles(p.tab).filter(|(_, s)| named(s)));
@@ -1128,11 +1201,11 @@ impl RustCord {
                             }
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.settings_tab = p.tab;
-                                super::standing::close_page(ui.ctx());
-                                ui.data_mut(|d| {
-                                    d.insert_temp(jump_id(), *i);
-                                    d.insert_temp(active_id, *i);
-                                });
+                                if at < sections {
+                                    jump_to(ui.ctx(), *i);
+                                } else {
+                                    jump_to_setting(ui.ctx(), *i, s);
+                                }
                             }
                         }
                         ui.painter().vline(ui.cursor().left() + 21.5, (top + 2.0)..=(ui.cursor().top() - 2.0), Stroke::new(1.0_f32, t.border_subtle));
@@ -1228,6 +1301,7 @@ impl RustCord {
                     });
                 });
             });
+            forget_sought(ui.ctx());
             // The section in view: the last one that starts above the upper
             // third (unless a click on one is still scrolling there).
             if ui.data(|d| d.get_temp::<usize>(jump_id())).is_none() {
@@ -1253,6 +1327,7 @@ impl RustCord {
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
             d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
+            d.remove::<Sought>(sought_id());
         });
         // (Anything typed for an account change is forgotten.)
         self.account_edit = Default::default();
@@ -4725,6 +4800,7 @@ impl RustCord {
 /// Small bold caption over a field (Discord: "Microphone", "Speaker Volume").
 pub(super) fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
+    mark_sought(ui, t, text);
     ui.label(RichText::new(text).font(bold_font(14.0)).color(t.header_primary));
     ui.add_space(6.0);
 }

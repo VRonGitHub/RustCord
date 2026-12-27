@@ -3,7 +3,7 @@
 //! sound of RustCord's; speech-dispatcher on Linux; `say` on macOS. One line
 //! after the other, on a thread that ends once nothing was said for a while.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,17 +47,13 @@ impl Narrator {
         let (sound_tx, sound_rx) = mpsc::channel();
         let (ctx, waiting) = (ctx.clone(), self.waiting.clone());
         let started = std::thread::Builder::new().name("rustcord-narrator".into()).spawn(move || {
-            loop {
-                match rx.recv_timeout(IDLE) {
-                    Ok(line) => {
-                        if let Some(sound) = system::say(&line) {
-                            let _ = sound_tx.send((sound, line.volume));
-                            ctx.request_repaint();
-                        }
-                        waiting.fetch_sub(1, Relaxed);
-                    }
-                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+            // (Until nothing came for a while, or nothing can come any more.)
+            while let Ok(line) = rx.recv_timeout(IDLE) {
+                if let Some(sound) = system::say(&line) {
+                    let _ = sound_tx.send((sound, line.volume));
+                    ctx.request_repaint();
                 }
+                waiting.fetch_sub(1, Relaxed);
             }
         });
         if started.is_ok() && tx.send(line).is_ok() {

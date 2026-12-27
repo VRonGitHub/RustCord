@@ -19,6 +19,8 @@ pub(super) enum Cmd {
     Run(Action),
     /// A page of Settings, at one of its sections.
     Page(SettingsTab, usize),
+    /// A single setting, in that section.
+    Setting(SettingsTab, usize, &'static str),
     Status(&'static str),
     CustomStatus,
     Account(Id),
@@ -150,8 +152,11 @@ impl RustCord {
                     add(name, tr("Game Mode").to_string(), icon::GAME_CONTROLLER, Cmd::GameMode(mode));
                 }
             }
-            for (tab, page, icon, i, name) in super::settings::sections().chain(super::settings::single_settings()) {
+            for (tab, page, icon, i, name) in super::settings::sections() {
                 add(name, tr(page).to_string(), icon, Cmd::Page(tab, i));
+            }
+            for (tab, page, icon, i, name) in super::settings::single_settings() {
+                add(name, tr(page).to_string(), icon, Cmd::Setting(tab, i, name));
             }
             for e in self.rencord.entries() {
                 let label = if e.enabled { trf("Turn off {name}", &[("name", &e.meta.name)]) } else { trf("Turn on {name}", &[("name", &e.meta.name)]) };
@@ -176,6 +181,11 @@ impl RustCord {
             Cmd::Run(act) => self.run_action(ctx, act),
             Cmd::Page(tab, section) => {
                 super::settings::jump_to(ctx, section);
+                self.settings_tab = tab;
+                self.settings_open = true;
+            }
+            Cmd::Setting(tab, section, name) => {
+                super::settings::jump_to_setting(ctx, section, name);
                 self.settings_tab = tab;
                 self.settings_open = true;
             }

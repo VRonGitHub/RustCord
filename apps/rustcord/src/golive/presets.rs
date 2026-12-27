@@ -43,7 +43,7 @@ pub(super) fn menu(ui: &mut Ui, t: &Theme, items: &mut Vec<Preset>, name: &mut S
     ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
     let mut remove = None;
     let q = preset_quality(*mode, premium, tier, *custom);
-    egui::ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+    crate::ui::scroll::vertical().max_height(250.0).show(ui, |ui| {
         for (index, item) in items.iter().take(MAX).enumerate() {
             ui.horizontal(|ui| {
                 let picked = item.selection(premium, tier);

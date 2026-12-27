@@ -237,13 +237,12 @@ impl Output {
             return;
         }
         // Nobody may hear it yet, or the share changed meanwhile: these 20 ms are dropped.
-        if self.ready.load(Ordering::Acquire) && self.started == self.epoch.load(Ordering::Acquire) {
-            if let Ok(room) = self.send.try_reserve() {
-                room.send(AudioChunk {
-                    samples: self.chunk.clone(),
-                    epoch: self.started,
-                });
-            }
+        let wanted = self.ready.load(Ordering::Acquire) && self.started == self.epoch.load(Ordering::Acquire);
+        if let Some(room) = wanted.then(|| self.send.try_reserve().ok()).flatten() {
+            room.send(AudioChunk {
+                samples: self.chunk.clone(),
+                epoch: self.started,
+            });
         }
         self.chunk.clear();
     }

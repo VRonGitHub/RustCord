@@ -2312,7 +2312,7 @@ impl RustCord {
                     .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
                         ui.set_width(292.0);
-                        egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 64.0).min(580.0).max(120.0)).show(ui, |ui| {
+                        crate::ui::scroll::vertical().max_height((ctx.screen_rect().height() - 64.0).clamp(120.0, 580.0)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(RichText::new(crate::i18n::tr("Ping (ms)")).size(12.0).color(t.text_normal));
                         ping_graph(ui, t, &pings);
