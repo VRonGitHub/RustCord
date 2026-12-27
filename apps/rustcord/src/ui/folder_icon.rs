@@ -96,6 +96,7 @@ impl RustCord {
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
+            ui.set_min_height(44.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             // An own picture, or an emoji that isn't among those above.
             let other = !choice.kept.is_empty() && !EMOJI.contains(&choice.kept.as_str());

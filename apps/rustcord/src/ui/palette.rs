@@ -150,8 +150,8 @@ impl RustCord {
                     add(name, tr("Game Mode").to_string(), icon::GAME_CONTROLLER, Cmd::GameMode(mode));
                 }
             }
-            for (tab, page, icon, i, section) in super::settings::sections() {
-                add(section, tr(page).to_string(), icon, Cmd::Page(tab, i));
+            for (tab, page, icon, i, name) in super::settings::sections().chain(super::settings::single_settings()) {
+                add(name, tr(page).to_string(), icon, Cmd::Page(tab, i));
             }
             for e in self.rencord.entries() {
                 let label = if e.enabled { trf("Turn off {name}", &[("name", &e.meta.name)]) } else { trf("Turn on {name}", &[("name", &e.meta.name)]) };
@@ -262,5 +262,31 @@ mod tests {
         assert_eq!(rank(&e, "änge"), Some(1));
         assert_eq!(rank(&e, "benach klä"), Some(2));
         assert_eq!(rank(&e, "benach mute"), None);
+    }
+
+    /// The single settings it finds are in a section that exists, once, and
+    /// still have that name on their page (it's also in the table itself).
+    #[test]
+    fn single_settings_are_where_they_say() {
+        let pages = [
+            include_str!("settings.rs"),
+            include_str!("own_look.rs"),
+            include_str!("theme_builder.rs"),
+            include_str!("notify_sounds.rs"),
+            include_str!("speaking_ring.rs"),
+            include_str!("backup.rs"),
+            include_str!("game_mode.rs"),
+            include_str!("registered_games.rs"),
+            include_str!("process_viewer.rs"),
+            include_str!("experimental.rs"),
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for (tab, page, _, section, name) in crate::ui::settings::single_settings() {
+            let sections = crate::ui::settings::sections().filter(|s| s.0 == tab).count();
+            assert!(section < sections.max(1), "{page} has no section {section} for {name}");
+            assert!(seen.insert((page, name)), "{name} is listed twice");
+            let quoted = format!("\"{name}\"");
+            assert!(pages.iter().map(|p| p.matches(&quoted).count()).sum::<usize>() > 1, "no setting is called {name}");
+        }
     }
 }

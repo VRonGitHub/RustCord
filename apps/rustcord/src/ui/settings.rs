@@ -695,7 +695,6 @@ const NAV: &[(&str, &[Page])] = &[
         "Games & Apps",
         &[
             page(SettingsTab::ActivityPrivacy, "Activity Privacy", "activity", &["What Activity I Share", "Where I Share Activity", "Activity Joining"]),
-            // (Listed while Detect Running Games is on, in Experimental.)
             page(SettingsTab::RegisteredGames, "Registered Games", icon::GAME_CONTROLLER, &[]),
             // (Windows only: where RustCord has an overlay.)
             page(SettingsTab::GameOverlay, "Game Overlay", icon::DESKTOP, &["Overview", "General", "Widgets", "Voice Widget", "Chat Widget", "Notifications", "Games"]),
@@ -717,6 +716,54 @@ const NAV: &[(&str, &[Page])] = &[
     ),
 ];
 
+/// Settings worth finding by their own name: the page and section they're in.
+/// The search box above the pages and the command palette look here too.
+const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
+    (SettingsTab::Account, 1, &["Log out of all known devices"]),
+    (SettingsTab::DataPrivacy, 0, &["Show that I use RustCord"]),
+    (SettingsTab::DataPrivacy, 1, &["Share my full profile with"]),
+    (SettingsTab::Messaging, 2, &["Direct Message (DM) Permissions"]),
+    (SettingsTab::Messaging, 3, &["Friend Request Permissions"]),
+    (SettingsTab::Messaging, 5, &["Blocked accounts", "Ignored accounts"]),
+    (SettingsTab::Notifications, 0, &["Enable Desktop Notifications"]),
+    (SettingsTab::Notifications, 1, &["Notification Volume", "Your Own Sounds"]),
+    (SettingsTab::Notifications, 2, &["Let Calls Ring", "Quiet Hours"]),
+    (SettingsTab::Notifications, 3, &["Enable Unread Message Badge"]),
+    (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
+    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Speaking Ring"]),
+    (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
+    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay"]),
+    (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
+    (SettingsTab::VoiceVideo, 5, &["Your Own Entrance Sound"]),
+    (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
+    (SettingsTab::Appearance, 0, &["Same as Device Theme", "Default Themes", "Colour Themes", "Accent Colour", "Single Colours", "Font"]),
+    (SettingsTab::Appearance, 0, &["Background Picture", "Share Your Look", "Zoom Level", "Emoji Style", "Window Transparency"]),
+    (SettingsTab::Appearance, 3, &["Show spoiler content", "Show user avatars", "Show Favourites server"]),
+    (SettingsTab::Appearance, 4, &["Spellcheck", "Show send message button"]),
+    (SettingsTab::Accessibility, 0, &["Text size in chat", "Always underline links", "Display Name Styles"]),
+    (SettingsTab::Accessibility, 1, &["Chat Message Display", "Space Between Message Groups", "Rounded Corners"]),
+    (SettingsTab::Accessibility, 2, &["Saturation", "Enable High Contrast Mode", "Role Colours"]),
+    (SettingsTab::Accessibility, 3, &["Open and close animations", "Play animated emojis", "Play sticker animations"]),
+    (SettingsTab::Accessibility, 4, &["Text-to-speech rate", "Show image descriptions"]),
+    (SettingsTab::System, 0, &["Automatically open RustCord when your computer starts up", "Safe Mode", "Open Discord Links in RustCord"]),
+    (SettingsTab::System, 2, &["Back Up Settings", "Restore Settings"]),
+    (SettingsTab::System, 3, &["Single games", "Save memory in the tray"]),
+    (SettingsTab::System, 4, &["Push to Talk"]),
+    (SettingsTab::Language, 0, &["Time format"]),
+    (SettingsTab::RegisteredGames, 0, &["Detect Running Games"]),
+    (SettingsTab::GameOverlay, 0, &["Enable Overlay", "Only show in games", "Overlay Position"]),
+    (SettingsTab::GameOverlay, 4, &["Keep it on screen in game"]),
+    (SettingsTab::Themes, 0, &["Load a Theme", "Local Themes", "QuickCSS"]),
+    (SettingsTab::ProcessViewer, 0, &["High Performance Mode", "Battery Saver"]),
+    (SettingsTab::Experimental, 0, &["Spam Warnings", "Request Log"]),
+    (SettingsTab::About, 0, &["Update automatically", "Check for new versions", "Get beta updates"]),
+];
+
+/// Those of `tab`: the section and the name.
+fn singles(tab: SettingsTab) -> impl Iterator<Item = (usize, &'static str)> {
+    SINGLE.iter().filter(move |(t, ..)| *t == tab).flat_map(|(_, section, names)| names.iter().map(move |name| (*section, *name)))
+}
+
 /// Whether the sidebar has `tab` here: Team Messages only where they can be
 /// sent from, the overlay only where RustCord has one.
 fn listed(tab: SettingsTab) -> bool {
@@ -731,6 +778,11 @@ pub(super) fn pages() -> impl Iterator<Item = (SettingsTab, &'static str, &'stat
 /// Every section of them: its page (with name and icon), number and title.
 pub(super) fn sections() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
     NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).flat_map(|p| p.subs.iter().enumerate().map(move |(i, s)| (p.tab, p.label, p.icon, i, *s)))
+}
+
+/// The single settings as well (`SINGLE`), as `sections` gives them.
+pub(super) fn single_settings() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
+    NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).flat_map(|p| singles(p.tab).map(move |(i, s)| (p.tab, p.label, p.icon, i, s)))
 }
 
 /// Has Settings open at section `i` of the page it's about to show.
@@ -1017,11 +1069,9 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
                 let mut first = true;
+                let named = |name: &str| crate::i18n::tr(name).to_lowercase().contains(&q);
                 for (group, pages) in NAV {
-                    let hit = |p: &Page| {
-                        listed(p.tab)
-                            && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
-                    };
+                    let hit = |p: &Page| listed(p.tab) && (q.is_empty() || named(p.label) || p.subs.iter().any(|s| named(s)) || singles(p.tab).any(|(_, s)| named(s)));
                     if !pages.iter().any(hit) {
                         continue;
                     }
@@ -1054,19 +1104,24 @@ impl RustCord {
                         }
                         // Its sections: all of them while the page is open,
                         // the matching ones while searching.
-                        let searching = !q.is_empty() && !crate::i18n::tr(p.label).to_lowercase().contains(&q);
+                        let searching = !q.is_empty() && !named(p.label);
                         if !(selected && q.is_empty()) && !searching && !(selected && !q.is_empty()) {
                             continue;
                         }
-                        let subs: Vec<(usize, &str)> = p.subs.iter().copied().enumerate().filter(|(_, s)| !searching || crate::i18n::tr(s).to_lowercase().contains(&q)).collect();
+                        // (While searching, its single settings too.)
+                        let mut subs: Vec<(usize, &str)> = p.subs.iter().copied().enumerate().filter(|(_, s)| !searching || named(s)).collect();
+                        let sections = subs.len();
+                        if searching {
+                            subs.extend(singles(p.tab).filter(|(_, s)| named(s)));
+                        }
                         if subs.is_empty() {
                             continue;
                         }
                         ui.add_space(4.0);
                         let top = ui.cursor().top();
-                        for (i, s) in &subs {
+                        for (at, (i, s)) in subs.iter().enumerate() {
                             let (row, resp) = ui.allocate_exact_size(vec2(sw - 26.0, 32.0), Sense::click());
-                            let on = selected && *i == active_sub;
+                            let on = selected && *i == active_sub && at < sections;
                             let fg = if on || resp.hovered() { t.header_primary } else { t.interactive_normal };
                             text_line(ui, row.left() + 40.0, row.center().y, crate::i18n::tr(s), FontId::proportional(15.0), fg, row.width() - 44.0);
                             if on {
