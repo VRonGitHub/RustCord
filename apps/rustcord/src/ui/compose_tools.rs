@@ -2177,14 +2177,23 @@ impl RustCord {
         for (name, value) in values {
             let kind = defs.iter().find(|def| def["name"].as_str() == Some(name.as_str())).map_or(super::slash::STRING, super::slash::kind);
             let value = if kind == super::slash::ATTACHMENT {
-                let path = std::path::PathBuf::from(value.as_str().unwrap_or_default());
-                let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-                // (Checked before anything is read: Discord refuses it anyway.)
-                let size = std::fs::metadata(&path).map(|m| m.len()).map_err(|e| crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &filename), ("e", &e.to_string())]))?;
+                use discord::model::UploadData;
+                let pick = d.options.iter().find(|o| &o.name == name).and_then(|o| o.pick.as_ref());
+                let (filename, data, size) = match pick {
+                    Some(crate::features::OptionPick { kind: crate::features::PickKind::Bytes(bytes), label, .. }) => {
+                        (label.clone(), UploadData::Memory(bytes.clone()), bytes.len() as u64)
+                    }
+                    _ => {
+                        let path = std::path::PathBuf::from(value.as_str().unwrap_or_default());
+                        let filename = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+                        let size = std::fs::metadata(&path).map(|m| m.len()).map_err(|e| crate::i18n::trf("Couldn't read {name}: {e}", &[("name", &filename), ("e", &e.to_string())]))?;
+                        (filename, UploadData::Disk(path), size)
+                    }
+                };
                 if size > limit {
                     return Err(crate::i18n::trf("Your files are too powerful. Max file size is {size} please.", &[("size", &crate::compress::limit_label(limit))]));
                 }
-                uploads.push(discord::model::Upload { filename, description: None, data: discord::model::UploadData::Disk(path), anonymise: None });
+                uploads.push(discord::model::Upload { filename, description: None, data, anonymise: None });
                 json!(uploads.len() - 1)
             } else {
                 value.clone()

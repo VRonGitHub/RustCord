@@ -372,7 +372,7 @@ pub struct OptionPick {
     pub kind: PickKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickKind {
     /// A mention chip: "@name" for a member or role, "#name" for a channel.
     Mention,
@@ -380,6 +380,8 @@ pub enum PickKind {
     Choice,
     /// A file, its name in the brand colour.
     File,
+    /// Pasted pictures and drops without a path stay in memory until sent.
+    Bytes(std::sync::Arc<[u8]>),
 }
 
 /// The suggestion list of a slash command being filled in: where it is (an
