@@ -65,6 +65,8 @@ pub enum GuildAct {
     Insights,
     Privacy,
     Notifications,
+    /// A sound of your own for its messages.
+    Sound,
     PerServerProfile,
     CreateChannel,
     CreateCategory,
@@ -375,6 +377,7 @@ impl RustCord {
             rows.push(Row::Sub { glyph: None, label: "Mute Server".into(), sub: None, rows: MUTE_TIMES.iter().map(|(s, l)| item(None, l, GuildAct::Mute(*s))).collect() });
         }
         rows.push(Row::Sub { glyph: None, label: "Notification Settings".into(), sub: Some(level_label(level).into()), rows: notify_rows(&n, level) });
+        rows.push(item(None, "Notification Sound…", GuildAct::Sound));
         rows.push(Row::Check { glyph: None, label: "Hide Muted Channels".into(), on: self.store.hide_muted.contains(&g), act: GuildAct::HideMuted });
         if community {
             rows.push(Row::Check { glyph: None, label: "Show All Channels".into(), on: n.flags & GuildNotify::OPT_IN_CHANNELS_ON == 0, act: GuildAct::ShowAllChannels });
@@ -526,6 +529,7 @@ impl RustCord {
                 self.guild_dialog = Some(GuildDialog::Privacy { guild: g });
             }
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g }),
+            GuildAct::Sound => self.open_sound_dialog(super::notify_sounds::SoundFor::Guild(g)),
             GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
             GuildAct::CreateChannel | GuildAct::CreateCategory => {
                 self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {

@@ -1151,6 +1151,7 @@ impl RustCord {
         // (The screenshot aid stays silent: it must not ring into a real call.)
         let ring = ring.filter(|_| crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_none());
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
+        let ring = ring.filter(|c| *c != crate::audio::Cue::Ringing || self.prefs.quiet.calls || !self.prefs.quiet.now());
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
         self.audio.set_ring(ring, self.cue_volume());
     }

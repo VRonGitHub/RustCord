@@ -38,6 +38,8 @@ pub enum ChannelAct {
     Unmute,
     /// 0 all, 1 @mentions, 2 nothing, 3 the category's (or server's) setting.
     Notify(u8),
+    /// A sound of your own for its messages.
+    Sound,
     Edit,
     /// Create a channel of this kind beside it (0 text, 2 voice).
     Create(u8),
@@ -209,6 +211,7 @@ impl RustCord {
             notify.push(item(None, crate::i18n::tr("Copy Topic"), ChannelAct::CopyTopic));
         } else if !voice {
             notify.push(self.notify_row(ch, "Use Category Default"));
+            notify.push(item(None, crate::i18n::tr("Notification Sound…"), ChannelAct::Sound));
         }
 
         let unfavorite = if favorite { vec![Row::Item { glyph: None, label: crate::i18n::tr("Remove from Favourites").into(), sub: None, act: ChannelAct::Unfavorite, danger: true, enabled: true }] } else { Vec::new() };
@@ -447,6 +450,7 @@ impl RustCord {
             }
             ChannelAct::Unmute => self.mute_channel(ch, None),
             ChannelAct::Notify(n) => self.set_channel_notify(ch, n),
+            ChannelAct::Sound => self.open_sound_dialog(super::notify_sounds::SoundFor::Channel(ch)),
             ChannelAct::Edit => self.open_channel_settings(ch),
             ChannelAct::Create(kind) => {
                 if let Some(guild) = guild {

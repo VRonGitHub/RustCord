@@ -189,6 +189,14 @@ pub struct AudioPlayer {
     ring: Option<(Cue, Sink)>,
 }
 
+/// Whether RustCord can play a file, and why not.
+pub fn playable(bytes: Arc<[u8]>) -> Result<(), String> {
+    open(bytes).map(drop)
+}
+
+/// Whose effect a message sound of your own is: nobody's (no account is 0).
+const OWN_SOUND: u64 = 0;
+
 /// The sounds Discord's client plays, when it plays them. They are Discord's own files,
 /// fetched from Discord (`discord.com/assets`) once and cached; they are not part of
 /// RustCord, and nothing else stands in for them: until a file has arrived, that cue is
@@ -685,6 +693,23 @@ impl AudioPlayer {
         sink.set_volume(cue.gain(volume));
         sink.append(decoder);
         self.effects.push((None, sink));
+    }
+
+    /// A message sound of your own: its first ten seconds, in place of the
+    /// one still playing. `volume`: as it should be heard.
+    pub fn own_sound(&mut self, bytes: Arc<[u8]>, volume: f32) {
+        if volume <= 0.0 {
+            return;
+        }
+        let Ok(source) = open(bytes) else { return };
+        let Some(output) = self.open_output() else { return };
+        let sink = Sink::connect_new(output.mixer());
+        sink.set_volume(volume);
+        sink.append(source.take_duration(Duration::from_secs(10)));
+        if let Some(i) = self.effects.iter().position(|(user, _)| *user == Some(OWN_SOUND)) {
+            self.effects.remove(i).1.stop();
+        }
+        self.effects.push((Some(OWN_SOUND), sink));
     }
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call

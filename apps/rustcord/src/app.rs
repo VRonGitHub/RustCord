@@ -613,6 +613,10 @@ pub struct RustCord {
     pub tag_adopt: Option<crate::ui::tag_adopt::TagAdopt>,
     /// Open sticker popout (a sticker in a message was clicked).
     pub sticker_popout: Option<crate::features::StickerPopout>,
+    /// "Notification Sound…" of a person, channel or server.
+    pub sound_dialog: Option<crate::ui::notify_sounds::SoundDialog>,
+    /// The last few of your own message sounds, read from their files.
+    pub sound_files: Vec<(String, Arc<[u8]>)>,
     /// An emoji's popout (clicked in a message).
     pub emoji_popout: Option<crate::ui::emoji_popout::EmojiPopout>,
     /// Server name dropdown: (server, frame it opened).
@@ -1203,6 +1207,8 @@ impl RustCord {
             tag_popout: None,
             tag_adopt: None,
             sticker_popout: None,
+            sound_dialog: None,
+            sound_files: Vec::new(),
             emoji_popout: None,
             server_menu: None,
             moderation: Default::default(),
@@ -5436,13 +5442,13 @@ impl RustCord {
     fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String, suppress_sound: bool) {
         let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
-        if muted || blocked || self.store.my_status == "dnd" {
+        if muted || blocked || self.store.my_status == "dnd" || self.prefs.quiet.now() {
             return;
         }
         let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && !suppress_sound && self.prefs.sounds_allowed() {
-            self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
+            self.message_sound(guild, channel, author, reading);
         }
         if reading || self.prefs.streaming_hides(|p| p.streamer_no_notifications) {
             return;

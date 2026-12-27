@@ -820,6 +820,10 @@ pub struct LocalPrefs {
     /// Notification Volume (0–100): message sounds, rings and call sounds, on top of the
     /// output volume; voices in a call are left alone.
     pub notification_volume: f32,
+    /// Sounds of your own for new messages (see ui/notify_sounds.rs).
+    pub message_sounds: Vec<crate::ui::notify_sounds::MessageSound>,
+    /// Quiet Mode: nothing is heard or shown here, your status stays.
+    pub quiet: crate::quiet::Quiet,
     /// Where the media players' volume slider starts (0–1) and whether they
     /// start muted: the last ones set in a video, audio file or voice
     /// message (Discord web's `MediaPlayerVolume`).
@@ -1049,6 +1053,8 @@ impl Default for LocalPrefs {
             desktop_notifications: true,
             unread_badge: true,
             taskbar_flashing: true,
+            message_sounds: Vec::new(),
+            quiet: Default::default(),
             sound_message: true,
             sound_current_channel: false,
             sound_ring: true,

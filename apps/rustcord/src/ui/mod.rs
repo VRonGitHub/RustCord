@@ -77,6 +77,7 @@ pub(crate) mod nitro;
 mod nitro_home;
 mod nitro_settings;
 mod nitro_subscriber;
+pub mod notify_sounds;
 mod gradient;
 mod role_style;
 mod settings_icons;
@@ -742,6 +743,7 @@ impl RustCord {
         self.tag_popout_ui(ctx);
         self.tag_adopt_ui(ctx);
         self.sticker_popout_ui(ctx);
+        self.sound_dialog_ui(ctx);
         self.emoji_popout_ui(ctx);
         self.super_reaction_dialogs_ui(ctx);
         self.server_dialog_ui(ctx);

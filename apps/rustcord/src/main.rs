@@ -13,6 +13,7 @@ mod i18n;
 mod keybinds;
 mod music_rich_presence;
 mod quest_video;
+mod quiet;
 mod registry;
 mod release_notes;
 mod rgb;

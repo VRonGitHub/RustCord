@@ -3075,6 +3075,8 @@ impl RustCord {
         let mut actions = Vec::new();
         let mut out = CardOut::default();
         let mut set_status: Option<String> = None;
+        let quiet = self.prefs.quiet.now();
+        let mut toggle_quiet = false;
         let mut copy_id = false;
         let mut switch_pick = None;
         let accounts = super::switch_accounts::listed_accounts(self);
@@ -3317,6 +3319,27 @@ impl RustCord {
                                         set_status = Some(s.to_string());
                                     }
                                 }
+                                // Quiet Mode, under a line: it isn't a status.
+                                let y = ui.cursor().top() + 4.5;
+                                ui.painter().hline(ui.max_rect().x_range().shrink(6.0), y, Stroke::new(1.0_f32, t.border_subtle));
+                                ui.add_space(9.0);
+                                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+                                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Quiet Mode"));
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(r, 6.0, overlay(0.16));
+                                }
+                                let top = r.top() + 17.0;
+                                super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 18.0, top), vec2(16.0, 16.0)), icon::BELL_SLASH, t.interactive_normal);
+                                ui.painter().text(pos2(r.left() + 36.0, top), Align2::LEFT_CENTER, crate::i18n::tr("Quiet Mode"), bold14.clone(), t.header_primary);
+                                let hint = super::elide_text_emoji(ui, crate::i18n::tr("No notifications, and nobody sees it"), &FontId::proportional(12.0), r.width() - 44.0);
+                                ui.painter().text(pos2(r.left() + 36.0, top + 18.0), Align2::LEFT_CENTER, hint, FontId::proportional(12.0), t.text_muted);
+                                if quiet {
+                                    ui.painter().text(pos2(r.right() - 14.0, top), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), t.accent);
+                                }
+                                if resp.clicked() {
+                                    toggle_quiet = true;
+                                }
                             } else {
                                 switch_pick = super::switch_accounts::flyout_rows(ui, &t, &accounts, active_account);
                             }
@@ -3351,6 +3374,14 @@ impl RustCord {
         } else if let Some(s) = set_status {
             self.set_status(&s, custom_now);
             self.account_menu = None;
+        } else if toggle_quiet {
+            let now = chrono::Local::now();
+            if quiet {
+                self.prefs.quiet.turn_off(now);
+            } else {
+                self.prefs.quiet.turn_on(now, None);
+            }
+            self.save_prefs();
         } else if let Some(pick) = switch_pick {
             self.account_menu = None;
             match pick {

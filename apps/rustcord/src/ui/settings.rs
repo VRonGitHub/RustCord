@@ -663,7 +663,7 @@ const NAV: &[(&str, &[Page])] = &[
             page(SettingsTab::Account, "Account", "account", &["Account Info", "Password & Security", "Account Status", "Family Centre"]),
             page(SettingsTab::DataPrivacy, "Data & Privacy", "privacy", &["How Discord Uses My Data", "Profile Privacy"]),
             page(SettingsTab::Messaging, "Messaging Permissions", "messaging", &["Content Filters", "Spam Filters", "Direct Messages", "Friend Requests", "Connected Games", "Ignore & Block"]),
-            page(SettingsTab::Notifications, "Notifications", "notifications", &["Overview", "Sounds", "Badges", "Email", "Advanced"]),
+            page(SettingsTab::Notifications, "Notifications", "notifications", &["Overview", "Sounds", "Quiet Mode", "Badges", "Email", "Advanced"]),
         ],
     ),
     (
@@ -2048,18 +2048,21 @@ impl RustCord {
                 self.audio.cue(crate::audio::Cue::Message, self.cue_volume());
             }
         }
+        self.message_sounds_ui(ui, t);
         if related(ui, t, "voice", "Voice & Video", "Enable/disable sounds that play when you're in a call, like Mute, Unmute, Deafen and more.") {
             self.go_settings(SettingsTab::VoiceVideo);
             ui.data_mut(|d| d.insert_temp(jump_id(), 3usize));
         }
 
-        section(ui, t, 2, "Badges");
+        self.quiet_ui(ui, t, 2);
+
+        section(ui, t, 3, "Badges");
         if let Some(v) = toggle_row(ui, t, "Enable Unread Message Badge", "Shows a red badge on the app icon when you have unread messages: the number of mentions and direct messages, or a dot for other unread messages.", self.prefs.unread_badge) {
             self.prefs.unread_badge = v;
             self.save_prefs();
         }
 
-        section(ui, t, 3, "Email");
+        section(ui, t, 4, "Email");
         if !self.demo {
             self.api_get_once("us:email", "/users/@me/email-settings");
         }
@@ -2117,7 +2120,7 @@ impl RustCord {
             self.api("us:email-patch", reqwest::Method::PATCH, "/users/@me/email-settings", Some(json!({ "settings": { "categories": categories } })));
         }
 
-        section(ui, t, 4, "Advanced");
+        section(ui, t, 5, "Advanced");
         if ready {
             self.proto_toggle(ui, t, &[6, 16], "Allow playback and usage of /tts command", "", false, true, true);
         }
@@ -4485,7 +4488,7 @@ pub(super) fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
 
 /// Discord's volume slider: a thin track filled in blurple up to a white
 /// knob, the percentage above the knob while you drag. Snaps to 100%.
-fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) -> egui::Response {
+pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {

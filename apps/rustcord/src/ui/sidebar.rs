@@ -15,6 +15,7 @@ use eframe::egui::{
 /// [`MUTE_TIMES`] (from `DM_MUTE_FOR` on).
 const DM_UNMUTE: u16 = 13;
 const DM_FAKE_MESSAGE: u16 = 15;
+const DM_SOUND: u16 = 16;
 const DM_MUTE_FOR: u16 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
@@ -3391,6 +3392,7 @@ impl RustCord {
             rows.push(row(Some(icon::EDIT), "Edit Group", false, true, 14));
             rows.push(Row::Sep);
             rows.push(mute_row);
+            rows.push(row(None, "Notification Sound…", false, true, DM_SOUND));
             rows.push(Row::Sep);
             rows.push(row(None, "Leave Group", true, true, 4));
         } else {
@@ -3406,6 +3408,7 @@ impl RustCord {
             rows.push(row(None, if blocked { "Unblock" } else { "Block" }, true, true, 12));
             rows.push(Row::Sep);
             rows.push(mute_row);
+            rows.push(row(None, "Notification Sound…", false, true, DM_SOUND));
         }
         if favorite {
             rows.push(Row::Sep);
@@ -3446,6 +3449,8 @@ impl RustCord {
                 }
             }
             Some(3) => self.start_dm_call(id),
+            // (A person's goes with them: their mentions in servers too.)
+            Some(DM_SOUND) => self.open_sound_dialog(person.map_or(super::notify_sounds::SoundFor::Channel(id), |u| super::notify_sounds::SoundFor::User(u.id))),
             // The full profile holds the note, as the member menu's Add Note.
             Some(9) => {
                 if let Some(user) = person {
