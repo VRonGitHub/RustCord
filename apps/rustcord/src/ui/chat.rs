@@ -606,6 +606,31 @@ pub(super) fn pill_colors(t: &crate::style::Theme, color: u32) -> (Color32, Colo
     (fg, a(t.accent, 0.24))
 }
 
+/// Character offsets, like the emoji and mention runs. Keep the marker
+/// editable and don't style examples inside fenced code.
+fn subtext_runs(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    if !text.contains("-# ") {
+        return runs;
+    }
+    let mut start = 0;
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.chars().count();
+        if !fenced && line.starts_with("-# ") {
+            runs.push(start..end);
+        }
+        fenced ^= line.matches("```").count() % 2 != 0;
+        start = end;
+    }
+    runs
+}
+
+#[test]
+fn subtext_only_at_line_starts_outside_code() {
+    assert_eq!(subtext_runs("é -# x\n-# 🎵\na\n```\n-# b\n```\n-# "), [7..12, 27..30]);
+}
+
 /// Message-box layout: normal text; for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]);
 /// and each mention pill in its colour, with room for its padding (its
@@ -627,6 +652,9 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
     let pills = composer_pills(text, picked, &emoji);
     // Runs end at every emoji's and pill's edges.
     let mut cuts: Vec<usize> = emoji.iter().map(|&(s, n, _)| [s, s + n]).chain(pills.iter().map(|&(s, n, _)| [s, s + n])).flatten().collect();
+    let small = subtext_runs(text);
+    cuts.extend(small.iter().flat_map(|r| [r.start, r.end]));
+    let mut small = small.iter().peekable();
     cuts.push(chars.len());
     cuts.sort_unstable();
     cuts.dedup();
@@ -644,7 +672,17 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
             let format = egui::TextFormat { font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
             job.append(&run, pad(i), format);
         } else {
-            job.append(&run, pad(i), normal.clone());
+            while small.peek().is_some_and(|r| r.end <= i) {
+                small.next();
+            }
+            let mut style = normal.clone();
+            if small.peek().is_some_and(|r| r.contains(&i)) {
+                style.font_id.size *= 0.875;
+                if color != Color32::TRANSPARENT {
+                    style.color = t.text_muted;
+                }
+            }
+            job.append(&run, pad(i), style);
         }
         i = end;
     }
@@ -6292,7 +6330,7 @@ impl RustCord {
                         LineKind::Heading(1) => (24.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(2) => (20.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(_) => (text_px(), if forced { color } else { t.header_primary }),
-                        LineKind::Subtext => (14.0, if forced { color } else { t.text_muted }),
+                        LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.text_muted }),
                         _ => (base, color),
                     };
                     if edited_inline && block_index == last {
