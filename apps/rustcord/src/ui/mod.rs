@@ -4,6 +4,7 @@ mod badge_notice;
 mod call;
 pub(crate) mod call_popout;
 mod chat;
+pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;
 pub mod emoji_frecency;

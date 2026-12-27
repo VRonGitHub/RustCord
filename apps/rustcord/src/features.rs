@@ -466,6 +466,7 @@ pub fn forward_note_id() -> egui::Id {
 }
 
 pub struct UploadEdit {
+    pub(crate) picture: Option<crate::ui::picture_editor::Editor>,
     pub channel: Id,
     pub uri: String,
     pub name: String,

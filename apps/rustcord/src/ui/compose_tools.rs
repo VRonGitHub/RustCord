@@ -1212,7 +1212,26 @@ impl RustCord {
             let t = &self.theme;
             let mut save = false;
             let mut cancel = false;
-            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", 408.0, true, |ui| {
+            let width = if d.picture.is_some() { 960.0_f32 } else { 408.0 }.min((ctx.screen_rect().width() - 64.0).max(220.0));
+            let mut encoded = None;
+            let open = modal(ctx, t, "modify_attachment", "Modify Attachment", width, d.picture.is_none(), |ui| {
+                if let Some(editor) = &mut d.picture {
+                    if editor.source != upload.uri {
+                        *editor = super::picture_editor::Editor::unavailable(&upload.uri);
+                    }
+                    if let Some(bytes) = editor.poll(ui) {
+                        encoded = Some(bytes);
+                        save = true;
+                        return;
+                    }
+                    if editor.busy() {
+                        ui.spinner();
+                        return;
+                    }
+                    editor.ui(ui);
+                }
+                let mut submit = false;
+                if d.picture.as_ref().is_none_or(|editor| editor.details) {
                 section_label(ui, t, "Filename");
                 let name = form_input(ui, t, &mut d.name, "", 256, egui::Id::new(("upload_name", &d.uri)));
                 ui.add_space(16.0);
@@ -1228,12 +1247,16 @@ impl RustCord {
                 });
                 ui.add_space(16.0);
                 checkbox(ui, t, &mut d.spoiler, "Mark as spoiler");
+                submit = name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                }
                 ui.add_space(20.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let base = d.name.trim().trim_start_matches("SPOILER_");
                     let valid = !base.trim().is_empty() && !base.contains(['/', '\\', '\0']);
-                    save = Button::primary("Save").enabled(valid).show(ui, t).clicked()
-                        || (valid && name.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    let done = if d.picture.is_some() { "Done" } else { "Save" };
+                    if Button::primary(done).enabled(valid).show(ui, t).clicked() || (valid && submit) {
+                        save = !d.picture.as_mut().is_some_and(|editor| editor.encode(ctx));
+                    }
                     cancel = Button::secondary("Cancel").show(ui, t).clicked();
                 });
             });
@@ -1245,6 +1268,10 @@ impl RustCord {
                     upload.name = name.trim_start_matches("SPOILER_").to_owned();
                     upload.spoiler = d.spoiler || name.starts_with("SPOILER_");
                     upload.description = d.description;
+                    if let Some(bytes) = encoded {
+                        ctx.forget_image(&upload.uri);
+                        super::picture_editor::replace(upload, bytes);
+                    }
                 }
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new(("composer", d.channel.0))));
             }

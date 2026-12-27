@@ -1608,9 +1608,12 @@ impl RustCord {
                 }
             }
             UploadAction::Modify => {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("upload_name", &u.uri))));
+                let picture = super::picture_editor::Editor::open(ctx, u);
+                if picture.is_none() {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("upload_name", &u.uri))));
+                }
                 self.compose.upload_edit = Some(crate::features::UploadEdit {
-                    channel: ch, uri: u.uri.clone(), name: u.name.clone(),
+                    picture, channel: ch, uri: u.uri.clone(), name: u.name.clone(),
                     description: u.description.clone(), spoiler: u.spoiler,
                 });
             }

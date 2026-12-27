@@ -83,6 +83,7 @@ enum MoreAct {
 /// The toolbar's buttons, left to right.
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
+    Edit,
     Zoom,
     Forward,
     Save,
@@ -221,6 +222,7 @@ impl RustCord {
 
             // Top right: the toolbar, then Close.
             let mut tools = vec![Tool::Zoom];
+            if pending { tools.push(Tool::Edit); }
             let forwardable = source.as_ref().is_some_and(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed);
             if v.file.is_some() && forwardable {
                 tools.push(Tool::Forward);
@@ -243,6 +245,7 @@ impl RustCord {
                 let (glyph, tip) = match which {
                     Tool::Zoom if was_zoomed => (icon::ZOOM_OUT, "Zoom Out"),
                     Tool::Zoom => (icon::ZOOM_IN, "Zoom In"),
+                    Tool::Edit => (icon::EDIT, "Edit"),
                     Tool::Forward => (icon::FORWARD, "Forward"),
                     Tool::Save => (icon::SAVE_MEDIA, "Save Image"),
                     Tool::Open => (icon::WINDOW_LAUNCH, "Open in Browser"),
@@ -332,6 +335,13 @@ impl RustCord {
 
         match tool {
             Some(Tool::Zoom) => zoom = if was_zoomed { 0.0 } else { ZOOM },
+            Some(Tool::Edit) => {
+                let target = self.uploads.iter().find_map(|(&ch, list)| list.iter().position(|u| u.uri == v.image).map(|i| (ch, i)));
+                if let Some((ch, i)) = target {
+                    self.apply_upload_action(ctx, ch, (i, super::chat::UploadAction::Modify));
+                }
+                close = true;
+            }
             Some(Tool::Forward) => {
                 if let (Some((ch, msg)), Some(file)) = (viewer.from, &v.file) {
                     self.start_forward_attachment(ch, msg, file.id);
