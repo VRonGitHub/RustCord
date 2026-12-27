@@ -254,6 +254,11 @@ fn divider(ui: &mut Ui, t: &Theme) {
     ui.add_space(32.0);
 }
 
+/// egui memory: the section of the open page the sidebar marks.
+fn active_id() -> egui::Id {
+    egui::Id::new("settings_section_active")
+}
+
 fn jump_id() -> egui::Id {
     egui::Id::new("settings_jump")
 }
@@ -426,7 +431,7 @@ fn soon(ui: &mut Ui, t: &Theme, title: &str, desc: &str) {
 
 /// Title and description with a button on the right, centred on the text
 /// beside it as Discord's are. True when clicked.
-fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind: ButtonKind) -> bool {
+pub(super) fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label: &str, kind: ButtonKind) -> bool {
     let title = crate::i18n::tr(title);
     let button = Button::new(kind, label);
     let size = vec2(button.measure(ui), Size::Md.height());
@@ -651,7 +656,7 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-const SYSTEM_SECTIONS: &[&str] = &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"];
+const SYSTEM_SECTIONS: &[&str] = &["General", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
@@ -711,6 +716,31 @@ const NAV: &[(&str, &[Page])] = &[
         ],
     ),
 ];
+
+/// Whether the sidebar has `tab` here: Team Messages only where they can be
+/// sent from, the overlay only where RustCord has one.
+fn listed(tab: SettingsTab) -> bool {
+    (tab != SettingsTab::TeamMessages || crate::team_message::send::able()) && (tab != SettingsTab::GameOverlay || cfg!(any(windows, target_os = "linux", target_os = "macos")))
+}
+
+/// Every page of Settings (its name and icon), for the command palette.
+pub(super) fn pages() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str)> {
+    std::iter::once((SettingsTab::Profiles, "Profiles", icon::PROFILE)).chain(NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).map(|p| (p.tab, p.label, p.icon)))
+}
+
+/// Every section of them: its page (with name and icon), number and title.
+pub(super) fn sections() -> impl Iterator<Item = (SettingsTab, &'static str, &'static str, usize, &'static str)> {
+    NAV.iter().flat_map(|(_, pages)| pages.iter()).filter(|p| listed(p.tab)).flat_map(|p| p.subs.iter().enumerate().map(move |(i, s)| (p.tab, p.label, p.icon, i, *s)))
+}
+
+/// Has Settings open at section `i` of the page it's about to show.
+pub(super) fn jump_to(ctx: &egui::Context, i: usize) {
+    super::standing::close_page(ctx);
+    ctx.data_mut(|d| {
+        d.insert_temp(jump_id(), i);
+        d.insert_temp(active_id(), i);
+    });
+}
 
 /// A sidebar icon in a 20 px box centred on `c`.
 pub(super) fn nav_icon(ui: &Ui, name: &str, c: egui::Pos2, color: Color32) {
@@ -891,7 +921,7 @@ impl RustCord {
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm;
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some();
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -905,7 +935,7 @@ impl RustCord {
         let inset = if screen.width() < 900.0 { 0.0 } else { 40.0 };
         let modal = screen.shrink2(vec2(((screen.width() - 1220.0) / 2.0).max(inset), inset));
         let search_id = egui::Id::new("settings_search");
-        let active_id = egui::Id::new("settings_section_active");
+        let active_id = active_id();
         // Clicking off the window (on the dimmed app) closes it.
         close |= !dialog && super::pressed_outside(ctx, modal);
         egui::Area::new(egui::Id::new("settings_window")).order(Order::Foreground).fixed_pos(modal.min).show(ctx, |ui| {
@@ -989,8 +1019,7 @@ impl RustCord {
                 let mut first = true;
                 for (group, pages) in NAV {
                     let hit = |p: &Page| {
-                        (p.tab != SettingsTab::TeamMessages || crate::team_message::send::able())
-                            && (p.tab != SettingsTab::GameOverlay || cfg!(any(windows, target_os = "linux", target_os = "macos")))
+                        listed(p.tab)
                             && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
                     };
                     if !pages.iter().any(hit) {
@@ -2679,6 +2708,17 @@ impl RustCord {
                 self.apply_theme();
             }
         }
+        ui.add_space(12.0);
+        let styles = crate::emoji::Style::ALL;
+        let current = styles.iter().position(|(s, _)| *s == self.prefs.emoji_style).unwrap_or(0);
+        let desc = "Whose pictures emoji are drawn with, for you alone: everyone else sees their own. Windows uses Microsoft's, Macs and iPhones Apple's, and Android and most Linux desktops Google's.";
+        if let Some(i) = choice_row(ui, t, "emoji_style", "Emoji Style", desc, &styles.map(|(_, name)| name), current) {
+            self.prefs.emoji_style = styles[i].0;
+            self.save_prefs();
+            crate::emoji::set_style(self.prefs.emoji_style);
+            ui.ctx().request_repaint();
+        }
+        ui.label(RichText::new("😀 😂 🥰 😎 😭 👍 ❤️ 🔥 🎉 🦀").size(24.0));
         self.window_transparency_settings(ui, t);
         ui.add_space(12.0);
         note(ui, t, "Custom themes and QuickCSS are under RustCord → Themes.");
@@ -2710,10 +2750,20 @@ impl RustCord {
 
         section(ui, t, 2, "App Icon");
         note(ui, t, "Choose which icon RustCord uses.");
-        if let Some(icon) = super::app_icon::picker(ui, t, &self.prefs.app_icon) {
-            self.prefs.app_icon = icon;
+        match super::app_icon::picker(ui, t, &self.prefs.app_icon) {
+            Some(Ok(icon)) => {
+                self.prefs.app_icon = icon;
+                self.save_prefs();
+                self.apply_app_icon();
+            }
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't use this picture: {error}", &[("error", &e)]), true),
+            None => {}
+        }
+        ui.add_space(12.0);
+        if let Some(v) = toggle_row(ui, t, "Show it on the Home button", "The button at the top of the server list, which opens your messages, shows the same icon.", self.prefs.home_shows_icon) {
+            self.prefs.home_shows_icon = v;
             self.save_prefs();
-            self.apply_app_icon();
+            super::home_button::show_icon(ui.ctx(), v.then(|| self.prefs.app_icon.spec()));
         }
 
         section(ui, t, 3, "Messages");
@@ -3157,12 +3207,22 @@ impl RustCord {
                 }
             }
         }
+        let desc = if cfg!(target_os = "linux") {
+            "Start once without your plugins, themes, QuickCSS and see-through window, when something isn't working. Everything stays saved. Starting RustCord with --safe-mode does the same."
+        } else {
+            "Start once without your plugins, themes, QuickCSS and see-through window, when something isn't working. Everything stays saved. Holding Shift while RustCord starts does the same."
+        };
+        if !crate::safe_mode::on() && button_row(ui, t, "Safe Mode", desc, "Restart in Safe Mode", ButtonKind::Secondary) {
+            self.restart_with(ui.ctx(), &[crate::safe_mode::FLAG]);
+        }
         if crate::deep_links::available() {
             if let Some(v) = toggle_row(ui, t, "Open Discord Links in RustCord", "Invites and other discord:// links open here when your browser offers to open the app. Turn it off and they open as they did before.", self.prefs.discord_links) {
                 self.set_discord_links(v);
             }
         }
-        section(ui, t, 1, "Game Mode");
+        section(ui, t, 1, "Backup");
+        self.backup_ui(ui, t);
+        section(ui, t, 2, "Game Mode");
         const MODES: [GameMode; 3] = [GameMode::Off, GameMode::Blank, GameMode::Text];
         let current = MODES.iter().position(|m| *m == self.prefs.game_mode).unwrap_or(0);
         let desc = "What RustCord shows while a game is open, so that it leaves more of your PC to the game. Blank is an empty window until you click it. One chat shows names and messages only, without pictures or effects; pick the chat at its top. Calls, sounds and notifications keep working.";
@@ -3175,7 +3235,7 @@ impl RustCord {
             self.save_prefs();
         }
 
-        section(ui, t, 2, "Custom Keybinds");
+        section(ui, t, 3, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -3190,7 +3250,7 @@ impl RustCord {
             note(ui, t, "These shortcuts work in any app.");
         }
 
-        section(ui, t, 3, "Default Keybinds");
+        section(ui, t, 4, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");
@@ -3534,6 +3594,7 @@ impl RustCord {
             ))
             .color(t.text_muted),
         );
+        self.paused_theme_ui(ui, t);
         self.local_themes(ui, t);
 
         divider(ui, t);
@@ -3601,6 +3662,28 @@ impl RustCord {
             self.save_quick_css();
         }
         theme_drop_target(ui, t);
+    }
+
+    /// Safe Mode: the theme and QuickCSS it keeps off, to take them away.
+    fn paused_theme_ui(&mut self, ui: &mut Ui, t: &Theme) {
+        let Some(off) = self.rencord.paused_theme() else { return };
+        ui.add_space(12.0);
+        note(ui, t, "Safe Mode is on: your theme, QuickCSS, own colours and background are off until RustCord restarts.");
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if off.source.is_some() && Button::secondary("Remove My Theme").size(Size::Sm).show(ui, t).clicked() {
+                off.source = None;
+                changed = true;
+            }
+            if !off.quick_css.is_empty() && Button::secondary("Remove My QuickCSS").size(Size::Sm).show(ui, t).clicked() {
+                off.quick_css.clear();
+                changed = true;
+            }
+        });
+        if changed {
+            self.rencord.save();
+        }
     }
 
     /// The themes folder: its files as cards, each with a switch (one theme
@@ -4639,7 +4722,10 @@ const COMMUNITY_INVITE: &str = "TgKP2PYwc8";
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {
         ui.horizontal(|ui| {
-            ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)));
+            let logo = ui.add(egui::Image::new(super::badges::rustcord_icon()).fit_to_exact_size(vec2(64.0, 64.0)).sense(egui::Sense::click()));
+            if logo.clicked() {
+                self.eggs.logo_clicked(ui.input(|i| i.time));
+            }
             ui.add_space(12.0);
             ui.vertical(|ui| {
                 ui.add_space(10.0);

@@ -5,6 +5,7 @@ mod accounts;
 mod apex;
 mod app;
 mod app_links;
+mod backup;
 mod box_map;
 mod cache;
 mod channels;
@@ -38,7 +39,9 @@ mod browser_locale;
 mod compress;
 mod dates;
 mod decompress;
+mod bad_domains;
 mod deep_links;
+mod safe_mode;
 mod demo;
 mod desktop_icon;
 mod diagnostics;
@@ -163,10 +166,14 @@ fn main() -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     linux::init();
     diagnostics::close_other_instances();
+    // (Now that nothing else writes them, and before anything reads them.)
+    backup::put_back();
     diagnostics::idle::start();
     i18n::init();
     #[cfg(target_os = "macos")]
     deep_links::mac::listen();
+    // (Asked for now, while the key that asks for it is still held.)
+    let safe = safe_mode::on();
     let demo = deep_links::flag("--demo");
     if deep_links::flag(app::OPENGL) {
         eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -197,7 +204,7 @@ fn main() -> eframe::Result<()> {
     // (Windows' can turn see-through at any time, see backdrop.rs.)
     #[cfg(not(windows))]
     let viewport = {
-        let clear = features::window_transparency_on(paths::config_dir().as_deref());
+        let clear = !safe && features::window_transparency_on(paths::config_dir().as_deref());
         backdrop::MADE_TRANSPARENT.store(clear, std::sync::atomic::Ordering::Relaxed);
         viewport.with_transparent(clear)
     };
@@ -224,7 +231,10 @@ fn main() -> eframe::Result<()> {
                 linux::wake_on_quit_request(&cc.egui_ctx);
             }
             #[cfg(target_os = "macos")]
-            tray::add_edit_menu();
+            {
+                tray::add_edit_menu();
+                deep_links::mac::wake(&cc.egui_ctx);
+            }
             Ok(Box::new(app::RustCord::new(cc, demo, backend, launch)))
         }),
     );
@@ -238,8 +248,10 @@ fn main() -> eframe::Result<()> {
     // the new one. Twice in a minute, and OpenGL gets to try.
     if matches!(result, Err(eframe::Error::GraphicsCardLost)) {
         let again = started.elapsed() < std::time::Duration::from_secs(60);
-        let more: &[&str] = if again { &[app::OPENGL] } else { &[] };
-        match std::env::current_exe().and_then(|exe| app::start_successor(exe, more)) {
+        let mut more = Vec::new();
+        more.extend(again.then_some(app::OPENGL));
+        more.extend(safe.then_some(safe_mode::FLAG));
+        match std::env::current_exe().and_then(|exe| app::start_successor(exe, &more)) {
             Ok(()) => return Ok(()),
             Err(e) => log::error!("couldn't start again: {e}"),
         }

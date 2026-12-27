@@ -148,7 +148,9 @@ pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Resul
     // (A restart isn't a sign-in: the new window doesn't start in the tray.)
     // (Nor is it for the link this one was started with, whose words count for nothing.)
     let given: Vec<String> = if crate::deep_links::of_this_launch().is_some() { Vec::new() } else { std::env::args().skip(1).collect() };
-    let mut args: Vec<String> = given.into_iter().filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING && !more.contains(&a.as_str())).collect();
+    // (Safe Mode is for one start, unless it's asked for again.)
+    let gone = [crate::autostart::START_MINIMIZED, REPLACE_RUNNING, crate::safe_mode::FLAG];
+    let mut args: Vec<String> = given.into_iter().filter(|a| !gone.contains(&a.as_str()) && !more.contains(&a.as_str())).collect();
     // On Windows the new RustCord would otherwise ask this one to show its
     // window and end (see `main`).
     if cfg!(windows) {
@@ -767,6 +769,8 @@ pub struct RustCord {
     pub team_messages: crate::team_message::Mailbox,
     pub team_test: Option<String>,
     pub team_desk: crate::team_message::send::Desk,
+    /// The settings backup "Restore these settings?" asks about.
+    pub restoring: Option<crate::backup::Backup>,
     /// Your Nitro client theme's colours (from the account settings).
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
@@ -861,6 +865,11 @@ pub struct RustCord {
     usrbg_failed: bool,
     /// "Leaving RustCord": a link to a non-Discord site, waiting for an answer.
     pub leaving: Option<crate::ui::leaving::Leaving>,
+    /// Whether the system still opens `discord://` links in RustCord was
+    /// looked at, and who opened them before, once that is known.
+    links_checked: bool,
+    pub eggs: crate::ui::easter_eggs::Eggs,
+    links_before: Option<std::sync::mpsc::Receiver<Option<String>>>,
     /// FakeNitro's "Hold on!": a message or edit waiting for an answer.
     pub fake_nitro_ask: Option<crate::ui::fake_nitro::Ask>,
     /// FakeNitro: an animated sticker being made into a GIF to send.
@@ -982,13 +991,18 @@ impl RustCord {
         crate::spellcheck::install(&cc.egui_ctx);
 
         let config_dir = crate::paths::config_dir();
-        let rencord = Rencord::load(config_dir.as_ref().map(|d| d.join("rencord.json")));
+        let mut rencord = Rencord::load_as(config_dir.as_ref().map(|d| d.join("rencord.json")), crate::safe_mode::on());
+        if crate::safe_mode::on() {
+            // (The theme and QuickCSS stay saved, see `Rencord::save`.)
+            rencord.pause_theme();
+        }
         let frequent = crate::features::load_frequent(config_dir.as_deref());
         let blocked_notice = !config_dir.as_ref().is_some_and(|d| d.join("blocked-notice-dismissed").exists());
         let expanded_folders = crate::features::load_open_folders(config_dir.as_deref());
         let prefs = crate::features::load_prefs(config_dir.as_deref());
         let last_call = if demo { None } else { crate::ui::voice_notice::load(config_dir.as_deref()) };
         crate::emoji::set_skin_tone(prefs.skin_tone);
+        crate::emoji::set_style(prefs.emoji_style);
         crate::features::apply_zoom(&cc.egui_ctx, prefs.zoom);
         crate::features::own_zoom_keys(&cc.egui_ctx);
         crate::features::apply_prefs(&prefs);
@@ -997,6 +1011,9 @@ impl RustCord {
         }
         if !demo {
             crate::desktop_icon::at_start(prefs.app_icon.spec());
+        }
+        if prefs.home_shows_icon {
+            crate::ui::home_button::show_icon(&cc.egui_ctx, Some(prefs.app_icon.spec()));
         }
         // Kept from the last run, like Discord's MediaEngineStore.
         let (self_mute, self_deaf) = (prefs.self_mute, prefs.self_deaf);
@@ -1294,6 +1311,9 @@ impl RustCord {
             usrbg_loading: false,
             usrbg_failed: false,
             leaving: None,
+            links_checked: false,
+            eggs: Default::default(),
+            links_before: None,
             fake_nitro_ask: None,
             fake_nitro_gif: None,
             voice_messages: Default::default(),
@@ -1309,6 +1329,7 @@ impl RustCord {
             team_messages,
             team_test: None,
             team_desk: Default::default(),
+            restoring: None,
             client_theme: Default::default(),
             account_proto: Default::default(),
             account_edit: Default::default(),
@@ -1650,6 +1671,24 @@ impl RustCord {
     /// `deep_links`): as the account loads, and later as the window comes to
     /// the front for it.
     fn follow_left_link(&mut self) {
+        // (The first time the account has loaded: another app may have taken
+        // the links since, Discord's own does each time it starts.)
+        if self.prefs.discord_links && !std::mem::replace(&mut self.links_checked, true) && !self.demo && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none() && self.screen == Screen::Main {
+            let mut before = self.prefs.discord_links_before.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.links_before = Some(rx);
+            let _ = std::thread::Builder::new().name("links".into()).spawn(move || {
+                crate::deep_links::set(true, &mut before);
+                let _ = tx.send(before);
+            });
+        }
+        if let Some(before) = self.links_before.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.links_before = None;
+            if self.prefs.discord_links_before != before {
+                self.prefs.discord_links_before = before;
+                self.save_prefs();
+            }
+        }
         // (Signed out it waits for the login, for a minute.)
         if self.screen != Screen::Main || self.store.me_id().is_none() {
             return;
@@ -1827,8 +1866,13 @@ impl RustCord {
     /// new version. A test window's stays a test window (`RUSTCORD_KEEP_OTHERS`
     /// is passed on): it leaves the other RustCords and their settings alone.
     pub fn restart(&mut self, ctx: &egui::Context) {
+        self.restart_with(ctx, &[]);
+    }
+
+    /// [`Self::restart`] with more words for the new one.
+    pub fn restart_with(&mut self, ctx: &egui::Context, more: &[&str]) {
         if let Some(exe) = self.updater.as_ref().and_then(|u| u.exe()).or_else(|| std::env::current_exe().ok()) {
-            match start_successor(exe, &[]) {
+            match start_successor(exe, more) {
                 Ok(()) => {
                     log::info!("tray: restarting");
                     self.quit(ctx);
@@ -2714,6 +2758,7 @@ impl RustCord {
             Event::ThemeImports { quick, generation, css, failed } => self.theme_imports_fetched(quick, generation, css, failed),
             Event::Wallpaper { url, backdrop, result } => self.wallpaper_fetched(url, backdrop, result),
             Event::Usrbg { result } => self.usrbg_finished(result),
+            Event::DomainChecked { host, harmful } => self.site_checked(&host, harmful),
             Event::DetectablesSaved(result) => {
                 if let Ok(games) = result {
                     log::info!("games: Discord's list has {games} games for this system");
@@ -5341,6 +5386,7 @@ impl RustCord {
                 Some(c) => c.strip_prefix("preset:").and_then(|id| id.parse().ok()).and_then(crate::style::gradient_preset),
                 None => account_preset,
             };
+            let own_colors = self.prefs.theme_color.as_deref() == Some(crate::ui::own_look::CHOICE) && !crate::safe_mode::on();
             let colors: Vec<egui::Color32> = self.client_theme.colors.iter().filter_map(|c| crate::style::parse_hex(c)).collect();
             if let Some(p) = preset {
                 // Light presets use Discord's light theme.
@@ -5349,7 +5395,7 @@ impl RustCord {
             } else if self.prefs.theme_color.as_deref() == Some(crate::rgb::CHOICE) {
                 let phase = self.rgb.phase();
                 self.theme = self.theme.clone().with_turning_theme(&crate::rgb::gradient(phase), crate::rgb::accent(phase), crate::rgb::ANGLE, crate::rgb::BASE_MIX);
-            } else if self.prefs.theme_color.as_deref() == Some(crate::ui::own_look::CHOICE) {
+            } else if own_colors {
                 let own = &self.prefs.own_colors;
                 let colors = own.at(self.rgb.phase());
                 self.theme = match colors.first() {
@@ -5374,7 +5420,7 @@ impl RustCord {
             }
             self.theme_report = Some(report);
         }
-        let own = self.prefs.background.as_ref().map(|b| (Some(b.source()), b.backdrop()));
+        let own = self.prefs.background.as_ref().filter(|_| !crate::safe_mode::on()).map(|b| (Some(b.source()), b.backdrop()));
         let theirs = self.theme_report.as_ref().filter(|r| r.wallpaper.is_some()).map(|r| (r.wallpaper.clone(), r.backdrop));
         let (wallpaper, backdrop) = theirs.or(own).unwrap_or_default();
         self.sync_wallpaper(wallpaper, backdrop);
@@ -5392,7 +5438,7 @@ impl RustCord {
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
         }
-        if let Some([r, g, b]) = self.prefs.own_accent {
+        if let Some([r, g, b]) = self.prefs.own_accent.filter(|_| !crate::safe_mode::on()) {
             self.theme.accent = egui::Color32::from_rgb(r, g, b);
         }
         if let Some(c) = self.rgb_accent() {
@@ -5413,6 +5459,7 @@ impl RustCord {
     /// app menu).
     pub(crate) fn apply_app_icon(&self) {
         let icon = self.prefs.app_icon.spec();
+        crate::ui::home_button::show_icon(&self.ctx, self.prefs.home_shows_icon.then_some(icon));
         crate::tray::set_app_icon(self.hwnd, icon);
         if !self.demo {
             crate::desktop_icon::apply(icon);
@@ -5670,7 +5717,7 @@ impl RustCord {
         if cfg!(windows) && self.hwnd == 0 {
             return;
         }
-        let ui_theme = self.prefs.ui_theme.see_through();
+        let ui_theme = self.prefs.ui_theme.see_through() && !crate::safe_mode::on();
         let theme = self.theme_report.as_ref().is_some_and(|r| r.clear_window);
         let own = self.own_transparency();
         let material = match () {
@@ -5730,7 +5777,7 @@ impl RustCord {
     /// The window is see-through because of Appearance → Window
     /// Transparency: for any theme that doesn't bring its own.
     pub(crate) fn own_transparency(&self) -> bool {
-        self.prefs.window_transparency > 0.0 && !self.theme_brings_transparency()
+        self.prefs.window_transparency > 0.0 && !self.theme_brings_transparency() && !crate::safe_mode::on()
     }
 
     /// The UI theme or the colour theme decides what shows through the
@@ -6768,10 +6815,11 @@ impl eframe::App for RustCord {
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
         let focused = ctx.input(|i| i.focused);
         // (A `discord://` link brings the window to the front.)
-        if focused && !std::mem::replace(&mut self.was_focused, focused) {
+        if focused && (!self.was_focused || crate::deep_links::waiting()) {
             self.follow_left_link();
         }
         self.was_focused = focused;
+        self.easter_eggs_ui(ctx);
         crate::ui::set_animating(always || focused);
         self.rgb_tick(ctx);
         // Your place goes to disk 2 s after it last changed (and on exit).

@@ -62,6 +62,10 @@ impl RustCord {
         heading(ui, t, "Rencord Plugins");
         ui.label(RichText::new(tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.")).color(t.text_muted));
         ui.add_space(12.0);
+        if self.rencord.paused() {
+            super::settings::note(ui, t, "Safe Mode is on: no plugin runs until RustCord restarts. Turn off the one that causes trouble here; the others come back with the restart.");
+            ui.add_space(12.0);
+        }
         if Button::secondary("Plugin Profiles…").size(Size::Sm).show(ui, t).clicked() {
             self.plugin_search.profiles.open = true;
         }
@@ -85,7 +89,7 @@ impl RustCord {
         let filter = self.plugin_search.filter;
         let total = entries.len();
         let summary = if words.is_empty() && filter == Filter::All {
-            trf("Plugins: {total} · Enabled: {enabled}", &[("total", &total), ("enabled", &entries.iter().filter(|e| e.enabled).count())])
+            trf("Plugins: {total} · Enabled: {enabled}", &[("total", &total), ("enabled", &entries.iter().filter(|e| e.on()).count())])
         } else {
             trf("Plugins: {shown} of {total}", &[("shown", &hits.len()), ("total", &total)])
         };
@@ -149,20 +153,9 @@ impl RustCord {
             self.switch_rpc(i, change);
         }
         let mut custom_rpc_changed = false;
-        let changed = !asked.toggles.is_empty() || !asked.changes.is_empty();
+        let changed = !asked.changes.is_empty();
         for (i, on) in asked.toggles {
-            let custom = self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID);
-            self.rencord.set_enabled(i, on);
-            if on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == "UserHistory") {
-                self.history_contacts(true);
-            }
-            if custom {
-                custom_rpc_changed = true;
-            }
-            // (Switched off, the Spotify player forgets what it showed.)
-            if !on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::spotify_controls::ID) {
-                self.spotify_panel = Default::default();
-            }
+            self.switch_plugin(i, on);
         }
         for (i, key, value) in asked.changes {
             if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
@@ -178,6 +171,23 @@ impl RustCord {
         }
         if self.plugin_search.window == Some("MessageLogger") {
             self.message_log(ui.ctx());
+        }
+    }
+
+    /// Turn plugin number `i` on or off, with what hangs on it.
+    pub(super) fn switch_plugin(&mut self, i: usize, on: bool) {
+        self.rencord.set_enabled(i, on);
+        let id = self.rencord.entries().get(i).map_or("", |e| e.meta.id);
+        if on && id == "UserHistory" {
+            self.history_contacts(true);
+        }
+        // (Switched off, the Spotify player forgets what it showed.)
+        if !on && id == rencord::plugins::spotify_controls::ID {
+            self.spotify_panel = Default::default();
+        }
+        self.apply_audio_plugins();
+        if id == rencord::plugins::custom_rpc::ID {
+            self.custom_rpc_refresh();
         }
     }
 
@@ -239,7 +249,7 @@ fn front(ui: &mut Ui, t: &Theme, entries: &[Entry], external: &rencord::wasm::Ex
         let (total, enabled) = match section {
             Section::Category(c) => {
                 let mine = entries.iter().filter(|e| e.meta.category == *c);
-                (mine.clone().count(), mine.filter(|e| e.enabled).count())
+                (mine.clone().count(), mine.filter(|e| e.on()).count())
             }
             Section::External => (external.entries().len(), external.entries().iter().filter(|e| e.enabled()).count()),
         };
@@ -326,7 +336,7 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[Strin
     let inner = rect.shrink(PAD);
     // The switch, top right (over the card, so it takes its own clicks).
     let switch = Rect::from_min_size(pos2(inner.right() - 40.0, inner.top() - 1.0), vec2(40.0, 24.0));
-    let mut on = e.enabled;
+    let mut on = e.on();
     let toggled = toggle_switch(&mut ui.new_child(UiBuilder::new().max_rect(switch)), &mut on, t).changed().then_some(on);
     let name = fit(ui, plugin_search::marked(t, e.meta.name, words, true, bold_font(15.0), t.header_primary, switch.left() - 10.0 - inner.left()), 1);
     p.galley(pos2(inner.left(), switch.center().y - name.size().y / 2.0), name, t.header_primary);
@@ -390,7 +400,7 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
                 ui.label(RichText::new(tr(" Vencord port ")).size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut on = e.enabled;
+                let mut on = e.on();
                 if toggle_switch(ui, &mut on, t).changed() {
                     asked.toggles.push((i, on));
                 }

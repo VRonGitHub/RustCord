@@ -232,6 +232,8 @@ pub enum Command {
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
     FetchDetectables(Option<String>),
+    /// Is this site on Discord's list of harmful ones (see `bad_domains`)?
+    CheckDomain(String),
     /// How loud one person plays (0.0–5.0; 0 for a local mute). Kept for later calls too.
     VoiceUserVolume { user: Id, volume: f32 },
     /// The call's outgoing voice bitrate (bit/s), from its channel.
@@ -404,6 +406,8 @@ pub enum Event {
     Bytes { url: String, result: Result<std::sync::Arc<[u8]>, String> },
     /// Discord's list of detectable games was saved (how many games it has here).
     DetectablesSaved(Result<usize, String>),
+    /// What [`Command::CheckDomain`] asked.
+    DomainChecked { host: String, harmful: bool },
     /// Account settings (folders, status, custom status) from settings-proto.
     Settings(discord::settings_proto::UserSettings),
     /// A page of pins (`before`: which page it answers).
@@ -2418,6 +2422,13 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::DetectablesSaved(result));
                 });
             }
+            Command::CheckDomain(host) => {
+                let (client, em) = (http.plain_client().clone(), em.clone());
+                tokio::spawn(async move {
+                    let harmful = harmful_site(&client, host.clone()).await;
+                    em.emit(Event::DomainChecked { host, harmful });
+                });
+            }
         }
     }
 }
@@ -2485,7 +2496,31 @@ async fn resolve_rpc_assets(
 /// Discord's list of detectable games, as Discord's apps ask for it (with
 /// the saved list's ETag), read and saved off the async threads.
 async fn fetch_detectables(client: &reqwest::Client, etag: Option<String>) -> Result<usize, String> {
-    let url = crate::games::LIST_URL;
+    let list = fetch_list(client, crate::games::LIST_URL, etag, crate::games::LIST_MAX_BYTES).await?;
+    let save = move || crate::games::save_list(list.as_ref().map(|(body, etag)| (body.as_slice(), etag.as_deref())));
+    tokio::task::spawn_blocking(save).await.map_err(|e| e.to_string())?
+}
+
+/// Whether Discord's list of harmful sites names `host`. The list is asked for
+/// first when the saved one is a day old; if it doesn't come, the old one has to do.
+async fn harmful_site(client: &reqwest::Client, host: String) -> bool {
+    use crate::bad_domains as sites;
+    let (etag, old) = tokio::task::spawn_blocking(sites::saved).await.unwrap_or((None, true));
+    if old {
+        let saved = match fetch_list(client, sites::LIST_URL, etag, sites::LIST_MAX_BYTES).await {
+            Ok(list) => tokio::task::spawn_blocking(move || sites::save(list.as_ref().map(|(body, etag)| (body.as_slice(), etag.as_deref())))).await.unwrap_or_else(|e| Err(e.to_string())),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            log::warn!("links: Discord's list of harmful sites didn't arrive: {e}");
+        }
+    }
+    tokio::task::spawn_blocking(move || sites::lists(&host)).await.unwrap_or(false)
+}
+
+/// A list from Discord's CDN with its ETag, at most `most` bytes long; None
+/// when the one saved with `etag` is still the newest.
+async fn fetch_list(client: &reqwest::Client, url: &str, etag: Option<String>, most: usize) -> Result<Option<(Vec<u8>, Option<String>)>, String> {
     let sent = std::time::Instant::now();
     let mut req = client.get(url);
     if let Some(etag) = &etag {
@@ -2495,7 +2530,7 @@ async fn fetch_detectables(client: &reqwest::Client, etag: Option<String>) -> Re
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_MODIFIED {
         discord::reqlog::record_media("GET", url, sent, Some(304), 0, None);
-        return tokio::task::spawn_blocking(|| crate::games::save_list(None)).await.map_err(|e| e.to_string())?;
+        return Ok(None);
     }
     if !status.is_success() {
         discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), 0, None);
@@ -2504,14 +2539,14 @@ async fn fetch_detectables(client: &reqwest::Client, etag: Option<String>) -> Re
     let new_etag = resp.headers().get(reqwest::header::ETAG).and_then(|v| v.to_str().ok()).map(String::from);
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
-        if body.len() + chunk.len() > crate::games::LIST_MAX_BYTES {
+        if body.len() + chunk.len() > most {
             discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), body.len() as u64, Some("too big; not read".into()));
             return Err("the list is too big".into());
         }
         body.extend_from_slice(&chunk);
     }
     discord::reqlog::record_media("GET", url, sent, Some(status.as_u16()), body.len() as u64, None);
-    tokio::task::spawn_blocking(move || crate::games::save_list(Some((&body, new_etag.as_deref())))).await.map_err(|e| e.to_string())?
+    Ok(Some((body, new_etag)))
 }
 
 /// Why Discord refused a friend request, in its Add Friend form's words

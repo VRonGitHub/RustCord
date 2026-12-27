@@ -5,7 +5,11 @@
 //! logo is orange with black eyes, about as light as blurple, so the tile
 //! never takes the theme's accent: on blurple (or a theme's own orange) the
 //! logo would all but disappear. [`TILE`] picks the tile, in one place.
+//!
+//! With another app icon picked (Settings → Appearance), the button shows
+//! that one instead, unless it's told not to.
 
+use super::app_icon::AppIconSpec;
 use crate::style::Theme;
 use eframe::egui::{self, Color32, Rect, TextureHandle, TextureOptions, Ui};
 use std::collections::HashMap;
@@ -74,21 +78,50 @@ fn resting(t: &Theme) -> Color32 {
     if crate::style::luminance(landed) <= 0.05 { grey } else { crate::style::rgba(0, 0, 0, 64) }
 }
 
+/// A picked app icon's box: a little larger, as it's drawn with an edge.
+const ICON_SIZE: f32 = 30.0;
+
+/// The picked app icon the button shows instead of the logo.
+#[derive(Clone, Copy, Default)]
+struct Shown(Option<&'static AppIconSpec>);
+
+fn shown_id() -> egui::Id {
+    egui::Id::new("home_button_icon")
+}
+
+/// Shows `icon` from now on; the logo for none or RustCord's own.
+pub fn show_icon(ctx: &egui::Context, icon: Option<&'static AppIconSpec>) {
+    ctx.data_mut(|d| {
+        d.insert_temp(shown_id(), Shown(icon.filter(|i| !i.is_default())));
+        d.remove::<Textures>(egui::Id::new("home_logo_textures"));
+    });
+}
+
 /// The logo's textures by size in pixels: one per zoom, and the bigger
 /// ones the macOS theme's Dock grows it to.
 #[derive(Clone, Default)]
 struct Textures(Arc<Mutex<HashMap<u32, TextureHandle>>>);
 
-/// The logo `px` pixels square, rasterised the first time it's asked for.
-fn logo(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
+/// The picked app icon `px` pixels square.
+fn icon_picture(icon: &AppIconSpec, px: u32) -> Option<egui::ColorImage> {
+    let whole = image::load_from_memory(icon.bytes).ok()?.into_rgba8();
+    let (uv, side) = (icon.preview_uv(), whole.width() as f32);
+    let at = |v: f32| (v * side).round() as u32;
+    let middle = image::imageops::crop_imm(&whole, at(uv.min.x), at(uv.min.y), at(uv.width()), at(uv.height())).to_image();
+    Some(egui::ColorImage::from_rgba_unmultiplied([px as usize; 2], super::own_icon::resized(&middle, px).as_raw()))
+}
+
+/// The logo (or `icon`) `px` pixels square, rasterised the first time it's asked for.
+fn logo(ctx: &egui::Context, icon: Option<&AppIconSpec>, px: u32) -> Option<TextureHandle> {
     let cache: Textures = ctx.data_mut(|d| d.get_temp_mut_or_default::<Textures>(egui::Id::new("home_logo_textures")).clone());
     let mut textures = cache.0.lock().ok()?;
     if let Some(t) = textures.get(&px) {
         return Some(t.clone());
     }
-    let image = egui_extras::image::load_svg_bytes_with_size(LOGO, Some(egui::SizeHint::Size(px, px)))
-        .map_err(|e| log::warn!("home logo: {e}"))
-        .ok()?;
+    let image = match icon.and_then(|i| icon_picture(i, px)) {
+        Some(picture) => picture,
+        None => egui_extras::image::load_svg_bytes_with_size(LOGO, Some(egui::SizeHint::Size(px, px))).map_err(|e| log::warn!("home logo: {e}")).ok()?,
+    };
     let tex = ctx.load_texture(format!("rustcord-logo-{px}"), image, TextureOptions::LINEAR);
     textures.insert(px, tex.clone());
     Some(tex)
@@ -97,8 +130,8 @@ fn logo(ctx: &egui::Context, px: u32) -> Option<TextureHandle> {
 /// The size the logo is drawn at, in pixels: `scale` (how much the Dock
 /// grows the tile) in quarter steps, so the few sizes it passes through are
 /// each rasterised once and never scaled up.
-fn logo_px(pixels_per_point: f32, scale: f32) -> u32 {
-    (LOGO_SIZE * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
+fn logo_px(size: f32, pixels_per_point: f32, scale: f32) -> u32 {
+    (size * pixels_per_point * super::dock::sharp_step(scale)).round().max(1.0) as u32
 }
 
 /// Paint the Home tile at `rest` (as laid out; the Dock's transform, if any,
@@ -109,8 +142,10 @@ pub fn paint(ui: &Ui, t: &Theme, rest: Rect, scale: f32, hot: bool) {
     if let Some(edge) = TILE.edge(t, hot) {
         ui.painter().add(egui::Shape::closed_line(super::squircle(rest.shrink(0.5)), egui::Stroke::new(1.0_f32, edge)));
     }
-    let Some(tex) = logo(ui.ctx(), logo_px(ui.ctx().pixels_per_point(), scale)) else { return };
-    let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(LOGO_SIZE, LOGO_SIZE)));
+    let Shown(icon) = ui.data(|d| d.get_temp(shown_id())).unwrap_or_default();
+    let size = if icon.is_some() { ICON_SIZE } else { LOGO_SIZE };
+    let Some(tex) = logo(ui.ctx(), icon, logo_px(size, ui.ctx().pixels_per_point(), scale)) else { return };
+    let r = ui.painter().round_rect_to_pixels(Rect::from_center_size(rest.center(), egui::vec2(size, size)));
     ui.painter().image(tex.id(), r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
@@ -163,13 +198,13 @@ mod tests {
     /// smaller than drawn.
     #[test]
     fn logo_sizes() {
-        assert_eq!(logo_px(1.0, 1.0), 24);
-        assert_eq!(logo_px(1.25, 1.0), 30);
-        assert_eq!(logo_px(1.0, 1.1), 30);
-        assert_eq!(logo_px(1.0, 1.5), 36);
-        assert_eq!(logo_px(2.0, 1.5), 72);
+        assert_eq!(logo_px(LOGO_SIZE, 1.0, 1.0), 24);
+        assert_eq!(logo_px(LOGO_SIZE, 1.25, 1.0), 30);
+        assert_eq!(logo_px(LOGO_SIZE, 1.0, 1.1), 30);
+        assert_eq!(logo_px(LOGO_SIZE, 1.0, 1.5), 36);
+        assert_eq!(logo_px(LOGO_SIZE, 2.0, 1.5), 72);
         for s in [1.0, 1.01, 1.2, 1.26, 1.49, 1.5] {
-            assert!(logo_px(1.5, s) as f32 >= 24.0 * 1.5 * s - 0.5, "{s}");
+            assert!(logo_px(LOGO_SIZE, 1.5, s) as f32 >= LOGO_SIZE * 1.5 * s - 0.5, "{s}");
         }
     }
 

@@ -114,6 +114,8 @@ fn main() {
         // "Automatically open RustCord when your computer starts up": no
         // sign-in entry left pointing at the removed program.
         remove_from_startup(&dir);
+        // "Open Discord Links in RustCord": nor any discord:// links.
+        remove_from_links(&dir);
         // The shortcuts and the Installed apps entry belong to the install
         // they point at, which may be another one than this.
         if registered_dir().is_none_or(|registered| same_path(&registered, &dir)) {

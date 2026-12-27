@@ -61,8 +61,8 @@ impl Filter {
     fn keeps(self, e: &Entry) -> bool {
         match self {
             Filter::All => true,
-            Filter::Enabled => e.enabled,
-            Filter::Disabled => !e.enabled,
+            Filter::Enabled => e.on(),
+            Filter::Disabled => !e.on(),
             Filter::VencordPorts => e.meta.vencord_equivalent.is_some(),
         }
     }
@@ -534,7 +534,7 @@ fn suggestion(ui: &Ui, t: &Theme, r: Rect, e: &Entry, hit: &Hit, words: &[String
     let p = ui.painter_at(r);
     let mid = r.center().y;
     p.text(pos2(r.left() + 18.0, mid), Align2::CENTER_CENTER, icon::PLUGIN, icon_font(15.0), t.interactive_normal);
-    let state = if e.enabled { crate::i18n::tr("Enabled") } else { crate::i18n::tr("Disabled") };
+    let state = if e.on() { crate::i18n::tr("Enabled") } else { crate::i18n::tr("Disabled") };
     let state = p.layout_no_wrap(state.to_string(), FontId::proportional(12.0), t.text_muted);
     let state_x = r.right() - 10.0 - state.size().x;
     p.galley(pos2(state_x, mid - state.size().y / 2.0), state, t.text_muted);

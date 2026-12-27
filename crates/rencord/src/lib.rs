@@ -10,6 +10,7 @@
 
 pub mod plugins;
 pub mod profiles;
+pub use profiles::{for_backup, restored};
 pub mod settings;
 pub mod theme;
 pub mod wasm;
@@ -195,6 +196,8 @@ pub struct Entry {
     pub plugin: Box<dyn Plugin>,
     pub meta: PluginMeta,
     pub enabled: bool,
+    /// On, but not running: Safe Mode.
+    pub paused: bool,
     pub settings: PluginSettings,
     /// Set if the plugin panicked; it is disabled until restart.
     pub crashed: Option<String>,
@@ -234,6 +237,10 @@ struct ConfigFile {
 }
 
 pub struct Rencord {
+    /// Safe Mode: no plugin runs, and which ones are on stays saved.
+    paused: bool,
+    /// The theme and QuickCSS Safe Mode keeps off, for `save`.
+    paused_theme: Option<ThemeConfig>,
     pub profiles: BTreeMap<String, profiles::Profile>,
     pub external: wasm::External,
     entries: Vec<Entry>,
@@ -243,6 +250,11 @@ pub struct Rencord {
 }
 
 impl Entry {
+    /// Whether its switch is on: it runs, or would without Safe Mode.
+    pub fn on(&self) -> bool {
+        self.enabled || self.paused
+    }
+
     /// Run one of the plugin's hooks. A plugin that panics is disabled
     /// instead of taking the client down, and the hook gives `fallback`.
     fn guarded<R>(&mut self, me: Option<Id>, fallback: R, f: impl FnOnce(&mut dyn Plugin, &Cx) -> R) -> R {
@@ -263,6 +275,12 @@ impl Entry {
 impl Rencord {
     /// Load built-in plugins and saved settings from `path` (if any).
     pub fn load(path: Option<PathBuf>) -> Self {
+        Self::load_as(path, false)
+    }
+
+    /// [`Self::load`]; `paused`: no plugin is started (Safe Mode). Their
+    /// switches still show and change what is saved.
+    pub fn load_as(path: Option<PathBuf>, paused: bool) -> Self {
         let file: ConfigFile = path
             .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
@@ -281,8 +299,10 @@ impl Rencord {
                 if let Some(state) = saved.and_then(|s| s.state.as_deref()) {
                     plugin.load_state(state, &Cx { me: None, settings: &settings });
                 }
+                let on = saved.map(|s| s.enabled).unwrap_or(meta.default_enabled);
                 Entry {
-                    enabled: saved.map(|s| s.enabled).unwrap_or(meta.default_enabled),
+                    enabled: on && !paused,
+                    paused: on && paused,
                     settings,
                     plugin,
                     meta,
@@ -291,7 +311,8 @@ impl Rencord {
             })
             .collect();
 
-        let mut r = Self { profiles: file.profiles.into_iter().take(20).collect(), entries, path, me: None, theme: file.theme, external: Default::default() };
+        let profiles = file.profiles.into_iter().take(20).collect();
+        let mut r = Self { paused, paused_theme: None, profiles, entries, path, me: None, theme: file.theme, external: Default::default() };
         let me = r.me;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
@@ -310,11 +331,11 @@ impl Rencord {
                     let state = e.plugin.save_state(&Cx { me: self.me, settings: &e.settings });
                     (
                         e.meta.id.to_string(),
-                        PluginConfig { enabled: e.enabled, settings: e.settings.values().clone(), state },
+                        PluginConfig { enabled: e.on(), settings: e.settings.values().clone(), state },
                     )
                 })
                 .collect(),
-            theme: self.theme.clone(),
+            theme: self.saved_theme(),
         };
         match serde_json::to_string_pretty(&file) {
             Ok(json) => {
@@ -327,6 +348,34 @@ impl Rencord {
             }
             Err(e) => log::error!("couldn't serialize Rencord config: {e}"),
         }
+    }
+
+    /// Safe Mode: RustCord's own look until the next start. The theme and
+    /// QuickCSS that were picked stay saved.
+    pub fn pause_theme(&mut self) {
+        let base = self.theme.base.clone();
+        self.paused_theme = Some(std::mem::replace(&mut self.theme, ThemeConfig { base, ..Default::default() }));
+    }
+
+    /// What Safe Mode keeps off, to show it and take parts of it away.
+    pub fn paused_theme(&mut self) -> Option<&mut ThemeConfig> {
+        self.paused_theme.as_mut()
+    }
+
+    /// The theme to save: what is picked now, else what Safe Mode keeps off.
+    fn saved_theme(&self) -> ThemeConfig {
+        let mut theme = self.theme.clone();
+        if let Some(off) = &self.paused_theme {
+            theme.source = theme.source.or_else(|| off.source.clone());
+            if theme.quick_css.is_empty() {
+                theme.quick_css.clone_from(&off.quick_css);
+            }
+        }
+        theme
+    }
+
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     pub fn set_me(&mut self, me: Option<Id>) {
@@ -348,7 +397,12 @@ impl Rencord {
 
     pub fn set_enabled(&mut self, index: usize, enabled: bool) {
         let me = self.me;
+        let paused = self.paused;
         let Some(e) = self.entries.get_mut(index) else { return };
+        if paused {
+            e.paused = enabled;
+            return self.save();
+        }
         if e.enabled == enabled {
             return;
         }

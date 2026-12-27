@@ -852,6 +852,10 @@ pub struct LocalPrefs {
     pub ui_theme: crate::ui::ui_theme::UiTheme,
     /// The app icon picked in Settings → Appearance → App Icon.
     pub app_icon: crate::ui::app_icon::AppIcon,
+    /// The Home button shows it too.
+    pub home_shows_icon: bool,
+    /// Whose pictures emoji are drawn with.
+    pub emoji_style: crate::emoji::Style,
     /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
     /// An Acrylic see-through window stays see-through while another window
@@ -1086,6 +1090,8 @@ impl Default for LocalPrefs {
             theme_dark: String::new(),
             ui_theme: Default::default(),
             app_icon: Default::default(),
+            home_shows_icon: true,
+            emoji_style: Default::default(),
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
             see_through_material: Default::default(),

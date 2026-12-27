@@ -70,6 +70,15 @@ pub fn leave(link: &str) {
     }
 }
 
+/// Whether macOS handed a link to this RustCord, whose window may have been
+/// in front all along.
+pub fn waiting() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::waiting();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// The link that was left, once. An old one (its RustCord never came to
 /// it) is thrown away.
 pub fn take() -> Option<String> {
@@ -284,6 +293,10 @@ pub mod mac {
 
     pub fn take() -> Option<String> {
         LEFT.lock().ok()?.take()
+    }
+
+    pub fn waiting() -> bool {
+        LEFT.lock().is_ok_and(|left| left.is_some())
     }
 
     /// RustCord.app's identifier; None for a bare program.

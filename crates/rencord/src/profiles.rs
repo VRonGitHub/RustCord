@@ -2,7 +2,7 @@
 //! presses or private data such as DM groups. Files use a stricter allow-list:
 //! arbitrary text (URLs, notes, credentials) stays on the machine.
 
-use crate::{Entry, Rencord, SettingDef, SettingKind, SettingValue};
+use crate::{ConfigFile, Entry, Rencord, SettingDef, SettingKind, SettingValue};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -15,9 +15,41 @@ pub struct Preferences {
     settings: BTreeMap<String, SettingValue>,
 }
 
+/// Whether a setting of this name may hold a key or another secret.
+fn secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["key", "token", "password", "secret", "credential", "cookie", "webhook", "auth"].iter().any(|s| name.contains(s))
+}
+
+/// `rencord.json` for a backup of RustCord's settings: without API keys and
+/// other secrets, and without what plugins recorded.
+pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
+    let mut config: ConfigFile = serde_json::from_slice(file).ok()?;
+    for p in config.plugins.values_mut() {
+        p.state = None;
+        p.settings.retain(|k, _| !secret(k));
+    }
+    for p in config.profiles.values_mut().flat_map(|p| p.values_mut()) {
+        p.settings.retain(|k, _| !secret(k));
+    }
+    serde_json::to_vec_pretty(&config).ok()
+}
+
+/// `rencord.json` from such a backup, with the secrets and the records of the
+/// one it replaces.
+pub fn restored(backup: &[u8], current: &[u8]) -> Option<Vec<u8>> {
+    let mut config: ConfigFile = serde_json::from_slice(backup).ok()?;
+    let current: ConfigFile = serde_json::from_slice(current).ok()?;
+    for (id, now) in current.plugins {
+        let p = config.plugins.entry(id).or_default();
+        p.state = now.state;
+        p.settings.extend(now.settings.into_iter().filter(|(k, _)| secret(k)));
+    }
+    serde_json::to_vec_pretty(&config).ok()
+}
+
 fn allowed(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
-    let name = format!("{} {}", d.key, d.label).to_ascii_lowercase();
-    if ["key", "token", "password", "secret", "credential", "cookie", "webhook", "auth"].iter().any(|s| name.contains(s)) { return false; }
+    if secret(d.key) || secret(d.label) { return false; }
     match (&d.kind, value) {
         (SettingKind::Bool { .. }, SettingValue::Bool(_)) => true,
         (SettingKind::Number { min, max, .. }, SettingValue::Number(n)) => n.is_finite() && n >= min && n <= max,
@@ -35,7 +67,7 @@ fn preferences(e: &Entry, source: Option<&Preferences>, file: bool) -> Preferenc
         };
         allowed(d, &v, file).then(|| (d.key.to_owned(), v))
     }).collect();
-    Preferences { enabled: source.map_or(e.enabled, |p| p.enabled), settings }
+    Preferences { enabled: source.map_or(e.on(), |p| p.enabled), settings }
 }
 
 impl Rencord {

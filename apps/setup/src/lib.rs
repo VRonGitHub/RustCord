@@ -316,6 +316,19 @@ pub fn remove_from_startup(dir: &Path) {
     }
 }
 
+/// "Open Discord Links in RustCord": no `discord://` link starts the program
+/// that was in `dir` any more. (Discord's own app takes them back when it starts.)
+pub fn remove_from_links(dir: &Path) {
+    const KEY: &str = "Software\\Classes\\discord";
+    let program = text_value(&format!("{KEY}\\shell\\open\\command"), "").and_then(|c| started_program(&c));
+    if program.is_some_and(|exe| same_path(&exe, &dir.join(EXE))) {
+        // SAFETY: removes only the key RustCord wrote under the user's hive.
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(KEY));
+        }
+    }
+}
+
 /// The folder the Installed apps entry points at: where RustCord was
 /// installed last, if it was.
 pub fn registered_dir() -> Option<PathBuf> {

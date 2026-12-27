@@ -69,7 +69,7 @@ pub use server::new_channel_name_id;
 mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
-mod home_button;
+pub mod home_button;
 pub mod favorites;
 mod staff;
 pub mod stage;
@@ -94,6 +94,8 @@ pub mod notify_sounds;
 mod gradient;
 mod role_style;
 mod settings_icons;
+mod backup;
+mod palette;
 mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
@@ -102,6 +104,8 @@ mod typing_dots;
 mod typing_fx;
 pub mod ui_theme;
 pub mod app_icon;
+pub mod own_icon;
+pub mod easter_eggs;
 mod dock;
 pub mod layout;
 pub mod voice_menu;
@@ -242,8 +246,10 @@ impl RustCord {
                 // Nor under a tiling window manager (Linux), which has no use for them.
                 let own_buttons = if cfg!(target_os = "macos") || self.native_frame || !crate::window_buttons::shown(self.prefs.window_buttons) { 0 } else { 3 };
                 for (tip, cmd) in [("Close", 0), (if maximized { "Restore" } else { "Maximize" }, 1), ("Minimize", 2)].into_iter().take(own_buttons) {
-                    let r = Rect::from_min_max(pos2(x - 46.0, bar.top()), pos2(x, bar.bottom()));
-                    x -= 46.0;
+                    // (Discord's are 36 px apart; Close goes on to the window's edge.)
+                    let w = if cmd == 0 { 38.0 } else { 36.0 };
+                    let r = Rect::from_min_max(pos2(x - w, bar.top()), pos2(x, bar.bottom()));
+                    x -= w;
                     let b = ui.interact(r, egui::Id::new(("window_btn", cmd)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if b.hovered() {
                         ui.painter().rect_filled(r, 0.0, if cmd == 0 { Color32::from_rgb(0xda, 0x37, 0x3c) } else { t.bg_hover });
@@ -263,19 +269,26 @@ impl RustCord {
                 // Help and Inbox, left of the window buttons.
                 let mut open_inbox = None;
                 if main {
-                    x -= 8.0;
+                    // A line between them and the window buttons.
+                    if own_buttons > 0 {
+                        x -= 6.5;
+                        ui.painter().vline(x, bar.center().y - 9.0..=bar.center().y + 9.0, Stroke::new(1.0_f32, t.border_subtle));
+                        x -= 9.0;
+                    }
+                    x -= 4.0;
                     for (glyph, tip, which) in [(icon::HELP, "Help", 0), (icon::INBOX, "Inbox", 1)] {
                         let r = Rect::from_center_size(pos2(x - 14.0, bar.center().y), vec2(28.0, 24.0));
-                        x -= 32.0;
+                        x -= 36.0;
                         let b = ui.interact(r, egui::Id::new(("title_tool", which)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         let active = which == 1 && self.inbox.is_some();
                         if b.hovered() || active {
                             ui.painter().rect_filled(r, 4.0, t.bg_hover);
                         }
-                        let c = if b.hovered() || active { t.header_primary } else { t.interactive_normal };
+                        // (A shade darker than the window buttons, as Discord's.)
+                        let c = if b.hovered() || active { t.header_primary } else { t.interactive_normal.gamma_multiply(0.86) };
                         // (Inbox notices hang from the Inbox button, which pulses for each.)
                         let grow = if which == 1 { self.toasts.inbox_button(r) } else { 1.0 };
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(15.0 * grow), c);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon_font(17.0 * grow), c);
                         if b.on_hover_text(crate::i18n::tr(tip)).clicked() {
                             if which == 0 {
                                 ctx.open_url(egui::OpenUrl::new_tab("https://support.discord.com"));
@@ -501,6 +514,7 @@ impl RustCord {
         // Notices sit above the channel list and chat, right of the server list.
         let notice = self.voice_notice_shown();
         self.voice_notice_ui(ctx);
+        let notice = (!notice && self.safe_mode_notice_ui(ctx)) || notice;
         let notice = self.preview_bar(ctx) || notice;
         self.view_as_notice_ui(ctx);
         let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
