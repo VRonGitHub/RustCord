@@ -67,6 +67,7 @@ pub(crate) struct Gate {
     played_revision: AtomicU64,
     input_failed_revision: AtomicU64,
     input_callbacks: AtomicU64,
+    output_callbacks: AtomicU64,
     revision: AtomicU64,
     acknowledged_revision: AtomicU64,
     /// Bumped when the microphone gate changes; only capture drops partial PCM.
@@ -90,6 +91,7 @@ impl Default for Gate {
             played_revision: AtomicU64::new(0),
             input_failed_revision: AtomicU64::new(0),
             input_callbacks: AtomicU64::new(0),
+            output_callbacks: AtomicU64::new(0),
             revision: AtomicU64::new(1),
             acknowledged_revision: AtomicU64::new(0),
             capture_generation: AtomicU64::new(0),
@@ -435,6 +437,11 @@ fn worker(
             continue;
         };
         settled |= gate.played_revision.load(Ordering::Acquire) == revision;
+        // A driver can stop calling back after sleep without ever reporting an error.
+        if active.output_activity.stalled(gate, Instant::now()) {
+            gate.failed_revision.fetch_max(revision, Ordering::AcqRel);
+            continue;
+        }
         // Five seconds without microphone callbacks: reopen the microphone only.
         let callbacks = gate.input_callbacks.load(Ordering::Acquire);
         if callbacks != active.input_callbacks {
@@ -565,10 +572,42 @@ fn worker(
     drop(streams);
 }
 
+struct SpeakerActivity {
+    count: u64,
+    last: Instant,
+}
+
+impl SpeakerActivity {
+    fn new(gate: &Gate) -> Self {
+        Self { count: gate.output_callbacks.load(Ordering::Relaxed), last: Instant::now() }
+    }
+
+    fn stalled(&mut self, gate: &Gate, now: Instant) -> bool {
+        let count = gate.output_callbacks.load(Ordering::Relaxed);
+        if count != self.count {
+            self.count = count;
+            self.last = now;
+        }
+        now.duration_since(self.last) >= Duration::from_secs(5)
+    }
+}
+
+#[test]
+fn stopped_speakers_recover_even_without_a_driver_error() {
+    let gate = Gate::default();
+    let mut activity = SpeakerActivity::new(&gate);
+    let start = activity.last;
+    assert!(activity.stalled(&gate, start + Duration::from_secs(5)));
+    gate.output_callbacks.fetch_add(1, Ordering::Relaxed);
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(6)));
+    assert!(!activity.stalled(&gate, start + Duration::from_secs(10)));
+}
+
 struct Streams {
     // Reuse the host that owns these streams for polling and microphone retries.
     host: cpal::Host,
     send_gate: crate::activity::InputGate,
+    output_activity: SpeakerActivity,
     input_callbacks: u64,
     input_activity: Instant,
     input_stream: Option<cpal::Stream>,
@@ -639,6 +678,7 @@ impl Streams {
         Ok(Self {
             host,
             send_gate: crate::activity::InputGate::default(),
+            output_activity: SpeakerActivity::new(gate),
             input_callbacks: gate.input_callbacks.load(Ordering::Acquire),
             input_activity: Instant::now(),
             input_stream,
@@ -1063,6 +1103,7 @@ where
             config,
             move |data: &mut [T], _| {
                 crate::timer::Realtime::for_this_thread("speaker");
+                gate.output_callbacks.fetch_add(1, Ordering::Relaxed);
                 gate.played_revision.store(revision, Ordering::Release);
                 output.asked(data.len() / channels, Instant::now());
                 output.render(data, channels, &gate);

@@ -2494,6 +2494,10 @@ impl RustCord {
                     p.toggle_mute();
                     self.prefs.media_muted = p.muted;
                     self.audio.remembered.muted = p.muted;
+                    if !p.muted {
+                        self.prefs.media_volume = p.volume;
+                        self.audio.remembered.level = p.volume;
+                    }
                     self.save_prefs();
                 }
             }
