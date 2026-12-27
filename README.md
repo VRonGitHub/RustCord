@@ -25,9 +25,9 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
 [![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial-ed4245)](LICENSE)
 
-<a href="https://buymeacoffee.com/vr_official"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" height="44" alt="Fund RustCord on Buy Me a Coffee"></a>
+<a href="https://www.paypal.com/donate/?hosted_button_id=MQZPL8ARUGUG2"><img src="docs/donate-paypal.svg" height="44" alt="Donate with PayPal"></a>
 
-<sub>Donations fund RustCord's development. <a href="https://rustcord.app/donate">See the goal and who has donated.</a></sub>
+<sub>Donations fund RustCord's development. PayPal is the preferred way; <a href="https://buymeacoffee.com/vr_official">Buy Me a Coffee</a> works too. <a href="https://rustcord.app/donate">See the goal and who has donated.</a></sub>
 
 <img src="docs/screenshots/chat.png" width="900" alt="RustCord showing a server's chat, channel list and member list">
 

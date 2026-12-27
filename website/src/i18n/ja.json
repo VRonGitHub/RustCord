@@ -123,15 +123,15 @@
   "donate": {
     "heading": "RustCord を支援する",
     "lede": "RustCord は無料で、広告も有料版もありません。気に入っていただけたら、開発資金の支援にご協力ください。",
-    "button": "Buy Me a Coffee で寄付する",
-    "buttonNote": "お支払いは Buy Me a Coffee が処理します。アカウントは必要ありません。",
+    "button": "PayPal で寄付する",
+    "buttonNote": "PayPal でのご寄付をおすすめしています。Buy Me a Coffee も利用でき、アカウントは必要ありません。",
     "goal": "/ 目標 {goal}",
     "barLabel": "これまでの寄付",
     "topTitle": "寄付額の上位",
     "everyoneTitle": "寄付してくださった方々",
     "unnamed": "名前を公開していない寄付：{count}",
     "empty": "まだ寄付はありません。最初の寄付からここに表示されます。",
-    "names": "名前は Buy Me a Coffee で入力されたとおりに表示されます。名前を出したくない場合は、Buy Me a Coffee で名前を空欄にするか、メッセージを非公開にしてください。新しい寄付は数分以内に表示されます。",
+    "names": "名前は Buy Me a Coffee で入力されたとおりに表示されます。名前を出したくない場合は、Buy Me a Coffee で名前を空欄にするか、メッセージを非公開にしてください。新しい寄付は数分以内に表示されます。PayPal での寄付は、合計とリストには含まれません。",
     "help": "ほかの支援方法：[GitHub で RustCord にスターを付ける](repo)、[問題を報告する](issues)、[翻訳を改善する](translations)。",
     "strip": "寄付は開発資金になります。",
     "stripButton": "寄付する"

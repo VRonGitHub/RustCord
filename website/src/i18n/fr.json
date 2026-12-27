@@ -123,15 +123,15 @@
   "donate": {
     "heading": "Soutenir RustCord",
     "lede": "RustCord est gratuit, sans publicité ni version payante. Si vous l'appréciez, vous pouvez aider à financer son développement.",
-    "button": "Faire un don sur Buy Me a Coffee",
-    "buttonNote": "Le paiement passe par Buy Me a Coffee. Aucun compte n'y est nécessaire.",
+    "button": "Faire un don avec PayPal",
+    "buttonNote": "PayPal est à privilégier. Buy Me a Coffee fonctionne aussi, et aucun compte n'y est nécessaire.",
     "goal": "sur {goal}",
     "barLabel": "Dons jusqu'ici",
     "topTitle": "Plus gros dons",
     "everyoneTitle": "Tous les donateurs",
     "unnamed": "Dons sans nom public : {count}",
     "empty": "Aucun don pour l'instant. Le premier ouvrira la liste.",
-    "names": "Les noms apparaissent ici tels qu'ils ont été saisis sur Buy Me a Coffee. Laissez-y le nom vide ou rendez votre message privé pour ne pas être nommé. Les nouveaux dons apparaissent en quelques minutes.",
+    "names": "Les noms apparaissent ici tels qu'ils ont été saisis sur Buy Me a Coffee. Laissez-y le nom vide ou rendez votre message privé pour ne pas être nommé. Les nouveaux dons apparaissent en quelques minutes. Les dons par PayPal ne sont inclus ni dans le total ni dans les listes.",
     "help": "Autres façons d'aider : [ajouter une étoile à RustCord sur GitHub](repo), [signaler un problème](issues) ou [améliorer une traduction](translations).",
     "strip": "Les dons financent son développement.",
     "stripButton": "Faire un don"

@@ -123,15 +123,15 @@
   "donate": {
     "heading": "RustCord unterstützen",
     "lede": "RustCord ist kostenlos, ohne Werbung und ohne Bezahlversion. Wenn du es gern benutzt, kannst du die Entwicklung mitfinanzieren.",
-    "button": "Auf Buy Me a Coffee spenden",
-    "buttonNote": "Die Zahlung läuft über Buy Me a Coffee. Ein Konto brauchst du dort nicht.",
+    "button": "Mit PayPal spenden",
+    "buttonNote": "Am liebsten über PayPal. Buy Me a Coffee geht auch, ein Konto brauchst du dort nicht.",
     "goal": "von {goal}",
     "barLabel": "Spenden bisher",
     "topTitle": "Höchste Spenden",
     "everyoneTitle": "Alle, die gespendet haben",
     "unnamed": "Spenden ohne öffentlichen Namen: {count}",
     "empty": "Noch keine Spenden. Mit der ersten beginnt die Liste.",
-    "names": "Namen erscheinen hier so, wie sie auf Buy Me a Coffee eingegeben wurden. Lass dort den Namen leer oder mach deine Nachricht privat, um ungenannt zu bleiben. Neue Spenden erscheinen innerhalb weniger Minuten.",
+    "names": "Namen erscheinen hier so, wie sie auf Buy Me a Coffee eingegeben wurden. Lass dort den Namen leer oder mach deine Nachricht privat, um ungenannt zu bleiben. Neue Spenden erscheinen innerhalb weniger Minuten. Spenden über PayPal sind in der Summe und den Listen nicht enthalten.",
     "help": "Andere Wege zu helfen: [RustCord auf GitHub einen Stern geben](repo), [ein Problem melden](issues) oder [eine Übersetzung verbessern](translations).",
     "strip": "Spenden finanzieren die Entwicklung.",
     "stripButton": "Spenden"

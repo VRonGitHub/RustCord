@@ -123,15 +123,15 @@
   "donate": {
     "heading": "支持 RustCord",
     "lede": "RustCord 是免费的，没有广告，也没有付费版。如果你喜欢用它，可以资助它的开发。",
-    "button": "在 Buy Me a Coffee 上捐款",
-    "buttonNote": "付款由 Buy Me a Coffee 处理，无需在那里注册账号。",
+    "button": "通过 PayPal 捐款",
+    "buttonNote": "推荐使用 PayPal。也可以使用 Buy Me a Coffee，无需在那里注册账号。",
     "goal": "/ 目标 {goal}",
     "barLabel": "目前收到的捐款",
     "topTitle": "捐款排行",
     "everyoneTitle": "所有捐款者",
     "unnamed": "未公开姓名的捐款：{count}",
     "empty": "还没有捐款。第一笔捐款会出现在这里。",
-    "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。新的捐款会在几分钟内显示。",
+    "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。新的捐款会在几分钟内显示。通过 PayPal 的捐款不计入总额，也不会出现在名单中。",
     "help": "其他支持方式：[在 GitHub 上给 RustCord 加星](repo)、[报告问题](issues)或[改进翻译](translations)。",
     "strip": "捐款用于资助它的开发。",
     "stripButton": "捐款"
