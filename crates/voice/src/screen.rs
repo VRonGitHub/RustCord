@@ -972,11 +972,13 @@ impl Capturing {
 
     /// Whether it has ended by itself: its source closed or failed.
     fn ended(&mut self) -> bool {
+        let stopped = self.stopped.load(Ordering::Acquire);
         #[cfg(target_os = "macos")]
-        if self.window.as_mut().is_some_and(|window| !window.open()) {
-            return true;
+        if let Some(window) = &mut self.window {
+            window.look(stopped);
+            return stopped || window.closed;
         }
-        self.stopped.load(Ordering::Acquire)
+        stopped
     }
 
     /// Whether there are no pictures to expect now: a game picked from RustCord is minimized
@@ -1215,8 +1217,11 @@ fn encode_loop(
             if matches!(settings.source, SourceId::Camera(_)) {
                 return Err("The camera stopped; it may have been unplugged");
             }
+            // Nor does a closed window come back.
             #[cfg(target_os = "macos")]
-            if capture.refused.load(Ordering::Acquire) {
+            if capture.refused.load(Ordering::Acquire)
+                || capture.window.as_ref().is_some_and(|window| window.closed)
+            {
                 return Err(ENDED);
             }
             drop(capture);

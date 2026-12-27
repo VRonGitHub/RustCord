@@ -1017,7 +1017,7 @@ impl Backend {
             Self::OpenH264(decoder) => {
                 use openh264::formats::YUVSource;
                 let _ = keyframe;
-                match decoder.decode(data) {
+                match decoder.decode(&crate::video_sps::in_order(data)) {
                     Ok(Some(picture)) => {
                         let (width, height) = picture.dimensions();
                         let (y_stride, u_stride, v_stride) = picture.strides();
@@ -1263,6 +1263,71 @@ mod tests {
             .write_vec(&mut data);
         data
     }
+    /// Eight pictures as the encoder of an Intel Mac makes them, which OpenH264's decoder only
+    /// shows four of when it is left to itself (see `video_sps::in_order`).
+    #[test]
+    fn openh264_shows_every_picture_of_an_intel_mac() {
+        let mut pictures: Vec<Vec<u8>> = vec![Vec::new()];
+        let mut sliced = false;
+        for nal in crate::video_codec::nals(include_bytes!("../testdata/intel-mac.h264")) {
+            let slice = matches!(nal[0] & 31, 1 | 5);
+            if sliced && !slice {
+                pictures.push(Vec::new());
+            }
+            sliced = slice;
+            let picture = pictures.last_mut().unwrap();
+            picture.extend([0, 0, 0, 1]);
+            picture.extend_from_slice(nal);
+        }
+        assert_eq!(pictures.len(), 8);
+        let mut decoder = Backend::new(Tier::OpenH264).unwrap();
+        for (index, picture) in pictures.iter().enumerate() {
+            let mut shown = 0;
+            decoder
+                .decode(picture, index == 0, &mut |planes| {
+                    assert_eq!((planes.width, planes.height), (640, 360));
+                    shown += 1;
+                    Ok(())
+                })
+                .unwrap_or_else(|error| panic!("picture {index}: {error}"));
+            assert_eq!(shown, 1, "picture {index}");
+        }
+    }
+
+    #[test]
+    fn openh264_shows_every_picture_of_any_profile() {
+        use openh264::{
+            OpenH264API,
+            encoder::{Encoder, EncoderConfig, Profile},
+            formats::YUVBuffer,
+        };
+        for profile in [Profile::Baseline, Profile::Main, Profile::High] {
+            let config = EncoderConfig::new().profile(profile).skip_frames(false);
+            let mut encoder =
+                Encoder::with_api_config(OpenH264API::from_source(), config).unwrap();
+            let mut decoder = Backend::new(Tier::OpenH264).unwrap();
+            for index in 0..30u8 {
+                let luma = 40 + 5 * index;
+                let mut picture = vec![luma; 320 * 240];
+                picture.resize(320 * 240 * 3 / 2, 128);
+                let mut data = Vec::new();
+                encoder
+                    .encode(&YUVBuffer::from_vec(picture, 320, 240))
+                    .unwrap()
+                    .write_vec(&mut data);
+                let mut seen = Vec::new();
+                decoder
+                    .decode(&data, index == 0, &mut |planes| {
+                        seen.push(planes.y[planes.y_stride * 120 + 160]);
+                        Ok(())
+                    })
+                    .unwrap_or_else(|error| panic!("{profile:?}, picture {index}: {error}"));
+                assert_eq!(seen.len(), 1, "{profile:?}, picture {index}");
+                assert!(seen[0].abs_diff(luma) < 4, "{profile:?}, {seen:?} instead of {luma}");
+            }
+        }
+    }
+
     fn sync(queue: &DecoderQueue) {
         let (send, receive) = sync_channel(1);
         assert!(queue.send.send(Decode::Barrier(send)).is_ok());

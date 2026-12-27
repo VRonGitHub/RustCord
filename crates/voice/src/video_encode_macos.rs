@@ -540,7 +540,8 @@ mod tests {
             assert_eq!(keyframe, crate::video_codec::has_parameter_sets(&data));
             if keyframe { keyframes += 1 } else { others += 1 }
             let sent = crate::video_sps::normalize(&data).unwrap();
-            let picture = decoder.decode(&sent).unwrap().expect("a picture");
+            let seen = crate::video_sps::in_order(&sent);
+            let picture = decoder.decode(&seen).unwrap().expect("a picture");
             assert_eq!(picture.dimensions(), (640, 360));
             let (stride, chroma, _) = picture.strides();
             for (at, colour) in [(160, 90), (480, 90), (160, 270), (480, 270)].into_iter().zip(COLOURS) {

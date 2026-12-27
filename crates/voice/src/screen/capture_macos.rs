@@ -37,12 +37,12 @@ use objc2_core_audio_types::{
     kAudioFormatLinearPCM,
 };
 use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize, Type,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CGPoint, CGRect, CGSize, Type,
 };
 use objc2_core_graphics::{
     CGColor, CGDisplayCopyDisplayMode, CGDisplayMode, CGMainDisplayID,
     CGPreflightScreenCaptureAccess, CGRectMakeWithDictionaryRepresentation,
-    CGRequestScreenCaptureAccess, CGWindowListCopyWindowInfo, CGWindowListOption, kCGColorBlack,
+    CGRequestScreenCaptureAccess, CGWindowListCreateDescriptionFromArray, kCGColorBlack,
     kCGColorSpaceSRGB, kCGWindowIsOnscreen, kCGWindowOwnerPID,
 };
 use objc2_core_media::{
@@ -434,9 +434,16 @@ pub(crate) fn window_process(id: u32) -> Option<u32> {
         .and_then(|pid| u32::try_from(pid).ok())
 }
 
-/// What the window server says about a window; `None` once it is closed.
+/// What the window server says about a window, a minimised one too; `None` once it is closed.
+/// (`CGWindowListCopyWindowInfo` leaves minimised ones out on macOS 15.)
 fn window_info(id: u32) -> Option<CFRetained<CFDictionary>> {
-    let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, id)?;
+    let mut ids = [std::ptr::without_provenance::<c_void>(id as usize)];
+    // SAFETY: The call wants an array of plain numbers; without callbacks, nothing takes them
+    // for objects.
+    let list = unsafe {
+        let ids = CFArray::new(None, ids.as_mut_ptr(), 1, std::ptr::null())?;
+        CGWindowListCreateDescriptionFromArray(Some(&ids))?
+    };
     if list.count() == 0 {
         return None;
     }
@@ -461,6 +468,8 @@ pub(super) struct Window {
     next: Instant,
     /// On a screen now (not minimised, nor on another desktop).
     pub(super) shown: bool,
+    /// Gone for good.
+    pub(super) closed: bool,
 }
 
 impl Window {
@@ -469,26 +478,26 @@ impl Window {
             id,
             next: Instant::now(),
             shown: true,
+            closed: false,
         }
     }
 
-    /// `false` once the window is closed. Asks about once a second.
-    pub(super) fn open(&mut self) -> bool {
-        let now = Instant::now();
-        if now < self.next {
-            return true;
+    /// Asks how the window is, about once a second, or `now`.
+    pub(super) fn look(&mut self, now: bool) {
+        let time = Instant::now();
+        if self.closed || (time < self.next && !now) {
+            return;
         }
-        self.next = now + Duration::from_secs(1);
-        autoreleasepool(|_| {
-            let Some(info) = window_info(self.id) else {
-                return false;
-            };
+        self.next = time + Duration::from_secs(1);
+        autoreleasepool(|_| match window_info(self.id) {
+            None => self.closed = true,
             // SAFETY: The window list's flags are CFBooleans, left out where they would be
             // false.
-            self.shown = unsafe { value::<CFBoolean, _>(&info, kCGWindowIsOnscreen) }
-                .is_some_and(CFBoolean::as_bool);
-            true
-        })
+            Some(info) => {
+                self.shown = unsafe { value::<CFBoolean, _>(&info, kCGWindowIsOnscreen) }
+                    .is_some_and(CFBoolean::as_bool);
+            }
+        });
     }
 }
 
