@@ -767,12 +767,12 @@ impl fmt::Debug for StreamConfig {
 /// A monitor or window that can be shared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenSource {
-    /// Opaque: `display:<handle>`, `window:<handle>`, or on Linux `portal` and `x11-desktop`.
+    /// Opaque: `display:<handle>`, `window:<handle>`, `portal`, or on Linux `x11-desktop`.
     pub id: String,
     pub name: String,
     pub is_window: bool,
     /// The desktop itself asks which screen or window to share (Linux's screen-sharing
-    /// portal), so the picker can't show it: see [`ScreenSource::pick`].
+    /// portal, macOS' own chooser), so the picker can't show it: see [`ScreenSource::pick`].
     pub system_picker: bool,
     /// The window is a game's (the application knows; [`screen_sources`] says no). Games
     /// close their window and open another on the way in and out of fullscreen: the share
@@ -804,25 +804,47 @@ impl ScreenSource {
         if !self.needs_pick() {
             return Ok(Some(self.clone()));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
+            #[cfg(target_os = "linux")]
             let pick = screen::Pick::open(true, cancel)?;
+            #[cfg(target_os = "macos")]
+            let pick = screen::Pick::open(&cancel)?;
             Ok(pick.map(|pick| ScreenSource {
                 picked: Some(pick),
                 ..self.clone()
             }))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = cancel;
-            Err("The desktop's screen picker is available on Linux only".into())
+            Err("The desktop's screen picker is available on Linux and macOS only".into())
         }
     }
 }
 
-/// Monitors first, then windows (blocking, a few ms; call it off the UI thread). On Linux,
-/// the desktop's own picker (and on a native X11 session also its monitors). Windows and
-/// Linux only; elsewhere this returns an error.
+/// Whether [`screen_sources`] lists windows. On Linux the desktop's own picker chooses them,
+/// and so does macOS' where RustCord may not record the screen.
+pub fn lists_windows() -> bool {
+    #[cfg(target_os = "macos")]
+    return screen::lists_sources();
+    #[cfg(not(target_os = "macos"))]
+    !cfg!(target_os = "linux")
+}
+
+/// The process whose window a source shows.
+#[cfg(target_os = "macos")]
+pub fn window_process(source: &str) -> Option<u32> {
+    match screen::SourceId::parse(source)? {
+        screen::SourceId::Window(id) => screen::window_process(u32::try_from(id).ok()?),
+        _ => None,
+    }
+}
+
+/// Monitors first, then windows (blocking, a few ms, on macOS up to a second; call it off the
+/// UI thread). On Linux, the desktop's own picker (and on a native X11 session also its
+/// monitors); on macOS its own chooser where RustCord may not record the screen. Elsewhere this
+/// returns an error.
 pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
     let sources = screen::sources().map_err(String::from)?;
     Ok(sources
@@ -840,12 +862,9 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
 
 /// The capture cards and cameras that can be shared like a screen (Discord's Devices), by
 /// name: nothing is opened, so no camera's light comes on. The sound input of the same device
-/// goes along, unless it is the microphone of the call. Blocking, tens of milliseconds: call
-/// it off the UI thread. Empty where screens can't be shared either (macOS).
+/// goes along, unless it is the microphone of the call (not on macOS). Blocking, tens of
+/// milliseconds: call it off the UI thread.
 pub fn share_devices() -> Vec<ScreenSource> {
-    if cfg!(target_os = "macos") {
-        return Vec::new();
-    }
     cameras()
         .into_iter()
         .map(|device| ScreenSource {
@@ -1070,8 +1089,8 @@ impl StreamInner {
         );
     }
     /// Blocking: finding the source enumerates windows, and the capture thread takes a moment
-    /// to switch. A source the desktop picks (Linux's portal) must have been picked
-    /// ([`ScreenSource::pick`]) first.
+    /// to switch. A source the desktop picks must have been picked ([`ScreenSource::pick`])
+    /// first.
     fn change(
         &self,
         source: &ScreenSource,
@@ -1082,8 +1101,8 @@ impl StreamInner {
         if source.needs_pick() {
             return Err("Choose what to share again");
         }
-        let mut settings =
-            screen::Settings::new(id, screen::share_size(id, quality)?, quality, with_audio)?;
+        let size = screen::share_size(id, source.picked.as_ref(), quality)?;
+        let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
         settings.follow = source.game;
         settings.share = true;
         let outcome = self
@@ -1144,8 +1163,8 @@ impl StreamHandle {
     }
     /// What is being sent: the encoded size, frames encoded and sent per second, the send
     /// bitrate, the encoder ("Media Foundation (hardware)", "NVENC (hardware)", "VA-API
-    /// (hardware)" or "OpenH264"), frames dropped before sending and keyframes viewers
-    /// requested. Zeros until capture starts.
+    /// (hardware)", "VideoToolbox (hardware)" or "OpenH264"), frames dropped before sending
+    /// and keyframes viewers requested. Zeros until capture starts.
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
     }
@@ -1228,14 +1247,16 @@ impl Drop for WatchHandle {
 
 impl VoiceHandle {
     /// Go Live: capture `source`, encode H.264 (Media Foundation hardware encoder on Windows,
-    /// NVENC or VA-API through GStreamer on Linux, OpenH264 as the fallback) and send it on a
+    /// NVENC or VA-API through GStreamer on Linux, VideoToolbox on macOS, OpenH264 as the
+    /// fallback) and send it on a
     /// second voice connection that shares this call's DAVE identity. `with_audio` also sends
     /// the shared window's own sound, or with a screen what this computer plays, except
     /// RustCord itself (process loopback: Windows build
     /// 20348+ leaves out RustCord's process tree, Windows 10 from version 2004 captures every
     /// other application and mixes them; on older Windows the share continues without audio;
-    /// Linux captures every other application through PulseAudio or PipeWire and mixes them).
-    /// A Linux portal source captures what [`ScreenSource::pick`] approved, or opens the
+    /// Linux captures every other application through PulseAudio or PipeWire and mixes them;
+    /// macOS captures it since version 13).
+    /// A portal source captures what [`ScreenSource::pick`] approved; Linux opens the
     /// desktop's picker first if it wasn't picked. `wake` is called (from any thread) when a
     /// new preview frame is ready. Returns at once; failures, a cancelled picker included,
     /// arrive as `StreamEvent::Disconnected`.
@@ -1273,7 +1294,7 @@ impl VoiceHandle {
                 let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
                 let (worker, video) = tokio::task::spawn_blocking(move || {
-                    let size = screen::share_size(id, quality)?;
+                    let size = screen::share_size(id, source.picked.as_ref(), quality)?;
                     let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
                     settings.follow = source.game;
                     settings.share = true;

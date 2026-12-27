@@ -34,9 +34,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(25);
 /// How many streams you can watch at once (each is its own video connection
 /// and decoder, so RustCord keeps it to a few).
 pub const MAX_WATCHING: usize = 4;
-/// The Go Live window lists windows (Applications) itself. On Linux the desktop's own picker
-/// chooses the window, so the window shows screens and that picker only.
-const LISTS_WINDOWS: bool = !cfg!(target_os = "linux");
+
 /// The stream's sound can be limited to chosen applications (Linux, where it is captured one
 /// application at a time); elsewhere it is the shared window's own, or with a screen every
 /// application's but RustCord's.
@@ -373,6 +371,10 @@ pub struct SharePicker {
     tx: std::sync::mpsc::Sender<PickerMsg>,
     rx: std::sync::mpsc::Receiver<PickerMsg>,
     thumbs: HashMap<String, egui::TextureHandle>,
+    /// It lists windows (Applications). Otherwise the desktop's own picker chooses the window
+    /// (Linux, and a Mac where RustCord may not record the screen), so it shows screens and
+    /// that picker only.
+    lists_windows: bool,
     tab: ShareTab,
     /// The ⚙ Options menu while open: the frame it opened, and the submenu
     /// shown with the top of the row that opened it.
@@ -389,7 +391,7 @@ pub struct SharePicker {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ShareTab {
     Applications,
-    /// On Linux: whatever the desktop's own picker offers.
+    /// Without a list of windows: whatever the desktop's own picker offers.
     Screens,
     /// Capture cards and cameras.
     Devices,
@@ -556,9 +558,10 @@ impl RustCord {
         if !self.can_go_live() && !self.can_change_stream() {
             return;
         }
+        let lists_windows = voice::lists_windows();
         let tab = match self.go_live.as_ref().map(|g| &g.source) {
             Some(source) if source.is_device() => ShareTab::Devices,
-            source if LISTS_WINDOWS && source.is_none_or(|s| s.is_window) => ShareTab::Applications,
+            source if lists_windows && source.is_none_or(|s| s.is_window) => ShareTab::Applications,
             _ => ShareTab::Screens,
         };
         let (tx, rx) = std::sync::mpsc::channel();
@@ -600,6 +603,7 @@ impl RustCord {
             tx,
             rx,
             thumbs: HashMap::new(),
+            lists_windows,
             tab,
             options: None,
             playing: Playing::Unlisted,
@@ -2003,11 +2007,11 @@ impl RustCord {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     // The tabs: Discord's pill bar across the top. Where the desktop picks the
-                    // window (Linux) there are no windows to list, so its picker has one tab.
+                    // window there are none to list, so its picker has one tab.
                     let (header, _) = ui.allocate_exact_size(vec2(width, 70.0), Sense::hover());
                     let p = ui.painter().clone();
                     let bar = Rect::from_min_size(header.min + vec2(24.0, 16.0), vec2(width - 48.0, 38.0));
-                    let tabs: &[(ShareTab, &str)] = if LISTS_WINDOWS {
+                    let tabs: &[(ShareTab, &str)] = if pk.lists_windows {
                         &[(ShareTab::Applications, "Applications"), (ShareTab::Screens, "Entire Screen"), (ShareTab::Devices, "Devices")]
                     } else {
                         &[(ShareTab::Screens, "Screen or window"), (ShareTab::Devices, "Devices")]
@@ -2050,7 +2054,7 @@ impl RustCord {
                                 ui.add_space(48.0);
                                 ui.vertical_centered(|ui| ui.label(RichText::new(text).size(14.0).color(t.text_muted)));
                             };
-                            if pk.tab == ShareTab::Screens && !LISTS_WINDOWS {
+                            if pk.tab == ShareTab::Screens && !pk.lists_windows {
                                 let text = RichText::new(crate::i18n::tr("Your desktop asks which screen or window to share.")).size(14.0).color(t.text_muted);
                                 ui.vertical_centered(|ui| ui.label(text));
                                 ui.add_space(16.0);
@@ -2371,8 +2375,8 @@ fn source_tile(ui: &mut Ui, t: &Theme, cell: Rect, thumb_height: f32, source: &v
     }
     let room = cell.width() - 24.0;
     let name = source_name(source);
-    let cut = p.layout_no_wrap(name.to_owned(), crate::style::medium(14.0), t.text_normal).size().x > room;
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), crate::style::medium(14.0), t.text_normal);
+    let cut = p.layout_no_wrap(name.to_string(), crate::style::medium(14.0), t.text_normal).size().x > room;
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), crate::style::medium(14.0), t.text_normal);
     job.wrap = egui::text::TextWrapping::truncate_at_width(room);
     let g = p.layout_job(job);
     p.galley(pos2(cell.left() + 24.0, y - g.size().y / 2.0), g, t.text_normal);
@@ -2382,15 +2386,18 @@ fn source_tile(ui: &mut Ui, t: &Theme, cell: Rect, thumb_height: f32, source: &v
     resp.clicked()
 }
 
-/// A source's name as shown. The desktop's picker (Linux) and a whole X11 desktop have
-/// names of RustCord's own, which are translated; screens and windows keep theirs.
-fn source_name(source: &voice::ScreenSource) -> &str {
+/// A source's name as shown. The desktop's picker, a whole desktop and screens that are only
+/// numbered have names of RustCord's own, which are translated; others keep theirs.
+fn source_name(source: &voice::ScreenSource) -> std::borrow::Cow<'_, str> {
     if source.system_picker {
-        crate::i18n::tr("Screen or window")
-    } else if source.id == "x11-desktop" {
-        crate::i18n::tr("Entire Screen")
-    } else {
-        &source.name
+        return crate::i18n::tr("Screen or window").into();
+    }
+    let number = source.name.strip_prefix("Screen ").filter(|n| n.parse::<u8>().is_ok());
+    match number {
+        _ if source.is_window || source.is_device() => source.name.as_str().into(),
+        Some(n) => crate::i18n::trf("Screen {n}", &[("n", &n)]).into(),
+        None if source.name == "Entire Screen" => crate::i18n::tr("Entire Screen").into(),
+        None => source.name.as_str().into(),
     }
 }
 

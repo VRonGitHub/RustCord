@@ -4,7 +4,7 @@
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
 // RustCord changes: screen sharing only (the camera's Baseline profile and I420 entry
-// point removed); `Config` moved here from `video_encode.rs`; the keyframe interval comes
+// point removed); `Config` is `screen.rs`'s `HardwareConfig`; the keyframe interval comes
 // from the caller; a half-second rate-control buffer bounds keyframe size; a picture over
 // the transport limit is reported as `OVERSIZED` (dropped) instead of a failed encoder.
 //! Bounded Media Foundation hardware H.264 encoder for Windows screen sharing.
@@ -12,6 +12,8 @@
 // unsafe bindings. Each block states the invariant it relies on.
 #![allow(unsafe_code)]
 
+use super::HardwareConfig as Config;
+use crate::stats::Engine;
 use std::{
     marker::PhantomData,
     rc::Rc,
@@ -25,6 +27,8 @@ use windows::{
     },
     core::Interface,
 };
+
+pub(crate) const ENGINE: Engine = Engine::MediaFoundationHardware;
 
 const UNAVAILABLE: &str = "Windows hardware video encoding is unavailable";
 const FAILED: &str = "Windows hardware video encoding failed";
@@ -57,19 +61,6 @@ impl Drop for Runtime {
             CoUninitialize();
         }
     }
-}
-
-/// One hardware encoder's output format.
-#[derive(Clone, Copy)]
-pub(crate) struct Config {
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub bit_rate: u32,
-    /// Largest encoded access unit the transport accepts.
-    pub max_bytes: usize,
-    /// Pictures between periodic keyframes (GOP length).
-    pub keyframe_interval: u32,
 }
 
 pub(crate) struct Encoder {

@@ -69,6 +69,7 @@ impl Screen {
 }
 
 /// How often a game's window is looked at, to follow it when it moves.
+#[cfg(any(windows, target_os = "linux"))]
 pub const FOLLOW: Duration = Duration::from_millis(200);
 
 /// One of the system's see-through, always-on-top windows.
@@ -125,7 +126,7 @@ pub trait Platform {
     /// egui wants a frame after `delay`; `None` cancels it.
     fn frame_in(&mut self, delay: Option<Duration>);
     /// Calls [`Core::follow`] when the game's window moves, and every
-    /// [`FOLLOW`], until told of another one or `None` (where a game's window
+    /// `FOLLOW`, until told of another one or `None` (where a game's window
     /// is followed).
     fn follow(&mut self, _game: Option<isize>) {}
 }
@@ -505,6 +506,7 @@ impl<P: Platform> Core<P> {
         }
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn has_keyboard(&self) -> bool {
         self.keyboard
     }
@@ -577,8 +579,8 @@ impl<P: Platform> Core<P> {
         self.layers.iter_mut().find(|s| s.layer.id() == id).map(|s| &mut s.layer)
     }
 
-    /// (Windows finds its layers by their window procedure.)
-    #[cfg_attr(windows, allow(dead_code))]
+    /// (Elsewhere a window's events come with its layer.)
+    #[cfg(target_os = "linux")]
     pub fn is_layer(&self, id: u64) -> bool {
         self.layers.iter().any(|s| s.layer.id() == id)
     }

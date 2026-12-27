@@ -5,7 +5,7 @@
 // FFI: the AVFoundation and Core Video calls are unsafe, each block states what it relies on.
 #![allow(unsafe_code)]
 
-use super::{MAX_RAW_BYTES, RawFrame};
+use super::{MAX_RAW_BYTES, RawFrame, Shot, kit::constant};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2::{
@@ -15,7 +15,7 @@ use objc2::{
 };
 use objc2_av_foundation::{
     AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession,
-    AVCaptureDeviceFormat, AVCaptureDeviceInput, AVCaptureDevicePosition, AVCaptureDeviceType,
+    AVCaptureDeviceFormat, AVCaptureDeviceInput, AVCaptureDevicePosition,
     AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceWasDisconnectedNotification,
     AVCaptureOutput, AVCaptureSession, AVCaptureSessionRuntimeErrorNotification,
     AVCaptureVideoDataOutput, AVCaptureVideoDataOutputSampleBufferDelegate, AVMediaTypeVideo,
@@ -32,7 +32,7 @@ use objc2_foundation::{
     NSOperatingSystemVersion, NSProcessInfo, NSString,
 };
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::CStr,
     ptr::NonNull,
     sync::{
         Arc, Mutex,
@@ -62,7 +62,7 @@ pub(crate) struct Device {
 }
 
 pub(crate) struct Outputs {
-    pub frames: SyncSender<RawFrame>,
+    pub frames: SyncSender<Shot>,
     pub recycle: Receiver<Vec<u8>>,
     /// Set when the camera fails or is unplugged.
     pub stop: Arc<AtomicBool>,
@@ -105,7 +105,7 @@ fn video_devices() -> Result<Retained<NSArray<AVCaptureDevice>>, &'static str> {
     }
     // SAFETY: An immutable framework constant (macOS 10.15+).
     let mut types = vec![unsafe { AVCaptureDeviceTypeBuiltInWideAngleCamera }];
-    types.extend(NEWER_TYPES.into_iter().filter_map(device_type));
+    types.extend(NEWER_TYPES.into_iter().filter_map(constant));
     let types = NSArray::from_slice(&types);
     // SAFETY: Device types AVFoundation defines on this version, a valid media type.
     let session = unsafe {
@@ -127,22 +127,6 @@ fn at_least_macos_14() -> bool {
     })
 }
 
-/// A device type that macOS 14 added, looked up when RustCord runs: naming it directly
-/// would keep RustCord from starting at all on macOS 11 to 13.
-fn device_type(symbol: &CStr) -> Option<&'static AVCaptureDeviceType> {
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    /// Search every image the process has loaded (AVFoundation is linked).
-    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
-    // SAFETY: The device types are `NSString *const` variables, so dlsym returns the
-    // variable's address (or null when this macOS lacks it); their strings live for the
-    // whole process.
-    unsafe {
-        let variable = dlsym(RTLD_DEFAULT, symbol.as_ptr()).cast::<*const AVCaptureDeviceType>();
-        variable.as_ref().and_then(|string| string.as_ref())
-    }
-}
 
 fn find(id: u64) -> Result<Retained<AVCaptureDevice>, &'static str> {
     video_devices()?
@@ -232,7 +216,7 @@ fn authorize(cancel: &AtomicBool) -> Result<(), &'static str> {
 
 /// What the capture queue needs to hand pictures over.
 struct Delivery {
-    frames: SyncSender<RawFrame>,
+    frames: SyncSender<Shot>,
     recycle: Mutex<Receiver<Vec<u8>>>,
     stop: Arc<AtomicBool>,
     pending: Arc<AtomicBool>,
@@ -260,7 +244,7 @@ impl Delivery {
             stride: width as usize * 4,
             data,
         };
-        match self.frames.try_send(frame) {
+        match self.frames.try_send(Shot::Pixels(frame)) {
             Ok(()) | Err(TrySendError::Disconnected(_)) => {}
             Err(TrySendError::Full(_)) => self.pending.store(false, Ordering::Release),
         }
@@ -507,7 +491,7 @@ mod tests {
         assert_eq!(size(1, (1280, 720)).err(), Some(NOT_FOUND));
         if at_least_macos_14() {
             for symbol in NEWER_TYPES {
-                assert!(device_type(symbol).is_some(), "{symbol:?} is missing");
+                assert!(constant(symbol).is_some(), "{symbol:?} is missing");
             }
         }
     }
