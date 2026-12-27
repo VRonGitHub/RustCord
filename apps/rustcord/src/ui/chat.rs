@@ -1985,14 +1985,7 @@ impl RustCord {
                         do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && super::search::asks_something(&self.search_input);
                         search_bar = Some((sr, key_pick));
                         self.translation_header(ui, ch);
-                        let gallery = self.search.is_some() && self.search_sent.as_ref().is_some_and(|s| s.gallery.is_some() && s.channel == ch);
-                        if header_icon(ui, &t, icon::FOLDER, gallery, crate::i18n::tr("Media, files and links")).clicked() {
-                            if gallery {
-                                self.close_gallery();
-                            } else {
-                                self.open_gallery(ch, super::gallery::Tab::Images, 0);
-                            }
-                        }
+
                         if channel.guild_id.is_some() {
                             if thread {
                                 self.thread_options(ui, ch);
@@ -6366,7 +6359,7 @@ impl RustCord {
                     // Discord: 6 px above the box (one is the row gap), 18 px
                     // lines, nothing below.
                     ui.add_space(5.0);
-                    Frame::none()
+                    let block = Frame::none()
                         .fill(code_fill())
                         .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.2)))
                         .rounding(4.0)
@@ -6375,17 +6368,33 @@ impl RustCord {
                             // Discord's box: 90 % of the text column, at most half
                             // the window (50vw), border and padding included.
                             ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
-                            let preview = super::code_view::preview(code);
-                            let job = code_job(t, lang, preview, 18.0, Some(ui.available_width()));
+                            let job = code_job(t, lang, code, 18.0, Some(ui.available_width()));
                             let id = egui::Id::new(("message_code", m.id.0, block_index, &code));
                             super::selection::text_label(ui, job, id, m.id.0, None, true);
-                            if preview.len() < code.len() {
-                                ui.add_space(6.0);
-                                if ui.link(crate::i18n::tr("Expand")).clicked() {
+                        })
+                        .response
+                        .rect;
+                    // Hovered, Discord's Copy in the corner; and a long block
+                    // opens in a window with line numbers.
+                    if eframe::pointer_over(ui, block) {
+                        let mut corner = block.right_top() + vec2(-20.0, 20.0);
+                        let long = code.bytes().filter(|b| *b == b'\n').count() >= super::code_view::LONG_LINES;
+                        for (glyph, name) in [(icon::COPY, "Copy"), (icon::ZOOM_IN, "Expand")].into_iter().take(1 + usize::from(long)) {
+                            let r = Rect::from_center_size(corner, vec2(28.0, 28.0));
+                            let b = ui.interact(r, egui::Id::new(("message_code_button", m.id.0, block_index, name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            super::a11y(&b, egui::WidgetType::Button, crate::i18n::tr(name));
+                            ui.painter().rect(r, 6.0, if b.hovered() { t.bg_selected } else { t.surface_high }, Stroke::new(1.0_f32, t.border_subtle));
+                            super::paint_icon(ui.painter(), Rect::from_center_size(corner, vec2(16.0, 16.0)), glyph, if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+                            if b.on_hover_text(crate::i18n::tr(name)).clicked() {
+                                if name == "Copy" {
+                                    ui.ctx().copy_text(code.clone());
+                                } else {
                                     actions.push(UiAction::ExpandCode(lang.clone(), code.clone()));
                                 }
                             }
-                        });
+                            corner.x -= 32.0;
+                        }
+                    }
                 }
                 Block::Line { kind, inlines } => {
                     let kind = *kind;

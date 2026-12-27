@@ -1,8 +1,10 @@
 //! Edit a pending upload in its own pixel coordinates. Only Done writes a
 //! replacement, so cancelling never changes the original or a file on disk.
 
+use super::button::{Button, Size};
 use crate::features::PendingUpload;
 use crate::i18n::tr;
+use crate::style::Theme;
 use discord::model::UploadData;
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Sense, Stroke, Ui};
 use image::{Rgba, RgbaImage};
@@ -11,6 +13,20 @@ use std::thread::JoinHandle;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tool { Crop, Pen, Arrow, Rectangle, Text, Pixelate }
+
+const TOOLS: [(Tool, &str); 6] =
+    [(Tool::Crop, "Crop"), (Tool::Pen, "Pen"), (Tool::Arrow, "Arrow"), (Tool::Rectangle, "Rectangle"), (Tool::Text, "Text"), (Tool::Pixelate, "Pixelate")];
+
+/// The colours at hand, beside one of your own.
+const INKS: [Color32; 7] = [
+    Color32::from_rgb(255, 68, 82),
+    Color32::from_rgb(255, 159, 28),
+    Color32::from_rgb(255, 220, 60),
+    Color32::from_rgb(52, 199, 89),
+    Color32::from_rgb(88, 141, 255),
+    Color32::from_rgb(255, 255, 255),
+    Color32::from_rgb(0, 0, 0),
+];
 
 enum Job {
     Read(JoinHandle<Option<RgbaImage>>),
@@ -109,18 +125,18 @@ impl Editor {
         true
     }
 
-    pub(super) fn ui(&mut self, ui: &mut Ui) {
+    pub(super) fn ui(&mut self, ui: &mut Ui, t: &Theme) {
         if self.failed {
-            ui.label(tr("Couldn't edit this picture."));
+            ui.label(egui::RichText::new(tr("RustCord can't edit this picture.")).size(14.0).color(t.text_muted));
+            ui.add_space(12.0);
         }
         if let Some(canvas) = &mut self.canvas {
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.details, false, tr("Edit Image"));
-                ui.selectable_value(&mut self.details, true, tr("Filename and description"));
-            });
-            ui.add_space(10.0);
+            if let Some(tab) = super::server_settings::tabs(ui, t, &["Edit Image", "Details"], usize::from(self.details)) {
+                self.details = tab == 1;
+            }
+            ui.add_space(16.0);
             if !self.details {
-                canvas.ui(ui);
+                canvas.ui(ui, t);
             }
         }
     }
@@ -143,24 +159,59 @@ impl Canvas {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui) {
+    /// The tools, Undo and Redo; then what the tool draws with.
+    fn controls(&mut self, ui: &mut Ui, t: &Theme) {
+        // (Not while a text is written: those keys are its own.)
+        let keys = |shift: bool, key: egui::Key| {
+            ui.memory(|m| m.focused().is_none()) && ui.input(|i| i.modifiers.command && i.modifiers.shift == shift && i.key_pressed(key))
+        };
+        let (mut back, mut forth) = (keys(false, egui::Key::Z), keys(true, egui::Key::Z) || keys(false, egui::Key::Y));
+        ui.horizontal_wrapped(|ui| {
+            if let Some(tool) = super::moderation::pills(ui, t, &TOOLS, self.tool) {
+                self.tool = tool;
+            }
+            back |= Button::secondary("Undo").size(Size::Sm).enabled(!self.undo.is_empty()).show(ui, t).clicked();
+            forth |= Button::secondary("Redo").size(Size::Sm).enabled(!self.redo.is_empty()).show(ui, t).clicked();
+        });
+        if back {
+            self.history(true);
+        } else if forth {
+            self.history(false);
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.set_height(36.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if !matches!(self.tool, Tool::Crop | Tool::Pixelate) {
+                for ink in INKS {
+                    let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    if self.ink == ink {
+                        ui.painter().circle_stroke(r.center(), 12.0, Stroke::new(2.0_f32, t.accent));
+                    }
+                    ui.painter().circle(r.center(), 8.5, ink, Stroke::new(1.0_f32, crate::style::overlay(0.3)));
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.ink = ink;
+                    }
+                }
+                ui.color_edit_button_srgba(&mut self.ink).on_hover_text(tr("Custom colour"));
+                self.ink = Color32::from_rgb(self.ink.r(), self.ink.g(), self.ink.b());
+                ui.add_space(8.0);
+            }
+            if self.tool != Tool::Crop {
+                ui.label(egui::RichText::new(tr("Size")).size(14.0).color(t.text_muted));
+                super::settings::level_slider(ui, t, &mut self.size, 48.0, 140.0, |v| format!("{v:.0}"));
+                self.size = self.size.max(1.0);
+            }
+            if self.tool == Tool::Text {
+                super::compose_tools::form_input(ui, t, &mut self.text, tr("Type here, then click the picture"), 128, egui::Id::new("picture_editor_text"));
+            }
+        });
+        ui.add_space(12.0);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, t: &Theme) {
         use Tool::*;
-        ui.spacing_mut().item_spacing.y = 6.0;
-        ui.horizontal_wrapped(|ui| {
-            for (tool, label) in [(Crop, "Crop"), (Pen, "Pen"), (Arrow, "Arrow"), (Rectangle, "Rectangle"), (Text, "Text"), (Pixelate, "Pixelate")] {
-                ui.selectable_value(&mut self.tool, tool, tr(label));
-            }
-            if ui.add_enabled(!self.undo.is_empty(), egui::Button::new(tr("Undo"))).clicked() { self.history(true); }
-            if ui.add_enabled(!self.redo.is_empty(), egui::Button::new(tr("Redo"))).clicked() { self.history(false); }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.color_edit_button_srgba(&mut self.ink).on_hover_text(tr("Colour"));
-            self.ink = Color32::from_rgb(self.ink.r(), self.ink.g(), self.ink.b());
-            ui.add(egui::Slider::new(&mut self.size, 1.0..=48.0).integer().text(tr("Size")));
-            if self.tool == Text {
-                ui.add(egui::TextEdit::singleline(&mut self.text).hint_text(tr("Type here, then click the picture")).char_limit(128));
-            }
-        });
+        self.controls(ui, t);
         let size = vec2(self.image.width() as f32, self.image.height() as f32);
         let tex = self.texture.get_or_insert_with(|| {
             let pixels = egui::ColorImage::from_rgba_unmultiplied([size.x as usize, size.y as usize], self.image.as_raw());
@@ -204,7 +255,8 @@ impl Canvas {
                 _ => { paint.rect(bounds, 0.0, Color32::from_black_alpha(80), Stroke::new(1.5_f32, Color32::WHITE)); }
             };
         }
-        ui.label(tr("Edits are saved as a still PNG."));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(tr("An edited picture is sent as a PNG that doesn't move.")).size(12.0).color(t.text_muted));
     }
 
     fn apply(&mut self) {
@@ -300,7 +352,7 @@ fn segment(im: &mut RgbaImage, a: Pos2, b: Pos2, width: f32, ink: Rgba<u8>) {
 fn label(im: &mut RgbaImage, at: Pos2, text: &str, size: f32, ink: Rgba<u8>) {
     use ab_glyph::{point, Font, FontRef, ScaleFont};
     use image::Pixel;
-    let Ok(font) = FontRef::try_from_slice(include_bytes!("../../fonts/hanken-grotesk/HankenGrotesk-Bold.ttf")) else { return };
+    let Ok(font) = FontRef::try_from_slice(crate::style::HANKEN_GROTESK[3]) else { return };
     let scaled = font.as_scaled(size);
     let mut pen = point(at.x, at.y + scaled.ascent());
     for c in text.chars() {

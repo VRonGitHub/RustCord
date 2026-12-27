@@ -616,7 +616,7 @@ pub struct RustCord {
     /// "Notification Sound…" of a person, channel or server.
     pub sound_dialog: Option<crate::ui::notify_sounds::SoundDialog>,
     /// The last few of your own message sounds, read from their files.
-    pub sound_files: Vec<(String, Arc<[u8]>)>,
+    pub sound_files: Vec<(String, std::sync::Arc<[u8]>)>,
     /// An emoji's popout (clicked in a message).
     pub emoji_popout: Option<crate::ui::emoji_popout::EmojiPopout>,
     /// Server name dropdown: (server, frame it opened).
@@ -5316,6 +5316,13 @@ impl RustCord {
             } else if self.prefs.theme_color.as_deref() == Some(crate::rgb::CHOICE) {
                 let phase = self.rgb.phase();
                 self.theme = self.theme.clone().with_turning_theme(&crate::rgb::gradient(phase), crate::rgb::accent(phase), crate::rgb::ANGLE, crate::rgb::BASE_MIX);
+            } else if self.prefs.theme_color.as_deref() == Some(crate::ui::own_look::CHOICE) {
+                let own = &self.prefs.own_colors;
+                let colors = own.at(self.rgb.phase());
+                self.theme = match colors.first() {
+                    Some(lead) if own.moves => self.theme.clone().with_turning_theme(&colors, *lead, own.angle, own.base_mix()),
+                    _ => self.theme.clone().with_client_theme(&colors, own.angle, own.base_mix()),
+                };
             } else if self.prefs.theme_color.is_none() && !colors.is_empty() {
                 // (Without a base mix in the settings: 85, what Discord gives this theme.)
                 self.theme = self.theme.clone().with_client_theme(&colors, self.client_theme.angle, self.client_theme.base_mix.unwrap_or(85.0));
@@ -5334,7 +5341,9 @@ impl RustCord {
             }
             self.theme_report = Some(report);
         }
-        let (wallpaper, backdrop) = self.theme_report.as_ref().map_or((None, Default::default()), |r| (r.wallpaper.clone(), r.backdrop));
+        let own = self.prefs.background.as_ref().map(|b| (Some(b.source()), b.backdrop()));
+        let theirs = self.theme_report.as_ref().filter(|r| r.wallpaper.is_some()).map(|r| (r.wallpaper.clone(), r.backdrop));
+        let (wallpaper, backdrop) = theirs.or(own).unwrap_or_default();
         self.sync_wallpaper(wallpaper, backdrop);
         if self.prefs.saturation < 0.995 {
             self.theme = self.theme.clone().saturated(self.prefs.saturation);
@@ -5349,6 +5358,9 @@ impl RustCord {
         }
         if if self.prefs.contrast_sync { crate::tray::system_high_contrast() } else { self.prefs.high_contrast } {
             self.theme = self.theme.clone().high_contrast();
+        }
+        if let Some([r, g, b]) = self.prefs.own_accent {
+            self.theme.accent = egui::Color32::from_rgb(r, g, b);
         }
         if let Some(c) = self.rgb_accent() {
             self.theme.accent = c;
@@ -5389,12 +5401,23 @@ impl RustCord {
     /// Each frame with RGB picked: its colours move on (only while RustCord
     /// is in front and on screen) and the theme is built again from them.
     fn rgb_tick(&mut self, ctx: &egui::Context) {
-        if self.prefs.theme_color.as_deref() != Some(crate::rgb::CHOICE) {
+        // (Your own colours, when they move, go round the same way. A CSS
+        // theme has none of them.)
+        let own = self.prefs.theme_color.as_deref() == Some(crate::ui::own_look::CHOICE) && self.prefs.own_colors.moves && self.theme_report.is_none();
+        if !own && self.prefs.theme_color.as_deref() != Some(crate::rgb::CHOICE) {
             return;
         }
         let (now, minimized) = ctx.input(|i| (i.time, i.viewport().minimized == Some(true)));
+        let before = self.rgb.phase();
         if let Some(next) = self.rgb.tick(now, crate::rgb::moves(crate::ui::animating(), minimized, self.window_hidden)) {
             ctx.request_repaint_after(next);
+        }
+        if own {
+            // (Frames come more often than the colours are due.)
+            if (self.rgb.phase() - before).abs() > 0.0 && self.rgb.due(now) {
+                self.apply_theme();
+            }
+            return;
         }
         if let Some(c) = self.rgb_accent().filter(|c| *c != self.theme.accent) {
             if self.theme_report.is_some() {

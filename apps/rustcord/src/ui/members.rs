@@ -997,12 +997,12 @@ impl RustCord {
 /// Results on a search page.
 const PAGE: u32 = discord::http::SEARCH_PAGE;
 /// The most results Discord web pages through (400 pages).
-const SEARCH_MAX_RESULTS: u64 = 10_000;
+pub(super) const SEARCH_MAX_RESULTS: u64 = 10_000;
 
 /// Discord's pager (its Paginator with 5 pages in view): Previous, the
 /// first page, a gap, the pages round this one, a gap, the last page, Next.
 /// A gap can be clicked to type a page. Returns the page picked.
-fn pager(ui: &mut Ui, t: &crate::style::Theme, page: u32, pages: u32, limited: bool) -> Option<u32> {
+pub(super) fn pager(ui: &mut Ui, t: &crate::style::Theme, page: u32, pages: u32, limited: bool) -> Option<u32> {
     let mut picked = None;
     let gap_id = egui::Id::new("search_pager_gap");
     let items = pager_items(page, pages);
@@ -1307,7 +1307,7 @@ impl RustCord {
 
 /// Discord's "Jump" pill at the top-right of a message card (pins, search
 /// results), shown while the card is hovered. True when clicked.
-fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
+pub(super) fn jump_pill(ui: &mut Ui, t: &crate::style::Theme, card: Rect, id: impl std::hash::Hash) -> bool {
     if !eframe::pointer_over(ui, card) {
         return false;
     }

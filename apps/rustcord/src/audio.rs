@@ -703,7 +703,7 @@ impl AudioPlayer {
         }
         let Ok(source) = open(bytes) else { return };
         let Some(output) = self.open_output() else { return };
-        let sink = Sink::connect_new(output.mixer());
+        let sink = Sink::connect_new(&output);
         sink.set_volume(volume);
         sink.append(source.take_duration(Duration::from_secs(10)));
         if let Some(i) = self.effects.iter().position(|(user, _)| *user == Some(OWN_SOUND)) {

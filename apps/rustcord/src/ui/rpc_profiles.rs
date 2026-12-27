@@ -1,7 +1,9 @@
 //! Named CustomRPC presets. The active one lives in the ordinary settings
 //! so an existing presence needs no migration and edits take effect at once.
 
+use super::button::{icon_button, Button, Size};
 use crate::i18n::tr;
+use crate::style::{icon, Theme};
 use eframe::egui::{self, Ui};
 use rencord::{PluginSettings, SettingValue};
 use serde::{Deserialize, Serialize};
@@ -32,34 +34,48 @@ fn label(name: &str) -> &str {
     if name.is_empty() { tr("Default") } else { name }
 }
 
-pub(super) fn controls(ui: &mut Ui, s: &PluginSettings) -> Option<Change> {
+/// The profile in use, and the ways to add, rename or delete one.
+pub(super) fn controls(ui: &mut Ui, t: &Theme, s: &PluginSettings) -> Option<Change> {
     let mut change = None;
     let active = s.text("rpcActive");
-    ui.horizontal_wrapped(|ui| {
-        ui.label(tr("Profile"));
-        super::select::Select::from_id_salt("rpc_picker").width(180.0).selected_text(label(&active)).show_ui(ui, |ui| {
-            let profiles = load(s);
-            for name in profiles.others.keys() {
+    let several = s.bool("rpcMultiple");
+    ui.label(egui::RichText::new(tr("Profile")).size(14.0).color(t.header_primary));
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - if several { 48.0 } else { 0.0 };
+        super::select::Select::from_id_salt("rpc_picker").width(width).selected_text(label(&active)).show_ui(ui, |ui| {
+            super::select::option(ui, true, label(&active));
+            for name in load(s).others.keys() {
                 if super::select::option(ui, false, label(name)).clicked() {
                     change = Some(Change::Switch(name.clone()));
                 }
             }
-            if profiles.others.is_empty() { ui.label(tr("Save a copy to add another profile.")); }
         });
-        if s.bool("rpcMultiple") && ui.button(tr("Delete")).clicked() { change = Some(Change::Delete); }
+        if several && icon_button(ui, t, icon::DELETE, Size::Md, "Delete").on_hover_text(tr("Delete")).clicked() {
+            change = Some(Change::Delete);
+        }
     });
+    ui.add_space(8.0);
     let id = ui.id().with("rpc_name");
     let mut name = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut name).desired_width(150.0).char_limit(40).hint_text(tr("Profile name")));
-        let next = name.trim();
-        let valid = !next.is_empty() && next != label(&active) && next != tr("Default");
-        ui.add_enabled_ui(valid, |ui| {
-            if ui.button(tr("Save a copy")).clicked() { change = Some(Change::Copy(next.into())); }
-            if ui.button(tr("Rename")).clicked() { change = Some(Change::Rename(next.into())); }
+    super::compose_tools::form_input(ui, t, &mut name, tr("A name for a new profile"), 40, id.with("text"));
+    let next = name.trim().to_owned();
+    if !next.is_empty() {
+        let valid = next != label(&active) && next != tr("Default");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if Button::primary("Save as New").size(Size::Sm).enabled(valid).show(ui, t).clicked() {
+                change = Some(Change::Copy(next.clone()));
+            }
+            if Button::secondary("Rename").size(Size::Sm).enabled(valid).show(ui, t).clicked() {
+                change = Some(Change::Rename(next.clone()));
+            }
         });
-    });
-    if change.is_some() { name.clear(); }
+    }
+    ui.add_space(8.0);
+    if change.is_some() {
+        name.clear();
+    }
     ui.data_mut(|d| d.insert_temp(id, name));
     change
 }

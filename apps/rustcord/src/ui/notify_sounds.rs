@@ -222,8 +222,10 @@ impl RustCord {
             match self.prefs.message_sounds.iter().find(|s| s.of == of).cloned() {
                 Some(s) => self.play_own_sound(&s),
                 None if own => {
-                    let all = self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned();
-                    all.map_or_else(|| self.audio.cue(crate::audio::Cue::Message, self.cue_volume()), |s| self.play_own_sound(&s));
+                    match self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned() {
+                        Some(s) => self.play_own_sound(&s),
+                        None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume()),
+                    }
                 }
                 None => self.audio.cue(crate::audio::Cue::Message, self.cue_volume()),
             }
@@ -231,9 +233,10 @@ impl RustCord {
     }
 
     fn set_message_sound(&mut self, sound: MessageSound) {
-        match self.prefs.message_sounds.iter_mut().find(|s| s.of == sound.of) {
-            Some(s) => *s = sound,
-            None if self.prefs.message_sounds.len() < MAX_SOUNDS => self.prefs.message_sounds.push(sound),
+        let sounds = &mut self.prefs.message_sounds;
+        match sounds.iter().position(|s| s.of == sound.of) {
+            Some(i) => sounds[i] = sound,
+            None if sounds.len() < MAX_SOUNDS => sounds.push(sound),
             None => return,
         }
         self.tidy_sounds();

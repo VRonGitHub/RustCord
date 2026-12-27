@@ -1,12 +1,21 @@
-//! Translate's channel button. Remember the two channel choices in the
-//! plugin's settings, separately for each signed-in account.
+//! Translate's button over a chat: the whole conversation, and in its
+//! right-click menu what to do in this channel from now on. Those two choices
+//! are the plugin's settings, by account.
 
+use super::guild_menu::{draw_menu, Row};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::style::icon;
 use discord::model::Id;
-use eframe::egui::Ui;
+use eframe::egui::{self, pos2, Pos2, Rect, Ui};
 use rencord::{plugins::translate as plugin, SettingValue};
+
+/// The menu's choices for a channel: what others write, and what you do.
+#[derive(Clone, Copy)]
+enum Choice {
+    Read,
+    Write,
+}
 
 impl RustCord {
     pub(super) fn translation_header(&mut self, ui: &mut Ui, ch: Id) {
@@ -35,20 +44,39 @@ impl RustCord {
         if button.clicked() {
             c.toggle(!c.active);
         }
-        let previous = c.send;
-        button.context_menu(|ui| {
-            if ui.checkbox(&mut always, tr("Always translate this channel")).changed() {
+        let menu = egui::Id::new("translation_menu");
+        let ctx = ui.ctx().clone();
+        let mut at: Option<Pos2> = ctx.data(|d| d.get_temp(menu));
+        let opened = button.secondary_clicked();
+        if opened {
+            at = Some(pos2(button.rect.left(), button.rect.bottom() + 4.0));
+        }
+        let Some(pos) = at else { return };
+        let rows = [
+            Row::Check { glyph: None, label: tr("Always Translate This Channel").into(), on: always, act: Choice::Read },
+            Row::Check { glyph: None, label: tr("Translate What I Write").into(), on: send, act: Choice::Write },
+        ];
+        let (mut picked, mut rects) = (None, Vec::new());
+        draw_menu(&ctx, &self.theme, menu, pos, &rows, 0, &mut picked, &mut rects);
+        let away = !opened && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
+        match picked {
+            Some(Choice::Read) => {
+                always = !always;
                 self.rencord.set_setting(index, &incoming, SettingValue::Bool(always));
                 c.toggle(always);
             }
-            if ui.checkbox(&mut send, tr("Translate what I write into the channel's language")).changed() {
+            Some(Choice::Write) => {
+                send = !send;
                 self.rencord.set_setting(index, &outgoing, SettingValue::Bool(send));
                 c.send = send;
-                ui.close_menu();
+                self.translator.forget_outgoing(ch);
             }
-        });
-        if previous != c.send {
-            self.translator.forget_outgoing(ch);
+            None => {}
+        }
+        if picked.is_some() || away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.data_mut(|d| d.remove::<Pos2>(menu));
+        } else {
+            ctx.data_mut(|d| d.insert_temp(menu, pos));
         }
     }
 

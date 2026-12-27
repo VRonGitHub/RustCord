@@ -62,7 +62,11 @@ impl RustCord {
         heading(ui, t, "Rencord Plugins");
         ui.label(RichText::new(tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.")).color(t.text_muted));
         ui.add_space(12.0);
-        self.plugin_profiles(ui);
+        if Button::secondary("Plugin Profiles…").size(Size::Sm).show(ui, t).clicked() {
+            self.plugin_search.profiles.open = true;
+        }
+        ui.add_space(12.0);
+        self.plugin_profiles(ui.ctx(), t);
         // (The plugins from files are counted on the front page: look for them.)
         if !self.rencord.external.scanned {
             if let Some(dir) = crate::paths::config_dir() {
@@ -74,7 +78,7 @@ impl RustCord {
         let field = self.plugin_search.bar(ui, t, entries);
         // An Escape the box left (it clears its text first) goes back to the
         // front; an open plugin window takes its own.
-        let back_key = self.plugin_search.window.is_none() && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
+        let back_key = self.plugin_search.window.is_none() && !self.plugin_search.profiles.open && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
         let hits = self.plugin_search.results(entries);
         self.plugin_search.suggestions(ui, t, field, entries, &hits);
         let words = plugin_search::words(&self.plugin_search.query);
@@ -129,7 +133,9 @@ impl RustCord {
         if let Some(id) = self.plugin_search.window {
             match entries.iter().position(|e| e.meta.id == id) {
                 Some(i) => {
-                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) {
+                    // (The message log opens over it, and takes the keys and clicks.)
+                    let covered = super::message_log::is_open(ui.ctx());
+                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) && !covered {
                         self.plugin_search.window = None;
                     }
                 }
@@ -480,7 +486,7 @@ fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
 /// highlighting and saved values work the same.
 fn custom_rpc_form(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) {
     use rencord::plugins::custom_rpc as rpc;
-    asked.rpc = super::rpc_profiles::controls(ui, &e.settings).map(|change| (i, change));
+    asked.rpc = super::rpc_profiles::controls(ui, t, &e.settings).map(|change| (i, change));
     rpc_section(ui, t, i, e, words, asked, "Presence", &[rpc::ENABLE_PRESENCE]);
     rpc_section(
         ui,

@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 const CHECK: Duration = Duration::from_secs(1);
+/// Speakers that take no sound for this long are opened again. (Bluetooth ones
+/// may take a few seconds to start.)
+const STALLED: Duration = Duration::from_secs(4);
 const CHANNELS: ChannelCount = ChannelCount::new(2).unwrap();
 const RATE: SampleRate = SampleRate::new(48_000).unwrap();
 
@@ -52,7 +55,7 @@ impl Output {
             self.last_read = now;
         }
         // A failed device lookup alone is no reason to interrupt healthy playback.
-        if self.device.is_some() && now.duration_since(self.last_read) < CHECK * 2
+        if self.device.is_some() && now.duration_since(self.last_read) < STALLED
             && (id.is_none() || id == self.id)
         {
             return CHECK;

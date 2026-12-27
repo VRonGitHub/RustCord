@@ -2764,6 +2764,10 @@ pub fn spawn_wallpaper_fetch(client: reqwest::Client, url: String, backdrop: ren
 }
 
 async fn fetch_wallpaper(client: &reqwest::Client, url: &str, backdrop: rencord::theme::Backdrop, view: [f32; 2]) -> Result<(egui::ColorImage, [u8; 3]), String> {
+    if let Some(own) = crate::ui::own_look::file_of(url) {
+        let bytes = tokio::fs::read(own).await.map_err(|e| e.to_string())?;
+        return prepare_wallpaper(bytes, backdrop, view).await;
+    }
     if !url.starts_with("https://") {
         return Err("only https:// pictures are loaded".into());
     }
@@ -2813,6 +2817,12 @@ async fn fetch_wallpaper(client: &reqwest::Client, url: &str, backdrop: rencord:
             body
         }
     };
+    prepare_wallpaper(bytes, backdrop, view).await
+}
+
+/// Decoded, fitted into [`WALLPAPER_MAX_SIZE`] and with `backdrop` applied,
+/// off the UI thread.
+async fn prepare_wallpaper(bytes: Vec<u8>, backdrop: rencord::theme::Backdrop, view: [f32; 2]) -> Result<(egui::ColorImage, [u8; 3]), String> {
     tokio::task::spawn_blocking(move || {
         crate::net_images::survive_panic("wallpaper", || {
             let picture = crate::net_images::decode_limited(&bytes).map_err(|e| format!("not a picture RustCord can show ({e})"))?;

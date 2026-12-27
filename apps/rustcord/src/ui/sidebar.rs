@@ -16,6 +16,8 @@ use eframe::egui::{
 const DM_UNMUTE: u16 = 13;
 const DM_FAKE_MESSAGE: u16 = 15;
 const DM_SOUND: u16 = 16;
+const DM_EXPORT: u16 = 17;
+const DM_GALLERY: u16 = 18;
 const DM_MUTE_FOR: u16 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
@@ -3425,7 +3427,8 @@ impl RustCord {
             rows.push(row(None, "Remove from Favourites", true, true, DM_FAV_REMOVE));
         }
         rows.push(Row::Sep);
-        rows.push(row(Some(icon::DOWNLOAD), "Export chat…", false, true, 15));
+        rows.push(row(Some(icon::FOLDER), "Media, Files and Links", false, true, DM_GALLERY));
+        rows.push(row(Some(icon::DOWNLOAD), "Export Chat…", false, true, DM_EXPORT));
         rows.push(row(Some(icon::ID), "Copy Channel ID", false, true, 5));
         let mut pick: Option<u16> = None;
         let mut rects = Vec::new();
@@ -3501,7 +3504,8 @@ impl RustCord {
                 let was_open = self.current_channel == Some(id) && !self.friends_open;
                 self.close_dm_channel(id, was_open);
             }
-            Some(15) => self.open_chat_export(id),
+            Some(DM_EXPORT) => self.open_chat_export(id),
+            Some(DM_GALLERY) => self.show_gallery(id),
             Some(5) => ctx.copy_text(id.to_string()),
             Some(DM_UNMUTE) => self.mute_channel(id, None),
             Some(n) if n >= DM_GROUP => {

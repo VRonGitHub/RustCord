@@ -142,7 +142,7 @@ fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: b
 }
 
 /// A dark, rounded single-line input like Discord's forms.
-fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize, id: egui::Id) -> egui::Response {
+pub(super) fn form_input(ui: &mut Ui, t: &Theme, text: &mut String, hint: &str, max: usize, id: egui::Id) -> egui::Response {
     let out = Frame::none()
         .fill(t.input_bg)
         .rounding(8.0)
@@ -1225,10 +1225,10 @@ impl RustCord {
                         return;
                     }
                     if editor.busy() {
-                        ui.spinner();
+                        ui.add(egui::Spinner::new().size(32.0).color(t.interactive_normal));
                         return;
                     }
-                    editor.ui(ui);
+                    editor.ui(ui, t);
                 }
                 let mut submit = false;
                 if d.picture.as_ref().is_none_or(|editor| editor.details) {

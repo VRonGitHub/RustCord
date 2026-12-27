@@ -1,12 +1,18 @@
-//! BetterGifPicker keeps a local index by favourite URL. Nothing in the
-//! index is serialised into Discord's frecency settings.
+//! BetterGifPicker's folders and words for your favourite GIFs, kept on this
+//! PC by the GIF's address: Discord's own list knows nothing of them.
 
+use super::button::{Button, Size};
+use super::compose_tools::form_input;
+use super::forum::pill;
 use crate::i18n::tr;
 use crate::style::Theme;
 use discord::settings_proto::FavoriteGif;
-use eframe::egui::{self, TextEdit, Ui};
+use eframe::egui::{self, vec2, Ui};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+const MOST_FOLDERS: usize = 64;
+const MOST_GIFS: usize = 2500;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
@@ -38,7 +44,7 @@ struct Drag(String);
 impl Library {
     pub fn load(json: &str) -> Self {
         let index = serde_json::from_str::<Index>(json).ok()
-            .filter(|i| i.folders.len() <= 64 && i.items.len() <= 2500).unwrap_or_default();
+            .filter(|i| i.folders.len() <= MOST_FOLDERS && i.items.len() <= MOST_GIFS).unwrap_or_default();
         Self { index, ..Default::default() }
     }
 
@@ -77,84 +83,101 @@ impl Library {
         }
     }
 
-    // Keep controls inside the picker so clicking them never dismisses it.
+    /// The folders over the favourites. What makes or changes one is written
+    /// here too: a dialog of its own would close the picker.
     pub fn bar(&mut self, ui: &mut Ui, t: &Theme) {
-        ui.spacing_mut().item_spacing.y = 5.0;
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         let mut edit = self.edit.take();
         let mut done = false;
-        if let Some(Edit::Folder(old, name)) = &mut edit {
-            ui.horizontal_wrapped(|ui| {
-                let r = ui.add(TextEdit::singleline(name).desired_width(140.0).char_limit(40).hint_text(tr("Folder name")));
-                let valid = !name.trim().is_empty() && !self.index.folders.iter().any(|f| f == name.trim());
-                if ui.add_enabled(valid, egui::Button::new(tr("Save"))).clicked()
-                    || valid && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.rename(old.as_deref(), Some(name.trim().to_owned()));
-                    done = true;
-                }
-                if old.is_some() && ui.button(tr("Delete Folder")).on_hover_text(tr("Your favourite GIFs and tags stay.")).clicked() {
-                    self.rename(old.as_deref(), None);
-                    done = true;
-                }
-                done |= ui.button(tr("Cancel")).clicked();
-            });
-        } else {
-            let editing = edit.is_some();
-            if !editing {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.index.folders.len() < 64, egui::Button::new(tr("New Folder"))).clicked() {
-                        self.edit = Some(Edit::Folder(None, String::new()));
+        match &mut edit {
+            Some(Edit::Folder(old, name)) => {
+                ui.horizontal(|ui| {
+                    ui.set_height(40.0);
+                    let r = ui.allocate_ui(vec2(ui.available_width() - if old.is_some() { 240.0 } else { 152.0 }, 40.0), |ui| form_input(ui, t, name, tr("Folder name"), 40, egui::Id::new("gif_folder_name"))).inner;
+                    let named = name.trim().to_owned();
+                    let valid = !named.is_empty() && !self.index.folders.contains(&named);
+                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    if Button::primary("Save").size(Size::Sm).enabled(valid).show(ui, t).clicked() || (valid && enter) {
+                        self.rename(old.as_deref(), Some(named));
+                        done = true;
                     }
-                    if let Some(name) = &self.selected {
-                        if ui.button(tr("Edit Folder")).clicked() {
-                            self.edit = Some(Edit::Folder(Some(name.clone()), name.clone()));
-                        }
+                    if old.is_some() && Button::critical("Delete").size(Size::Sm).show(ui, t).on_hover_text(tr("The GIFs in it stay in your favourites.")).clicked() {
+                        self.rename(old.as_deref(), None);
+                        done = true;
                     }
-                    ui.small(tr("Right-click a GIF to organise it."));
+                    done |= Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
                 });
             }
-            let selected = match &mut edit {
-                Some(Edit::Gif(_, item)) => &mut item.folder,
-                _ => &mut self.selected,
-            };
-            if editing || !self.index.folders.is_empty() {
-                egui::ScrollArea::horizontal().id_salt("gif_folders").max_height(35.0).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for folder in std::iter::once(None).chain(self.index.folders.iter().map(Some)) {
-                            let label = folder.map_or_else(|| tr(if editing { "No folder" } else { "All" }), String::as_str);
-                            let r = ui.selectable_label(selected.as_ref() == folder, label);
-                            if r.clicked() { *selected = folder.cloned(); }
-                            if !editing && r.dnd_hover_payload::<Drag>().is_some() {
-                                ui.painter().rect_stroke(r.rect, 4.0, egui::Stroke::new(2.0_f32, t.accent));
-                                if let Some(drag) = r.dnd_release_payload::<Drag>() {
-                                    self.index.items.entry(drag.0.clone()).or_default().folder = folder.cloned();
-                                    self.dirty = true;
-                                }
-                            }
-                        }
-                    });
-                });
-            }
-            if let Some(Edit::Gif(url, item)) = &mut edit {
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(TextEdit::singleline(&mut item.tags).desired_width(190.0).char_limit(256).hint_text(tr("Search tags")));
-                    if ui.button(tr("Save")).clicked() {
+            Some(Edit::Gif(url, item)) => {
+                self.pills(ui, t, &mut item.folder, "No folder", true);
+                ui.horizontal(|ui| {
+                    ui.set_height(40.0);
+                    ui.allocate_ui(vec2(ui.available_width() - 152.0, 40.0), |ui| form_input(ui, t, &mut item.tags, tr("Words to find it by"), 256, egui::Id::new("gif_tags")));
+                    if Button::primary("Save").size(Size::Sm).show(ui, t).clicked() {
                         self.index.items.insert(url.clone(), std::mem::take(item));
                         self.dirty = true;
                         done = true;
                     }
-                    done |= ui.button(tr("Cancel")).clicked();
+                    done |= Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
                 });
             }
+            None => {
+                let mut selected = self.selected.take();
+                self.pills(ui, t, &mut selected, "All", false);
+                self.selected = selected;
+            }
         }
-        if !done && edit.is_some() { self.edit = edit; }
-        ui.add_space(6.0);
+        if !done && edit.is_some() {
+            self.edit = edit;
+        }
+        ui.add_space(4.0);
+    }
+
+    /// A row of folders, one of them picked; while `editing` a GIF, just to
+    /// pick from. Otherwise GIFs are dropped on them, a right-click changes
+    /// one, and the last button makes a new one.
+    fn pills(&mut self, ui: &mut Ui, t: &Theme, picked: &mut Option<String>, none: &str, editing: bool) {
+        crate::ui::scroll::horizontal().id_salt(("gif_folders", editing)).max_height(34.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let mut dropped = None;
+                for folder in std::iter::once(None).chain(self.index.folders.iter().map(Some)) {
+                    let name = folder.map_or_else(|| tr(none), String::as_str);
+                    let r = pill(ui, t, name, None, picked.as_ref() == folder, 30.0, egui::Sense::click());
+                    if r.clicked() {
+                        *picked = folder.cloned();
+                    }
+                    if editing {
+                        continue;
+                    }
+                    if let Some(name) = folder.filter(|_| r.secondary_clicked()) {
+                        self.edit = Some(Edit::Folder(Some(name.clone()), name.clone()));
+                    }
+                    if r.dnd_hover_payload::<Drag>().is_some() {
+                        ui.painter().rect_stroke(r.rect, 15.0, egui::Stroke::new(2.0_f32, t.accent));
+                    }
+                    if let Some(drag) = r.dnd_release_payload::<Drag>() {
+                        dropped = Some((drag.0.clone(), folder.cloned()));
+                    }
+                }
+                if let Some((url, folder)) = dropped {
+                    self.index.items.entry(url).or_default().folder = folder;
+                    self.dirty = true;
+                }
+                if !editing && self.index.folders.len() < MOST_FOLDERS {
+                    let tip = tr("Drag a GIF onto a folder, or right-click it to pick a folder and words to find it by.");
+                    if pill(ui, t, tr("New Folder"), None, false, 30.0, egui::Sense::click()).on_hover_text(tip).clicked() {
+                        self.edit = Some(Edit::Folder(None, String::new()));
+                    }
+                }
+            });
+        });
     }
 
     pub fn save(&mut self, favourites: &[FavoriteGif]) -> Option<String> {
         if !std::mem::take(&mut self.dirty) { return None; }
         let urls: std::collections::HashSet<_> = favourites.iter().map(|g| g.url.as_str()).collect();
         self.index.items.retain(|url, i| urls.contains(url.as_str()) && url.len() <= 4096 && (i.folder.is_some() || !i.tags.is_empty()));
-        while self.index.items.len() > 2500 { self.index.items.pop_first(); }
+        while self.index.items.len() > MOST_GIFS { self.index.items.pop_first(); }
         serde_json::to_string(&self.index).ok()
     }
 }

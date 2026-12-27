@@ -1,14 +1,15 @@
 //! A local snapshot of an open channel. Export only the store's delivered
 //! messages, never drafts, deleted text, edit history or live media URLs.
 
+use super::guild_menu::{dialog, footer, radio_row, secondary};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use discord::model::{Id, Message};
 use eframe::egui;
 use std::io::{self, Write};
 
-#[derive(Clone, Copy, PartialEq)]
-enum Format { Html, Markdown, Json }
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Format { #[default] Html, Markdown, Json }
 
 impl Format {
     fn extension(self) -> &'static str {
@@ -35,30 +36,29 @@ impl RustCord {
         let name = self.store.label(channel);
         let list = self.store.messages.get(&ch).map_or(&[][..], |cm| cm.list.as_slice());
         let count = list.iter().filter(delivered).count();
-        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut save = false;
-        egui::Window::new(tr("Export chat…")).id(key().with("window"))
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
-                ui.ctx().move_to_top(ui.layer_id());
-                ui.set_width((ctx.screen_rect().width() - 64.0).clamp(220.0, 380.0));
-                ui.add(egui::Label::new(crate::style::bold(&name)).truncate());
-                ui.add_space(8.0);
-                let _ = ui.radio(true, trf("Loaded messages ({count})", &[("count", &count)])).on_hover_text(tr("Loaded messages only"));
-                ui.label(tr("Scroll up in the conversation to load more messages. Exporting won't fetch messages or download attachments."));
-                ui.add_space(10.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (value, label) in [(Format::Html, "HTML"), (Format::Markdown, "Markdown"), (Format::Json, "JSON")] {
-                        ui.radio_value(&mut format, value, tr(label));
-                    }
-                });
-                ui.add_space(12.0);
-                save = ui.add_enabled(count > 0, egui::Button::new(tr("Save As…"))).clicked();
+        let t = self.theme.clone();
+        let (mut save, mut cancel) = (false, false);
+        let width = (ctx.screen_rect().width() - 96.0).clamp(220.0, 440.0);
+        let closed = dialog(ctx, &t, "Export Chat", Some(&name), width, |ui| {
+            let muted = |text: String| egui::RichText::new(text).size(14.0).color(t.text_muted);
+            ui.label(muted(trf("Loaded messages: {count}", &[("count", &count)])).color(t.text_normal));
+            ui.label(muted(tr("Scroll up in the conversation to load more messages. Exporting won't fetch messages or download attachments.").into()));
+            ui.add_space(12.0);
+            for (value, label) in [(Format::Html, "Web page (HTML)"), (Format::Markdown, "Markdown"), (Format::Json, "JSON")] {
+                if radio_row(ui, &t, label, format == value) {
+                    format = value;
+                }
+            }
+            ui.add_space(16.0);
+            footer(ui, |ui| {
+                save = super::button::Button::primary("Save As…").enabled(count > 0).show(ui, &t).clicked();
+                cancel = secondary(ui, &t, "Cancel").clicked();
             });
-        if !open { return; }
+        });
+        if closed || cancel { return; }
         if save {
             let ext = format.extension();
-            if let Some(path) = rfd::FileDialog::new().set_title(tr("Export chat…"))
+            if let Some(path) = rfd::FileDialog::new().set_title(tr("Export Chat"))
                 .add_filter(ext, &[ext]).set_file_name(format!("chat-{ch}.{ext}")).save_file() {
                 let result = std::fs::File::create(path).and_then(|file| {
                     let mut writer = io::BufWriter::new(file);

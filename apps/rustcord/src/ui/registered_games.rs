@@ -1,11 +1,11 @@
-//! Settings → Registered Games, listed while Detect Running Games is on
-//! (Settings → Experimental), as in Discord's desktop app: the game detected
-//! now, "Add it!" for a running program Discord's list doesn't know, and the
-//! games added or detected here, each with a switch. The detection itself
-//! is `crate::games`.
+//! Settings → Registered Games: the switch for detecting the games running
+//! on this computer, and while it's on, as in Discord's desktop app, the game
+//! detected now, "Add it!" for a running program Discord's list doesn't know,
+//! and the games added or detected here, each with a switch. The detection
+//! itself is `crate::games`.
 
 use super::select::{field_fill, option, Select};
-use super::settings::{action_button, heading, note, primary_button, related, secondary_button, subheading, switch, ButtonKind};
+use super::settings::{action_button, heading, note, primary_button, related, secondary_button, subheading, switch, toggle_row, ButtonKind};
 use crate::app::{RustCord, SettingsTab};
 use crate::backend::Command;
 use crate::games::{Playing, Registered};
@@ -17,7 +17,7 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Sense,
 const GREEN: Color32 = Color32::from_rgb(0x23, 0xa5, 0x5a);
 
 impl RustCord {
-    /// Game detection, each frame: started or stopped with the experiment
+    /// Game detection, each frame: started or stopped with its switch
     /// (never in the demo or with Rencord's DoNotTrack), and what its thread found.
     pub fn games_tick(&mut self) {
         let on = crate::games::Games::enabled(self.prefs.experiments.game_detection && !self.do_not_track(), self.demo);
@@ -104,11 +104,16 @@ impl RustCord {
     }
 
     pub(super) fn registered_games_tab(&mut self, ui: &mut Ui, t: &Theme) {
+        heading(ui, t, "Registered Games");
+        let desc = "Shows the game you're playing as your activity, as Discord's desktop app does: the programs running on this computer are matched against Discord's list of games and the ones you add here. Once a day RustCord downloads that list from Discord. Nothing runs and nothing is downloaded while this is off.";
+        if let Some(on) = toggle_row(ui, t, "Detect Running Games", desc, self.prefs.experiments.game_detection) {
+            self.prefs.experiments.game_detection = on;
+            self.save_prefs();
+        }
         if !self.prefs.experiments.game_detection {
-            self.settings_tab = SettingsTab::Experimental;
             return;
         }
-        heading(ui, t, "Registered Games");
+        ui.add_space(12.0);
         self.current_game(ui, t);
         ui.add_space(12.0);
         self.add_game(ui, t);

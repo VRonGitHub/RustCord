@@ -49,7 +49,7 @@ impl RustCord {
         let radius = lens.size / 2.0;
         let bounds = Rect::from_center_size(at, vec2(lens.size, lens.size));
         let steps = if square { 4 } else { 80 };
-        mesh.vertices.push(egui::epaint::Vertex { pos: at, uv: uv(rect, at, at, lens.zoom), color: Color32::WHITE });
+        mesh.vertices.push(egui::epaint::Vertex::new(at, uv(rect, at, at, lens.zoom), Color32::WHITE));
         for i in 0..steps {
             let pos = if square {
                 [bounds.left_top(), bounds.right_top(), bounds.right_bottom(), bounds.left_bottom()][i as usize]
@@ -57,7 +57,7 @@ impl RustCord {
                 let angle = std::f32::consts::TAU * i as f32 / steps as f32;
                 at + vec2(angle.cos(), angle.sin()) * radius
             };
-            mesh.vertices.push(egui::epaint::Vertex { pos, uv: uv(rect, at, pos, lens.zoom), color: Color32::WHITE });
+            mesh.vertices.push(egui::epaint::Vertex::new(pos, uv(rect, at, pos, lens.zoom), Color32::WHITE));
             mesh.add_triangle(0, i + 1, (i + 1) % steps + 1);
         }
         let painter = ui.painter();

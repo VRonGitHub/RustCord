@@ -747,6 +747,11 @@ pub struct LocalPrefs {
     /// Discord's gradient presets, "rgb" = plain colours with an accent that
     /// goes round the hue wheel (RustCord's own, see `rgb.rs`).
     pub theme_color: Option<String>,
+    /// "own" there: these colours. The accent and the picture behind
+    /// RustCord go with any colour theme.
+    pub own_colors: crate::ui::own_look::OwnColors,
+    pub own_accent: Option<[u8; 3]>,
+    pub background: Option<crate::ui::own_look::Background>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
     /// Self mute / deafen, kept across restarts like Discord's client.
@@ -1030,7 +1035,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,

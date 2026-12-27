@@ -1,5 +1,5 @@
-//! Earlier names on profiles. Rebuild the contact set only when it can
-//! change. Partial presence updates often carry just an ID.
+//! UserHistory's part of the app: who it watches (friends and people with a
+//! DM), what the gateway says of them, and the earlier names on profiles.
 
 use crate::app::RustCord;
 use discord::model::{Id, User};
@@ -46,10 +46,14 @@ impl RustCord {
         if !history.contacts.contains(&user) { return; }
         let mut rows = history.earlier(me, user).peekable();
         if rows.peek().is_none() { return; }
-        ui.add_space(12.0);
-        ui.collapsing(crate::i18n::tr("Earlier names"), |ui| {
+        let t = &self.theme;
+        ui.add_space(16.0);
+        ui.label(egui::RichText::new(crate::i18n::tr("Earlier Names")).font(crate::style::medium(14.0)).color(t.header_primary));
+        ui.add_space(4.0);
+        crate::ui::scroll::vertical().id_salt(("earlier_names", user)).max_height(132.0).show(ui, |ui| {
             for row in rows {
                 ui.horizontal(|ui| {
+                    ui.set_height(28.0);
                     if let Some(hash) = &row.avatar {
                         let key = egui::Id::new(("past_avatar", user, hash));
                         let picture = ui.data_mut(|d| d.get_temp_mut_or_insert_with::<Option<std::sync::Arc<[u8]>>>(key, || {
@@ -61,12 +65,10 @@ impl RustCord {
                         if let Some(bytes) = picture {
                             let uri = format!("bytes://history/{user}/{hash}.png");
                             ui.add(egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes)).fit_to_exact_size(egui::vec2(24.0, 24.0)).rounding(12.0));
-                        } else {
-                            ui.small(crate::i18n::tr("Avatar not cached"));
                         }
                     }
                     let text = row.display.as_ref().map_or_else(|| format!("@{}", row.username), |n| format!("{n} · @{}", row.username));
-                    ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
+                    ui.add(egui::Label::new(egui::RichText::new(&text).size(14.0).color(t.text_normal)).truncate()).on_hover_text(text);
                 });
             }
         });

@@ -1,4 +1,4 @@
-//! Running game detection (Settings → Experimental, off by default), as in
+//! Running game detection (Settings → Registered Games, off by default), as in
 //! Discord's desktop app: the programs running on this computer are matched
 //! against Discord's list of detectable games and the games added in
 //! Settings → Registered Games, and the game found shows as "Playing …" in
@@ -12,7 +12,7 @@
 //! file in the cache folder, and looks at the running programs every
 //! [`SCAN_EVERY`] on a thread of its own. The same look tells Streamer Mode
 //! when OBS or another streaming program runs (Discord's "Automatically
-//! enable Streamer Mode"). While the experiment is off there is no thread,
+//! enable Streamer Mode"). While detection is off there is no thread,
 //! no download and no file written.
 //! Linux also keeps Windows executables for games running under Wine or Proton.
 

@@ -439,6 +439,7 @@ fn worker(
         settled |= gate.played_revision.load(Ordering::Acquire) == revision;
         // A driver can stop calling back after sleep without ever reporting an error.
         if active.output_activity.stalled(gate, Instant::now()) {
+            log::warn!("voice audio: the speakers asked for no audio for 5 s; reopening them");
             gate.failed_revision.fetch_max(revision, Ordering::AcqRel);
             continue;
         }

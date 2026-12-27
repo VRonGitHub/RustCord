@@ -1,32 +1,39 @@
-//! Long fenced blocks have a short chat preview. The window lays out the
-//! whole block at once, so multi-line comments keep their highlighting.
+//! A code block in a window of its own: the whole block with line numbers,
+//! laid out at once, so that comments over several lines keep their colours.
 
+use super::button::{icon_button, Button, Size};
 use crate::app::RustCord;
-use crate::i18n::tr;
-use crate::style::{Syntax, Theme};
-use eframe::egui::{self, pos2, vec2, Align2, FontId, Id, Rect, Sense, Ui};
+use crate::i18n::{tr, trf};
+use crate::style::{icon, Syntax, Theme};
+use eframe::egui::{self, vec2, Align, Align2, FontId, Frame, Id, Key, Layout, Order, Rect, RichText, Sense, Stroke, Ui};
 use std::sync::{Arc, Weak};
 
-pub(super) fn preview(code: &str) -> &str {
-    let lines = code.match_indices('\n').nth(11).map_or(code.len(), |(i, _)| i);
-    let chars = code.char_indices().nth(1200).map_or(code.len(), |(i, _)| i);
-    &code[..lines.min(chars)]
-}
+/// Blocks longer than this offer the window (Discord shows them whole, too).
+pub(super) const LONG_LINES: usize = 12;
+
+const LANGUAGES: [&str; 24] = [
+    "", "ansi", "bash", "c", "cpp", "csharp", "css", "diff", "go", "html", "java", "javascript", "json", "kotlin", "lua", "php", "powershell",
+    "python", "rust", "sql", "swift", "toml", "typescript", "yaml",
+];
 
 pub(super) struct Code {
     source: String,
     lang: String,
     wrap: bool,
     size: u8,
-    layout: Option<Layout>,
+    layout: Option<Laid>,
 }
 
-struct Layout {
+struct Laid {
     atlas: Weak<egui::mutex::Mutex<egui::epaint::TextureAtlas>>,
     key: (Syntax, f32, u8, String),
     galley: Arc<egui::Galley>,
-    // Each logical line's first row, including empty lines.
+    /// Where each line of the code starts (its first row, when it wraps).
     tops: Vec<f32>,
+}
+
+fn text_id() -> Id {
+    Id::new("expanded_code_text")
 }
 
 impl Code {
@@ -37,6 +44,8 @@ impl Code {
     fn body(&mut self, ui: &mut Ui, t: &Theme) {
         let gutter = self.size as f32 * 3.8;
         let width = if self.wrap { (ui.available_width() - gutter - 12.0).max(40.0) } else { f32::INFINITY };
+        // (Laid out again when egui starts a new font atlas: see
+        // `text_preview_galley`.)
         let atlas = ui.fonts(|f| f.texture_atlas());
         let key = (t.syntax, width, self.size, self.lang.clone());
         if self.layout.as_ref().is_none_or(|l| l.key != key || !std::ptr::eq(l.atlas.as_ptr(), Arc::as_ptr(&atlas))) {
@@ -48,10 +57,12 @@ impl Code {
             let mut first = true;
             let mut tops = Vec::new();
             for row in &galley.rows {
-                if first { tops.push(row.rect.top()); }
+                if first {
+                    tops.push(row.rect.top());
+                }
                 first = row.ends_with_newline;
             }
-            self.layout = Some(Layout { atlas: Arc::downgrade(&atlas), key, galley, tops });
+            self.layout = Some(Laid { atlas: Arc::downgrade(&atlas), key, galley, tops });
         }
         let Some(layout) = &self.layout else { return };
         let scroll = if self.wrap { super::scroll::vertical() } else { super::scroll::both() };
@@ -61,18 +72,52 @@ impl Code {
             let start = layout.tops.partition_point(|&y| origin.y + y + line_h < ui.clip_rect().top());
             for (n, &y) in layout.tops.iter().enumerate().skip(start) {
                 let rect = Rect::from_min_size(origin + vec2(0.0, y), vec2(gutter - 8.0, line_h));
-                if rect.top() > ui.clip_rect().bottom() { break; }
+                if rect.top() > ui.clip_rect().bottom() {
+                    break;
+                }
                 let r = ui.interact(rect, ui.id().with(n), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let color = if r.hovered() { t.header_primary } else { t.text_muted };
-                ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, (n+1).to_string(), FontId::monospace(self.size as f32), color);
+                ui.painter().text(rect.right_center(), Align2::RIGHT_CENTER, (n + 1).to_string(), FontId::monospace(self.size as f32), color);
                 if r.on_hover_text(tr("Copy line")).clicked() {
-                    if let Some(line) = self.source.lines().nth(n) { ui.ctx().copy_text(line.to_owned()); }
+                    if let Some(line) = self.source.lines().nth(n) {
+                        ui.ctx().copy_text(line.to_owned());
+                    }
                 }
             }
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.add_space(gutter);
-                super::text_preview::selectable_text(ui, Id::new("expanded_code_text"), layout.galley.clone(), &layout.galley.job.text, t);
+                super::text_preview::selectable_text(ui, text_id(), layout.galley.clone(), &layout.galley.job.text, t);
+            });
+        });
+    }
+
+    /// Language and wrapping on the left, text size and Copy on the right.
+    fn controls(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.horizontal(|ui| {
+            ui.set_height(36.0);
+            let plain = tr("Plain Text");
+            let shown = if self.lang.is_empty() { plain } else { &self.lang }.to_owned();
+            super::select::Select::from_id_salt("code_language").width(150.0).field_height(36.0).selected_text(shown).show_ui(ui, |ui| {
+                for lang in LANGUAGES {
+                    if super::select::option(ui, self.lang == lang, if lang.is_empty() { plain } else { lang }).clicked() {
+                        self.lang = lang.to_owned();
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            super::compose_tools::checkbox(ui, t, &mut self.wrap, "Wrap Text");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if Button::secondary("Copy").size(Size::Sm).icon(icon::COPY).show(ui, t).clicked() {
+                    ui.ctx().copy_text(self.source.clone());
+                }
+                ui.add_space(4.0);
+                if icon_button(ui, t, icon::ZOOM_IN, Size::Sm, "Larger text").on_hover_text(tr("Larger text")).clicked() {
+                    self.size = (self.size + 2).min(28);
+                }
+                if icon_button(ui, t, icon::ZOOM_OUT, Size::Sm, "Smaller text").on_hover_text(tr("Smaller text")).clicked() {
+                    self.size = (self.size - 2).max(10);
+                }
             });
         });
     }
@@ -80,39 +125,40 @@ impl Code {
 
 impl RustCord {
     pub(super) fn code_window(&mut self, ctx: &egui::Context) {
-        let Some(code) = self.text_previews.code.as_mut() else { return };
+        let Some(mut code) = self.text_previews.code.take() else { return };
         let t = &self.theme;
-        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let size = ctx.screen_rect().size() * 0.8;
-        egui::Window::new(tr("Code")).id(Id::new("expanded_code")).open(&mut open)
-            .default_size(size.min(vec2(950.0, 720.0))).min_size(vec2(260.0, 160.0))
-            .collapsible(false).show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("code_language")
-                        .selected_text(if code.lang.is_empty() { tr("Plain Text") } else { &code.lang })
-                        .show_ui(ui, |ui| {
-                            for lang in ["", "ansi", "bash", "c", "cpp", "csharp", "css", "diff", "go", "html", "java", "javascript", "json", "kotlin", "lua", "php", "powershell", "python", "rust", "sql", "swift", "toml", "typescript", "xml", "yaml"] {
-                                ui.selectable_value(&mut code.lang, lang.to_owned(), if lang.is_empty() { tr("Plain Text") } else { lang });
-                            }
-                        });
-                    ui.checkbox(&mut code.wrap, tr("Wrap Text"));
-                    ui.add(egui::DragValue::new(&mut code.size).range(10..=28).suffix(" px")).on_hover_text(tr("Font size"));
-                    if ui.button(tr("Copy All")).clicked() { ctx.copy_text(code.source.clone()); }
+        crate::style::backdrop(ctx, "expanded_code_dim", Order::Foreground, 150);
+        // (An open language list takes its own Escape.)
+        let mut close = !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.key_pressed(Key::Escape));
+        let screen = ctx.screen_rect();
+        let size = vec2((screen.width() - 80.0).min(1000.0), (screen.height() - 80.0).min(800.0));
+        let area = egui::Area::new(Id::new("expanded_code")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
+            Frame::none().fill(t.surface_high).rounding(12.0).stroke(Stroke::new(1.0_f32, super::modal_border(t))).inner_margin(16.0).show(ui, |ui| {
+                ui.set_width(size.x - 32.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.horizontal(|ui| {
+                    ui.label(crate::style::bold(tr("Code")).size(20.0).color(t.header_primary));
+                    ui.add_space(4.0);
+                    let lines = code.source.lines().count();
+                    ui.label(RichText::new(trf("{lines} lines", &[("lines", &lines)])).size(14.0).color(t.text_muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close |= icon_button(ui, t, icon::CLOSE, Size::Sm, "Close").clicked();
+                    });
                 });
-                ui.weak(tr("Click a line number to copy that line."));
-                ui.separator();
-                code.body(ui, t);
+                ui.add_space(12.0);
+                Frame::none().fill(t.bg_primary).rounding(8.0).inner_margin(8.0).show(ui, |ui| {
+                    ui.set_width(size.x - 48.0);
+                    ui.set_height((size.y - 156.0).max(80.0));
+                    code.body(ui, t);
+                });
+                ui.add_space(12.0);
+                code.controls(ui, t);
             });
-        if !open {
-            ctx.data_mut(|d| d.remove::<egui::text_selection::TextCursorState>(Id::new("expanded_code_text")));
-            self.text_previews.code = None;
+        });
+        if close || super::pressed_outside(ctx, area.response.rect) {
+            ctx.data_mut(|d| d.remove::<egui::text_selection::TextCursorState>(text_id()));
+        } else {
+            self.text_previews.code = Some(code);
         }
     }
-}
-
-#[test]
-fn preview_ends_on_a_line_or_character_boundary() {
-    assert_eq!(preview("a\nb"), "a\nb");
-    assert_eq!(preview(&"a\n".repeat(14)).lines().count(), 12);
-    assert_eq!(preview(&"😀".repeat(1300)).chars().count(), 1200);
 }

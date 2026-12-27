@@ -983,15 +983,13 @@ impl RustCord {
             let nav = Rect::from_min_max(pos2(side.left() + 13.0, search_rect.bottom() + 4.0), pos2(side.right() - 4.0, side.bottom() - 1.0));
             let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::Min)));
             let mut logout = false;
-            let games_on = self.prefs.experiments.game_detection;
             crate::ui::scroll::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
                 let mut first = true;
                 for (group, pages) in NAV {
                     let hit = |p: &Page| {
-                        (p.tab != SettingsTab::RegisteredGames || games_on)
-                            && (p.tab != SettingsTab::TeamMessages || crate::team_message::send::able())
+                        (p.tab != SettingsTab::TeamMessages || crate::team_message::send::able())
                             && (p.tab != SettingsTab::GameOverlay || cfg!(any(windows, target_os = "linux", target_os = "macos")))
                             && (q.is_empty() || crate::i18n::tr(p.label).to_lowercase().contains(&q) || p.subs.iter().any(|s| crate::i18n::tr(s).to_lowercase().contains(&q)))
                     };
@@ -2636,12 +2634,21 @@ impl RustCord {
             if rgb_swatch(ui, t, choice.as_deref() == Some(crate::rgb::CHOICE)).clicked() {
                 new_choice = Some(Some(crate::rgb::CHOICE.into()));
             }
+            // And your own colours, set below once they're picked.
+            let own = &self.prefs.own_colors;
+            let colors = crate::style::Gradient::even(&own.at(0.0), own.angle);
+            if color_swatch(ui, t, Some(&colors), plain, choice.as_deref() == Some(super::own_look::CHOICE), "Your Own Colours").clicked() {
+                new_choice = Some(Some(super::own_look::CHOICE.into()));
+            }
         });
         if let Some(c) = new_choice {
             self.prefs.theme_color = c;
             crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
             self.apply_theme();
         }
+        self.own_colors_ui(ui, t);
+        self.own_accent_ui(ui, t);
+        self.background_ui(ui, t);
         ui.add_space(16.0);
         if let Some(v) = toggle_row(ui, t, "Sync theme across my devices", "A theme you pick here is saved to your Discord account, so your other Discord apps switch too.", self.prefs.sync_theme) {
             self.prefs.sync_theme = v;
@@ -4542,7 +4549,7 @@ pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, w
     level_slider(ui, t, value, max, width, |v| format!("{v:.0}%"))
 }
 
-fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
+pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {

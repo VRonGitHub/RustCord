@@ -46,6 +46,7 @@ pub enum ChannelAct {
     Delete,
     CopyId,
     Export,
+    Gallery,
     CopyRaw,
     /// Category: fold it in the channel list, or unfold it.
     Collapse,
@@ -218,7 +219,8 @@ impl RustCord {
         let unfavorite = if favorite { vec![Row::Item { glyph: None, label: crate::i18n::tr("Remove from Favourites").into(), sub: None, act: ChannelAct::Unfavorite, danger: true, enabled: true }] } else { Vec::new() };
         let mut copy = vec![item(Some(icon::ID), "Copy Channel ID", ChannelAct::CopyId)];
         if !channel_kind::is_forum(c.kind) && !self.store.is_hidden(c) {
-            copy.insert(0, item(Some(icon::DOWNLOAD), crate::i18n::tr("Export chat…"), ChannelAct::Export));
+            copy.insert(0, item(Some(icon::DOWNLOAD), crate::i18n::tr("Export Chat…"), ChannelAct::Export));
+            copy.insert(0, item(Some(icon::FOLDER), crate::i18n::tr("Media, Files and Links"), ChannelAct::Gallery));
         }
         if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
             copy.push(item(None, crate::i18n::tr("Copy Channel JSON"), ChannelAct::CopyRaw));
@@ -431,6 +433,7 @@ impl RustCord {
         let category = kind == channel_kind::GUILD_CATEGORY;
         match act {
             ChannelAct::Export => self.open_chat_export(ch),
+            ChannelAct::Gallery => self.show_gallery(ch),
             ChannelAct::Thread(action) => self.thread_action(ch, action),
             // A category: each of its channels and threads, one ack each like Discord.
             ChannelAct::MarkRead if category => {

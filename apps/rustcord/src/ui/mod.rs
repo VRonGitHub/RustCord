@@ -49,6 +49,7 @@ mod popups;
 mod user_history;
 mod new_guild_settings;
 mod message_log;
+pub(crate) mod own_look;
 mod rpc_profiles;
 mod media_viewer;
 mod gallery;
@@ -172,15 +173,18 @@ fn split_grip_id() -> egui::Id {
     egui::Id::new("thread_split_grip")
 }
 
-/// The grip on the split thread's edge (`edge`: the thread's panel), placed
-/// after the channel's contents so that it is on top of them, as in Discord:
-/// egui's own grip of a resizable panel lay under the channel, whose scroll
-/// bar ends at that edge and took the drag (the list scrolled instead).
-fn split_grip(ctx: &egui::Context, edge: Rect) {
-    let grab = ctx.style().interaction.resize_grab_radius_side;
-    let band = Rect::from_x_y_ranges(edge.left() - grab..=edge.left() + grab, edge.y_range());
-    let ui = Ui::new(ctx.clone(), egui::LayerId::background(), split_grip_id().with("ui"), egui::UiBuilder::new().max_rect(band));
-    let grip = ui.interact(band, split_grip_id(), Sense::drag());
+/// The channel list's grip.
+fn sidebar_grip_id() -> egui::Id {
+    egui::Id::new("channel_sidebar_grip")
+}
+
+/// The grip of a column's edge over `band`, placed after the channel's
+/// contents so that it is on top of them, as in Discord: egui's own grip of a
+/// resizable panel lay under the channel, whose scroll bar ends at that edge
+/// and took the drag (the list scrolled instead).
+fn edge_grip(ctx: &egui::Context, id: egui::Id, band: Rect) {
+    let ui = Ui::new(ctx.clone(), egui::LayerId::background(), id.with("ui"), egui::UiBuilder::new().max_rect(band));
+    let grip = ui.interact(band, id, Sense::drag());
     if grip.hovered() || grip.dragged() {
         ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -518,16 +522,13 @@ impl RustCord {
         // so the user panel under it keeps room for its buttons.)
         let least = if horizontal { SIDEBAR_MIN } else { SIDEBAR_MIN - GUILD_BAR };
         let saved = (self.prefs.sidebar_width.clamp(SIDEBAR_MIN, SIDEBAR_MAX) - GUILD_BAR).max(least);
-        // The saved width is the truth: egui keeps the panel's last rect and
-        // shrinks it for good whenever the window is momentarily smaller
-        // (minimised, hidden to the tray, the first frames of a start), so
-        // unless the edge is being dragged the panel is put back to it.
-        let panel_id = egui::Id::new("channel_sidebar");
-        let (dragging, dropped) = ctx.read_response(panel_id.with("__resize")).map_or((false, false), |r| (r.dragged(), r.drag_stopped()));
-        if !dragging {
-            let rect = Rect::from_min_size(egui::Pos2::ZERO, vec2(saved, 0.0));
-            ctx.data_mut(|d| d.insert_persisted(panel_id, egui::containers::panel::PanelState { rect }));
-        }
+        // The edge has a grip of RustCord's own, beside the list's scroll bar
+        // rather than over it (see `edge_grip`); its last drag is read here so
+        // that the column follows the pointer in the same frame.
+        let grip = ctx.read_response(sidebar_grip_id());
+        let dropped = grip.as_ref().is_some_and(|r| r.drag_stopped());
+        let dragged = grip.filter(|r| r.dragged()).and_then(|r| r.interact_pointer_pos()).map(|p| (p.x - ctx.available_rect().left()).clamp(least, SIDEBAR_MAX - GUILD_BAR).round());
+        let width = dragged.unwrap_or(saved);
         // An application's page takes the channel list's place too, as in
         // Discord (the user panel keeps its width over it), and so does a
         // new member's onboarding (with no user panel).
@@ -538,25 +539,23 @@ impl RustCord {
             let left = ctx.available_rect();
             Rect::from_min_size(left.min, vec2(0.0, left.height()))
         } else {
-            let sidebar = SidePanel::left(panel_id)
-                .default_width(saved)
-                .width_range(least..=(SIDEBAR_MAX - GUILD_BAR))
-                .resizable(true)
+            let sidebar = SidePanel::left("channel_sidebar")
+                .exact_width(width)
+                .resizable(false)
                 .show_separator_line(false)
                 .frame(Frame::none().fill(fill(t.bg_secondary)))
                 .show(ctx, |ui| {
                     let full = ui.max_rect();
                     paint_theme_surface(ctx, ui.painter(), full, 0.0, surface::SIDEBAR, &t);
-                    // Contents in a child that can't widen the panel: a resizable
-                    // panel keeps any overflow and would grow every frame.
+                    // Contents in a child that can't widen the panel.
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(full).layout(*ui.layout()));
                     inner.set_clip_rect(full.intersect(ui.clip_rect()));
                     self.channel_sidebar(&mut inner);
                     ui.advance_cursor_after_rect(full);
                 });
             // Only a drag of the edge changes the width; saved when it's let go.
-            if dragging {
-                self.prefs.sidebar_width = (sidebar.response.rect.width() + GUILD_BAR).round();
+            if let Some(width) = dragged {
+                self.prefs.sidebar_width = width + GUILD_BAR;
             }
             if dropped {
                 crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
@@ -594,7 +593,7 @@ impl RustCord {
             // in Discord: 450 px at least, leaving the channel 315.
             let most = (ctx.screen_rect().width() - 315.0).max(450.0);
             // Its edge is dragged with a grip of RustCord's own, placed over
-            // the channel (see `split_grip`); its last drag is read here so
+            // the channel (see `edge_grip`); its last drag is read here so
             // that the panel follows the pointer in the same frame.
             let right = ctx.available_rect().right();
             let mut width = ctx.data(|d| d.get_temp::<f32>(split_grip_id())).unwrap_or(450.0);
@@ -644,8 +643,12 @@ impl RustCord {
                     self.chat_ui(ui)
                 }
             });
+        let grab = ctx.style().interaction.resize_grab_radius_side;
         if let Some(edge) = split_edge {
-            split_grip(ctx, edge);
+            edge_grip(ctx, split_grip_id(), Rect::from_x_y_ranges(edge.left() - grab..=edge.left() + grab, edge.y_range()));
+        }
+        if !full_page {
+            edge_grip(ctx, sidebar_grip_id(), Rect::from_x_y_ranges(sidebar_rect.right() - 1.0..=sidebar_rect.right() + grab, sidebar_rect.y_range()));
         }
         self.perf.add("chat", start);
 
