@@ -556,6 +556,20 @@ impl AudioPlayer {
         self.remembered
     }
 
+    /// Changing the mixer explicitly overrides individual players, including
+    /// those drawn earlier in the chat and the track currently playing.
+    pub fn mix_media(&mut self, level: f32) {
+        self.players.get_mut().clear();
+        let level = level.clamp(0.0, 1.0);
+        self.remembered = MediaVolume {
+            level: if level > 0.0 { level } else { self.remembered.level },
+            muted: level <= 0.0,
+        };
+        if let Some(p) = &self.current {
+            p.sink.set_volume(self.remembered.gain());
+        }
+    }
+
     /// Mute or unmute the player for `url` (only that one).
     pub fn toggle_mute(&mut self, url: &str) {
         let mut v = self.volume(url);
@@ -914,6 +928,18 @@ mod tests {
             std::hint::black_box(mic_sound(bytes.clone(), 1.0).expect("decodes"));
         }
         println!("mic sound: a 5 s stereo 44.1 kHz WAV decoded in {:?}", start.elapsed() / rounds);
+    }
+
+    #[test]
+    fn mixer_reaches_existing_players_and_keeps_the_last_audible_level() {
+        let mut audio = AudioPlayer::default();
+        audio.set_level("one", 0.7);
+        audio.toggle_mute("two");
+        audio.mix_media(0.4);
+        assert_eq!(audio.volume("one"), MediaVolume { level: 0.4, muted: false });
+        assert_eq!(audio.volume("two"), audio.volume("three"));
+        audio.mix_media(0.0);
+        assert_eq!(audio.volume("one"), MediaVolume { level: 0.4, muted: true });
     }
 
     #[test]

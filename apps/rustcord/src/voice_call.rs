@@ -359,6 +359,8 @@ pub struct VoicePrefs {
     pub microphone_boost: f32,
     /// Speaker volume, 0–200 %.
     pub output_volume: f32,
+    pub voices_volume: f32,
+    pub streams_volume: f32,
     /// Input profile: Voice Isolation (noise suppression) or Studio (none).
     pub voice_isolation: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
@@ -488,6 +490,8 @@ impl Default for VoicePrefs {
             input_volume: 100.0,
             microphone_boost: 0.0,
             output_volume: 100.0,
+            voices_volume: 100.0,
+            streams_volume: 100.0,
             voice_isolation: true,
             automatic_gain_control: true,
             echo_cancellation: true,
@@ -664,6 +668,8 @@ impl VoicePrefs {
             input_volume: self.input_volume / 100.0,
             microphone_boost: self.microphone_boost,
             output_volume: self.output_volume / 100.0,
+            voices: self.voices_volume / 100.0,
+            streams: self.streams_volume / 100.0,
             voice_isolation: self.voice_isolation,
             echo_cancellation: if self.custom_profile { self.echo_cancellation } else { self.voice_isolation },
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },

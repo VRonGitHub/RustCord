@@ -654,7 +654,7 @@ const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"] } else { &["Game Mode", "Custom Keybinds", "Default Keybinds"] };
 
 /// Voice & Video's sections.
-const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"];
+const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
 
 const NAV: &[(&str, &[Page])] = &[
     (
@@ -4196,6 +4196,45 @@ impl RustCord {
         }
     }
 
+    fn audio_mixer(&mut self, ui: &mut Ui, t: &Theme) {
+        let w = ui.available_width().min(420.0);
+        let prefs = &mut self.voice_ui.prefs;
+        let mut apply = false;
+        let mut save = false;
+        for (title, value) in [
+            ("Voices in calls", &mut prefs.voices_volume),
+            ("Streams you watch", &mut prefs.streams_volume),
+            ("Soundboard Volume", &mut prefs.soundboard_volume),
+        ] {
+            field_label(ui, t, title);
+            let r = volume_slider(ui, t, value, 100.0, w);
+            apply |= r.changed();
+            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            ui.add_space(12.0);
+        }
+        if save {
+            self.voice_ui.changed();
+        } else if apply {
+            self.voice_ui.apply();
+        }
+        field_label(ui, t, "Notification Volume");
+        let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            self.save_prefs();
+        }
+        ui.add_space(12.0);
+        field_label(ui, t, "Videos, music and voice messages");
+        let mut media = if self.prefs.media_muted { 0.0 } else { self.prefs.media_volume * 100.0 };
+        let r = volume_slider(ui, t, &mut media, 100.0, w);
+        if r.changed() || r.drag_stopped() {
+            self.audio.mix_media(media / 100.0);
+            if let Some(video) = &mut self.video_player {
+                video.set_volume(media / 100.0);
+            }
+            self.remember_media_volume(!r.dragged());
+        }
+    }
+
     /// Voice & Video, like Discord's but only what matters: microphone and
     /// speaker (System Default follows Windows), their volumes, a mic test and
     /// the input profile. Everything applies to a call in progress at once.
@@ -4440,18 +4479,13 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
 
-        section(ui, t, 4, "Soundboard");
-        field_label(ui, t, "Soundboard Volume");
-        let w = ui.available_width().min(420.0);
-        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.soundboard_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-            self.voice_ui.changed();
-        }
-        note(ui, t, "Control how loud sounds are for you personally.");
-        ui.add_space(16.0);
+        section(ui, t, 4, "Audio Mixer");
+        self.audio_mixer(ui, t);
+
+        section(ui, t, 5, "Soundboard");
         self.entrance_sounds_setting(ui, t);
 
-        section(ui, t, 5, "Advanced");
+        section(ui, t, 6, "Advanced");
         note(ui, t, "Voice and video calls are end-to-end encrypted (DAVE).");
         note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
         if let Some(v) = toggle_row(
