@@ -4,6 +4,7 @@ mod badge_notice;
 mod call;
 pub(crate) mod call_popout;
 mod chat;
+mod code_view;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;
@@ -751,6 +752,7 @@ impl RustCord {
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
+        self.code_window(ctx);
         if self.call_popout.is_none() {
             self.camera_confirm_ui(ctx);
         }

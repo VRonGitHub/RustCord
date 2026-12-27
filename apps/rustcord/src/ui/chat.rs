@@ -90,6 +90,7 @@ pub enum UiAction {
     View(crate::features::MediaView),
     /// A message's pictures in the viewer, open on the one clicked.
     ViewMany(crate::features::Viewer),
+    ExpandCode(String, String),
     /// A GIF's star in a message: favourite it (`add`), or unfavourite it.
     FavoriteGif { gif: discord::settings_proto::FavoriteGif, add: bool },
     /// The pointer reached a GIF's star: load the favourites if they aren't yet.
@@ -2656,6 +2657,7 @@ impl RustCord {
                 }
             }
             UiAction::ViewMany(v) => self.viewer = Some(v),
+            UiAction::ExpandCode(lang, code) => self.text_previews.code = Some(super::code_view::Code::new(lang, code)),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor, fake } => self.open_sticker_popout(sticker, channel, message, anchor, fake),
             UiAction::OpenEmoji { emoji, message, anchor } => self.open_emoji_popout(emoji, message, anchor),
@@ -6320,9 +6322,16 @@ impl RustCord {
                             // Discord's box: 90 % of the text column, at most half
                             // the window (50vw), border and padding included.
                             ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
-                            let job = code_job(t, &lang, &code, 18.0, Some(ui.available_width()));
+                            let preview = super::code_view::preview(code);
+                            let job = code_job(t, lang, preview, 18.0, Some(ui.available_width()));
                             let id = egui::Id::new(("message_code", m.id.0, block_index, &code));
                             super::selection::text_label(ui, job, id, m.id.0, None, true);
+                            if preview.len() < code.len() {
+                                ui.add_space(6.0);
+                                if ui.link(crate::i18n::tr("Expand")).clicked() {
+                                    actions.push(UiAction::ExpandCode(lang.clone(), code.clone()));
+                                }
+                            }
                         });
                 }
                 Block::Line { kind, inlines } => {
