@@ -137,6 +137,7 @@ pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool) {
 pub fn close_page(page: &wry::WebView) {
     use gtk::glib::translate::ToGlibPtr;
     use gtk::glib::{gobject_ffi, Cast, Object};
+    use std::ptr::null_mut;
     use webkit2gtk::WebViewExt;
     use wry::WebViewExtUnix;
     let Some(messages) = page.webview().user_content_manager() else { return };
@@ -146,8 +147,7 @@ pub fn close_page(page: &wry::WebView) {
     unsafe {
         let signal = gobject_ffi::g_signal_lookup(c"script-message-received".as_ptr(), (*(*object).g_type_instance.g_class).g_type);
         if signal != 0 {
-            let any = std::ptr::null_mut;
-            gobject_ffi::g_signal_handlers_disconnect_matched(object, gobject_ffi::G_SIGNAL_MATCH_ID, signal, 0, any(), any(), any());
+            gobject_ffi::g_signal_handlers_disconnect_matched(object, gobject_ffi::G_SIGNAL_MATCH_ID, signal, 0, null_mut(), null_mut(), null_mut());
         }
     }
 }
