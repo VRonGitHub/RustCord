@@ -5,6 +5,7 @@ mod call;
 pub(crate) mod call_popout;
 mod chat;
 mod code_view;
+mod conversation;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;

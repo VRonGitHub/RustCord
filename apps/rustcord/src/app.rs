@@ -2066,6 +2066,7 @@ impl RustCord {
         // (A status change's answer goes with the session that asked.)
         self.status_undo = None;
         self.translator.online_for(None);
+        self.translator.conversation.leave();
         self.store = Store::default();
         self.chat_cache.take();
         self.registry.clear();

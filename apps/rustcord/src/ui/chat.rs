@@ -80,6 +80,7 @@ pub enum UiAction {
     RunPlugin { channel: Id, msg: Id, plugin: usize, action: &'static str },
     /// Hide the Translate plugin's translation of a message.
     DismissTranslation(Id),
+    VisibleText(Id, Vec<Id>),
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
     /// The full profile, opened on one of its tabs (`profile::TAB_*`).
@@ -1968,6 +1969,7 @@ impl RustCord {
                         ui.add_space(4.0);
                         do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
                         search_bar = Some((sr, key_pick));
+                        self.translation_header(ui, ch);
                         if channel.guild_id.is_some() {
                             if thread {
                                 self.thread_options(ui, ch);
@@ -2483,6 +2485,7 @@ impl RustCord {
                 self.ctx.copy_text(text);
             }
             UiAction::RunPlugin { channel, msg, plugin, action } => self.run_plugin_action(channel, msg, plugin, action),
+            UiAction::VisibleText(ch, ids) => self.translate_visible(ch, ids),
             UiAction::DismissTranslation(msg) => self.translator.dismiss(msg),
             UiAction::HideNewBar(ch) => {
                 if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch) {
@@ -3297,6 +3300,8 @@ impl RustCord {
                 ui.set_width(ui.available_width());
                 let width = ui.available_width().round();
                 let origin = ui.max_rect().top();
+                let watching = self.translator.conversation.watching(ch);
+                let mut visible = Vec::new();
                 // Taken out and put back at the end of the list: one map for
                 // the channel, not a copy of it every frame.
                 let (cached_w, mut heights) = ui
@@ -3566,6 +3571,11 @@ impl RustCord {
                         }
                     }
                     pad_to_whole(ui, origin);
+                    if watching && visible.len() < 96 && start - origin < viewport.bottom() && ui.cursor().top() - origin > viewport.top()
+                        && !m.content.is_empty() && !m.meta.deleted && !m.meta.pending && !m.meta.failed && matches!(m.kind, 0 | 19)
+                        && editing.as_ref().is_none_or(|e| e.msg != m.id) {
+                        visible.push(m.id);
+                    }
                     if jump_here {
                         // Discord's brief highlight on the message you jumped to.
                         let since = jump.filter(|j| j.2).map_or(0.0, |(_, at, _)| now - at);
@@ -3710,6 +3720,9 @@ impl RustCord {
                 let at_bottom = before.is_none_or(|h| viewport.bottom() >= h + fill - 12.0);
                 if at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
                     ui.ctx().request_discard("chat height changed");
+                }
+                if watching {
+                    actions.push(UiAction::VisibleText(ch, visible));
                 }
                 super::selection::finish(ui, ch.0, list_rect);
             });
