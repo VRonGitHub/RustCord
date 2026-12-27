@@ -4486,6 +4486,10 @@ impl RustCord {
         self.entrance_sounds_setting(ui, t);
 
         section(ui, t, 6, "Advanced");
+        if let Some(on) = toggle_row(ui, t, "Leave calls when alone", "Disconnect after 5 minutes alone in a one-to-one DM call.", self.voice_ui.prefs.leave_when_alone) {
+            self.voice_ui.prefs.leave_when_alone = on;
+            self.voice_ui.changed();
+        }
         note(ui, t, "Voice and video calls are end-to-end encrypted (DAVE).");
         note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
         if let Some(v) = toggle_row(

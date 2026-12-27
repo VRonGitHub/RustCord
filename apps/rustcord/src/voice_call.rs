@@ -158,6 +158,7 @@ pub struct VoiceSession {
     pub pings: VecDeque<(Instant, u32)>,
     /// The connection stats popover is open.
     pub stats_open: bool,
+    alone_since: Option<Instant>,
     /// When the call connected (the call view's timer).
     pub connected_at: Option<Instant>,
     /// Where connecting stands (`VoiceEvent::Progress`), shown while not connected.
@@ -180,6 +181,27 @@ fn bitrate_limit(premium_tier: u8, vip: bool) -> u32 {
         2 => 256_000,
         _ => 384_000,
     }
+}
+
+fn alone_remaining(since: &mut Option<Instant>, alone: bool, now: Instant) -> Option<Duration> {
+    if !alone {
+        *since = None;
+        return None;
+    }
+    let elapsed = now.saturating_duration_since(*since.get_or_insert(now));
+    Some(Duration::from_secs(300).saturating_sub(elapsed))
+}
+
+#[test]
+fn only_five_uninterrupted_minutes_alone_end_the_call() {
+    let mut since = None;
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    assert_eq!(alone_remaining(&mut since, true, at(0)), Some(Duration::from_secs(300)));
+    assert_eq!(alone_remaining(&mut since, true, at(299)), Some(Duration::from_secs(1)));
+    assert_eq!(alone_remaining(&mut since, false, at(300)), None);
+    assert_eq!(alone_remaining(&mut since, true, at(301)), Some(Duration::from_secs(300)));
+    assert_eq!(alone_remaining(&mut since, true, at(601)), Some(Duration::ZERO));
 }
 
 /// Signal colour for a ping, like Discord's: green, yellow from 150 ms, red from 300 ms.
@@ -361,6 +383,7 @@ pub struct VoicePrefs {
     pub output_volume: f32,
     pub voices_volume: f32,
     pub streams_volume: f32,
+    pub leave_when_alone: bool,
     /// Input profile: Voice Isolation (noise suppression) or Studio (none).
     pub voice_isolation: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
@@ -492,6 +515,7 @@ impl Default for VoicePrefs {
             output_volume: 100.0,
             voices_volume: 100.0,
             streams_volume: 100.0,
+            leave_when_alone: true,
             voice_isolation: true,
             automatic_gain_control: true,
             echo_cancellation: true,
@@ -963,6 +987,11 @@ impl RustCord {
     /// CALL_CREATE / CALL_UPDATE / CALL_DELETE: a call in one of your DMs.
     pub fn call_dispatch(&mut self, name: &str, d: &Value) {
         let Some(channel) = Id::from_value(&d["channel_id"]) else { return };
+        if name != "CALL_UPDATE" || d["ringing"].as_array().is_some_and(|r| !r.is_empty()) {
+            if let Some(v) = self.voice.as_mut().filter(|v| v.channel == channel) {
+                v.alone_since = None;
+            }
+        }
         if name == "CALL_DELETE" {
             log::info!("call: the call in {channel} ended");
             self.calls.remove(&channel);
@@ -1083,6 +1112,7 @@ impl RustCord {
                 speaking: HashSet::new(),
                 pings: VecDeque::new(),
                 stats_open: false,
+                alone_since: None,
                 connected_at: Some(now),
                 phase: "",
                 gateway_session: None,
@@ -1166,6 +1196,26 @@ impl RustCord {
         // Notifications → Sounds: Incoming Ring, and the switch for all sounds.
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
         self.audio.set_ring(ring, self.cue_volume());
+        self.check_alone();
+    }
+
+    fn check_alone(&mut self) {
+        let Some(v) = self.voice.as_mut().filter(|v| v.guild.is_none()) else { return };
+        // Only an active one-to-one call with a confirmed roster. CALL_DELETE
+        // removes the call, and declining a ring is a separate user action.
+        let eligible = self.voice_ui.prefs.leave_when_alone && v.connected && !v.dropped
+            && v.rejoin.is_none() && !v.leave_pending && self.ring_when_connected.is_none()
+            && self.store.channels.get(&v.channel).is_some_and(|c| c.kind == discord::model::channel_kind::DM)
+            && self.calls.get(&v.channel).is_some_and(|call| call.ringing.is_empty())
+            && self.store.me_id().is_some_and(|me| self.store.voice.get(&v.channel).is_some_and(|users| users.as_slice() == [me]));
+        match alone_remaining(&mut v.alone_since, eligible, Instant::now()) {
+            Some(Duration::ZERO) => {
+                self.leave_voice();
+                self.toast(crate::i18n::tr("RustCord left the call because you were alone for 5 minutes."), false);
+            }
+            Some(after) => self.ctx.request_repaint_after(after),
+            None => {}
+        }
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -1502,6 +1552,7 @@ impl RustCord {
             speaking: HashSet::new(),
             pings: VecDeque::with_capacity(PING_HISTORY),
             stats_open: false,
+            alone_since: None,
             connected_at: None,
             phase: "",
             gateway_session: self.store.session_id.clone(),
@@ -1703,6 +1754,12 @@ impl RustCord {
         let my_session = self.store.session_id.clone();
         let mut moved = false;
         let Some(v) = self.voice.as_mut() else { return };
+        // A join and a leave can both arrive before the next frame.
+        if name == "VOICE_STATE_UPDATE" && Id::from_value(&d["channel_id"]) == Some(v.channel)
+            && Id::from_value(&d["user_id"]) != me
+        {
+            v.alone_since = None;
+        }
         match name {
             "VOICE_STATE_UPDATE" if Id::from_value(&d["user_id"]) == me => {
                 match own_voice_state(v.guild, v.channel, v.session_id.is_some(), my_session.as_deref(), d) {
