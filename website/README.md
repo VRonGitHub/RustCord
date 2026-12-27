@@ -89,8 +89,9 @@ has the page open. The home page gets its total from the build, so within the ho
 ### PayPal
 
 PayPal reports each payment by itself: its "instant payment notifications" (Account Settings →
-Notifications) go to `https://rustcord.app/api/paypal/<key>`. The key is the Pages project's
-secret `PAYPAL_KEY`. The Function asks PayPal whether the message is genuine, then keeps the
+Notifications) go to `https://rustcord-site.pages.dev/api/paypal/<key>`, the same Function under
+the Pages project's own address: PayPal can't connect to rustcord.app (its history says "Retrying",
+without a response code). The key is the project's secret `PAYPAL_KEY`. The Function asks PayPal whether the message is genuine, then keeps the
 amount in a D1 database (`schema.sql`), in dollars at the European Central Bank's rate of the day.
 When something doesn't answer, PayPal sends the message again, for up to four days.
 
