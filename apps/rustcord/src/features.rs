@@ -2459,6 +2459,7 @@ pub struct ExpressionPicker {
     pub gif_page: GifPage,
     /// Search box of the Favourites page.
     pub favourites_search: String,
+    pub(crate) gif_library: Option<crate::ui::gif_folders::Library>,
 }
 
 fn recent_stickers_path(dir: Option<&Path>) -> Option<PathBuf> {

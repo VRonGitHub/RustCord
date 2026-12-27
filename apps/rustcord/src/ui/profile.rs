@@ -2161,6 +2161,8 @@ impl RustCord {
                 }
             }
 
+            if kind == CardKind::Full { self.earlier_names(ui, user.id); }
+
             // Roles: Discord's chips (colour dot, name, role icon), three then
             // "+N"; with Manage Roles, × removes one and + adds one below yours.
             // As they are now (the gateway keeps RustCord's members current),

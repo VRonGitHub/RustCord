@@ -196,8 +196,11 @@ impl RustCord {
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
-                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), Sense::click()).on_hover_cursor(CursorIcon::ZoomIn);
-                    if picture.clicked() {
+                    let lens = self.rencord.enabled("ImageZoom").is_some();
+                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(CursorIcon::ZoomIn);
+                    if lens {
+                        self.magnify(ui, rect, &uri, &picture);
+                    } else if picture.clicked() {
                         zoom = ZOOM;
                     }
                     close |= scrim.clicked();

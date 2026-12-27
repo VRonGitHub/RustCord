@@ -2746,6 +2746,11 @@ impl RustCord {
 
     fn handle_dispatch(&mut self, name: &str, d: Value) {
         match name {
+            "PRESENCE_UPDATE" | "GUILD_MEMBER_UPDATE" | "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.history_event(&d["user"]),
+            "MESSAGE_CREATE" => self.history_event(&d["author"]),
+            _ => {}
+        }
+        match name {
             "READY" => {
                 self.social_loading();
                 self.gateway_session = d["session_id"].as_str().map(String::from);
@@ -2784,6 +2789,7 @@ impl RustCord {
                     self.store.relationships.len()
                 );
                 self.rencord.set_me(self.store.me_id());
+                self.history_contacts(true);
                 // Rich Presence: who games talk to, Discord's "share my activity"
                 // setting, and (after a fresh session) the games' activities again.
                 self.serve_rpc();
@@ -2863,7 +2869,9 @@ impl RustCord {
                 if let Some(g) = Id::from_value(&d["id"]) {
                     self.store.channel_info_asked.remove(&g);
                 }
-                self.store.upsert_guild(&d);
+                if let Some(id) = self.store.upsert_guild(&d) {
+                    self.apply_new_guild_settings(id);
+                }
                 self.social_check();
             }
             "GUILD_DELETE" => {
@@ -2889,6 +2897,7 @@ impl RustCord {
                 } else {
                     self.store.upsert_channel(&d);
                 }
+                if d["guild_id"].is_null() { self.history_contacts(false); }
                 if d["type"].as_u64() == Some(u64::from(discord::model::channel_kind::GROUP_DM)) {
                     self.social_check();
                 }
@@ -2919,6 +2928,7 @@ impl RustCord {
                     self.remove_channel_and_navigate(id, Id::from_value(&d["parent_id"]));
                 }
                 if name == "CHANNEL_DELETE" {
+                    if d["guild_id"].is_null() { self.history_contacts(false); }
                     self.social_check();
                 }
             }
@@ -3198,6 +3208,7 @@ impl RustCord {
             }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
                 self.store.relationship_add(&d);
+                self.history_contacts(false);
                 self.voice_warning_watch();
                 self.social_check();
             }
@@ -3213,6 +3224,7 @@ impl RustCord {
             }
             "RELATIONSHIP_REMOVE" => {
                 self.store.relationship_remove(&d);
+                self.history_contacts(false);
                 self.voice_warning_watch();
                 self.social_check();
             }
@@ -6525,6 +6537,9 @@ impl eframe::App for RustCord {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_nav();
         self.save_window_place();
+        if self.rencord.enabled("UserHistory").is_some() || self.rencord.entries().iter().any(|e| e.meta.id == "MessageLogger" && rencord::plugins::message_logger::persistent(&e.settings)) {
+            self.rencord.save();
+        }
         self.close_call_popout();
         if self.zoom_unsaved.take().is_some() {
             self.save_prefs();

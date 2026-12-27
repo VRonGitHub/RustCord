@@ -15,11 +15,14 @@ pub mod fake_nitro;
 pub mod fake_message;
 mod game_activity_toggle;
 mod member_count;
-mod message_logger;
+mod image_zoom;
+pub mod message_filter;
+pub mod message_logger;
 pub mod message_select;
 pub mod mic_soundboard;
 pub mod volume_booster;
 pub mod voice_effects;
+pub mod new_guild_settings;
 mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
@@ -37,6 +40,7 @@ pub mod staff_tag;
 mod text_replace;
 pub mod translate;
 pub mod ui_plugins;
+pub mod user_history;
 mod unindent;
 pub mod usrbg;
 pub mod view_profile_picture;
@@ -113,7 +117,9 @@ use crate::Plugin;
 
 pub fn builtin() -> Vec<Box<dyn Plugin>> {
     vec![
-        Box::new(MessageLogger),
+        Box::new(image_zoom::ImageZoom),
+        Box::new(MessageLogger::default()),
+        Box::new(message_filter::MessageFilter::default()),
         Box::new(ClearUrls),
         Box::new(MessageSelect),
         Box::new(SilentTyping),
@@ -187,6 +193,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
         Box::new(custom_rpc::CustomRpc),
+        Box::new(user_history::UserHistory::default()),
+        Box::new(new_guild_settings::NewGuildSettings::default()),
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
         Box::new(auto_claim_gifts::AutoClaimGifts),

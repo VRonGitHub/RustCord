@@ -957,6 +957,7 @@ const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="
 /// messages Discord hides (those can't be opened).
 #[derive(Clone, Copy, PartialEq)]
 enum Fold {
+    Filtered(Id),
     Blocked,
     Ignored,
     Suspended,
@@ -3257,7 +3258,11 @@ impl RustCord {
         // (and, if set, ignored) aren't shown, and don't count as missed.
         let hide = self.rencord.enabled("NoBlockedMessages").map(|e| e.settings.bool("alsoHideIgnored"));
         let relationships = &self.store.relationships;
-        let hidden = |m: &Message| hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
+        let filter = self.rencord.enabled("MessageFilter").and_then(rencord::plugins::message_filter::rules);
+        let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
+        let filtered = |m: &Message, hide| filter.is_some_and(|f| f.hide == hide && f.matches(m, m.guild_id.or(guild)));
+        let folded = |m: &Message| fold_of(m, relationships).or_else(|| filtered(m, false).then_some(Fold::Filtered(m.id)));
+        let hidden = |m: &Message| filtered(m, true) || hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
         let first_new = new_since.and_then(|n| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).map(|m| m.id));
         let anchor_id = egui::Id::new(("message_anchor", ch.0));
         // A jump (reply, new-messages bar) or putting the chat back where you
@@ -3457,7 +3462,7 @@ impl RustCord {
                     let mut unread_here = marker == Some(m.id);
                     // A run from someone you blocked or ignored: one row, the
                     // messages under it only once it's opened (Discord web).
-                    let fold_here = if gone_look.is_none() && !m.meta.fake { fold_of(m, relationships) } else { None };
+                    let fold_here = if gone_look.is_none() && !m.meta.fake { folded(m) } else { None };
                     if fold.as_ref().is_some_and(|f| Some(f.kind) != fold_here) {
                         if let Some(f) = fold.take() {
                             f.close(ui, t.bg_message_hover);
@@ -3468,7 +3473,7 @@ impl RustCord {
                         if fold.is_none() {
                             let (mut count, mut has_jump, mut has_marker) = (0usize, false, false);
                             let at = cm.list.partition_point(|x| x.id < m.id);
-                            for x in cm.list[at..].iter().filter(|x| !hidden(x)).take_while(|x| fold_of(x, relationships) == Some(kind)) {
+                            for x in cm.list[at..].iter().filter(|x| !hidden(x)).take_while(|x| folded(x) == Some(kind)) {
                                 count += 1;
                                 has_jump |= jump.is_some_and(|j| j.0 == x.id);
                                 has_marker |= marker == Some(x.id);
@@ -3476,7 +3481,7 @@ impl RustCord {
                             let can_open = kind != Fold::Suspended;
                             let open_id = egui::Id::new(("message_fold", ch.0, m.id.0));
                             // (Opened for a jump to a message inside it, as on Discord.)
-                            let open = can_open && (has_jump || ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false));
+                            let open = can_open && ((has_jump && !matches!(kind, Fold::Filtered(_))) || ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false));
                             let top = ui.cursor().top();
                             let bg = ui.painter().add(Shape::Noop);
                             let dated = new_day && day.is_some();
@@ -5184,11 +5189,12 @@ impl RustCord {
         let y = rect.top() + pad + line / 2.0;
         let (glyph, size) = match kind {
             Fold::Blocked => (icon::DENY, 16.0),
-            Fold::Ignored => (icon::EYE_SLASH, 16.0),
+            Fold::Ignored | Fold::Filtered(_) => (icon::EYE_SLASH, 16.0),
             Fold::Suspended => (icon::CHAT_X, 18.0),
         };
         p.text(pos2(left + 36.0, y), Align2::CENTER_CENTER, glyph, icon_font(size), if hovered && can_open { t.danger } else { t.text_muted });
         let key = match kind {
+            Fold::Filtered(_) => "Filtered message",
             Fold::Blocked => "{count} blocked messages",
             Fold::Ignored => "{count} ignored messages",
             Fold::Suspended => "{count} messages removed from a suspended account.",
