@@ -163,6 +163,7 @@ enum FriendAct {
     AddNote,
     FakeMessage,
     Nickname,
+    Look,
     Invite(Id),
     Remove,
     Ignore(bool),
@@ -401,7 +402,8 @@ impl RustCord {
             .filter(|r| r.kind != 1 || self.friend_shown(r.id))
             .collect();
         // Received before sent, friends in the order picked, then by name.
-        rows.sort_by_cached_key(|r| (r.kind == 4, if r.kind == 1 { self.friend_rank(r.id) } else { (0, 0) }, r.name.to_lowercase()));
+        // (With Rencord's SortFriendRequests, requests by when they came.)
+        rows.sort_by_cached_key(|r| (r.kind == 4, if r.kind == 1 { self.friend_rank(r.id) } else { (0, 0) }, self.request_age(r.id), r.name.to_lowercase()));
         // Dev aid: RUSTCORD_DUMP_FRIENDS=1 logs each row's text once (for
         // comparing with the web client).
         static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -779,6 +781,11 @@ impl RustCord {
                 None => self.toast(crate::i18n::tr("Open a channel first."), true),
             },
             FriendAct::Nickname => self.open_friend_nickname(user),
+            FriendAct::Look => {
+                if let Some(u) = person {
+                    self.open_person_look(u);
+                }
+            }
             FriendAct::Invite(server) => self.invite_from_profile(user, server),
             FriendAct::Remove => self.remove_friend = Some((user, person.map(|u| u.username).unwrap_or_default())),
             FriendAct::Ignore(on) => {
@@ -822,6 +829,7 @@ impl RustCord {
         if let Some(label) = self.friend_nickname_row(user) {
             rows.push(item(None, label, FriendAct::Nickname));
         }
+        rows.push(item(None, super::person_look::LABEL, FriendAct::Look));
         rows.push(Row::Sep);
         // Servers you can invite them to that they aren't known to be in.
         let servers: Vec<Row<FriendAct>> = self

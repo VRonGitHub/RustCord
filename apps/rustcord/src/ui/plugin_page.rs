@@ -66,11 +66,14 @@ impl RustCord {
             super::settings::note(ui, t, "Safe Mode is on: no plugin runs until RustCord restarts. Turn off the one that causes trouble here; the others come back with the restart.");
             ui.add_space(12.0);
         }
-        if Button::secondary("Plugin Profiles…").size(Size::Sm).show(ui, t).clicked() {
-            self.plugin_search.profiles.open = true;
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            self.plugin_search.profiles.open |= Button::secondary("Plugin Profiles…").size(Size::Sm).show(ui, t).clicked();
+            self.plugin_search.used |= Button::secondary("Resource Use…").size(Size::Sm).show(ui, t).clicked();
+        });
         ui.add_space(12.0);
         self.plugin_profiles(ui.ctx(), t);
+        self.plugin_use(ui.ctx(), t);
         // (The plugins from files are counted on the front page: look for them.)
         if !self.rencord.external.scanned {
             if let Some(dir) = crate::paths::config_dir() {
@@ -82,7 +85,7 @@ impl RustCord {
         let field = self.plugin_search.bar(ui, t, entries);
         // An Escape the box left (it clears its text first) goes back to the
         // front; an open plugin window takes its own.
-        let back_key = self.plugin_search.window.is_none() && !self.plugin_search.profiles.open && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
+        let back_key = self.plugin_search.window.is_none() && !self.plugin_search.profiles.open && !self.plugin_search.used && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
         let hits = self.plugin_search.results(entries);
         self.plugin_search.suggestions(ui, t, field, entries, &hits);
         let words = plugin_search::words(&self.plugin_search.query);

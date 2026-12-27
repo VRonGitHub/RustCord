@@ -292,6 +292,8 @@ fn snippet(text: &str, words: &[String]) -> String {
 #[derive(Default)]
 pub struct PluginSearch {
     pub(super) profiles: super::plugin_profiles::Editor,
+    /// "Resource Use…" is open (see `plugin_use.rs`).
+    pub(super) used: bool,
     pub query: String,
     pub filter: Filter,
     /// The category open (none: the front, a box for each).

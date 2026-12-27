@@ -104,7 +104,6 @@ pub enum FolderAct {
 }
 
 /// Folder Settings (a folder's name and colour), while open.
-#[derive(Clone)]
 pub struct FolderDialog {
     pub folder: u64,
     pub name: String,
@@ -112,6 +111,8 @@ pub struct FolderDialog {
     pub color: Option<u32>,
     /// The name box takes the keyboard when the dialog opens, as on Discord.
     focus: bool,
+    /// An icon of your own (RustCord's, only here).
+    icon: super::folder_icon::Choice,
 }
 
 /// The colour Discord's client gives a folder without one (BRAND_500); picking it saves
@@ -229,7 +230,8 @@ impl RustCord {
             FolderAct::Settings => {
                 if let Some(x) = self.store.folders.iter().find(|x| x.id == Some(f)) {
                     self.guild_dialog = None;
-                    self.folder_dialog = Some(FolderDialog { folder: f, name: x.name.clone().unwrap_or_default(), color: x.color, focus: true });
+                    let icon = super::folder_icon::Choice::of(self.prefs.folder_icons.get(&f));
+                    self.folder_dialog = Some(FolderDialog { folder: f, name: x.name.clone().unwrap_or_default(), color: x.color, focus: true, icon });
                 }
             }
             FolderAct::CloseAll => {
@@ -754,6 +756,7 @@ impl RustCord {
         }
         let t = self.theme.clone();
         let mut done = false;
+        let mut problem = None;
         let close = dialog(ctx, &t, "Folder Settings", None, 440.0, |ui| {
             ui.label(RichText::new(crate::i18n::tr("Folder Name")).font(crate::style::medium(14.0)).color(t.header_primary));
             ui.add_space(8.0);
@@ -777,14 +780,21 @@ impl RustCord {
             ui.label(RichText::new(crate::i18n::tr("Folder Colour")).font(crate::style::medium(14.0)).color(t.header_primary));
             ui.add_space(8.0);
             folder_colours(ui, &t, &mut d.color);
+            ui.add_space(16.0);
+            ui.label(RichText::new(crate::i18n::tr("Folder Icon")).font(crate::style::medium(14.0)).color(t.header_primary));
+            problem = Self::folder_icon_choice(ui, &t, &mut d.icon);
             ui.add_space(24.0);
             footer(ui, |ui| {
                 done |= primary(ui, &t, "Done").clicked();
             });
         });
+        if let Some(problem) = problem {
+            self.toast(problem, true);
+        }
         if done {
             // Like Discord's, the default colour is saved as no colour.
             self.edit_folder(d.folder, &d.name, d.color.filter(|c| *c != DEFAULT_FOLDER_COLOR));
+            self.set_folder_icon(d.folder, d.icon);
         } else if !close && self.folder_dialog.is_none() {
             self.folder_dialog = Some(d);
         }

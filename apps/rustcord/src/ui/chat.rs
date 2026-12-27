@@ -261,7 +261,7 @@ fn code_fill() -> Color32 {
 
 /// Discord's system messages (joins, pins, boosts, thread and poll notices):
 /// an icon in the avatar gutter, one muted line with the time after it.
-fn is_system(m: &Message) -> bool {
+pub(super) fn is_system(m: &Message) -> bool {
     match m.kind {
         0 | 19 | 20 | 23 | 24 => false,
         // Always a notice, whatever its text holds (a name, a count, a time).
@@ -2420,6 +2420,7 @@ impl RustCord {
             }
             UiAction::Reveal(id, k) => {
                 self.reveal(id, k);
+                self.reveal_others(id, k);
             }
             UiAction::LoadOlder(ch) => self.load_older(ch),
             UiAction::LoadNewer(ch) => self.load_newer(ch),
@@ -3235,6 +3236,7 @@ impl RustCord {
         // Last frame's toolbar position; the hovered row re-registers it below.
         let prev_toolbar = self.hover_toolbar.take();
         self.msg_focus.begin_list(ch);
+        self.blur_pictures(Some(ch));
         // Heights of message rows from earlier frames, so rows far outside
         // the view are skipped (just their space reserved) instead of being
         // laid out and re-parsed every frame.
@@ -3755,6 +3757,7 @@ impl RustCord {
                 }
                 super::selection::finish(ui, ch.0, list_rect);
             });
+        self.blur_pictures(None);
         // Rows above what you're reading changed height (older messages
         // added, a picture loaded): move the scroll position by as much, now,
         // and lay the frame out again so it's never drawn shifted. (Asking
@@ -4657,7 +4660,12 @@ impl RustCord {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-                super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &picture_url(a, cw, ch)), rounding);
+                if super::vencord_extras::blurred(ui, rect) {
+                    ui.painter().rect_filled(rect, rounding, Color32::from_gray(58));
+                    ui.painter().add(super::media_stand_in(ui.ctx(), rect, rounding, a.placeholder.as_deref()));
+                } else {
+                    super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &picture_url(a, cw, ch)), rounding);
+                }
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);
                 if resp.clicked() {
                     actions.push(open(a));
@@ -4750,7 +4758,7 @@ impl RustCord {
                     .iter()
                     .filter_map(|u| {
                         let id = u["id"].as_str().and_then(|s| s.parse::<u64>().ok()).map(Id);
-                        let nick = id.zip(guild).and_then(|(id, g)| self.store.members.get(&(g, id))).and_then(|i| i.nick.clone());
+                        let nick = id.and_then(|id| self.store.nick_in(guild, None, id));
                         nick.or_else(|| u["global_name"].as_str().map(str::to_string)).or_else(|| u["username"].as_str().map(str::to_string))
                     })
                     .collect()
@@ -4914,6 +4922,9 @@ impl RustCord {
     /// Server nickname in a server, friend nickname in a DM, else display
     /// name (cut short by Streamer Mode when it's only the username).
     pub(super) fn author_name(&self, m: &Message) -> String {
+        if let Some(own) = discord::looks::name(m.author.id) {
+            return own.to_owned();
+        }
         let nick = match self.live_member(m) {
             Some(info) => info.nick.clone(),
             None => m.member.as_ref().and_then(|mem| mem.nick.clone()).or_else(|| self.store.nick_in(self.guild_of(m), Some(m.channel_id), m.author.id)),
@@ -5017,16 +5028,19 @@ impl RustCord {
     /// The author's role colour, unless they have none or role colours are
     /// switched off (the forum cards' "Author:" keeps its own colour then).
     pub(super) fn role_name_color(&self, m: &Message) -> Option<Color32> {
-        if !self.role_colours_shown(0) {
-            return None;
+        // (A colour you gave them yourself shows whatever roles do.)
+        if let Some(own) = discord::looks::color(m.author.id) {
+            return Some(crate::style::rgb(own));
         }
-        self.store.role_color(self.guild_of(m), self.author_role_ids(m)).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+        let guild = self.guild_of(m);
+        let role = if self.role_colours_shown(0) { self.store.role_color(guild, self.author_role_ids(m)).map(crate::style::rgb) } else { None };
+        self.irc_color(m.author.id, role.is_some(), guild.is_none(), false).or(role)
     }
 
     /// The author's gradient or holographic role colours, when their colour
     /// role has them (see `role_style`); None where [`Self::role_name_color`] is.
     pub(super) fn name_gradient(&self, m: &Message) -> Option<super::role_style::RoleGradient> {
-        if !self.role_colours_shown(0) {
+        if !self.role_colours_shown(0) || discord::looks::color(m.author.id).is_some() {
             return None;
         }
         // (Borrowed: this runs for every name every frame.)
@@ -5034,7 +5048,11 @@ impl RustCord {
             Some(info) => info.roles.as_slice(),
             None => m.member.as_ref().map_or(&[][..], |mem| mem.roles.as_slice()),
         };
-        super::role_style::RoleGradient::new(self.store.role_gradient(self.guild_of(m), roles)?, self.theme.light)
+        let gradient = self.store.role_gradient(self.guild_of(m), roles)?;
+        if self.irc_color(m.author.id, true, false, false).is_some() {
+            return None;
+        }
+        super::role_style::RoleGradient::new(gradient, self.theme.light)
     }
 
     /// The author's name as a label, in their gradient role colours when they
@@ -5345,9 +5363,9 @@ impl RustCord {
                 paint_avatar(ui, rect, Some(user.avatar_or_default(32)), user.display_name());
                 let guild = self.guild_of(m);
                 let member = guild.and_then(|g| self.store.members.get(&(g, user.id)));
-                let shown = member
-                    .and_then(|i| i.nick.clone())
-                    .or_else(|| self.store.nick_in(guild, Some(m.channel_id), user.id))
+                let shown = self
+                    .store
+                    .nick_in(guild, Some(m.channel_id), user.id)
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| crate::streamer::name(user).into_owned());
                 let role = member.filter(|_| super::ROLE_COLORS.load(std::sync::atomic::Ordering::Relaxed) == 0).and_then(|i| self.store.role_color(guild, &i.roles));
@@ -5545,6 +5563,7 @@ impl RustCord {
                 actions.push(UiAction::PickMessage { channel: m.channel_id, msg: m.id });
             }
         }
+        self.message_click(ui, m, hovered && !on_toolbar, actions);
         if self.picking || picked {
             // On the first line; on a message taller than the view, it stays
             // in sight while the message does.
@@ -6727,7 +6746,7 @@ impl RustCord {
                     }
                     Inline::User(user_id) => {
                         let name = format!("@{}", self.user_name(m, *user_id));
-                        let chip = mention_chip(ui, t, name.clone(), size, None);
+                        let chip = mention_chip(ui, t, name.clone(), size, self.role_color_in(self.guild_of(m), *user_id, "chatMentions"));
                         whole(ui, chip.rect, name);
                         let user = m.mentions.iter().find(|u| u.id == *user_id).or_else(|| self.store.users.get(user_id));
                         // Discord opens the profile beside the mention itself.
@@ -6954,6 +6973,7 @@ impl RustCord {
         // Likewise the "@" member list (it takes Escape too).
         if focused && !listing {
             self.mention_keys(ui, ch);
+            self.quick_reply_keys(ui, ch);
         }
         // Discord: Tab in the message box turns keyboard navigation on and
         // stays in the box (which keeps Tab to itself: `lock_focus` below).
@@ -7939,6 +7959,7 @@ impl RustCord {
             CopyId,
             Plugin(usize, &'static str),
             CopyImage,
+            CopyPictureText,
             SaveImage,
             SaveVoice,
             SaveVideo,
@@ -8076,6 +8097,9 @@ impl RustCord {
                             menu_separator(ui, &t);
                             if menu_row(ui, &t, icon::COPY, "Copy Image", false, false).clicked() {
                                 choice = Some(Choice::CopyImage);
+                            }
+                            if menu_row(ui, &t, icon::COPY, "Copy Text From Image", false, false).clicked() {
+                                choice = Some(Choice::CopyPictureText);
                             }
                             if menu_row(ui, &t, icon::DOWNLOAD, "Save Image", false, false).clicked() {
                                 choice = Some(Choice::SaveImage);
@@ -8222,6 +8246,11 @@ impl RustCord {
                 Choice::CopyImage => {
                     if let Some((image, _)) = &media {
                         crate::media_copy::request(image, crate::media_copy::Kind::Copy);
+                    }
+                }
+                Choice::CopyPictureText => {
+                    if let Some((image, _)) = &media {
+                        crate::media_copy::request(image, crate::media_copy::Kind::Text);
                     }
                 }
                 Choice::SaveImage => {

@@ -2049,10 +2049,12 @@ impl RustCord {
             voice::VoiceEvent::NoSound => self.toast(crate::i18n::tr("This call has no sound: your speakers couldn't be opened"), true),
             // Others coming and going, once you're in (the roster at join time is silent).
             // (Discord stays quiet in channels of more than 25 people.)
-            voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) if v.connected => {
+            voice::VoiceEvent::UserJoined(user) | voice::VoiceEvent::UserLeft(user) if v.connected => {
                 let people = self.store.voice.get(&v.channel).map_or(0, Vec::len);
                 if people <= 25 {
-                    self.voice_cue(if matches!(e, voice::VoiceEvent::UserJoined(_)) { crate::audio::Cue::UserJoin } else { crate::audio::Cue::UserLeave });
+                    let (channel, joined) = (v.channel, matches!(e, voice::VoiceEvent::UserJoined(_)));
+                    self.voice_cue(if joined { crate::audio::Cue::UserJoin } else { crate::audio::Cue::UserLeave });
+                    self.narrate(channel, Id(user), joined);
                 }
             }
             voice::VoiceEvent::UserJoined(_) | voice::VoiceEvent::UserLeft(_) => {}

@@ -15,7 +15,7 @@ use windows::{
         Media::MediaFoundation::*,
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
     },
-    core::{GUID, Interface, PWSTR},
+    core::{GUID, Interface, PCWSTR, PWSTR},
 };
 
 const UNAVAILABLE: &str = "Cameras are unavailable on this computer";
@@ -171,11 +171,12 @@ fn frame_size(kind: &IMFMediaType) -> Option<(u32, u32)> {
 }
 
 /// Open the camera for reading BGRA at the format closest to `want` (width, height):
-/// the largest one not above it, at 24 pictures a second or more where the camera has one.
+/// the largest one not above it, at 24 pictures a second or more where the camera has one,
+/// and among those of that size the slowest that keeps up with `rate`.
 ///
 /// # Safety
 /// Media Foundation must be started on this thread.
-unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static str> {
+unsafe fn open(id: u64, want: (u32, u32), rate: u32) -> Result<(Reader, u32, u32), &'static str> {
     // SAFETY: Media Foundation calls on objects created here.
     unsafe {
         let (activate, _, _) = activates()?
@@ -194,12 +195,12 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
             .map_err(|_| OPEN_FAILED)?;
         let reader = MFCreateSourceReaderFromMediaSource(&source.0, &attributes)
             .map_err(|_| OPEN_FAILED)?;
-        let mut best: Option<(IMFMediaType, i64)> = None;
+        let mut best: Option<(IMFMediaType, (i64, i64))> = None;
         for index in 0..256 {
             let Ok(kind) = reader.GetNativeMediaType(STREAM, index) else { break };
             let Some((width, height)) = frame_size(&kind) else { continue };
-            let rate = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
-            let fps = (rate >> 32) as f64 / f64::from((rate as u32).max(1));
+            let packed = kind.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+            let fps = (packed >> 32) as f64 / f64::from((packed as u32).max(1));
             let pixels = i64::from(width) * i64::from(height);
             let fits = width <= want.0 && height <= want.1;
             // Formats that fit rank by size; larger ones rank below every fitting one,
@@ -211,6 +212,7 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
             if !fits {
                 score -= 1 << 36;
             }
+            let score = (score, rate_rank(fps, rate));
             if best.as_ref().is_none_or(|(_, top)| score > *top) {
                 best = Some((kind, score));
             }
@@ -239,13 +241,86 @@ unsafe fn open(id: u64, want: (u32, u32)) -> Result<(Reader, u32, u32), &'static
     }
 }
 
+/// How well a format's pictures a second suit `rate`: the slowest that keeps up is best
+/// (pictures beyond that are converted for nothing), and of slower ones the fastest.
+fn rate_rank(fps: f64, rate: u32) -> i64 {
+    let fps = fps.clamp(0.0, 1000.0).round() as i64;
+    // (59.94 keeps up with 60.)
+    if fps + 1 >= i64::from(rate) { 2000 - fps } else { fps }
+}
+
+/// The physical device camera `id` is part of, which its sound input is part of too.
+pub(super) fn container(id: u64) -> Option<GUID> {
+    use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+    use windows::Win32::Devices::Properties::{DEVPKEY_Device_ContainerId, DEVPKEY_Device_InstanceId, DEVPROPTYPE};
+    let link = on_thread("rustcord-camera-device", move || {
+        let _runtime = Runtime::open()?;
+        // SAFETY: COM and Media Foundation run on this thread for the call.
+        let found = unsafe { activates() }?.into_iter().find(|(_, device, _)| device.id == id);
+        found.map(|(_, _, link)| link).ok_or(NOT_FOUND)
+    });
+    let link: Vec<u16> = link.ok()?.encode_utf16().chain([0]).collect();
+    let mut kind = DEVPROPTYPE(0);
+    let mut instance = [0u16; MAX_DEVICE_ID_LEN as usize + 1];
+    let mut size = std::mem::size_of_val(&instance) as u32;
+    // SAFETY: `link` and the instance id it gives end in a NUL; every buffer is as large as
+    // the size passed with it.
+    unsafe {
+        let buffer = Some(instance.as_mut_ptr().cast());
+        CM_Get_Device_Interface_PropertyW(PCWSTR(link.as_ptr()), &DEVPKEY_Device_InstanceId, &mut kind, buffer, &mut size, 0)
+            .eq(&CR_SUCCESS)
+            .then_some(())?;
+        let mut node = 0u32;
+        CM_Locate_DevNodeW(&mut node, PCWSTR(instance.as_ptr()), CM_LOCATE_DEVNODE_NORMAL).eq(&CR_SUCCESS).then_some(())?;
+        let mut container = GUID::zeroed();
+        let mut size = std::mem::size_of::<GUID>() as u32;
+        let buffer = Some((&raw mut container).cast());
+        CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_ContainerId, &mut kind, buffer, &mut size, 0).eq(&CR_SUCCESS).then_some(())?;
+        physical(container)
+    }
+}
+
+/// The physical device a sound input is part of, by the id CPAL gives it.
+pub(super) fn sound_container(input: &str) -> Option<GUID> {
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
+    use windows::Win32::System::Variant::VT_CLSID;
+    /// PKEY_Device_ContainerId.
+    const CONTAINER: windows::Win32::Foundation::PROPERTYKEY =
+        windows::Win32::Foundation::PROPERTYKEY { fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+    let endpoint: Vec<u16> = input.rsplit_once(':').map_or(input, |(_, id)| id).encode_utf16().chain([0]).collect();
+    on_thread("rustcord-sound-device", move || {
+        let _runtime = Runtime::open()?;
+        // SAFETY: COM runs on this thread for the call; the value is read as what its type
+        // says it is, and freed.
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|_| UNAVAILABLE)?;
+            let device = devices.GetDevice(PCWSTR(endpoint.as_ptr())).map_err(|_| NOT_FOUND)?;
+            let store = device.OpenPropertyStore(STGM_READ).map_err(|_| NOT_FOUND)?;
+            let mut value = store.GetValue(&CONTAINER).map_err(|_| NOT_FOUND)?;
+            let inner = &value.Anonymous.Anonymous;
+            let container = (inner.vt == VT_CLSID && !inner.Anonymous.puuid.is_null()).then(|| *inner.Anonymous.puuid);
+            let _ = PropVariantClear(&mut value);
+            container.and_then(physical).ok_or(NOT_FOUND)
+        }
+    })
+    .ok()
+}
+
+/// Devices built into the computer all share one container, which says nothing.
+fn physical(container: GUID) -> Option<GUID> {
+    const COMPUTER: GUID = GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
+    (container != GUID::zeroed() && container != COMPUTER).then_some(container)
+}
+
 /// The size the camera will deliver when asked for `want` (blocking: opens the camera
 /// briefly).
 pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
     on_thread("rustcord-camera-probe", move || {
         let _runtime = Runtime::open()?;
         // SAFETY: COM and Media Foundation run on this thread for the call.
-        match unsafe { open(id, want) } {
+        match unsafe { open(id, want, 30) } {
             Ok((_reader, width, height)) => Ok((width, height)),
             // SAFETY: As above.
             Err(NOT_FOUND) => unsafe { super::camera_dshow::size(id, want) },
@@ -335,8 +410,9 @@ pub(crate) struct Outputs {
 }
 
 impl Camera {
-    /// Open the camera and start reading. Returns once it is open (or failed to).
-    pub(crate) fn start(id: u64, want: (u32, u32), outputs: Outputs) -> Result<Self, &'static str> {
+    /// Open the camera and start reading, for `rate` pictures a second. Returns once it is
+    /// open (or failed to).
+    pub(crate) fn start(id: u64, want: (u32, u32), rate: u32, outputs: Outputs) -> Result<Self, &'static str> {
         let halt = Arc::new(AtomicBool::new(false));
         let stopping = halt.clone();
         let (opened_send, opened) = std::sync::mpsc::sync_channel::<Result<(), &'static str>>(1);
@@ -345,7 +421,7 @@ impl Camera {
             .spawn(move || {
                 let runtime = Runtime::open();
                 // SAFETY: Media Foundation runs on this thread until the end of the closure.
-                let reader = runtime.as_ref().map_err(|e| *e).and_then(|_| unsafe { open(id, want) });
+                let reader = runtime.as_ref().map_err(|e| *e).and_then(|_| unsafe { open(id, want, rate) });
                 let (reader, width, height) = match reader {
                     Ok(reader) => {
                         let _ = opened_send.send(Ok(()));

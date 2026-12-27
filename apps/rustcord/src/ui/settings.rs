@@ -656,7 +656,7 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-const SYSTEM_SECTIONS: &[&str] = &["General", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
+const SYSTEM_SECTIONS: &[&str] = &["General", "Window Layouts", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
@@ -2677,7 +2677,10 @@ impl RustCord {
         }
         self.own_colors_ui(ui, t);
         self.own_accent_ui(ui, t);
+        self.own_parts_ui(ui, t);
+        self.own_font_ui(ui, t);
         self.background_ui(ui, t);
+        self.share_look_ui(ui, t);
         ui.add_space(16.0);
         if let Some(v) = toggle_row(ui, t, "Sync theme across my devices", "A theme you pick here is saved to your Discord account, so your other Discord apps switch too.", self.prefs.sync_theme) {
             self.prefs.sync_theme = v;
@@ -3036,6 +3039,11 @@ impl RustCord {
             self.prefs.group_spacing = gaps[i];
             self.save_prefs();
         }
+        let at = usize::from(self.prefs.corners.min(200) + 25) / 50;
+        if let Some(i) = marks_slider(ui, t, "Rounded Corners", "How round the corners of boxes, buttons and pictures are: 0% makes them square. Profile pictures stay round.", &["0%", "50%", "100%", "150%", "200%"], at) {
+            self.prefs.corners = i as u8 * 50;
+            self.save_prefs();
+        }
 
         section(ui, t, 2, "Colour & Contrast");
         let at = (self.prefs.saturation.clamp(0.0, 1.0) * 10.0).round() as usize;
@@ -3220,9 +3228,11 @@ impl RustCord {
                 self.set_discord_links(v);
             }
         }
-        section(ui, t, 1, "Backup");
+        section(ui, t, 1, "Window Layouts");
+        self.window_layouts_ui(ui, t);
+        section(ui, t, 2, "Backup");
         self.backup_ui(ui, t);
-        section(ui, t, 2, "Game Mode");
+        section(ui, t, 3, "Game Mode");
         const MODES: [GameMode; 3] = [GameMode::Off, GameMode::Blank, GameMode::Text];
         let current = MODES.iter().position(|m| *m == self.prefs.game_mode).unwrap_or(0);
         let desc = "What RustCord shows while a game is open, so that it leaves more of your PC to the game. Blank is an empty window until you click it. One chat shows names and messages only, without pictures or effects; pick the chat at its top. Calls, sounds and notifications keep working.";
@@ -3230,12 +3240,13 @@ impl RustCord {
             self.prefs.game_mode = MODES[i];
             self.save_prefs();
         }
+        self.game_modes_ui(ui, t);
         if let Some(v) = toggle_row(ui, t, "Save memory in the tray", "15 seconds after RustCord is minimized or hidden in the tray, let go of the pictures and videos it holds. They load again when you open it.", self.prefs.tray_saves_memory) {
             self.prefs.tray_saves_memory = v;
             self.save_prefs();
         }
 
-        section(ui, t, 3, "Custom Keybinds");
+        section(ui, t, 4, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -3250,7 +3261,7 @@ impl RustCord {
             note(ui, t, "These shortcuts work in any app.");
         }
 
-        section(ui, t, 4, "Default Keybinds");
+        section(ui, t, 5, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");
@@ -4848,6 +4859,11 @@ impl RustCord {
                 self.update_declined = None;
                 updater.check_now();
             }
+        }
+        // (With an update waiting for its restart, going back would only undo that.)
+        if installed && !ready && !status.busy() {
+            let desc = "If something stopped working in this version, RustCord can put the release before it back.";
+            self.update_back |= button_row(ui, t, "Previous version", desc, "Go Back\u{2026}", ButtonKind::Secondary);
         }
     }
 }

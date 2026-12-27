@@ -25,7 +25,7 @@ use std::sync::Arc;
 /// Discord's `.gridContainer` limit; the card adds its 4 + 1 px borders.
 const GRID_W: f32 = 516.0;
 /// `revealed` keys for spoilered embeds: this + the embed's index.
-const SPOILER_KEY: usize = 1_000_000;
+pub(super) const SPOILER_KEY: usize = 1_000_000;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
 

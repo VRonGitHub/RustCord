@@ -18,6 +18,7 @@ const DM_FAKE_MESSAGE: u16 = 15;
 const DM_SOUND: u16 = 16;
 const DM_EXPORT: u16 = 17;
 const DM_GALLERY: u16 = 18;
+const DM_LOOK: u16 = 19;
 const DM_MUTE_FOR: u16 = 20;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
@@ -607,8 +608,10 @@ fn rail_button(ui: &mut Ui, t: &Theme, svg: &'static [u8], key: &str, on: bool) 
     resp
 }
 
-/// Collapsed folder: a tinted tile with up to four mini server icons.
-fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>, String)], unread: bool, mentions: u32, plain: bool) -> Response {
+/// Collapsed folder: a tinted tile with up to four mini server icons, or
+/// with an icon of your own (`own`, see `folder_icon.rs`).
+#[allow(clippy::too_many_arguments)]
+fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>, String)], own: Option<&str>, unread: bool, mentions: u32, plain: bool) -> Response {
     let (rect, resp) = rail_row(ui, vec2(72.0, 48.0), Sense::click_and_drag());
     if !rail_row_shown(ui, rect) {
         return resp;
@@ -619,7 +622,11 @@ fn folder_tile(ui: &mut Ui, t: &Theme, color: Color32, icons: &[(Option<String>,
     let mini_px = super::cdn_size(15.0 * ui.ctx().pixels_per_point());
     super::dock::scaled(ui, tile, drawn, |ui| {
         super::fill_squircle(ui.painter(), tile, color.gamma_multiply(0.4));
-        if plain {
+        if let Some(own) = own {
+            if !super::folder_icon::paint(ui, tile, own) {
+                super::folder_icon::stand_in(ui, tile, color);
+            }
+        } else if plain {
             ui.painter().text(tile.center(), Align2::CENTER_CENTER, icon::FOLDER, icon_font(22.0), color);
         }
         for (i, (url, label)) in icons.iter().take(if plain { 0 } else { 4 }).enumerate() {
@@ -1423,7 +1430,8 @@ impl RustCord {
                         let unread = shown && ids.iter().any(|g| self.store.guild_unread(*g));
                         let mentions: u32 = ids.iter().map(guild_mentions).sum();
                         let plain = self.rencord.enabled(rencord::plugins::plain_folder_icon::ID).is_some();
-                        let icons: Vec<_> = if shown && !plain {
+                        let own = self.prefs.folder_icons.get(&fid).map(String::as_str);
+                        let icons: Vec<_> = if shown && !plain && own.is_none() {
                             ids.iter()
                                 .map(|g| {
                                     self.store
@@ -1436,7 +1444,7 @@ impl RustCord {
                         } else {
                             Vec::new()
                         };
-                        let r = folder_tile(ui, &t, fcolor, &icons, unread, mentions, plain);
+                        let r = folder_tile(ui, &t, fcolor, &icons, own, unread, mentions, plain);
                         if mentions > 0 {
                             mention_rects.push(r.rect);
                         }
@@ -2223,7 +2231,7 @@ impl RustCord {
             let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
             layer.rect(r.shrink2(vec2(8.0, 1.0)), 4.0, brand.gamma_multiply(0.2), Stroke::new(2.0_f32, brand));
         }
-        let nick = self.store.members.get(&(gid, user)).and_then(|m| m.nick.clone());
+        let nick = self.store.nick_in(Some(gid), None, user);
         if let Some(name) = nick.or_else(|| self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned())) {
             drag_label(&layer, t, pos, name);
         }
@@ -2769,7 +2777,7 @@ impl RustCord {
                                 continue;
                             }
                             let user = self.store.users.get(&uid).cloned();
-                            let nick = self.store.members.get(&(gid, uid)).and_then(|m| m.nick.clone());
+                            let nick = self.store.nick_in(Some(gid), None, uid);
                             // (Empty until their name arrives: a stand-in bar meanwhile.)
                             let uname = nick.or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
                             let (r, vresp) = sidebar_slot(ui, row_id.with(uid), super::dense(32.0), Sense::click());
@@ -2846,6 +2854,7 @@ impl RustCord {
                             }
                             let p = ui.painter_at(Rect::from_min_max(row.min, pos2(right, row.bottom())));
                             let fg = if vresp.hovered() { t.interactive_hover } else { t.channel_default };
+                            let fg = self.role_color_in(Some(gid), uid, "voiceUsers").unwrap_or(fg);
                             if uname.is_empty() {
                                 super::chat_placeholder::name_bar(ui, pos2(av.right() + 8.0, r.center().y), 72.0, t.text_normal);
                             } else {
@@ -3218,6 +3227,10 @@ impl RustCord {
                         }
                     }
                 }
+                if let Some(channel) = self.shown_voice(u.id, "showInDms") {
+                    self.paint_speaker(ui, &painter, right_edge + 5.0, name_y, channel, t, &resp);
+                    right_edge += super::vencord_extras::SPEAKER;
+                }
                 let shapes = super::nameplate_shapes(ui, inner, 8.0, u, super::Plate::Channel, resp.hovered(), selected, Some(right_edge));
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
@@ -3397,6 +3410,9 @@ impl RustCord {
         if let Some(label) = nickname_row {
             rows.push(row(None, label, false, true, 7));
         }
+        if person.is_some() {
+            rows.push(row(None, super::person_look::LABEL, false, true, DM_LOOK));
+        }
         if is_group {
             if can_invite {
                 rows.push(row(None, "Invite to Group DM", false, true, 8));
@@ -3465,6 +3481,11 @@ impl RustCord {
             Some(3) => self.start_dm_call(id),
             // (A person's goes with them: their mentions in servers too.)
             Some(DM_SOUND) => self.open_sound_dialog(person.map_or(super::notify_sounds::SoundFor::Channel(id), |u| super::notify_sounds::SoundFor::User(u.id))),
+            Some(DM_LOOK) => {
+                if let Some(user) = person {
+                    self.open_person_look(user);
+                }
+            }
             // The full profile holds the note, as the member menu's Add Note.
             Some(9) => {
                 if let Some(user) = person {

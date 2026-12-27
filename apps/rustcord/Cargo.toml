@@ -143,6 +143,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # the main thread's queue, at the versions the macOS build already has.
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFString"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
+# macOS' own text reader, for the words in a picture (src/picture_text.rs).
+objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation"] }
 block2 = "0.6.2"
 dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "objc2"] }
 
@@ -161,12 +163,18 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_
     # Which games are running, with Detect Running Games on, and whose (src/games.rs).
     "Win32_System_Diagnostics_ToolHelp", "Win32_System_RemoteDesktop",
     # Whether the PC runs on its battery, for Battery Saver (src/battery.rs).
-    "Win32_System_Power"] }
+    "Win32_System_Power",
+    # The Process Viewer's graphics card figures (gpu_use.rs)
+    "Win32_System_Performance"] }
 # Video decoding (Media Foundation), the spell checker and COM helpers.
 windows = { version = "0.58", features = [
     "Foundation_Numerics",
     # CompressToFit's video conversion: Windows' own transcoder (src/compress/video.rs).
     "Media_Transcoding", "Media_MediaProperties", "Storage_FileProperties", "Storage_Streams",
+    # Windows' own text reader, for the words in a picture (src/picture_text.rs).
+    "Media_Ocr", "Graphics_Imaging", "Globalization", "Foundation_Collections",
+    # Windows' own voice, for Rencord's VcNarrator (src/narrator.rs).
+    "Media_SpeechSynthesis",
     "Win32_System_WinRT",
     "Win32_Foundation",
     # Windows' spell checker (the message box's spell checking).

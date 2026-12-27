@@ -274,7 +274,7 @@ impl RustCord {
     pub fn overlay_tick(&mut self, ctx: &egui::Context) {
         let on = self.voice_ui.prefs.game_overlay;
         // (Game Mode needs to know of games too.)
-        let watch_wanted = on || self.prefs.game_mode != crate::hibernate::GameMode::Off;
+        let watch_wanted = on || self.prefs.game_mode != crate::hibernate::GameMode::Off || !self.prefs.game_modes.is_empty();
         if watch_wanted != self.overlay.watch.is_some() && !(watch_wanted && self.overlay.watch_failed) {
             // (Dropping the watch and the thread closes everything.)
             let o = &mut self.overlay;
@@ -389,15 +389,17 @@ impl RustCord {
         }
     }
 
-    /// A game came to the front: listed in Settings > Game Overlay > Games.
-    fn overlay_saw(&mut self, game: isize) {
-        let Some((exe, title)) = sys::game_info(game) else { return };
+    /// A game came to the front: listed in Settings > Game Overlay > Games
+    /// (and under Game Mode). Its program's file name, if it could be told.
+    pub(crate) fn overlay_saw(&mut self, game: isize) -> Option<String> {
+        let (exe, title) = sys::game_info(game)?;
         let registered = self.games.registered.iter().find(|g| g.exe == exe).map(|g| g.name.clone()).filter(|n| !n.is_empty());
         let name = registered.or(Some(title).filter(|t| !t.is_empty())).unwrap_or_else(|| exe.clone());
         let seen = &mut self.overlay.seen;
         seen.retain(|g| g.exe != exe);
-        seen.insert(0, OverlayGame { exe, name });
+        seen.insert(0, OverlayGame { exe: exe.clone(), name });
         seen.truncate(8);
+        Some(exe)
     }
 
     /// Which programs are games for the watch: the games the overlay is
@@ -693,6 +695,7 @@ impl RustCord {
             Some(g) => self.store.members.get(&(g, user)).and_then(|m| m.nick.as_deref()).filter(|n| !n.is_empty()),
             None => self.store.friend_nickname(user).filter(|_| self.store.is_dm_channel(channel)),
         };
+        let nick = discord::looks::name(user).or(nick);
         let flags = self.store.voice_flags_in(channel, user);
         let (muted, deafened, streaming) =
             if me { (self.self_mute || self.self_deaf, self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel)) } else { (flags.muted, flags.deafened, flags.streaming) };

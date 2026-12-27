@@ -367,10 +367,13 @@ struct StreamCell {
 pub struct SharePicker {
     preset_name: String,
     sources: Option<Result<Vec<voice::ScreenSource>, String>>,
+    /// Capture cards and cameras, asked for the first time their tab shows (`asked`).
+    devices: Option<Vec<voice::ScreenSource>>,
+    devices_asked: bool,
+    tx: std::sync::mpsc::Sender<PickerMsg>,
     rx: std::sync::mpsc::Receiver<PickerMsg>,
     thumbs: HashMap<String, egui::TextureHandle>,
-    /// The Applications tab (Discord's first) rather than Entire Screen.
-    windows_tab: bool,
+    tab: ShareTab,
     /// The ⚙ Options menu while open: the frame it opened, and the submenu
     /// shown with the top of the row that opened it.
     options: Option<(u64, Option<(OptionsSub, f32)>)>,
@@ -380,6 +383,16 @@ pub struct SharePicker {
     /// `voice::set_stream_audio_apps` was last told.
     audio_apps: Option<Vec<String>>,
     opened: u64,
+}
+
+/// The Go Live window's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ShareTab {
+    Applications,
+    /// On Linux: whatever the desktop's own picker offers.
+    Screens,
+    /// Capture cards and cameras.
+    Devices,
 }
 
 /// Custom's submenus in the Options menu, and Stream Audio's (Linux).
@@ -400,6 +413,7 @@ enum Playing {
 
 enum PickerMsg {
     Sources(Result<Vec<voice::ScreenSource>, String>),
+    Devices(Vec<voice::ScreenSource>),
     Thumb(String, voice::VideoFrame),
 }
 
@@ -542,19 +556,24 @@ impl RustCord {
         if !self.can_go_live() && !self.can_change_stream() {
             return;
         }
-        let windows_tab = LISTS_WINDOWS && self.go_live.as_ref().is_none_or(|g| g.source.is_window);
+        let tab = match self.go_live.as_ref().map(|g| &g.source) {
+            Some(source) if source.is_device() => ShareTab::Devices,
+            source if LISTS_WINDOWS && source.is_none_or(|s| s.is_window) => ShareTab::Applications,
+            _ => ShareTab::Screens,
+        };
         let (tx, rx) = std::sync::mpsc::channel();
+        let sources_tx = tx.clone();
         let ctx = self.ctx.clone();
         // Listing windows and grabbing a still of each takes a moment: off the UI thread.
         let _ = std::thread::Builder::new().name("rustcord-share-sources".into()).spawn(move || {
             let sources = voice::screen_sources();
             let list = sources.clone().unwrap_or_default();
-            let _ = tx.send(PickerMsg::Sources(sources));
+            let _ = sources_tx.send(PickerMsg::Sources(sources));
             ctx.request_repaint();
             for s in list {
                 // Discord asks for 447x251 stills.
                 if let Some(f) = voice::screen_thumbnail(&s, 448) {
-                    if tx.send(PickerMsg::Thumb(s.id.clone(), f)).is_err() {
+                    if sources_tx.send(PickerMsg::Thumb(s.id.clone(), f)).is_err() {
                         return;
                     }
                     ctx.request_repaint();
@@ -576,9 +595,12 @@ impl RustCord {
         self.share_picker = Some(SharePicker {
             preset_name: String::new(),
             sources: None,
+            devices: None,
+            devices_asked: false,
+            tx,
             rx,
             thumbs: HashMap::new(),
-            windows_tab,
+            tab,
             options: None,
             playing: Playing::Unlisted,
             audio_apps: voice::stream_audio_choice(),
@@ -1903,8 +1925,8 @@ impl RustCord {
         }
     }
 
-    /// Discord's Go Live window, the one its desktop app opens: Applications
-    /// and Entire Screen tabs over a still of each (clicking one goes live),
+    /// Discord's Go Live window, the one its desktop app opens: Applications,
+    /// Entire Screen and Devices tabs over a still of each (clicking one goes live),
     /// and along the bottom what the stream will be ("Gaming", "Smoother video
     /// • 720p • 30fps") beside ⚙ Options: Stream Mode, Custom's Screen
     /// Resolution and Frame Rate, and Mute stream audio. Without Nitro,
@@ -1931,6 +1953,7 @@ impl RustCord {
         while let Ok(msg) = pk.rx.try_recv() {
             match msg {
                 PickerMsg::Sources(s) => pk.sources = Some(s),
+                PickerMsg::Devices(d) => pk.devices = Some(d),
                 PickerMsg::Thumb(id, f) => {
                     let mut still = LivePicture::default();
                     still.show(ctx, "share-thumb", &f, false);
@@ -1938,6 +1961,18 @@ impl RustCord {
                         pk.thumbs.insert(id, tex);
                     }
                 }
+            }
+        }
+        if pk.tab == ShareTab::Devices && !std::mem::replace(&mut pk.devices_asked, true) {
+            // Asking the system takes a moment: off the UI thread. (Nothing is opened for it:
+            // a webcam's light stays off until it is picked.)
+            let (tx, wake) = (pk.tx.clone(), ctx.clone());
+            let listing = std::thread::Builder::new().name("rustcord-share-devices".into()).spawn(move || {
+                let _ = tx.send(PickerMsg::Devices(voice::share_devices()));
+                wake.request_repaint();
+            });
+            if listing.is_err() {
+                pk.devices = Some(Vec::new());
             }
         }
         let screen = ctx.screen_rect();
@@ -1968,45 +2003,41 @@ impl RustCord {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                     // The tabs: Discord's pill bar across the top. Where the desktop picks the
-                    // window (Linux) there are no windows to list, so it says so instead.
+                    // window (Linux) there are no windows to list, so its picker has one tab.
                     let (header, _) = ui.allocate_exact_size(vec2(width, 70.0), Sense::hover());
                     let p = ui.painter().clone();
                     let bar = Rect::from_min_size(header.min + vec2(24.0, 16.0), vec2(width - 48.0, 38.0));
-                    if LISTS_WINDOWS {
-                        p.rect_filled(bar, 12.0, t.bg_tertiary);
-                        let tab_width = (bar.width() - 12.0) / 2.0;
-                        for (i, (windows, label)) in [(true, "Applications"), (false, "Entire Screen")].into_iter().enumerate() {
-                            let r = Rect::from_min_size(bar.min + vec2(4.0 + i as f32 * (tab_width + 4.0), 4.0), vec2(tab_width, 30.0));
-                            let resp = ui.interact(r, egui::Id::new(("share_tab", windows)), Sense::click());
-                            let on = pk.windows_tab == windows;
-                            if on {
-                                p.rect_filled(r, 8.0, t.surface_high);
-                            } else if resp.hovered() {
-                                p.rect_filled(r, 8.0, overlay(0.12));
-                            }
-                            let fg = if on { t.header_primary } else { t.interactive_normal };
-                            let g = p.layout_no_wrap(crate::i18n::tr(label).into(), medium(14.0), fg);
-                            let left = r.center().x - (24.0 + g.size().x) / 2.0;
-                            let glyph = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
-                            if windows {
-                                paint_window_icon(&p, glyph, fg, if on { t.surface_high } else { t.bg_tertiary });
-                            } else {
-                                p.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), fg);
-                            }
-                            p.galley(pos2(left + 24.0, r.center().y - g.size().y / 2.0), g, fg);
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                pk.windows_tab = windows;
-                            }
-                        }
+                    let tabs: &[(ShareTab, &str)] = if LISTS_WINDOWS {
+                        &[(ShareTab::Applications, "Applications"), (ShareTab::Screens, "Entire Screen"), (ShareTab::Devices, "Devices")]
                     } else {
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            crate::i18n::tr("Your desktop asks which screen or window to share.").into(),
-                            medium(14.0),
-                            t.text_muted,
-                        );
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(bar.width());
-                        let g = p.layout_job(job);
-                        p.galley(bar.center() - g.size() / 2.0, g, t.text_muted);
+                        &[(ShareTab::Screens, "Screen or window"), (ShareTab::Devices, "Devices")]
+                    };
+                    p.rect_filled(bar, 12.0, t.bg_tertiary);
+                    let tab_width = (bar.width() - 4.0 - 4.0 * tabs.len() as f32) / tabs.len() as f32;
+                    for (i, (tab, label)) in tabs.iter().enumerate() {
+                        let r = Rect::from_min_size(bar.min + vec2(4.0 + i as f32 * (tab_width + 4.0), 4.0), vec2(tab_width, 30.0));
+                        let resp = ui.interact(r, egui::Id::new(("share_tab", tab)), Sense::click());
+                        crate::ui::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr(label));
+                        let on = pk.tab == *tab;
+                        if on {
+                            p.rect_filled(r, 8.0, t.surface_high);
+                        } else if resp.hovered() {
+                            p.rect_filled(r, 8.0, overlay(0.12));
+                        }
+                        let fg = if on { t.header_primary } else { t.interactive_normal };
+                        let text = p.with_clip_rect(r.intersect(p.clip_rect()));
+                        let g = text.layout_no_wrap(crate::i18n::tr(label).into(), medium(14.0), fg);
+                        let left = (r.center().x - (24.0 + g.size().x) / 2.0).max(r.left() + 4.0);
+                        let glyph = Rect::from_center_size(pos2(left + 8.0, r.center().y), vec2(16.0, 16.0));
+                        match tab {
+                            ShareTab::Applications => paint_window_icon(&text, glyph, fg, if on { t.surface_high } else { t.bg_tertiary }),
+                            ShareTab::Screens => _ = text.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), fg),
+                            ShareTab::Devices => _ = text.text(glyph.center(), Align2::CENTER_CENTER, crate::camera::CAMERA, icon_font(16.0), fg),
+                        }
+                        text.galley(pos2(left + 24.0, r.center().y - g.size().y / 2.0), g, fg);
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            pk.tab = *tab;
+                        }
                     }
                     // The sources: two to a row, 16 apart and at most 447 wide
                     // (Discord's grid), 24 between rows.
@@ -2019,17 +2050,38 @@ impl RustCord {
                                 ui.add_space(48.0);
                                 ui.vertical_centered(|ui| ui.label(RichText::new(text).size(14.0).color(t.text_muted)));
                             };
-                            match &pk.sources {
-                                None => {
+                            if pk.tab == ShareTab::Screens && !LISTS_WINDOWS {
+                                let text = RichText::new(crate::i18n::tr("Your desktop asks which screen or window to share.")).size(14.0).color(t.text_muted);
+                                ui.vertical_centered(|ui| ui.label(text));
+                                ui.add_space(16.0);
+                            }
+                            let shown = match (pk.tab, &pk.devices, &pk.sources) {
+                                (ShareTab::Devices, None, _) | (ShareTab::Applications | ShareTab::Screens, _, None) => {
                                     ui.add_space(64.0);
                                     ui.vertical_centered(|ui| ui.spinner());
+                                    None
                                 }
-                                Some(Err(e)) => note(ui, &crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)])),
-                                Some(Ok(list)) => {
-                                    let shown: Vec<&voice::ScreenSource> = list.iter().filter(|s| s.is_window == pk.windows_tab).collect();
+                                (ShareTab::Devices, Some(list), _) => {
+                                    if list.is_empty() {
+                                        note(ui, crate::i18n::tr("No capture cards or cameras found."));
+                                    }
+                                    Some(list.iter().collect())
+                                }
+                                (_, _, Some(Err(e))) => {
+                                    note(ui, &crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]));
+                                    None
+                                }
+                                (tab, _, Some(Ok(list))) => {
+                                    let shown: Vec<&voice::ScreenSource> = list.iter().filter(|s| s.is_window == (tab == ShareTab::Applications)).collect();
                                     if shown.is_empty() {
                                         note(ui, crate::i18n::tr("Nothing to share here."));
                                     }
+                                    Some(shown)
+                                }
+                            };
+                            match shown {
+                                None => {}
+                                Some(shown) => {
                                     let tile = ((width - 64.0) / 2.0).min(447.0).floor();
                                     let thumb_height = (tile * 9.0 / 16.0).round();
                                     for pair in shown.chunks(2) {
@@ -2300,7 +2352,7 @@ fn source_tile(ui: &mut Ui, t: &Theme, cell: Rect, thumb_height: f32, source: &v
             egui::Image::new((tex.id(), r.size())).rounding(Rounding::same(if fills { 8.0 } else { 0.0 })).paint_at(ui, r);
         }
         None => {
-            p.text(thumb.center(), Align2::CENTER_CENTER, SCREEN, icon_font(32.0), t.text_muted);
+            p.text(thumb.center(), Align2::CENTER_CENTER, if source.is_device() { crate::camera::CAMERA } else { SCREEN }, icon_font(32.0), t.text_muted);
         }
     }
     if hovered {
@@ -2315,7 +2367,7 @@ fn source_tile(ui: &mut Ui, t: &Theme, cell: Rect, thumb_height: f32, source: &v
     if source.is_window {
         paint_window_icon(&p, glyph, t.interactive_normal, t.surface_high);
     } else {
-        p.text(glyph.center(), Align2::CENTER_CENTER, SCREEN, icon_font(16.0), t.interactive_normal);
+        p.text(glyph.center(), Align2::CENTER_CENTER, if source.is_device() { crate::camera::CAMERA } else { SCREEN }, icon_font(16.0), t.interactive_normal);
     }
     let room = cell.width() - 24.0;
     let name = source_name(source);

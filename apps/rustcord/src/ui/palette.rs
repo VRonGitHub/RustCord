@@ -34,6 +34,8 @@ pub(super) enum Cmd {
     /// Discord's Dark, Ash, Onyx or Light.
     Theme(&'static str),
     Plugin(&'static str, bool),
+    /// One of Settings → System → Window Layouts.
+    Layout(usize),
     WhatsNew,
     CheckUpdates,
     Restart,
@@ -132,6 +134,8 @@ impl RustCord {
         for (tab, label, icon) in super::settings::pages() {
             add(label, tr("User Settings").to_string(), icon, Cmd::Page(tab, 0));
         }
+        let layouts = self.prefs.window_layouts.iter().enumerate();
+        let layouts: Vec<Entry> = layouts.map(|(i, l)| Entry { label: l.name.clone(), sub: tr("Window Layouts").to_string(), glyph: icon::TV, cmd: Cmd::Layout(i), english: "" }).collect();
         let app = || "RustCord".to_string();
         add("What's New", app(), icon::STAR, Cmd::WhatsNew);
         if self.updater.is_some() {
@@ -154,6 +158,7 @@ impl RustCord {
                 all.push(Entry { label, sub: tr("Rencord Plugins").to_string(), glyph: icon::PLUGIN, cmd: Cmd::Plugin(e.meta.id, !e.enabled), english: e.meta.name });
             }
         }
+        all.extend(layouts);
         for a in super::switch_accounts::listed_accounts(self) {
             if self.account != Some(a.id) && !self.demo {
                 let user = a.user();
@@ -224,6 +229,7 @@ impl RustCord {
                     self.toast_success(if on { trf("{name} is on.", &[("name", &name)]) } else { trf("{name} is off.", &[("name", &name)]) });
                 }
             }
+            Cmd::Layout(i) => self.use_window_layout(ctx, i),
             Cmd::WhatsNew => self.whats_new = true,
             Cmd::CheckUpdates => {
                 self.settings_tab = SettingsTab::About;

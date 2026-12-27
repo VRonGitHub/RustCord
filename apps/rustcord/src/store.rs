@@ -1805,7 +1805,7 @@ impl Store {
     /// unnamed group (Discord's channel name: the DM list, the chat header,
     /// "Message @…").
     pub fn label<'a>(&'a self, c: &'a Channel) -> String {
-        Self::label_with(c, |u| self.friend_nickname(u.id).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
+        Self::label_with(c, |u| discord::looks::name(u.id).or_else(|| self.friend_nickname(u.id)).map_or_else(|| crate::streamer::name(u), std::borrow::Cow::Borrowed))
     }
 
     fn label_with<'a>(c: &'a Channel, name: impl Fn(&'a User) -> std::borrow::Cow<'a, str>) -> String {
@@ -1833,8 +1833,12 @@ impl Store {
 
     /// Someone's nickname where they're seen (Discord's
     /// NicknameUtils.getNickname): their server nickname in `guild`, else,
-    /// in a DM or group DM, your friend nickname for them.
+    /// in a DM or group DM, your friend nickname for them. A name you gave
+    /// them with Customise Look goes before both.
     pub fn nick_in(&self, guild: Option<Id>, channel: Option<Id>, user: Id) -> Option<String> {
+        if let Some(own) = discord::looks::name(user) {
+            return Some(own.to_owned());
+        }
         if let Some(g) = guild {
             return self.members.get(&(g, user)).and_then(|m| m.nick.clone()).filter(|n| !n.is_empty());
         }

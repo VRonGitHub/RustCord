@@ -44,6 +44,15 @@ impl Default for OwnColors {
 }
 
 impl OwnColors {
+    /// Colours that came from somebody else, within what the settings allow; None
+    /// without any colour.
+    pub fn checked(mut self) -> Option<Self> {
+        let within = |v: f32, most: f32| if v.is_finite() { v.clamp(0.0, most) } else { 0.0 };
+        self.colors.truncate(MOST_COLORS);
+        (self.angle, self.strength) = (within(self.angle, 360.0), within(self.strength, 100.0));
+        (!self.colors.is_empty()).then_some(self)
+    }
+
     /// The colour `at` of the way through them all and back to the first.
     fn round(&self, at: f32) -> Color32 {
         let n = self.colors.len();
@@ -206,11 +215,12 @@ impl RustCord {
             ui.set_height(36.0);
             let a = t.accent;
             let mut c = self.prefs.own_accent.unwrap_or([a.r(), a.g(), a.b()]);
-            if color_button(ui, &mut c) {
+            let changed = color_button(ui, &mut c);
+            if changed {
                 self.prefs.own_accent = Some(c);
                 self.apply_theme();
-                self.save_prefs();
             }
+            self.save_after_drag(ui, "own_accent", changed);
             if self.prefs.own_accent.is_some() && Button::secondary("Reset").size(Size::Sm).show(ui, t).clicked() {
                 self.prefs.own_accent = None;
                 self.apply_theme();

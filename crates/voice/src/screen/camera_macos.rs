@@ -418,7 +418,7 @@ impl Drop for Camera {
 impl Camera {
     /// Open the camera and start capturing. Returns once it runs (or failed to); the first
     /// time, after the person answers macOS's camera question.
-    pub(crate) fn start(id: u64, want: (u32, u32), outputs: Outputs) -> Result<Self, &'static str> {
+    pub(crate) fn start(id: u64, want: (u32, u32), _rate: u32, outputs: Outputs) -> Result<Self, &'static str> {
         let Outputs {
             frames,
             recycle,

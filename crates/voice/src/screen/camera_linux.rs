@@ -61,7 +61,7 @@ pub(super) struct Source {
 
 /// Connected cameras, in the order of their device numbers.
 pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
-    Ok(connected((1280, 720))?
+    Ok(connected((1280, 720), 30)?
         .into_iter()
         .map(|found| Device {
             id: found.id,
@@ -72,12 +72,12 @@ pub(crate) fn devices() -> Result<Vec<Device>, &'static str> {
 
 /// The picture size `id` will deliver for a wanted size (see [`best_format`]).
 pub(crate) fn size(id: u64, want: (u32, u32)) -> Result<(u32, u32), &'static str> {
-    let Format { width, height, .. } = find(id, want)?.format;
+    let Format { width, height, .. } = find(id, want, 30)?.format;
     Ok((width.unsigned_abs(), height.unsigned_abs()))
 }
 
-pub(super) fn find(id: u64, want: (u32, u32)) -> Result<Found, &'static str> {
-    connected(want)?
+pub(super) fn find(id: u64, want: (u32, u32), rate: u32) -> Result<Found, &'static str> {
+    connected(want, rate)?
         .into_iter()
         .find(|found| found.id == id)
         .ok_or(NOT_FOUND)
@@ -86,7 +86,7 @@ pub(super) fn find(id: u64, want: (u32, u32)) -> Result<Found, &'static str> {
 /// Every Video4Linux device with a picture RustCord can read. Asked of GStreamer's V4L2
 /// provider rather than its device monitor, which on PipeWire desktops lists screens being
 /// shared as cameras too.
-fn connected(want: (u32, u32)) -> Result<Vec<Found>, &'static str> {
+fn connected(want: (u32, u32), rate: u32) -> Result<Vec<Found>, &'static str> {
     gst::init().map_err(|_| NO_GSTREAMER)?;
     let provider = gst::DeviceProviderFactory::by_name("v4l2deviceprovider").ok_or(NO_PLUGIN)?;
     let mut listed: Vec<(String, String, String, Format)> = provider
@@ -97,7 +97,7 @@ fn connected(want: (u32, u32)) -> Result<Vec<Found>, &'static str> {
         .filter_map(|device| {
             let properties = device.properties()?;
             let text = |name: &str| properties.get::<String>(name).ok();
-            let format = best_format(&device.caps()?, want)?;
+            let format = best_format(&device.caps()?, want, rate)?;
             let name = device.display_name().to_string();
             let port = text("v4l2.device.bus_info").unwrap_or_default();
             Some((text("device.path")?, name, port, format))
@@ -130,7 +130,7 @@ fn connected(want: (u32, u32)) -> Result<Vec<Found>, &'static str> {
 /// The camera's largest picture size that fits `want`, preferring sizes it delivers smoothly,
 /// else its smallest: the pipeline scales into the stream's size either way. At the same size
 /// an uncompressed picture saves decoding a JPEG.
-fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32)) -> Option<Format> {
+fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32), wanted_rate: u32) -> Option<Format> {
     let want = (
         i32::try_from(want_width).ok()?,
         i32::try_from(want_height).ok()?,
@@ -153,7 +153,7 @@ fn best_format(caps: &gst::Caps, (want_width, want_height): (u32, u32)) -> Optio
         let rate = structure
             .value("framerate")
             .ok()
-            .and_then(best_rate)
+            .and_then(|rates| best_rate(rates, wanted_rate))
             .unwrap_or(gst::Fraction::new(0, 1));
         for width in lengths(widths, want.0) {
             for height in lengths(heights, want.1) {
@@ -197,17 +197,19 @@ fn lengths(value: &gst::glib::SendValue, want: i32) -> Vec<i32> {
     }
 }
 
-/// The slowest rate that still makes 30 pictures a second, else the fastest one.
-fn best_rate(value: &gst::glib::SendValue) -> Option<gst::Fraction> {
-    /// 29.97 counts as 30.
-    const FULL: f64 = 29.0;
+/// The slowest rate that still makes 30 pictures a second (a stream at 60: that many), else
+/// the fastest one.
+fn best_rate(value: &gst::glib::SendValue, wanted: u32) -> Option<gst::Fraction> {
+    let wanted = wanted.clamp(30, 60) as i32;
+    // 29.97 counts as 30, 59.94 as 60.
+    let enough = f64::from(wanted) - 1.0;
     if let Ok(rate) = value.get::<gst::Fraction>() {
         Some(rate)
     } else if let Ok(range) = value.get::<gst::FractionRange>() {
-        Some(gst::Fraction::new(30, 1).clamp(range.min(), range.max()))
+        Some(gst::Fraction::new(wanted, 1).clamp(range.min(), range.max()))
     } else if let Ok(list) = value.get::<gst::List>() {
-        list.iter().filter_map(best_rate).reduce(|best, rate| {
-            let full = |rate| per_second(rate) >= FULL;
+        list.iter().filter_map(|value| best_rate(value, wanted as u32)).reduce(|best, rate| {
+            let full = |rate| per_second(rate) >= enough;
             match (full(best), full(rate)) {
                 (true, true) => best.min(rate),
                 (true, false) => best,
@@ -308,7 +310,7 @@ mod tests {
 
     fn best(caps: &str) -> Option<(i32, i32, f64, bool)> {
         gst::init().unwrap();
-        best_format(&gst::Caps::from_str(caps).unwrap(), (1280, 720)).map(|format| {
+        best_format(&gst::Caps::from_str(caps).unwrap(), (1280, 720), 30).map(|format| {
             let rate = (per_second(format.rate) * 100.0).round() / 100.0;
             (format.width, format.height, rate, format.jpeg)
         })
@@ -481,7 +483,7 @@ mod tests {
     fn an_absent_camera_is_not_found() {
         // Without the plugin there is nothing to look with.
         assert!(matches!(
-            find(1, (1280, 720)).err(),
+            find(1, (1280, 720), 30).err(),
             Some(NOT_FOUND | NO_PLUGIN)
         ));
     }

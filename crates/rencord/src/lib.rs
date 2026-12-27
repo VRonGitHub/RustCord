@@ -192,7 +192,26 @@ pub trait Plugin: Send + Any {
     }
 }
 
+/// How often a plugin's own code ran since RustCord started, and how long
+/// that took.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Used {
+    pub calls: u64,
+    pub time: std::time::Duration,
+    pub longest: std::time::Duration,
+}
+
+impl Used {
+    fn since(&mut self, began: std::time::Instant) {
+        let took = began.elapsed();
+        self.calls += 1;
+        self.time += took;
+        self.longest = self.longest.max(took);
+    }
+}
+
 pub struct Entry {
+    pub used: Used,
     pub plugin: Box<dyn Plugin>,
     pub meta: PluginMeta,
     pub enabled: bool,
@@ -260,7 +279,10 @@ impl Entry {
     fn guarded<R>(&mut self, me: Option<Id>, fallback: R, f: impl FnOnce(&mut dyn Plugin, &Cx) -> R) -> R {
         let cx = Cx { me, settings: &self.settings };
         let plugin = self.plugin.as_mut();
-        match catch_unwind(AssertUnwindSafe(|| f(plugin, &cx))) {
+        let began = std::time::Instant::now();
+        let result = catch_unwind(AssertUnwindSafe(|| f(plugin, &cx)));
+        self.used.since(began);
+        match result {
             Ok(r) => r,
             Err(_) => {
                 log::error!("Rencord plugin {} panicked and was disabled", self.meta.id);
@@ -301,6 +323,7 @@ impl Rencord {
                 }
                 let on = saved.map(|s| s.enabled).unwrap_or(meta.default_enabled);
                 Entry {
+                    used: Used::default(),
                     enabled: on && !paused,
                     paused: on && paused,
                     settings,

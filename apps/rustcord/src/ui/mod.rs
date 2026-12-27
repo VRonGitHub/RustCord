@@ -23,6 +23,10 @@ mod forward_source;
 pub(crate) mod friends;
 pub(crate) mod context_apps;
 pub mod friend_nickname;
+mod vencord_extras;
+pub mod person_look;
+mod picture_text;
+pub mod theme_builder;
 pub mod pin_dms;
 pub mod follow;
 pub mod voice_status;
@@ -39,6 +43,7 @@ mod mentions;
 pub mod message_keys;
 mod plugin_page;
 mod plugin_profiles;
+mod plugin_use;
 pub mod plugin_search;
 pub mod search;
 pub mod select;
@@ -105,6 +110,8 @@ mod typing_fx;
 pub mod typing_style;
 pub mod speaking_ring;
 pub mod friend_list_tools;
+pub mod folder_icon;
+pub mod window_layouts;
 pub mod ui_theme;
 pub mod app_icon;
 pub mod own_icon;
@@ -713,6 +720,7 @@ impl RustCord {
         self.follow_ui(ctx);
         self.update_confirm_ui(ctx);
         self.friend_nickname_ui(ctx);
+        self.person_look_ui(ctx);
         self.pin_dms_ui(ctx);
         self.voice_status_ui(ctx);
         self.hide_own_video_alert_ui(ctx);
@@ -2123,6 +2131,11 @@ pub fn media_image(ui: &mut Ui, url: &str, size: egui::Vec2, rounding: f32, plac
     let url = chat_anim(ui, rect, url);
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
     let fade = egui::Id::new(("media_fade", url.as_str()));
+    if ready && vencord_extras::blurred(ui, rect) {
+        ui.painter().rect_filled(rect, rounding, Color32::from_gray(58));
+        ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
+        return resp;
+    }
     if ready {
         let alpha = media_fade_in(ui, fade);
         if alpha < 1.0 {
@@ -2165,7 +2178,7 @@ fn media_fade_in(ui: &Ui, fade: egui::Id) -> f32 {
 
 /// What stands in for a picture that isn't here (or is fading in): its
 /// blurred preview, or a quiet grey box.
-fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: f32, placeholder: Option<&str>) -> egui::Shape {
+fn media_stand_in(ctx: &egui::Context, rect: Rect, rounding: impl Into<egui::Rounding>, placeholder: Option<&str>) -> egui::Shape {
     match placeholder.and_then(|p| thumb_texture(ctx, p)) {
         Some(texture) => {
             let mut shape = egui::epaint::RectShape::filled(rect, rounding, Color32::WHITE);

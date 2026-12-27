@@ -177,6 +177,7 @@ enum Pick {
     AddNote,
     FakeMessage,
     FriendNickname,
+    Look,
     Volume(f32, bool),
     StreamVolume(f32, bool),
     LocalMute,
@@ -1118,6 +1119,7 @@ impl RustCord {
                         rows.item(ui, None, label, false, Pick::FriendNickname);
                     }
                 }
+                rows.item(ui, None, super::person_look::LABEL, false, Pick::Look);
                 if in_my_call {
                     rows.group();
                     if is_me {
@@ -1344,6 +1346,7 @@ impl RustCord {
                 None => self.toast(tr("Open a channel first."), true),
             },
             Pick::FriendNickname => self.open_friend_nickname(uid),
+            Pick::Look => self.open_person_look(user),
             Pick::Volume(v, done) => self.set_user_volume(uid, v, done),
             Pick::StreamVolume(v, done) => self.set_watch_volume(uid, v / 100.0, done),
             Pick::LocalMute => self.toggle_local_mute(uid),

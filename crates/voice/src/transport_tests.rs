@@ -1022,6 +1022,8 @@ async fn our_camera_is_announced_encrypted_and_sent() {
         cursor: false,
         audio: false,
         follow: false,
+        native: (64, 64),
+        share: false,
     };
     let video = crate::screen::Video {
         settings,

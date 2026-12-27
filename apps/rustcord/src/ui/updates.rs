@@ -120,6 +120,7 @@ impl RustCord {
     pub fn update_confirm_ui(&mut self, ctx: &egui::Context) {
         self.update_follow(ctx);
         self.update_found_ui(ctx);
+        self.update_back_ui(ctx);
         if !self.update_confirm {
             return;
         }
@@ -135,6 +136,30 @@ impl RustCord {
             log::info!("updater: leaving the call to restart into the new version");
             self.leave_voice();
             self.restart(ctx);
+        }
+    }
+
+    /// Settings → About → "Go Back…": what going back a version does, before
+    /// it is done.
+    fn update_back_ui(&mut self, ctx: &egui::Context) {
+        if !self.update_back {
+            return;
+        }
+        let t = self.theme.clone();
+        let version = env!("CARGO_PKG_VERSION");
+        let title = crate::i18n::tr("Go back to the version before this one?");
+        let body = crate::i18n::trf(
+            "RustCord downloads the release before {version}, checks it like an update and installs it for the next start. You stay signed in and your settings are kept. Automatic updates are switched off, so that it stays.",
+            &[("version", &version)],
+        );
+        let answer = Alert::new("update_back", title, Button::primary("Go Back")).order(egui::Order::Tooltip).subtitle(&body).enter_confirms().show(ctx, &t, |_| {});
+        if answer.confirm || answer.cancel {
+            self.update_back = false;
+        }
+        if answer.confirm && self.updater.as_ref().is_some_and(|u| u.go_back()) {
+            // The older version doesn't offer the one you left with its bar.
+            self.prefs.update_dismissed = version.into();
+            self.save_prefs();
         }
     }
 

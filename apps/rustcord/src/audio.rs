@@ -215,6 +215,8 @@ pub fn playable(bytes: Arc<[u8]>) -> Result<(), String> {
 
 /// Whose effect a message sound of your own is: nobody's (no account is 0).
 const OWN_SOUND: u64 = 0;
+/// And a spoken line's (no account is 1 either).
+const SPOKEN: u64 = 1;
 
 /// The sounds Discord's client plays, when it plays them. They are Discord's own files,
 /// fetched from Discord (`discord.com/assets`) once and cached; they are not part of
@@ -710,6 +712,20 @@ impl AudioPlayer {
             self.effects.remove(i).1.stop();
         }
         self.effects.push((Some(OWN_SOUND), sink));
+    }
+
+    /// A spoken line, after the ones still being said.
+    pub fn say(&mut self, wav: Arc<[u8]>, volume: f32) {
+        let Ok(source) = open(wav) else { return };
+        if let Some((_, sink)) = self.effects.iter().find(|(user, sink)| *user == Some(SPOKEN) && !sink.empty()) {
+            sink.append(source);
+            return;
+        }
+        let Some(output) = self.open_output() else { return };
+        let sink = Sink::connect_new(&output);
+        sink.set_volume(volume.clamp(0.0, 2.0));
+        sink.append(source);
+        self.effects.push((Some(SPOKEN), sink));
     }
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call

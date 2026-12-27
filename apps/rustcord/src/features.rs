@@ -717,6 +717,9 @@ pub struct LocalPrefs {
     pub battery_saver: bool,
     /// Settings → System → Game Mode: what the window shows while a game is open.
     pub game_mode: crate::hibernate::GameMode,
+    /// Games with a Game Mode of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_modes: Vec<crate::hibernate::ForGame>,
     /// ... and whether pictures are let go while RustCord is minimized or in the tray.
     pub tray_saves_memory: bool,
     /// Activity Privacy → "Listening to SoundCloud": what SoundCloud plays
@@ -753,6 +756,10 @@ pub struct LocalPrefs {
     /// RustCord go with any colour theme.
     pub own_colors: crate::ui::own_look::OwnColors,
     pub own_accent: Option<[u8; 3]>,
+    /// Single colours of your own, by part (`theme_builder`).
+    pub own_parts: crate::ui::theme_builder::Palette,
+    /// The installed font RustCord writes with; empty for its own.
+    pub own_font: String,
     pub background: Option<crate::ui::own_look::Background>,
     /// Underline misspelled words in the message box (Discord's "Spellcheck").
     pub spellcheck: bool,
@@ -859,6 +866,12 @@ pub struct LocalPrefs {
     /// The friends list's order, and your own labels for friends.
     pub friend_order: crate::ui::friend_list_tools::FriendOrder,
     pub friend_labels: Vec<crate::ui::friend_list_tools::FriendLabel>,
+    /// Names, name colours and pictures of your own for people, by user id.
+    pub looks: std::collections::BTreeMap<u64, crate::ui::person_look::PersonLook>,
+    /// Settings → System → Window Layouts.
+    pub window_layouts: Vec<crate::ui::window_layouts::WindowLayout>,
+    /// Icons of your own for server folders, by folder id (see `ui::folder_icon`).
+    pub folder_icons: std::collections::BTreeMap<u64, String>,
     /// Whose pictures emoji are drawn with.
     pub emoji_style: crate::emoji::Style,
     /// The ring around people while they talk (see `ui::speaking_ring`).
@@ -913,6 +926,8 @@ pub struct LocalPrefs {
     pub chat_font_size: f32,
     /// Space above a group of messages in px (Discord: 0–24, 16 by default).
     pub group_spacing: f32,
+    /// How round the corners of boxes and buttons are, in percent of Discord's.
+    pub corners: u8,
     pub underline_links: bool,
     /// Colour saturation of the interface, 0–1.
     pub saturation: f32,
@@ -1056,7 +1071,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, background: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -1102,6 +1117,9 @@ impl Default for LocalPrefs {
             home_shows_icon: true,
             friend_order: Default::default(),
             friend_labels: Vec::new(),
+            looks: Default::default(),
+            window_layouts: Vec::new(),
+            folder_icons: Default::default(),
             emoji_style: Default::default(),
             speaking_shape: 0,
             speaking_thickness: 1,
@@ -1128,6 +1146,7 @@ impl Default for LocalPrefs {
             streamer_no_notifications: true,
             chat_font_size: 16.0,
             group_spacing: 16.0,
+            corners: 100,
             underline_links: false,
             saturation: 1.0,
             role_colors: 0,
@@ -1362,6 +1381,7 @@ pub fn own_zoom_keys(ctx: &egui::Context) {
 
 pub fn apply_prefs(prefs: &LocalPrefs) {
     use std::sync::atomic::Ordering::Relaxed;
+    crate::ui::person_look::apply(&prefs.looks);
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
     let high_performance = prefs.high_performance || crate::battery::saving();
     crate::ui::HIGH_PERFORMANCE.store(high_performance, Relaxed);
@@ -1369,6 +1389,7 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::motion::ENABLED.store(prefs.open_animations && !high_performance, Relaxed);
     crate::ui::CHAT_TEXT.store(prefs.chat_font_size.clamp(12.0, 24.0).to_bits(), Relaxed);
     crate::ui::GROUP_SPACING.store(prefs.group_spacing.clamp(0.0, 24.0).to_bits(), Relaxed);
+    eframe::egui::epaint::tessellator::CORNERS.store(prefs.corners.min(200), Relaxed);
     crate::ui::UNDERLINE_LINKS.store(prefs.underline_links, Relaxed);
     crate::ui::SWITCH_ICONS.store(prefs.switch_icons, Relaxed);
     crate::ui::ROLE_COLORS.store(prefs.role_colors, Relaxed);
@@ -2400,7 +2421,9 @@ impl RustCord {
         // (Closes the GIF picker too, letting its clips go.)
         self.close_expression();
         self.close_gif_picker();
-        self.send_message(channel, url);
+        if !self.paste_gif(channel, &url) {
+            self.send_message(channel, url);
+        }
     }
 
     /// Close the GIF picker and give back what its tiles decoded: their

@@ -16,7 +16,7 @@
 //! Linux ownership: one portal session and one bounded media pipeline, no recorder.
 use super::{
     AudioChunk, Change, EncodedFrame, MAX_ENCODED_BYTES, MAX_SHARE_HEIGHT, MAX_SHARE_WIDTH,
-    NativeSource, Settings, Shared, SourceId, audio_linux, camera, encoder,
+    NativeSource, Settings, Shared, SourceId, audio_linux, camera, device_sound, encoder,
     gstreamer::{self as capture, Capture, Gpu, Mode},
     portal::{self, Portal},
 };
@@ -462,7 +462,7 @@ impl Target {
                 bound,
                 region: None,
                 pick: None,
-                camera: Some(camera::find(id, (bound.width, bound.height))?),
+                camera: Some(camera::find(id, bound.native, bound.fps)?),
             });
         }
         let x11 = x11_session();
@@ -511,23 +511,33 @@ struct Session<'a> {
     /// The transport's queue for the share's sound; capturing it runs only while asked for.
     audio_send: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
     audio: Option<audio_linux::Worker>,
+    /// The sound of the capture card that is shared, in place of the applications'.
+    device_sound: Option<device_sound::DeviceSound>,
 }
 
 impl Session<'_> {
-    /// Capture other applications' sound while `wanted`; stop capturing it otherwise.
-    fn set_audio(&mut self, wanted: bool) {
-        if !wanted {
+    /// Capture what goes with `target` while its sound is wanted: other applications' sound,
+    /// or a capture card's own. Stop capturing it otherwise.
+    fn set_audio(&mut self, target: &Target) {
+        let wanted = target.bound.audio;
+        self.device_sound = None;
+        if !wanted || target.camera.is_some() {
             // Joins the capture thread, which then disconnects from the sound server.
             self.audio = None;
-            return;
         }
-        if self.audio.is_some() {
+        if !wanted || self.audio.is_some() {
             return;
         }
         let Some(send) = self.audio_send.clone() else {
             return;
         };
         let shared = self.shared;
+        if let SourceId::Camera(id) = target.bound.source {
+            self.device_sound = device_sound::DeviceSound::start(id, send, shared.ready.clone(), shared.audio_epoch.clone())
+                .inspect_err(|error| log::info!("go live: sharing the device without sound: {error}"))
+                .ok();
+            return;
+        }
         match audio_linux::Worker::start(
             send,
             shared.stop.clone(),
@@ -589,8 +599,9 @@ pub(super) fn run(
         publisher: Publisher::new(shared.preview.clone()),
         audio_send,
         audio: None,
+        device_sound: None,
     };
-    session.set_audio(target.bound.audio);
+    session.set_audio(&target);
     let mut trying: Option<Trying> = None;
     let result = runtime.block_on(async {
         loop {
@@ -614,7 +625,7 @@ pub(super) fn run(
                             trying = Some(Trying { reply, previous });
                             // The old capture's sound is left behind.
                             shared.audio_epoch.fetch_add(1, Ordering::AcqRel);
-                            session.set_audio(target.bound.audio);
+                            session.set_audio(&target);
                         }
                         // What runs carries on.
                         Err(error) => {
@@ -636,7 +647,7 @@ pub(super) fn run(
             let _ = reply.send(Err(ended));
             target = previous;
             shared.audio_epoch.fetch_add(1, Ordering::AcqRel);
-            session.set_audio(target.bound.audio);
+            session.set_audio(&target);
         }
     });
     shared.ready.store(false, Ordering::Release);

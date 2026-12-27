@@ -1359,7 +1359,7 @@ impl RustCord {
         // Rencord's ViewProfilePicture: the avatar and the banner at full size.
         if edit.is_none() && self.rencord.enabled(rencord::plugins::view_profile_picture::ID).is_some() {
             let banner_link = banner_url.map(|url| url.replace("size=600", "size=4096"));
-            for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.avatar_animated(4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
+            for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.real_avatar_animated(4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
                 let Some(link) = link else { continue };
                 let rect = Rect::from_min_size(banner.min + vec2(offset, 8.0), vec2(32.0, 32.0));
                 if banner_button(ui, rect, egui::Id::new((hint, user.id.0, kind as u8)), Some(glyph), hint).clicked() {
@@ -1556,7 +1556,8 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Everything between the header and the message box.
             let mut sections = |ui: &mut Ui| {
-            let display = member.as_ref().and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::name(&user).into_owned());
+            let own = discord::looks::name(user.id).map(String::from);
+            let display = own.or_else(|| member.as_ref().and_then(|m| m.nick.clone())).unwrap_or_else(|| crate::streamer::name(&user).into_owned());
             let name_h = match kind {
                 CardKind::Full => 32.0,
                 CardKind::Account => 22.0,
@@ -2311,7 +2312,7 @@ impl RustCord {
                 let replying = ui.data(|d| d.get_temp::<(ReplySource, String)>(egui::Id::new(("status_reply", user.id.0)))).map(|(source, _)| source);
                 // (By the name they go by here: their server nickname, like Discord's.)
                 let shown = crate::streamer::name(&user);
-                let name = member.as_ref().and_then(|m| m.nick.as_deref()).unwrap_or(&shown);
+                let name = discord::looks::name(user.id).or_else(|| member.as_ref().and_then(|m| m.nick.as_deref())).unwrap_or(&shown);
                 let hint = match replying {
                     Some(ReplySource::Status) => crate::i18n::trf("Reply to {username}'s status", &[("username", &name)]),
                     Some(ReplySource::Activity) => crate::i18n::trf("Reply to {username}'s activity", &[("username", &name)]),
@@ -2935,7 +2936,7 @@ impl RustCord {
                             copy(ui, "Copy User ID", user.id.to_string());
                             copy(ui, "Copy Profile Link", format!("https://discord.com/users/{}", user.id));
                             if user.avatar.is_some() {
-                                copy(ui, "Copy Avatar Image Link", user.avatar_animated(1024));
+                                copy(ui, "Copy Avatar Image Link", user.real_avatar_animated(1024));
                             }
                             if let Some(b) = &banner {
                                 copy(ui, "Copy Banner Image Link", b.clone());
@@ -4266,7 +4267,8 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let display = profile.as_ref().and_then(|p| p.guild_member.as_ref()).and_then(|m| m.nick.clone()).unwrap_or_else(|| crate::streamer::name(&u).into_owned());
+                let own = discord::looks::name(u.id).map(String::from);
+                let display = own.or_else(|| profile.as_ref().and_then(|p| p.guild_member.as_ref()).and_then(|m| m.nick.clone())).unwrap_or_else(|| crate::streamer::name(&u).into_owned());
                 ui.label(RichText::new(display).font(bold_font(24.0)).color(t.header_primary));
                 super::bot_badge(ui, &t, &u);
             });

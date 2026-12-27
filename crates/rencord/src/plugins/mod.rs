@@ -112,6 +112,7 @@ pub mod auto_dnd_while_playing;
 pub mod music_rich_presence;
 pub mod one_ping_per_dm;
 pub mod streamer_mode_on_stream;
+pub mod more_vencord;
 
 use crate::Plugin;
 
@@ -192,6 +193,18 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(more_vencord::IrcColors),
+        Box::new(more_vencord::RoleColorEverywhere),
+        Box::new(more_vencord::MessageClickActions),
+        Box::new(more_vencord::QuickReply),
+        Box::new(more_vencord::RevealAllSpoilers),
+        Box::new(more_vencord::GifPaste),
+        Box::new(more_vencord::FavoriteEmojiFirst),
+        Box::new(more_vencord::BlurNsfw),
+        Box::new(more_vencord::UserVoiceShow),
+        Box::new(more_vencord::VcNarrator),
+        Box::new(more_vencord::CustomIdle),
+        Box::new(more_vencord::SortFriendRequests),
         Box::new(custom_rpc::CustomRpc),
         Box::new(user_history::UserHistory::default()),
         Box::new(new_guild_settings::NewGuildSettings::default()),
@@ -208,7 +221,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());

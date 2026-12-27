@@ -1,8 +1,9 @@
 //! Settings → Performance → Process Viewer: what RustCord is using right
 //! now. Its own process and the helpers it started (the embedded browser
 //! behind the login page and embed players), with memory, processor use and
-//! threads for each, the last minute as graphs, and a button that hands
-//! unused memory back to the system.
+//! threads for each, what they ask of the graphics card where the system
+//! says (see `gpu_use.rs`), the last minute as graphs, and a button that
+//! hands unused memory back to the system.
 //!
 //! Nothing is sampled unless the page is open; then once a second.
 
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::RustCord;
 use crate::diagnostics::ProcessInfo;
+use crate::gpu_use::Reading;
 use crate::style::{bold_font, medium, overlay, Theme};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Shape, Stroke, Ui};
 
@@ -46,6 +48,14 @@ pub struct ProcessViewer {
     /// Totals over the last minute: memory in MB, processor in percent.
     memory_history: VecDeque<f32>,
     cpu_history: VecDeque<f32>,
+    /// What each process uses of the graphics card: the newest answer (None
+    /// until there is one, or where the system doesn't say), and the thread
+    /// that finds out.
+    gpu: Option<Reading>,
+    gpu_watch: Option<crate::gpu_use::Watch>,
+    /// Totals over the last minute, as for memory and processor.
+    vram_history: VecDeque<f32>,
+    gpu_history: VecDeque<f32>,
     /// What "Free unused memory" last gave back, and when.
     freed: Option<(i64, Instant)>,
 }
@@ -178,10 +188,21 @@ impl ProcessViewer {
         self.cpu_before = processes.iter().map(|p| (p.pid, p.cpu_seconds)).collect();
         self.cpu = cpu;
         self.sampled = Some(now);
-        for (history, value) in [
+        let mut values = vec![
             (&mut self.memory_history, processes.iter().map(memory).sum::<u64>() as f32 / (1024.0 * 1024.0)),
             (&mut self.cpu_history, self.cpu.values().sum::<f32>()),
-        ] {
+        ];
+        // (Answered in time for the next sample.)
+        if let Some(gpu) = crate::gpu_use::ask(&mut self.gpu_watch, processes.iter().map(|p| p.pid).collect()) {
+            let (busy, vram) = gpu_totals(&gpu);
+            values.push((&mut self.gpu_history, busy));
+            values.push((&mut self.vram_history, vram as f32 / (1024.0 * 1024.0)));
+            // (A system that never has any figures gets no graphs.)
+            if !gpu.is_empty() || self.gpu.is_some() {
+                self.gpu = Some(gpu);
+            }
+        }
+        for (history, value) in values {
             history.push_back(value);
             while history.len() > HISTORY {
                 history.pop_front();
@@ -189,6 +210,12 @@ impl ProcessViewer {
         }
         self.processes = processes;
     }
+}
+
+/// How busy RustCord and its helpers keep the graphics card together, in
+/// percent, and the graphics memory they hold.
+fn gpu_totals(gpu: &Reading) -> (f32, u64) {
+    (gpu.values().map(|used| used.busy).sum::<f32>().min(100.0), gpu.values().map(|used| used.memory).sum())
 }
 
 /// A figure with its label under it, in a tile.
@@ -322,18 +349,35 @@ impl RustCord {
         let cpu_top = ceiling_for(peak_cpu, &[5.0, 10.0, 25.0, 50.0, 100.0]);
         graph(ui, t, Rect::from_min_size(row.min, vec2(w, 120.0)), "Memory, last minute", &pv.memory_history, memory_top, &format!("{memory_top:.0} MB"), t.accent);
         graph(ui, t, Rect::from_min_size(pos2(row.left() + w + gap, row.top()), vec2(w, 120.0)), "Processor, last minute", &pv.cpu_history, cpu_top, &format!("{cpu_top:.0}%"), Color32::from_rgb(0x23, 0xa5, 0x5a));
+        // The graphics card, where the system says.
+        if let Some(gpu) = &pv.gpu {
+            ui.add_space(gap);
+            let (row, _) = ui.allocate_exact_size(vec2(width, 120.0), Sense::hover());
+            let (busy, vram) = gpu_totals(gpu);
+            let peak = |history: &VecDeque<f32>| history.iter().copied().fold(0.0f32, f32::max);
+            let vram_top = ceiling_for(peak(&pv.vram_history), &[25.0, 50.0, 100.0, 200.0, 300.0, 400.0, 600.0, 800.0, 1200.0, 1600.0]);
+            let gpu_top = ceiling_for(peak(&pv.gpu_history), &[5.0, 10.0, 25.0, 50.0, 100.0]).min(100.0);
+            let (left, right) = (Rect::from_min_size(row.min, vec2(w, 120.0)), Rect::from_min_size(pos2(row.left() + w + gap, row.top()), vec2(w, 120.0)));
+            graph(ui, t, left, "Graphics memory (VRAM), last minute", &pv.vram_history, vram_top, &format!("{vram_top:.0} MB"), Color32::from_rgb(0xeb, 0x45, 0x9e));
+            graph(ui, t, right, "Graphics card, last minute", &pv.gpu_history, gpu_top, &format!("{gpu_top:.0}%"), Color32::from_rgb(0xf0, 0xb2, 0x32));
+            for (rect, id, now) in [(left, "pv_vram", mb(vram)), (right, "pv_gpu", percent(busy))] {
+                ui.interact(rect, ui.id().with(id), Sense::hover()).on_hover_text(crate::i18n::trf("Right now: {amount}", &[("amount", &now)]));
+            }
+        }
         ui.add_space(20.0);
 
         // ---- the processes ----
         ui.label(RichText::new(crate::i18n::tr("Processes")).font(bold_font(16.0)).color(t.header_primary));
         ui.add_space(8.0);
         // Columns: name (the rest), then right-aligned figures.
-        let columns = [("PID", 70.0), ("Processor", 86.0), ("Memory", 92.0), ("Threads", 72.0)];
+        // (No thread counts beside the graphics card's two: they need the room,
+        // and the tile above has them.)
+        let columns: &[(&str, f32)] = if pv.gpu.is_some() { &[("PID", 70.0), ("Processor", 86.0), ("Memory", 92.0), ("Graphics", 80.0), ("VRAM", 84.0)] } else { &[("PID", 70.0), ("Processor", 86.0), ("Memory", 92.0), ("Threads", 72.0)] };
         let figures: f32 = columns.iter().map(|c| c.1).sum();
         let (head, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
         ui.painter().text(pos2(head.left() + 12.0, head.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Name"), bold_font(12.0), t.text_muted);
         let mut x = head.right() - 12.0 - figures;
-        for (label, w) in columns {
+        for &(label, w) in columns {
             x += w;
             ui.painter().text(pos2(x, head.center().y), Align2::RIGHT_CENTER, crate::i18n::tr(label), bold_font(12.0), t.text_muted);
         }
@@ -348,7 +392,15 @@ impl RustCord {
             let name = describe(p, i == 0, &pv.processes, &web);
             let clip = ui.painter_at(Rect::from_min_max(r.min, pos2(r.right() - 12.0 - figures - 8.0, r.bottom())));
             clip.text(pos2(r.left() + 12.0 + indent, r.center().y), Align2::LEFT_CENTER, &name, medium(15.0), if i == 0 { t.header_primary } else { t.text_normal });
-            let cells = [p.pid.to_string(), pv.cpu.get(&p.pid).map_or_else(|| "–".to_string(), |c| percent(*c)), mb(memory(p)), p.threads.to_string()];
+            let mut cells = vec![p.pid.to_string(), pv.cpu.get(&p.pid).map_or_else(|| "–".to_string(), |c| percent(*c)), mb(memory(p))];
+            match &pv.gpu {
+                Some(gpu) => {
+                    let used = gpu.get(&p.pid);
+                    cells.push(used.map_or_else(|| "–".to_string(), |used| percent(used.busy)));
+                    cells.push(used.map_or_else(|| "–".to_string(), |used| mb(used.memory)));
+                }
+                None => cells.push(p.threads.to_string()),
+            }
             let mut x = r.right() - 12.0 - figures;
             for ((_, w), text) in columns.iter().zip(cells) {
                 x += w;

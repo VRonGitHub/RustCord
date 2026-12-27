@@ -781,6 +781,11 @@ pub struct ScreenSource {
 }
 
 impl ScreenSource {
+    /// A capture card or camera ([`share_devices`]) rather than a screen or window.
+    pub fn is_device(&self) -> bool {
+        self.id.starts_with("camera:")
+    }
+
     /// The desktop has to be asked first ([`ScreenSource::pick`]) before this can be shared.
     pub fn needs_pick(&self) -> bool {
         self.system_picker && self.picked.is_none()
@@ -828,6 +833,27 @@ pub fn screen_sources() -> Result<Vec<ScreenSource>, String> {
             picked: None,
         })
         .collect())
+}
+
+/// The capture cards and cameras that can be shared like a screen (Discord's Devices), by
+/// name: nothing is opened, so no camera's light comes on. The sound input of the same device
+/// goes along, unless it is the microphone of the call. Blocking, tens of milliseconds: call
+/// it off the UI thread. Empty where screens can't be shared either (macOS).
+pub fn share_devices() -> Vec<ScreenSource> {
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    cameras()
+        .into_iter()
+        .map(|device| ScreenSource {
+            id: device.id,
+            name: device.name,
+            is_window: false,
+            system_picker: false,
+            game: false,
+            picked: None,
+        })
+        .collect()
 }
 
 /// The other applications playing sound now, by name, for choosing which of them a share's
@@ -1049,15 +1075,14 @@ impl StreamInner {
         quality: StreamQuality,
         with_audio: bool,
     ) -> Result<(), &'static str> {
-        let id = screen::SourceId::parse(&source.id)
-            .filter(|id| !matches!(id, screen::SourceId::Camera(_)))
-            .ok_or("Unknown screen source")?;
+        let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
         if source.needs_pick() {
             return Err("Choose what to share again");
         }
         let mut settings =
-            screen::Settings::new(id, screen::source_size(id)?, quality, with_audio)?;
+            screen::Settings::new(id, screen::share_size(id, quality)?, quality, with_audio)?;
         settings.follow = source.game;
+        settings.share = true;
         let outcome = self
             .worker
             .lock()
@@ -1245,9 +1270,10 @@ impl VoiceHandle {
                 let id = screen::SourceId::parse(&source.id).ok_or("Unknown screen source")?;
                 // Source lookup and capture start enumerate windows: keep them off the runtime.
                 let (worker, video) = tokio::task::spawn_blocking(move || {
-                    let size = screen::source_size(id)?;
+                    let size = screen::share_size(id, quality)?;
                     let mut settings = screen::Settings::new(id, size, quality, with_audio)?;
                     settings.follow = source.game;
+                    settings.share = true;
                     screen::Worker::start(settings, source.picked, preview, preview_wanted, followed)
                 })
                 .await

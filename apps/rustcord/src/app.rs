@@ -502,6 +502,7 @@ pub struct RustCord {
     pub stranger_confirm: Option<Id>,
     /// The "Add / Change Friend Nickname" dialog, while it is up.
     pub friend_nickname: Option<crate::ui::friend_nickname::FriendNickname>,
+    pub person_look: Option<crate::ui::person_look::LookDialog>,
     /// PinDMs: a group's menu and dialog.
     pub pin_dms: crate::ui::pin_dms::PinDms,
     /// A voice channel's "Set a channel status" dialog, while it is up.
@@ -787,7 +788,7 @@ pub struct RustCord {
     /// Your Discord settings (settings-proto), for Settings to read and change.
     pub account_proto: discord::settings_proto::RawSettings,
     /// The main window (0 until it exists), and what its taskbar badge shows.
-    hwnd: isize,
+    pub(crate) hwnd: isize,
     badge: crate::tray::Badge,
     badge_at: Option<Instant>,
     /// The window had a taskbar button when the badge was last looked at.
@@ -830,6 +831,8 @@ pub struct RustCord {
     pub updater: Option<crate::updater::Updater>,
     /// Discord's "Briefly leave voice?" before restarting into an update.
     pub update_confirm: bool,
+    /// Settings → About's question before going back a version.
+    pub update_back: bool,
     /// The version "Check for Updates" found that you said no to.
     pub update_declined: Option<String>,
     /// The version "Update Now" is fetching: RustCord restarts into it.
@@ -857,6 +860,10 @@ pub struct RustCord {
     pub perf: Perf,
     /// Settings → Performance → Process Viewer: what it has sampled.
     pub process_viewer: crate::ui::process_viewer::ProcessViewer,
+    /// Says who joins and leaves the call (Rencord's VcNarrator).
+    pub narrator: crate::narrator::Narrator,
+    /// The game that was in front last, and its program's file name (Game Mode).
+    game_front: Option<(isize, Option<String>)>,
     /// Settings → Experimental → Request Log's window.
     pub request_log: crate::ui::request_log::RequestLog,
     /// Settings → Experimental → Spam Warnings: the cards showing.
@@ -1172,6 +1179,7 @@ impl RustCord {
             pin_confirm: None,
             stranger_confirm: None,
             friend_nickname: None,
+            person_look: None,
             pin_dms: Default::default(),
             voice_status: None,
             relationship_busy: Default::default(),
@@ -1314,6 +1322,8 @@ impl RustCord {
             hover_prefetch: None,
             perf: Perf { on: std::env::var("RUSTCORD_PERF").is_ok(), ..Default::default() },
             process_viewer: Default::default(),
+            game_front: None,
+            narrator: Default::default(),
             request_log: Default::default(),
             spam_warnings: Default::default(),
             voice_warning: Default::default(),
@@ -1370,6 +1380,7 @@ impl RustCord {
             server_settings_shown: false,
             updater,
             update_confirm: false,
+            update_back: false,
             update_declined: None,
             updating: None,
             corners_rounded: false,
@@ -4304,7 +4315,12 @@ impl RustCord {
     fn hibernation_tick(&mut self, ctx: &egui::Context) {
         let minimized = (self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))) && self.call_popout.is_none();
         let game = self.overlay.foreground_game();
-        let mode = if self.screen == Screen::Main { self.prefs.game_mode } else { GameMode::Off };
+        // Which game it is, for a choice of its own: looked up when it comes to the front.
+        if let Some(front) = game.filter(|g| self.game_front.as_ref().is_none_or(|(of, _)| of != g)) {
+            self.game_front = Some((front, self.overlay_saw(front)));
+        }
+        let exe = self.game_front.as_ref().and_then(|(_, exe)| exe.as_deref());
+        let mode = if self.screen == Screen::Main { crate::hibernate::mode_for(exe, &self.prefs.game_modes, self.prefs.game_mode) } else { GameMode::Off };
         let now = crate::hibernate::Now { mode, tray: self.prefs.tray_saves_memory, minimized, game };
         let outcome = self.hibernate.update(now, |game| self.overlay.game_running(game), Instant::now());
         let away = outcome.view != View::Full;
@@ -5470,12 +5486,19 @@ impl RustCord {
         if let Some(c) = self.rgb_accent() {
             self.theme.accent = c;
         }
+        if !crate::safe_mode::on() {
+            crate::ui::theme_builder::paint_over(&mut self.theme, &self.prefs.own_parts);
+        }
         self.theme.apply(&self.ctx);
         // The font it names, if any (#45).
         let mut fonts = self.theme_report.as_ref().map(|r| r.fonts.clone()).unwrap_or_default();
         // "Use System Font": the desktop's, unless the theme names one.
         if cfg!(target_os = "linux") && self.prefs.desktop_font && fonts.text.is_empty() {
             fonts.text = vec![crate::system_fonts::DESKTOP.into()];
+        }
+        // One picked in the settings goes before a theme's.
+        if !self.prefs.own_font.is_empty() && !crate::safe_mode::on() {
+            fonts.text = vec![self.prefs.own_font.clone()];
         }
         crate::style::use_theme_fonts(&self.ctx, &fonts);
     }
@@ -6917,6 +6940,7 @@ impl eframe::App for RustCord {
         self.rpc_tick();
         self.games_tick();
         self.auto_game_status_tick();
+        self.vencord_extras_tick();
         self.spotify_panel_tick(ctx);
         self.spam_warnings_tick();
         self.saved_tick();
