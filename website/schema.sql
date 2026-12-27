@@ -2,7 +2,8 @@
 -- they connected for it.
 CREATE TABLE IF NOT EXISTS payments (
   id       TEXT    NOT NULL, -- PayPal's transaction number
-  status   TEXT    NOT NULL, -- Completed, Refunded, Reversed or Canceled_Reversal
+  status   TEXT    NOT NULL, -- Pending while PayPal holds it, Completed; Denied, Failed, Expired
+                             -- or Voided; Refunded, Reversed or Canceled_Reversal
   parent   TEXT,             -- for the last three: the number of the donation
   amount   REAL    NOT NULL, -- as paid, in `currency`; less than zero for money that went back
   currency TEXT    NOT NULL,

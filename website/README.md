@@ -97,6 +97,8 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 - Payments through a button count, one-time and monthly ones: PayPal calls a donation the same as
   a purchase through a Buy Now button, so an account that sells things needs a stricter check in
   `lib/paypal.js`. Money sent by friends and payments in a shop don't count.
+- PayPal holds some payments for days or weeks ("Not available yet"). They count from the start, and
+  are taken out again if PayPal cancels them.
 - A refund or a chargeback takes the donation out of the total again.
 - Only payments to the PayPal account of the first donation count. After a move to another
   account, set `receiver` in the rows there are to the new account's merchant ID.

@@ -11,6 +11,10 @@ const RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 // What a payment through a donate button arrives as, a one-time and a monthly one. Whatever
 // else reaches the account, such as money from a friend, is something else and not counted.
 const DONATIONS = new Set(["web_accept", "subscr_payment", "recurring_payment"]);
+// PayPal can hold a payment for days or weeks. The donor has paid by then, so it counts from the
+// start, and no longer if it comes to nothing.
+const PAID = new Set(["Completed", "Pending"]);
+const FAILED = new Set(["Denied", "Failed", "Expired", "Voided"]);
 // What can happen to one later, and whether the money goes or comes back.
 const LATER = new Map([["Refunded", -1], ["Reversed", -1], ["Canceled_Reversal", 1]]);
 const TOP = 10;
@@ -26,8 +30,12 @@ export async function record(env, body) {
   const field = (name) => message.get(name) ?? "";
   const status = field("payment_status");
   const amount = Math.abs(Number(field("mc_gross")));
-  const donation = status === "Completed" && DONATIONS.has(field("txn_type"));
-  if (!field("txn_id") || !(amount > 0) || !(donation || LATER.has(status))) return "ignored";
+  const donation = PAID.has(status) && DONATIONS.has(field("txn_type"));
+  if (!field("txn_id") || !(amount > 0) || !(donation || FAILED.has(status) || LATER.has(status))) {
+    // To see what PayPal calls a payment that didn't count. Nothing about who paid.
+    console.log(`paypal: status "${status}", type "${field("txn_type")}", reason "${field("pending_reason")}"`);
+    return "ignored";
+  }
   if (!(await confirmed(body))) return "invalid";
 
   // Only the account the first donation went to: a genuine message can be about another one.
@@ -48,8 +56,8 @@ export async function record(env, body) {
     .bind(
       field("txn_id"),
       status,
-      donation ? null : field("parent_txn_id"),
-      donation ? amount : amount * LATER.get(status),
+      LATER.has(status) ? field("parent_txn_id") : null,
+      amount * (LATER.get(status) ?? 1),
       field("mc_currency"),
       cents,
       field("receiver_id"),
@@ -75,7 +83,9 @@ export async function summary(db, { names = true } = {}) {
        FROM payments AS gift
        LEFT JOIN later ON later.parent = gift.id
        LEFT JOIN donors ON donors.code = gift.donor
-       WHERE gift.status = 'Completed' ORDER BY gift.received DESC, gift.rowid DESC`,
+       WHERE gift.status = 'Completed' OR (gift.status = 'Pending' AND NOT EXISTS (
+         SELECT 1 FROM payments AS next WHERE next.id = gift.id AND next.status IN ('Completed', 'Denied', 'Failed', 'Expired', 'Voided')))
+       ORDER BY gift.received DESC, gift.rowid DESC`,
     )
     .all();
   const people = new Map();

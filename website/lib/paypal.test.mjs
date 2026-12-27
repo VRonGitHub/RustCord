@@ -81,10 +81,19 @@ assert.deepEqual(asked, [["https://ipnpb.paypal.com/cgi-bin/webscr", `cmd=_notif
 assert.equal(await send(raw), 200);
 assert.deepEqual(await counted(), { count: 1, unnamed: 1, total: 5 }, "the same message twice is one donation");
 
-// Pending first, then completed, under the same number.
-assert.equal(await send(donation("B", "3.10", "USD", { payment_status: "Pending" })), 200);
-assert.equal((await counted()).count, 1);
+// Held at first, then completed, under the same number: one donation all along. And in any order.
+const held = { payment_status: "Pending", pending_reason: "paymentreview" };
+assert.equal(await send(donation("B", "3.10", "USD", held)), 200);
+assert.deepEqual(await counted(), { count: 2, unnamed: 2, total: 8.1 });
 await send(donation("B", "3.10"));
+assert.deepEqual(await counted(), { count: 2, unnamed: 2, total: 8.1 });
+await send(donation("B", "3.10", "USD", held));
+assert.deepEqual(await counted(), { count: 2, unnamed: 2, total: 8.1 });
+
+// Held, and then PayPal cancels it.
+await send(donation("B2", "7.00", "USD", held));
+assert.equal((await counted()).total, 15.1);
+await send(donation("B2", "7.00", "USD", { payment_status: "Denied" }));
 assert.deepEqual(await counted(), { count: 2, unnamed: 2, total: 8.1 });
 
 // Not donations.
@@ -189,6 +198,20 @@ await env.DB.prepare("DELETE FROM payments WHERE id = 'P'").run();
 const cat = await (await join("300", "discord.gg/ad")).code();
 assert.equal(await send(donation("M", "1.00", "USD", { custom: cat })), 200);
 assert.deepEqual((await donors())[300], ["", null, `refused: 404 {"code":10007}`]);
+
+// A donation PayPal holds for longer than the week whoever doesn't donate is kept.
+const gus = await (await join("310", "Gus")).code();
+discord["PUT /guilds/7/members/310"] = [201, {}];
+await send(donation("S", "9.00", "USD", { ...held, custom: gus }));
+assert.deepEqual([(await donors())[310], (await shown()).names[0]], [["Gus", null, "given"], "Gus"]);
+await env.DB.prepare("UPDATE donors SET started = started - 700000 WHERE discord = '310'").run();
+await (await join("320", "Hal")).code();
+const before = calls().length;
+await send(donation("S", "9.00", "USD", { custom: gus }));
+assert.equal(calls().length, before, "the role is given once");
+assert.deepEqual((await shown()).top[0], { name: "Ann", amount: 12 });
+assert.deepEqual((await shown()).top[1], { name: "Gus", amount: 9 });
+await env.DB.prepare("DELETE FROM payments WHERE id = 'S'").run();
 
 // A second donation, a refund of one, and a code nobody has.
 const again = await (await join("100", "Ann B.")).code();
