@@ -146,7 +146,9 @@ pub const OPENGL: &str = "--opengl";
 /// it is passed [`REPLACE_RUNNING`], and `more`.
 pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Result<()> {
     // (A restart isn't a sign-in: the new window doesn't start in the tray.)
-    let mut args: Vec<String> = std::env::args().skip(1).filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING && !more.contains(&a.as_str())).collect();
+    // (Nor is it for the link this one was started with, whose words count for nothing.)
+    let given: Vec<String> = if crate::deep_links::of_this_launch().is_some() { Vec::new() } else { std::env::args().skip(1).collect() };
+    let mut args: Vec<String> = given.into_iter().filter(|a| a != crate::autostart::START_MINIMIZED && a != REPLACE_RUNNING && !more.contains(&a.as_str())).collect();
     // On Windows the new RustCord would otherwise ask this one to show its
     // window and end (see `main`).
     if cfg!(windows) {
@@ -169,7 +171,7 @@ pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Resul
 pub fn single_instance() -> bool {
     !cfg!(debug_assertions)
         && std::env::var_os("RUSTCORD_KEEP_OTHERS").is_none()
-        && !std::env::args().any(|a| a == "--demo")
+        && !crate::deep_links::flag("--demo")
 }
 
 /// Where the system keeps saved logins (the `keyring` crate's store), as the
@@ -361,6 +363,8 @@ pub struct RustCord {
     pub settings_tab: SettingsTab,
     pub shortcuts_open: bool,
     pub toasts: crate::ui::toast::Toasts,
+    /// RustCord had the keyboard last frame.
+    was_focused: bool,
 
     pub config_dir: Option<std::path::PathBuf>,
     /// Most recently used emoji first.
@@ -1338,6 +1342,7 @@ impl RustCord {
             updating: None,
             corners_rounded: false,
             backdrop_asked: None,
+            was_focused: false,
             backdrop_checked: None,
             see_through: false,
             native_frame,
@@ -1639,6 +1644,33 @@ impl RustCord {
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.window_hidden = false;
+    }
+
+    /// Follow the `discord://` link a browser handed over, if one waits (see
+    /// `deep_links`): as the account loads, and later as the window comes to
+    /// the front for it.
+    fn follow_left_link(&mut self) {
+        // (Signed out it waits for the login, for a minute.)
+        if self.screen != Screen::Main || self.store.me_id().is_none() {
+            return;
+        }
+        let Some(link) = crate::deep_links::take() else { return };
+        log::info!("links: following a discord:// link");
+        let ctx = self.ctx.clone();
+        self.close_settings(&ctx);
+        if !self.open_in_app(&link, None) {
+            self.toast(crate::i18n::tr("RustCord can't open this link."), true);
+        }
+    }
+
+    /// Settings → System → "Open Discord Links in RustCord".
+    pub(crate) fn set_discord_links(&mut self, on: bool) {
+        if crate::deep_links::set(on, &mut self.prefs.discord_links_before) {
+            self.prefs.discord_links = on;
+        } else {
+            self.toast(crate::i18n::tr("Your system didn't accept the change."), true);
+        }
+        self.save_prefs();
     }
 
     /// "Use Windows' Title Bar": Windows' own title bar and frame, or
@@ -2812,6 +2844,7 @@ impl RustCord {
                     self.backend.send(Command::SubscribeGuild(guild));
                 }
                 self.dev_view_after_ready();
+                self.follow_left_link();
                 self.warm_up();
                 self.voice_after_ready();
                 // Your own card (account menu, popouts) opens complete.
@@ -5642,6 +5675,7 @@ impl RustCord {
         let own = self.own_transparency();
         let material = match () {
             _ if ui_theme => Material::Acrylic,
+            _ if own && self.prefs.window_blur && self.prefs.window_blur_soft => Material::Soft,
             _ if own && self.prefs.window_blur => Material::Blurred,
             _ if own => Material::Clear,
             _ => self.prefs.see_through_material,
@@ -5711,6 +5745,11 @@ impl RustCord {
         let own = self.own_transparency() && self.see_through;
         let percent = if own { self.prefs.window_transparency } else { self.prefs.glass_transparency };
         self.theme.glass_clear = (percent / 100.0).clamp(0.0, 1.0);
+        // Text has to stay readable over a wallpaper: a bright one behind a
+        // dark theme shows through less (and a dark one behind a light theme).
+        if let (Some(average), None, false) = (self.theme_extra.wallpaper_average, &self.theme.theme_glass, own) {
+            self.theme.glass_clear *= crate::wallpaper_filter::readable_share(average, self.theme.light);
+        }
         crate::style::outline_text(if own { self.theme.glass_clear } else { 0.0 }, self.theme.light);
     }
 
@@ -6229,6 +6268,16 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     if let Ok(mut q) = DEV_SYNTH.lock() {
         raw.events.append(&mut q);
     }
+    // `shot C:\shots\frame.raw`: the frame asked for with it, as its width
+    // and height (32-bit little-endian) and its RGBA pixels. (A picture of
+    // the window through Windows is an old one while the screens sleep.)
+    static SHOT: Mutex<Option<String>> = Mutex::new(None);
+    let frame = raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None });
+    if let Some((image, to)) = frame.and_then(|i| Some((i, SHOT.lock().ok()?.take()?))) {
+        let mut bytes: Vec<u8> = image.size.iter().flat_map(|side| (*side as u32).to_le_bytes()).collect();
+        bytes.extend(image.pixels.iter().flat_map(|p| p.to_array()));
+        let _ = std::fs::write(&to, bytes);
+    }
     let path = std::env::temp_dir().join("rustcord-dev-input.txt");
     let Ok(mut q) = QUEUE.lock() else { return };
     if q.is_empty() {
@@ -6362,6 +6411,12 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         ("send", _) => dev_action(DevAction::Send(rest.to_string())),
         // `voice-message 3`: the open channel's microphone button held for 3 s (VoiceMessages).
         ("voice-message", [secs, ..]) => dev_action(DevAction::VoiceMessage(*secs)),
+        ("shot", _) => {
+            if let Ok(mut to) = SHOT.lock() {
+                *to = Some(rest.trim().to_string());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
+        }
         // `drop C:\shots\pic.png`: that file dropped onto the window.
         ("drop", _) => raw.dropped_files.push(egui::DroppedFile { path: Some(rest.trim().into()), ..Default::default() }),
         _ => {}
@@ -6711,7 +6766,13 @@ impl eframe::App for RustCord {
         // (perf measurements with another window in front).
         static ALWAYS_ANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
-        crate::ui::set_animating(always || ctx.input(|i| i.focused));
+        let focused = ctx.input(|i| i.focused);
+        // (A `discord://` link brings the window to the front.)
+        if focused && !std::mem::replace(&mut self.was_focused, focused) {
+            self.follow_left_link();
+        }
+        self.was_focused = focused;
+        crate::ui::set_animating(always || focused);
         self.rgb_tick(ctx);
         // Your place goes to disk 2 s after it last changed (and on exit).
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {

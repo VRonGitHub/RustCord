@@ -865,6 +865,14 @@ pub struct LocalPrefs {
     /// is blurred.
     pub window_transparency: f32,
     pub window_blur: bool,
+    /// Windows' lighter blur instead of its strong one.
+    pub window_blur_soft: bool,
+    /// `discord://` links open in RustCord, and what the system opened them
+    /// with before (see `deep_links`).
+    pub discord_links: bool,
+    pub discord_links_before: Option<String>,
+    /// The message box's buttons that show.
+    pub box_buttons: BoxButtons,
     /// Write the theme you pick to your Discord account too.
     pub sync_theme: bool,
     /// A send button in the message box.
@@ -1083,6 +1091,10 @@ impl Default for LocalPrefs {
             see_through_material: Default::default(),
             window_transparency: 0.0,
             window_blur: true,
+            window_blur_soft: false,
+            discord_links: false,
+            discord_links_before: None,
+            box_buttons: BoxButtons::default(),
             sync_theme: true,
             send_button: false,
             ctrl_enter_send: false,
@@ -1163,6 +1175,24 @@ pub fn load_prefs(dir: Option<&Path>) -> LocalPrefs {
         prefs.whats_new_seen = crate::ui::whats_new::VERSION.into();
     }
     prefs
+}
+
+/// The buttons at the right end of the message box, each shown unless it is
+/// switched off (Settings → Messaging).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct BoxButtons {
+    pub gift: bool,
+    pub gif: bool,
+    pub sticker: bool,
+    pub emoji: bool,
+    pub apps: bool,
+}
+
+impl Default for BoxButtons {
+    fn default() -> Self {
+        Self { gift: true, gif: true, sticker: true, emoji: true, apps: true }
+    }
 }
 
 /// The saved "Use Windows' Title Bar", read before the window is made (the

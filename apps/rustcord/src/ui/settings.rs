@@ -651,7 +651,7 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"] } else { &["Game Mode", "Custom Keybinds", "Default Keybinds"] };
+const SYSTEM_SECTIONS: &[&str] = &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
@@ -2783,6 +2783,22 @@ impl RustCord {
             self.prefs.send_button = v;
             self.save_prefs();
         }
+        let mut buttons = self.prefs.box_buttons;
+        for (label, shown) in [
+            ("Show gift button", &mut buttons.gift),
+            ("Show GIF button", &mut buttons.gif),
+            ("Show sticker button", &mut buttons.sticker),
+            ("Show emoji button", &mut buttons.emoji),
+            ("Show Apps button", &mut buttons.apps),
+        ] {
+            if let Some(v) = toggle_row(ui, t, label, "", *shown) {
+                *shown = v;
+            }
+        }
+        if buttons != self.prefs.box_buttons {
+            self.prefs.box_buttons = buttons;
+            self.save_prefs();
+        }
         let ctrl_title = if cfg!(target_os = "macos") { "Send with Cmd + Enter" } else { "Send with Ctrl + Enter" };
         let ctrl_note = if cfg!(target_os = "macos") { "Cmd + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." } else { "Ctrl + Enter sends and Enter starts a new line, so the Enter that confirms an IME candidate never sends." };
         if let Some(v) = toggle_row(ui, t, ctrl_title, ctrl_note, self.prefs.ctrl_enter_send) {
@@ -3115,10 +3131,9 @@ impl RustCord {
     }
 
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
-        // Discord's General: what the title bar's X does (not on macOS).
-        let general = usize::from(cfg!(any(windows, target_os = "linux")));
-        if general == 1 {
-            section(ui, t, 0, "General");
+        section(ui, t, 0, "General");
+        // Discord's: what the title bar's X does (not on macOS).
+        if cfg!(any(windows, target_os = "linux")) {
             #[cfg(any(windows, target_os = "linux"))]
             self.startup_rows(ui, t);
             if self.tray_available() {
@@ -3142,7 +3157,12 @@ impl RustCord {
                 }
             }
         }
-        section(ui, t, general, "Game Mode");
+        if crate::deep_links::available() {
+            if let Some(v) = toggle_row(ui, t, "Open Discord Links in RustCord", "Invites and other discord:// links open here when your browser offers to open the app. Turn it off and they open as they did before.", self.prefs.discord_links) {
+                self.set_discord_links(v);
+            }
+        }
+        section(ui, t, 1, "Game Mode");
         const MODES: [GameMode; 3] = [GameMode::Off, GameMode::Blank, GameMode::Text];
         let current = MODES.iter().position(|m| *m == self.prefs.game_mode).unwrap_or(0);
         let desc = "What RustCord shows while a game is open, so that it leaves more of your PC to the game. Blank is an empty window until you click it. One chat shows names and messages only, without pictures or effects; pick the chat at its top. Calls, sounds and notifications keep working.";
@@ -3155,7 +3175,7 @@ impl RustCord {
             self.save_prefs();
         }
 
-        section(ui, t, general + 1, "Custom Keybinds");
+        section(ui, t, 2, "Custom Keybinds");
         note(ui, t, "Keybinds are custom keyboard shortcuts that let you perform specific actions without needing to click through menus. The Push to Talk shortcut works in any app.");
         if let Some(v) = toggle_row(ui, t, "Push to Talk", "Send your microphone only while the shortcut is held (Voice & Video → Input Mode).", self.voice_ui.prefs.push_to_talk) {
             self.voice_ui.prefs.push_to_talk = v;
@@ -3170,7 +3190,7 @@ impl RustCord {
             note(ui, t, "These shortcuts work in any app.");
         }
 
-        section(ui, t, general + 2, "Default Keybinds");
+        section(ui, t, 3, "Default Keybinds");
         use super::shortcuts::{group_note, groups, hint, key_text, shortcut_combos, COMBOS_TOGGLE, MAC};
         note(ui, t, &crate::i18n::trf("RustCord's built-in keyboard shortcuts. {keys} shows them anywhere.", &[("keys", &hint(COMBOS_TOGGLE, MAC))]));
         note(ui, t, "Click a shortcut's keys to change them, or × to remove them; Reset puts the built-in ones back.");
@@ -3702,8 +3722,8 @@ impl RustCord {
             let desc = match Material::CHOICES[current] {
                 Material::Mica => "Your desktop wallpaper, blurred and tinted: the windows behind RustCord don't show. Windows turns it plain while another window is in use.",
                 Material::MicaAlt => "Mica with more of your wallpaper's colour, as Windows' tabbed windows have it. Windows turns it plain while another window is in use.",
-                // (The last two are the window transparency slider's, never picked here.)
-                Material::Acrylic | Material::Blurred | Material::Clear => "What is behind RustCord, other windows included, blurred.",
+                // (The last three are the window transparency slider's, never picked here.)
+                Material::Acrylic | Material::Blurred | Material::Soft | Material::Clear => "What is behind RustCord, other windows included, blurred.",
             };
             let names = Material::CHOICES.map(Material::name);
             // (The window follows on the next frame, see `sync_backdrop`.)
@@ -3760,8 +3780,9 @@ impl RustCord {
             return;
         }
         if cfg!(windows) {
-            if let Some(on) = toggle_row(ui, t, "Blur what is behind", "Text is easier to read over a blurred background. Off shows it sharp.", self.prefs.window_blur) {
-                self.prefs.window_blur = on;
+            let now = if !self.prefs.window_blur { 0 } else if self.prefs.window_blur_soft { 1 } else { 2 };
+            if let Some(i) = choice_row(ui, t, "window_blur", "Blur what is behind", "Text is easier to read over a blurred background. Windows has these two strengths.", &["Off", "Light", "Strong"], now) {
+                (self.prefs.window_blur, self.prefs.window_blur_soft) = (i > 0, i == 1);
                 self.save_prefs();
             }
         } else if !self.window_see_through() {

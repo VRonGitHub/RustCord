@@ -28,7 +28,7 @@ pub fn started_minimized() -> bool {
 #[cfg(windows)]
 pub use win::{opens_at_login, set};
 #[cfg(target_os = "linux")]
-pub use linux::{opens_at_login, set};
+pub use linux::{opens_at_login, quoted as exec_word, set};
 
 /// The sign-in entry's command for `exe`.
 #[cfg(any(windows, test))]
@@ -174,7 +174,7 @@ mod linux {
     /// `exe` as an `Exec=` line's first word: quoted, with what the Desktop
     /// Entry Specification wants escaped inside quotes, then once more as
     /// every value of the file (and `%`, which starts a field code).
-    fn quoted(exe: &str) -> String {
+    pub fn quoted(exe: &str) -> String {
         let mut out = String::from("\"");
         for c in exe.chars() {
             match c {

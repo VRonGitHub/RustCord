@@ -38,6 +38,7 @@ mod browser_locale;
 mod compress;
 mod dates;
 mod decompress;
+mod deep_links;
 mod demo;
 mod desktop_icon;
 mod diagnostics;
@@ -125,7 +126,7 @@ fn main() -> eframe::Result<()> {
     linux::prefer_x11();
     // The uninstaller's "delete my saved login": end every saved session at
     // Discord and forget it, with no window.
-    if std::env::args().any(|a| a == "--logout-all") {
+    if deep_links::flag("--logout-all") {
         accounts::log_out_all();
         return Ok(());
     }
@@ -136,9 +137,14 @@ fn main() -> eframe::Result<()> {
     // or a demo, test window or developer build replaces it or runs beside
     // it as before (see `app::single_instance` and
     // `diagnostics::close_other_instances`).
+    // (A `discord://` link this launch was made for goes with it: left for
+    // the one running, or for this one if none is.)
+    if let Some(Some(link)) = deep_links::of_this_launch() {
+        deep_links::leave(&link);
+    }
     #[cfg(windows)]
     if app::single_instance()
-        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !deep_links::flag(app::REPLACE_RUNNING)
         && !autostart::started_minimized()
         && tray::ask_other_to_show()
     {
@@ -146,7 +152,7 @@ fn main() -> eframe::Result<()> {
     }
     #[cfg(target_os = "linux")]
     if app::single_instance()
-        && !std::env::args().any(|a| a == app::REPLACE_RUNNING)
+        && !deep_links::flag(app::REPLACE_RUNNING)
         && !autostart::started_minimized()
         && linux::ask_other_to_show()
     {
@@ -159,8 +165,10 @@ fn main() -> eframe::Result<()> {
     diagnostics::close_other_instances();
     diagnostics::idle::start();
     i18n::init();
-    let demo = std::env::args().any(|a| a == "--demo");
-    if std::env::args().any(|a| a == app::OPENGL) {
+    #[cfg(target_os = "macos")]
+    deep_links::mac::listen();
+    let demo = deep_links::flag("--demo");
+    if deep_links::flag(app::OPENGL) {
         eframe::OPENGL.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     // The graphics card, the network thread and the saved login's session

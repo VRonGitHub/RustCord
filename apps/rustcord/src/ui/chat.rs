@@ -7121,13 +7121,16 @@ impl RustCord {
                     // (In the narrowest panels Translate and then Gift go too:
                     // the text needs their room.)
                     let mic_room = if mic { super::voice_message::ROOM } else { 0.0 };
-                    let mut buttons = if condensed { 2.0 } else { 4.0 } + if self.prefs.send_button { 1.0 } else { 0.0 };
+                    // (Each can be switched off in Settings → Messaging.)
+                    let show = self.prefs.box_buttons;
+                    let (gifs, stickers) = (show.gif && !condensed, show.sticker && !condensed);
+                    let mut buttons = [gifs, stickers, show.emoji, show.apps, self.prefs.send_button].into_iter().filter(|shown| *shown).count() as f32;
                     let mut fits = |wanted: bool| {
                         let fits = wanted && ui.available_width() - ((buttons + 1.0) * 40.0 + 12.0) - mic_room >= COMPOSER_TEXT_MIN;
                         buttons += if fits { 1.0 } else { 0.0 };
                         fits
                     };
-                    let gifts = fits(true);
+                    let gifts = fits(show.gift);
                     let translate = fits(translate);
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0) - mic_room).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
@@ -7266,8 +7269,9 @@ impl RustCord {
                     edit.rect = edit.rect.intersect(scrolled.inner_rect);
 
                     // One of the right-hand buttons: 32 px wide, the full row tall.
-                    let button = |ui: &mut Ui, first: bool| {
-                        if !first {
+                    let mut first = true;
+                    let mut button = |ui: &mut Ui| {
+                        if !std::mem::take(&mut first) {
                             ui.add_space(8.0);
                         }
                         let (r, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
@@ -7281,15 +7285,15 @@ impl RustCord {
 
                     // Gift button: a gift box (opens Nitro gifting).
                     if gifts {
-                        let (r, b) = button(ui, true);
+                        let (r, b) = button(ui);
                         let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                         super::compose_tools::paint_gift(ui.painter(), r.center(), c);
                         gift = b.on_hover_text(crate::i18n::tr("Send a gift")).clicked();
                     }
 
-                    if !condensed {
+                    if gifs {
                         // GIF button: Discord's outlined "GIF" glyph.
-                        let (r, b) = button(ui, !gifts);
+                        let (r, b) = button(ui);
                         expr_buttons = expr_buttons.union(r);
                         let open = self.expression_open(ch, crate::features::ExpressionTab::Gifs);
                         let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -7307,9 +7311,10 @@ impl RustCord {
                         if b.clicked() {
                             gif_at = Some(r.right_top());
                         }
+                    }
 
-                        // Sticker button.
-                        let (r, b) = button(ui, false);
+                    if stickers {
+                        let (r, b) = button(ui);
                         expr_buttons = expr_buttons.union(r);
                         let open = self.expression_open(ch, crate::features::ExpressionTab::Stickers);
                         let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
@@ -7319,32 +7324,35 @@ impl RustCord {
                         }
                     }
 
-                    // Emoji button.
-                    let (r, b) = button(ui, condensed && !gifts);
-                    expr_buttons = expr_buttons.union(r);
-                    let open = self.expression_open(ch, crate::features::ExpressionTab::Emoji);
-                    let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(20.0), c);
-                    if b.on_hover_text(crate::i18n::tr("Select emoji")).clicked() {
-                        emoji_at = Some(r.right_top());
+                    if show.emoji {
+                        let (r, b) = button(ui);
+                        expr_buttons = expr_buttons.union(r);
+                        let open = self.expression_open(ch, crate::features::ExpressionTab::Emoji);
+                        let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(20.0), c);
+                        if b.on_hover_text(crate::i18n::tr("Select emoji")).clicked() {
+                            emoji_at = Some(r.right_top());
+                        }
                     }
 
                     // Apps button (Discord's app launcher: the command list).
-                    let (r, b) = button(ui, false);
-                    let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
-                    super::compose_tools::paint_apps(ui.painter(), r.center(), c);
-                    apps = b.on_hover_text(crate::i18n::tr("Apps")).clicked();
+                    if show.apps {
+                        let (r, b) = button(ui);
+                        let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        super::compose_tools::paint_apps(ui.painter(), r.center(), c);
+                        apps = b.on_hover_text(crate::i18n::tr("Apps")).clicked();
+                    }
                     if recording {
                         // The strip takes the text's place (with its margins, the row's full
                         // height) and the buttons up to here, which stay hidden, as on mobile.
                         ui.set_clip_rect(clip);
-                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, 17.0)).with_max_x(r.right()));
+                        self.voice_message_strip(ui, edit.rect.expand2(vec2(4.0, 17.0)).with_max_x(ui.cursor().left()));
                     }
                     if mic {
                         self.voice_message_button(ui, ch);
                     }
                     if self.prefs.send_button {
-                        let (r, b) = button(ui, false);
+                        let (r, b) = button(ui);
                         // (Attachments alone can be sent too, #385.)
                         let ready = !draft.trim().is_empty() || has_uploads;
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));

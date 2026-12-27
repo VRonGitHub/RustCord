@@ -2768,6 +2768,13 @@ async fn fetch_wallpaper(client: &reqwest::Client, url: &str, backdrop: rencord:
         let bytes = tokio::fs::read(own).await.map_err(|e| e.to_string())?;
         return prepare_wallpaper(bytes, backdrop, view).await;
     }
+    // (A picture the theme carries in itself.)
+    if let Some((_, inline)) = url.strip_prefix("data:image/").and_then(|data| data.split_once(";base64,")) {
+        use base64::Engine;
+        let text: String = inline.split_whitespace().collect();
+        let bytes = base64::engine::general_purpose::STANDARD_NO_PAD.decode(text.trim_end_matches('=')).map_err(|e| e.to_string())?;
+        return prepare_wallpaper(bytes, backdrop, view).await;
+    }
     if !url.starts_with("https://") {
         return Err("only https:// pictures are loaded".into());
     }
@@ -2827,9 +2834,12 @@ async fn prepare_wallpaper(bytes: Vec<u8>, backdrop: rencord::theme::Backdrop, v
         crate::net_images::survive_panic("wallpaper", || {
             let picture = crate::net_images::decode_limited(&bytes).map_err(|e| format!("not a picture RustCord can show ({e})"))?;
             let (w, h) = WALLPAPER_MAX_SIZE;
-            let picture = if picture.width() > w || picture.height() > h { picture.resize(w, h, image::imageops::FilterType::Triangle) } else { picture };
+            let texture = crate::wallpaper_filter::is_texture(picture.width(), picture.height());
+            let picture = if !texture && (picture.width() > w || picture.height() > h) { picture.resize(w, h, image::imageops::FilterType::Triangle) } else { picture };
+            let rgba = picture.into_rgba8();
+            let rgba = if texture { crate::wallpaper_filter::tiled(&rgba, view.map(|side| side as u32), (w, h)) } else { rgba };
             // (The theme's blur, once here rather than on every frame.)
-            let rgba = crate::wallpaper_filter::apply(picture.into_rgba8(), backdrop, view);
+            let rgba = crate::wallpaper_filter::apply(rgba, backdrop, view);
             let average = crate::wallpaper_filter::average(&rgba);
             let size = [rgba.width() as usize, rgba.height() as usize];
             Ok((crate::net_images::rgba_into_image(size, rgba.into_raw()), average))
