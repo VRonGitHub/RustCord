@@ -873,6 +873,10 @@ pub struct RustCord {
     pub search_sort: discord::http::SearchSort,
     /// Discord's search Filters window, while it's open.
     pub search_filters: Option<crate::ui::search::SearchFilters>,
+    /// The server or DM the search box and its results belong to, and the
+    /// searches left behind in others: each comes back with its place.
+    pub search_at: Option<Id>,
+    pub searches_left: Vec<crate::ui::search::SearchLeft>,
     pub profiles: HashMap<(Id, Option<Id>), Result<discord::model::UserProfile, String>>,
     /// [`Self::profiles`] in the order they came, for [`PROFILES_KEPT`].
     profile_order: std::collections::VecDeque<(Id, Option<Id>)>,
@@ -1159,6 +1163,8 @@ impl RustCord {
             search_sent: None,
             search_sort: Default::default(),
             search_filters: None,
+            search_at: None,
+            searches_left: Vec::new(),
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             nav_current: None,
@@ -1903,7 +1909,7 @@ impl RustCord {
         self.christmas = false;
         self.whats_new = false;
         self.badges_view = None;
-        self.search = None;
+        self.forget_searches();
         self.share_picker = None;
         self.channel_drag = None;
         self.member_drag = None;
@@ -2403,6 +2409,9 @@ impl RustCord {
                     let listed: Vec<(Id, Id)> = result.as_ref().map(|(_, list)| list.iter().map(|m| (m.channel_id, m.id)).collect()).unwrap_or_default();
                     self.search = Some((query, Some(result)));
                     self.ask_listed_scans(&listed);
+                } else {
+                    // Its server or DM was left while it was on its way.
+                    self.search_result_left(query, &filters, result);
                 }
             }
             Event::Info(text) => self.toast(text, false),
@@ -3410,6 +3419,7 @@ impl RustCord {
         }
         let changed = self.current_channel != channel;
         self.current_channel = channel;
+        self.search_follow(channel);
         if let Some(c) = channel {
             // What is already loaded there is asked about now (as Discord web
             // does on opening a channel).

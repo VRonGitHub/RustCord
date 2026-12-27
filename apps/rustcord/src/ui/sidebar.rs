@@ -65,7 +65,6 @@ impl RustCord {
     /// show, and how long until the first of them stops counting. Like
     /// Vencord's, people you've blocked don't count.
     fn typing_indicator(&self, channel: Id, selected: bool, muted: bool) -> Option<(String, std::time::Duration)> {
-        const TYPING_FOR: std::time::Duration = std::time::Duration::from_secs(10);
         let plugin = self.rencord.enabled(rencord::plugins::ui_plugins::TYPING_INDICATOR_ID)?;
         if (muted && !plugin.settings.bool("includeMutedChannels")) || (selected && !plugin.settings.bool("includeCurrentChannel")) {
             return None;
@@ -91,7 +90,23 @@ impl RustCord {
         };
         Some((tip, ends))
     }
+
+    /// Whether `user` (anyone, for a group's own picture) is typing in
+    /// `channel`, and for how long that still counts. Not you, and nobody
+    /// you've blocked.
+    pub(super) fn typing_in(&self, channel: Id, user: Option<Id>) -> Option<std::time::Duration> {
+        let typists = self.store.typing.get(&channel)?;
+        let me = self.store.me_id();
+        typists
+            .iter()
+            .filter(|t| user.is_none_or(|u| t.user == u) && Some(t.user) != me && !self.store.relationships.get(&t.user).is_some_and(|r| r.kind == 2))
+            .filter_map(|t| TYPING_FOR.checked_sub(t.since.elapsed()))
+            .max()
+    }
 }
+
+/// How long someone counts as typing after Discord last said so.
+const TYPING_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Discord's server-rail tooltip: a dark bubble with an arrow, right of the
 /// icon (under it, with the server list along the top), shown straight away
@@ -342,6 +357,8 @@ struct IconArgs<'a> {
     label: &'a str,
     /// Someone is in one of its voice channels (Discord's speaker badge).
     voice: bool,
+    /// One of its events is on now (Discord's calendar badge; voice comes first).
+    event: bool,
 }
 
 /// Discord's grey tile behind Favourites and icon-less servers (Home has its own, see `home_button.rs`).
@@ -488,6 +505,9 @@ fn rail_badge(ui: &Ui, t: &Theme, icon: Rect, count: u32) {
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
+/// Discord's calendar for an event that is on, in white.
+const EVENT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" fill-rule="evenodd" clip-rule="evenodd" d="M7 1a1 1 0 0 1 1 1v.75c0 .14.11.25.25.25h7.5c.14 0 .25-.11.25-.25V2a1 1 0 1 1 2 0v.75c0 .14.11.25.25.25H19a3 3 0 0 1 3 3 1 1 0 0 1-1 1H3a1 1 0 0 1-1-1 3 3 0 0 1 3-3h.75c.14 0 .25-.11.25-.25V2a1 1 0 0 1 1-1ZM2 10a1 1 0 0 1 1-1h18a1 1 0 0 1 1 1v9a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-9Zm3.5 2a.5.5 0 0 0-.5.5v3c0 .28.22.5.5.5h3a.5.5 0 0 0 .5-.5v-3a.5.5 0 0 0-.5-.5h-3Z"/></svg>"##;
+
 /// Discord's mention-badge red (--status-danger in the refresh).
 const BADGE_RED: Color32 = Color32::from_rgb(210, 45, 57);
 
@@ -546,13 +566,19 @@ fn server_icon(ui: &mut Ui, t: &Theme, a: IconArgs) -> Response {
     };
     rail_pill(ui, t, rect, icon_rect, pill);
     rail_badge(ui, t, icon_rect, a.mentions);
-    if a.voice {
+    if a.voice || a.event {
         // 16 px dark circle in the top-right corner, cut out of the icon.
         let c = pos2(icon_rect.right() - 8.0, icon_rect.top() + 8.0);
         let ring = super::theme_surface_color(ui.ctx(), c, super::surface::FRAME, t, t.bg_tertiary);
         ui.painter().circle_filled(c, 10.0, ring);
         ui.painter().circle_filled(c, 8.0, Color32::from_rgb(28, 27, 29));
-        ui.painter().text(c, Align2::CENTER_CENTER, icon::VOICE, icon_font(11.0), Color32::WHITE);
+        if a.voice {
+            ui.painter().text(c, Align2::CENTER_CENTER, icon::VOICE, icon_font(11.0), Color32::WHITE);
+        } else {
+            egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://rail-event.svg".into(), bytes: EVENT_SVG.as_bytes().into() })
+                .fit_to_exact_size(vec2(12.0, 12.0))
+                .paint_at(ui, Rect::from_center_size(c, vec2(12.0, 12.0)));
+        }
     }
     resp
 }
@@ -1051,7 +1077,7 @@ impl RustCord {
                 )
             });
             let name = j.name.clone();
-            let r = server_icon(ui, t, IconArgs { home: false, selected: self.current_guild == Some(g), unread: false, mentions: 0, url, label: &acronym(&name), voice: false });
+            let r = server_icon(ui, t, IconArgs { home: false, selected: self.current_guild == Some(g), unread: false, mentions: 0, url, label: &acronym(&name), voice: false, event: false });
             if self.store.join_requests.get(&g).is_some_and(|q| q.status == "REJECTED") {
                 // Discord's lower badge: a red ✕ in the icon's corner.
                 let rest = axis.icon(r.rect);
@@ -1145,6 +1171,7 @@ impl RustCord {
                         url: None,
                         label: "",
                         voice: false,
+                        event: false,
                     },
                 );
                 if rail_tip(home, &t, crate::i18n::tr("Direct Messages")).clicked() {
@@ -1182,6 +1209,7 @@ impl RustCord {
                             },
                             label: &acronym(&name),
                             voice: false,
+                            event: false,
                         },
                     );
                     let r = rail_tip(r, &t, &name);
@@ -1207,6 +1235,7 @@ impl RustCord {
                             url: None,
                             label: icon::STAR,
                             voice: false,
+                            event: false,
                         },
                     );
                     let fav = rail_tip(fav, &t, crate::i18n::tr("Favourites"));
@@ -1284,6 +1313,7 @@ impl RustCord {
                                     url,
                                     label: &letters,
                                     voice: shown && in_voice.contains(g),
+                                    event: shown && self.store.event_on(*g),
                                 },
                             );
                             if mentions > 0 {
@@ -1360,6 +1390,7 @@ impl RustCord {
                                     url,
                                     label: &letters,
                                     voice: shown && in_voice.contains(g),
+                                    event: shown && self.store.event_on(*g),
                                 },
                             );
                             if mentions > 0 {
@@ -1609,6 +1640,7 @@ impl RustCord {
                                 url,
                                 label: &letters,
                                 voice: in_voice.contains(g),
+                                event: self.store.event_on(*g),
                             },
                         );
                         let r = r.interact(Sense::drag());
@@ -3087,8 +3119,13 @@ impl RustCord {
             if let Some(deco) = recipient.and_then(|u| super::decoration_uri(u, resp.hovered())) {
                 egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
             }
-            if let Some(u) = recipient {
-                paint_status_dot(ui, av.right_bottom() - vec2(4.0, 4.0), 5.0, self.store.dot_status(u.id), super::over(t.bg_secondary, bg));
+            let ring = super::over(t.bg_secondary, bg);
+            if let Some(left) = self.typing_in(id, recipient.map(|u| u.id)) {
+                // (In a group Discord's pill is the green of someone online.)
+                let status = recipient.map_or("online", |u| self.store.status_of(u.id));
+                super::typing_dots::paint_status(ui, av.right_bottom() - vec2(4.0, 4.0), status, ring, left);
+            } else if let Some(u) = recipient {
+                paint_status_dot(ui, av.right_bottom() - vec2(4.0, 4.0), 5.0, self.store.dot_status(u.id), ring);
             }
             // Discord: 16 px medium at 52 px (12 past the avatar), white when
             // hovered, selected or unread.

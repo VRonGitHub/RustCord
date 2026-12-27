@@ -1730,7 +1730,9 @@ impl RustCord {
         // The search box (for its list of filters) and a row picked with the keyboard.
         // (Ctrl+F focuses it by this id: see shortcuts.rs.)
         let search_id = egui::Id::new("chat_search_input");
-        let mut search_bar: Option<(Rect, Option<usize>)> = None;
+        let mut search_bar: Option<(Rect, Option<(usize, bool)>)> = None;
+        // Someone's name or face at the top of a DM with them.
+        let mut open_person = false;
         let mut open_notify: Option<Rect> = None;
         let mut show_setup: Option<bool> = None;
         let mut edit_group = false;
@@ -1796,6 +1798,10 @@ impl RustCord {
                             let (r, _) = ui.allocate_exact_size(vec2(20.0, 24.0), Sense::hover());
                             let r = Rect::from_center_size(r.center(), vec2(20.0, 20.0));
                             let other = channel.recipients.first().filter(|_| is_dm);
+                            if other.is_some() {
+                                let face = ui.interact(r, egui::Id::new("dm_header_face"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                                open_person |= face.clicked();
+                            }
                             let picture = match other {
                                 Some(u) => Some(u.avatar_or_default(48)),
                                 None if is_group => Some(super::group_dm_icon(ui.ctx(), &channel, 48)),
@@ -1821,13 +1827,17 @@ impl RustCord {
                         let x = ui.cursor().min.x;
                         let painter = ui.painter().clone();
                         let r = super::paint_text_emoji(ui, &painter, pos2(x, y), &name, crate::style::medium(16.0), t.header_primary);
-                        let (_, title) = ui.allocate_exact_size(vec2(r.width(), 24.0), if is_group || channel.guild_id.is_some() { Sense::click() } else { Sense::hover() });
+                        let (_, title) = ui.allocate_exact_size(vec2(r.width(), 24.0), Sense::click());
                         // A server channel's title: its menu, with Copy Topic.
                         if channel.guild_id.is_some() && title.secondary_clicked() {
                             title_menu = title.interact_pointer_pos();
                         }
                         if is_group {
                             edit_group = title.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Change group name and icon")).clicked();
+                        } else if is_dm {
+                            // Their name (and face) opens their profile, as in Discord.
+                            super::a11y(&title, egui::WidgetType::Button, &name);
+                            open_person |= title.on_hover_cursor(CursorIcon::PointingHand).clicked();
                         }
                         // A DM: the other person's activity in a pill 16 px after the
                         // name (Discord: 14 px icon, 4 px, 14 px medium text; 2 x 4 px
@@ -1912,7 +1922,7 @@ impl RustCord {
                                 .margin(vec2(0.0, 0.0)),
                         );
                         ui.add_space(4.0);
-                        do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
+                        do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && super::search::asks_something(&self.search_input);
                         search_bar = Some((sr, key_pick));
                         if channel.guild_id.is_some() {
                             if thread {
@@ -2009,6 +2019,9 @@ impl RustCord {
         }
         if edit_group {
             self.open_group_edit(ch);
+        }
+        if let Some(person) = channel.recipients.first().filter(|_| open_person) {
+            self.open_full_profile(person.clone(), None);
         }
         if let Some(at) = title_menu {
             self.open_channel_title_menu(ch, at);

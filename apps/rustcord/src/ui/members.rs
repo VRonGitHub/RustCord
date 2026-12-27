@@ -134,8 +134,11 @@ impl RustCord {
                         if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
                         }
-                        if !dim {
-                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary });
+                        let ring = if resp.hovered() { super::over(t.bg_primary, t.bg_hover) } else { t.bg_primary };
+                        if let Some(left) = self.current_channel.and_then(|c| self.typing_in(c, Some(user.id))) {
+                            super::typing_dots::paint_status(ui, av.right_bottom() - vec2(3.0, 3.0), &presence.status, ring, left);
+                        } else if !dim {
+                            paint_status_dot(ui, av.right_bottom() - vec2(3.0, 3.0), 5.0, if presence.on_mobile() { "mobile" } else { &presence.status }, ring);
                         }
                         let sub = super::SubLine::of(presence);
                         let painter = ui.painter_at(inner.with_max_x(inner.right() - 4.0));

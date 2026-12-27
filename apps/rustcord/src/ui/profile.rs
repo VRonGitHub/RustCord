@@ -327,13 +327,63 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, r: &discord::model::Role, rem
     b.on_hover_text(crate::i18n::tr("Remove role")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// One of the badges behind the chip's "+N": its picture, its name and what
+/// it says about itself.
+struct MoreBadge {
+    icon: Option<String>,
+    name: String,
+    about: String,
+}
+
 /// The badge chip's "+N": Discord's 20 px slot with the count centred in it.
-fn more_badges(ui: &mut Ui, t: &crate::style::Theme, hidden: usize) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(format!("+{hidden}"), FontId::proportional(14.0), t.header_primary);
+/// Pointed at, it lists the badges it stands for. Clicked, the list stays,
+/// each badge with what it says; on your own profile the click is for the
+/// "Your badges" window instead, and the answer is true.
+fn more_badges(ui: &mut Ui, t: &crate::style::Theme, user: Id, is_me: bool, hidden: &[MoreBadge]) -> bool {
+    let galley = ui.painter().layout_no_wrap(format!("+{}", hidden.len()), FontId::proportional(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 4.0).max(20.0), 20.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Badges"));
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.header_primary);
-    resp
+    let popup = egui::Id::new(("more_badges", user.0));
+    let clicked = resp.clicked();
+    if clicked && !is_me {
+        ui.memory_mut(|m| m.toggle_popup(popup));
+    }
+    let row = |ui: &mut Ui, b: &MoreBadge, px: f32, about: bool| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let (slot, _) = ui.allocate_exact_size(vec2(px, px), Sense::hover());
+            if let Some(i) = &b.icon {
+                super::paint_contained(ui, slot, egui::Image::new(i.as_str()));
+            }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(&b.name).font(crate::style::medium(14.0)).color(t.header_primary));
+                if about && !b.about.is_empty() {
+                    ui.set_max_width(220.0);
+                    ui.label(RichText::new(&b.about).font(FontId::proportional(12.0)).color(t.text_muted));
+                }
+            });
+        });
+    };
+    if ui.memory(|m| m.is_popup_open(popup)) {
+        egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.set_min_width(200.0);
+            for b in hidden {
+                row(ui, b, 28.0, true);
+            }
+        });
+    } else {
+        resp.on_hover_ui(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for b in hidden {
+                row(ui, b, 20.0, false);
+            }
+        });
+    }
+    clicked && is_me
 }
 
 /// What the card asks the caller to do.
@@ -1412,41 +1462,71 @@ impl RustCord {
             let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(14.0), color, (widest - 26.0 - emoji_w).max(40.0));
             job.wrap.max_rows = 2;
             job.wrap.overflow_character = Some('…');
-            let galley = ui.painter().layout_job(job);
-            let content_h = if emoji_w == 32.0 { 32.0 } else { galley.rows.len().max(1) as f32 * 18.0 };
-            let bubble = Rect::from_min_size(pos2(left, top), vec2((galley.size().x + emoji_w + 26.0).clamp(42.0, widest), content_h + 18.0));
+            let content = |galley: &egui::Galley| if emoji_w == 32.0 { 32.0 } else { galley.rows.len().max(1) as f32 * 18.0 };
+            let place = |galley: &egui::Galley| Rect::from_min_size(pos2(left, top), vec2((galley.size().x + emoji_w + 26.0).clamp(42.0, widest), content(galley) + 18.0));
+            let mut galley = ui.painter().layout_job(job.clone());
+            let mut bubble = place(&galley);
+            // One that doesn't fit in two lines opens to all of it while the
+            // pointer is on it, over the card (its own layer: what stands
+            // under it is drawn later).
+            let full_id = egui::Id::new(("status_full", user.id.0, kind as u8));
+            let open = galley.elided
+                && match ui.data(|d| d.get_temp::<Rect>(full_id)) {
+                    Some(full) => ui.input(|i| i.pointer.hover_pos().is_some_and(|p| full.contains(p))),
+                    None => eframe::pointer_over(ui, bubble),
+                };
+            if open {
+                job.wrap.max_rows = 12;
+                galley = ui.painter().layout_job(job);
+                bubble = place(&galley);
+            }
+            let content_h = content(&galley);
             let fill = self.themed_surface(user.id, guild, 0x2c2d32).unwrap_or_else(|| surface_highest(&self.theme));
             let fill = if hovered && eframe::pointer_over(ui, bubble) { fill.lerp_to_gamma(if t.light { Color32::BLACK } else { Color32::WHITE }, 0.04) } else { fill };
             // --border-muted, or --border-strong on a profile theme.
             let edge = Stroke::new(1.0_f32, if themed { crate::style::rgba(150, 150, 159, 112) } else { t.border_subtle });
-            let p = ui.painter();
-            p.add(Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(bubble, Rounding::same(16.0)));
-            p.circle(bubble.min + vec2(2.0, -10.0), 4.5, fill, edge);
-            p.rect(bubble.shrink(0.5), 16.0, fill, edge);
-            // The larger circle merges into the bubble: its fill covers the
-            // bubble's edge, and the bubble's inside covers the rest of it.
-            p.circle(bubble.min + vec2(20.0, 2.0), 9.5, fill, edge);
-            p.rect_filled(bubble.shrink(1.0), 15.0, fill);
-            let (mut x, y) = (bubble.left() + 13.0, bubble.top() + 9.0);
-            if let Some(e) = &emoji {
-                let px = if emoji_w == 32.0 { 32.0 } else { 16.0 };
-                super::paint_contained(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)), egui::Image::new(e.as_str()));
-                x += emoji_w;
-            }
-            ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
-            if is_me && ui.interact(bubble, egui::Id::new(("status_bubble", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                out.edit_status = true;
-            }
-            // Someone else's: Discord's React / Reply bar rides the bubble's
-            // top-right corner while the pointer is on either (60 × 30, two
-            // 26 × 24 buttons).
-            if let (false, false, Some(said)) = (is_me, user.bot, said) {
-                let id = egui::Id::new(("status_bar", user.id.0, kind as u8));
-                match interaction_bar(ui, t, id, bubble, pos2(bubble.right() - 8.0, bubble.top() - 16.0), ReplySource::Status, fill, edge) {
-                    Some((true, cell)) => out.status_react = Some((cell.left_bottom(), ReplySource::Status, said)),
-                    Some((false, _)) => out.status_reply = Some((ReplySource::Status, said)),
-                    None => {}
+            let draw = |ui: &mut Ui| {
+                let p = ui.painter();
+                p.add(Shadow { offset: vec2(0.0, 1.0), blur: 4.0, spread: 0.0, color: Color32::from_black_alpha(36) }.as_shape(bubble, Rounding::same(16.0)));
+                p.circle(bubble.min + vec2(2.0, -10.0), 4.5, fill, edge);
+                p.rect(bubble.shrink(0.5), 16.0, fill, edge);
+                // The larger circle merges into the bubble: its fill covers the
+                // bubble's edge, and the bubble's inside covers the rest of it.
+                p.circle(bubble.min + vec2(20.0, 2.0), 9.5, fill, edge);
+                p.rect_filled(bubble.shrink(1.0), 15.0, fill);
+                let (mut x, y) = (bubble.left() + 13.0, bubble.top() + 9.0);
+                if let Some(e) = &emoji {
+                    let px = if emoji_w == 32.0 { 32.0 } else { 16.0 };
+                    super::paint_contained(ui, Rect::from_min_size(pos2(x, y + (content_h.min(18.0).max(px) - px) / 2.0), vec2(px, px)), egui::Image::new(e.as_str()));
+                    x += emoji_w;
                 }
+                ui.painter().galley(pos2(x, y + (content_h - galley.size().y) / 2.0), galley, color);
+                if is_me && ui.interact(bubble, egui::Id::new(("status_bubble", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    out.edit_status = true;
+                }
+                // Someone else's: Discord's React / Reply bar rides the bubble's
+                // top-right corner while the pointer is on either (60 × 30, two
+                // 26 × 24 buttons).
+                if let (false, false, Some(said)) = (is_me, user.bot, said) {
+                    let id = egui::Id::new(("status_bar", user.id.0, kind as u8));
+                    match interaction_bar(ui, t, id, bubble, pos2(bubble.right() - 8.0, bubble.top() - 16.0), ReplySource::Status, fill, edge) {
+                        Some((true, cell)) => out.status_react = Some((cell.left_bottom(), ReplySource::Status, said)),
+                        Some((false, _)) => out.status_reply = Some((ReplySource::Status, said)),
+                        None => {}
+                    }
+                }
+            };
+            if open {
+                // (With the bar above its corner.)
+                let full = bubble.with_min_y(bubble.top() - 16.0).with_max_x(bubble.right() + 4.0);
+                ui.data_mut(|d| d.insert_temp(full_id, full));
+                egui::Area::new(full_id).order(Order::Tooltip).fixed_pos(full.min).constrain(false).show(ui.ctx(), |ui| {
+                    ui.allocate_rect(full, Sense::hover());
+                    draw(ui);
+                });
+            } else {
+                ui.data_mut(|d| d.remove::<Rect>(full_id));
+                draw(ui);
             }
         }
         // Discord: the name's line 91 px under the popout avatar's top (the
@@ -1743,14 +1823,11 @@ impl RustCord {
                                     }
                                     rustcord_badge(ui);
                                     if rich.len() > SHOWN {
-                                        let r = more_badges(ui, t, rich.len() - SHOWN);
-                                        let r = r.on_hover_ui(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 6.0;
-                                            for b in &rich[SHOWN..] {
-                                                super::badges::tooltip_row(ui, t, b);
-                                            }
-                                        });
-                                        if is_me && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        let hidden: Vec<MoreBadge> = rich[SHOWN..]
+                                            .iter()
+                                            .map(|b| MoreBadge { icon: b.small_icon(), name: b.title(), about: if b.info_label.is_empty() { b.description.clone() } else { b.info_label.clone() } })
+                                            .collect();
+                                        if more_badges(ui, t, user.id, is_me, &hidden) {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
@@ -1771,17 +1848,8 @@ impl RustCord {
                                 rustcord_badge(ui);
                                 if badges.len() > SHOWN {
                                     // Discord: "+N" lists the rest, each with its icon; yours opens the badge window.
-                                    let r = more_badges(ui, t, badges.len() - SHOWN);
-                                    let r = r.on_hover_ui(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 6.0;
-                                        for b in &badges[SHOWN..] {
-                                            ui.horizontal(|ui| {
-                                                ui.add(egui::Image::new(b.icon_url()).fit_to_exact_size(vec2(18.0, 18.0)));
-                                                ui.label(RichText::new(badge_text(b)).size(13.0).color(t.header_primary));
-                                            });
-                                        }
-                                    });
-                                    if is_me && r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    let hidden: Vec<MoreBadge> = badges[SHOWN..].iter().map(|b| MoreBadge { icon: Some(b.icon_url()), name: badge_text(b).to_owned(), about: String::new() }).collect();
+                                    if more_badges(ui, t, user.id, is_me, &hidden) {
                                         out.badges = Some((badges.clone(), SHOWN));
                                     }
                                 }

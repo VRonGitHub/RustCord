@@ -1341,6 +1341,11 @@ impl Store {
         }
     }
 
+    /// Whether one of a server's events is on now.
+    pub fn event_on(&self, guild: Id) -> bool {
+        self.guild_events(guild).iter().any(|e| e.status == 2)
+    }
+
     /// A server's events that haven't ended (live first, then soonest).
     pub fn guild_events(&self, guild: Id) -> &[ScheduledEvent] {
         self.events.get(&guild).map_or(&[], Vec::as_slice)
