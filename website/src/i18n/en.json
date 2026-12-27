@@ -131,7 +131,7 @@
     "everyoneTitle": "Everyone who donated",
     "unnamed": "Donations without a public name: {count}",
     "empty": "No donations yet. The first one starts the list.",
-    "names": "Names appear here as entered on Buy Me a Coffee. Leave the name empty or make your message private there to stay unnamed. New donations show up within a few minutes. Donations through PayPal aren't included in the total or the lists.",
+    "names": "Names appear here as entered on Buy Me a Coffee. Leave the name empty or make your message private there to stay unnamed. New donations show up within a few minutes. Donations through PayPal count towards the total, but are shown without a name.",
     "help": "Other ways to help: [star RustCord on GitHub](repo), [report a problem](issues) or [improve a translation](translations).",
     "strip": "Donations fund its development.",
     "stripButton": "Donate"

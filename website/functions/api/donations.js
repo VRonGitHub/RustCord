@@ -1,8 +1,10 @@
 // The newest donations, for the donate page. Buy Me a Coffee is asked only while somebody
 // looks at that page, and at most every half minute per Cloudflare location: one request,
-// or one per five donations when there is a new one.
-import config from "../../donations.json";
+// or one per five donations when there is a new one. The ones through PayPal are in the site's
+// own database.
+import config from "../../donations.json" with { type: "json" };
 import { donations } from "../../lib/donations.js";
+import { summary, withPayPal } from "../../lib/paypal.js";
 import { json } from "../../lib/respond.js";
 
 const FRESH_SECONDS = 30;
@@ -14,15 +16,19 @@ export async function onRequestGet({ env, request, waitUntil }) {
   const kept = await caches.default.match(key);
   if (kept) return kept;
 
-  let given = last;
-  try {
-    given ??= await builtDonations(env, request.url);
-    given = last = await donations(env.BMC_TOKEN, config, given);
-  } catch (error) {
+  // Where one of the two doesn't answer, its numbers from before stay.
+  const before = last ?? (await builtDonations(env, request.url).catch(() => null));
+  const instead = (value) => (error) => {
     console.log(`donations: ${error.message}`);
-    if (!given) return json({ error: "unavailable" }, 0, 503);
-  }
-  const answer = json(given, FRESH_SECONDS);
+    return value;
+  };
+  const [given, paypal] = await Promise.all([
+    donations(env.BMC_TOKEN, config, before).catch(instead(before)),
+    summary(env.DB).catch(instead(before?.paypal)),
+  ]);
+  if (!given) return json({ error: "unavailable" }, 0, 503);
+  last = { ...given, paypal };
+  const answer = json(withPayPal(last), FRESH_SECONDS);
   waitUntil(caches.default.put(key, answer.clone()));
   return answer;
 }

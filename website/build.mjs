@@ -21,6 +21,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { donations } from "./lib/donations.js";
+import { withPayPal } from "./lib/paypal.js";
 import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
@@ -266,26 +267,28 @@ async function loadData(offline) {
   return { releases: channels, stars: starCount.stars, verify: await verifyDetails(channels.stable), changelog: log };
 }
 
-// The donations, from Buy Me a Coffee when the build has its token. Otherwise, or when it
-// doesn't answer, the numbers the live site shows. Null without either: the pages then ask
-// for donations without any numbers. Never a reason for the build to fail.
+// The donations, from Buy Me a Coffee when the build has its token, and as `paypal` the ones the
+// live site has counted. Otherwise, or when one doesn't answer, the numbers the live site was
+// built with. Null without any: the pages then ask for donations without any numbers. Never a
+// reason for the build to fail.
 async function loadDonations(offline) {
   const config = JSON.parse(read(ROOT, "donations.json"));
   const previous = join(DIST, "donations.json");
   if (offline) return existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")) : null;
+  const live = (path) =>
+    fetch(`${SITE}${path}`, { signal: AbortSignal.timeout(10_000) })
+      .then((response) => (response.ok ? response.json() : null))
+      .catch(() => null);
+  const [built, counted] = await Promise.all([live("/donations.json"), live("/api/paypal")]);
+  const paypal = counted ?? built?.paypal;
   if (process.env.BMC_TOKEN) {
     try {
-      return await donations(process.env.BMC_TOKEN, config);
+      return { ...(await donations(process.env.BMC_TOKEN, config)), paypal };
     } catch (error) {
       console.log(`donations: ${error.message}, using the live site's`);
     }
   }
-  try {
-    const response = await fetch(`${SITE}/donations.json`, { signal: AbortSignal.timeout(10_000) });
-    return response.ok ? { ...(await response.json()), goal: config.goal } : null;
-  } catch {
-    return null;
-  }
+  return built && { ...built, goal: config.goal, paypal };
 }
 
 // The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),
@@ -446,6 +449,7 @@ async function main() {
   const offline = process.argv.includes("--offline");
   const [data, given, message] = await Promise.all([loadData(offline), loadDonations(offline), teamMessage(offline)]);
   const { all, problems } = loadMessages();
+  const everyone = given && withPayPal(given);
 
   rmSync(DIST, { recursive: true, force: true });
   mkdirSync(DIST, { recursive: true });
@@ -578,9 +582,9 @@ async function main() {
           alternates,
           verifyDetails: verifyLines(stable, data.verify),
           changelog: page.id === "home" ? changelogList(data.changelog, locale, messages, stable.tag) : "",
-          donateMeter: donateMeter(given, locale, messages),
-          donateNames: page.id === "donate" ? donateNames(given, locale, messages) : "",
-          donateNote: given && (given.names.length || !given.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
+          donateMeter: donateMeter(everyone, locale, messages),
+          donateNames: page.id === "donate" ? donateNames(everyone, locale, messages) : "",
+          donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
           armHidden: arm ? "" : " hidden",
           armNoteHidden: !arm && betaArm ? "" : " hidden",
           content: "",

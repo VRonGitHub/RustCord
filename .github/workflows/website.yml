@@ -67,6 +67,9 @@ jobs:
           echo "::error::$TAG wasn't in $FEED after 10 minutes"
           exit 1
 
+      - name: Test how PayPal's donations are counted
+        run: node --no-warnings website/lib/paypal.test.mjs
+
       # A scheduled run that can't build waits for the next one instead of failing.
       - name: Build
         id: build

@@ -1,7 +1,7 @@
 # RustCord's website
 
 The site at [rustcord.app](https://rustcord.app): static pages on Cloudflare Pages, built by
-`build.mjs` (Node 18 or newer, no packages), plus three small Pages Functions.
+`build.mjs` (Node 18 or newer, no packages), plus a few small Pages Functions.
 
 ```
 src/layout.html      the frame every page shares (nav, language menu, footer)
@@ -9,10 +9,12 @@ src/pages/*.html     home, download, donate, terms, privacy, security, 404
 src/i18n/*.json      the strings, one file per language, keyed like en.json
 static/              copied as is: styles, script, fonts, icons, screenshots, _headers
 lib/github.js        reads releases and stars from GitHub (used by the build and the Functions)
-lib/donations.js     reads the donations from Buy Me a Coffee (used by the build)
+lib/donations.js     reads the donations from Buy Me a Coffee (used by the build and a Function)
+lib/paypal.js        counts the donations through PayPal (used by the Functions)
+schema.sql           the database those are in (Cloudflare D1)
 lib/team-message.js  checks the RustCord team's message (used by the build)
 donations.json       the donation goal, and donations whose names stay off the site
-functions/           /download/<os>, /api/releases, /api/stars
+functions/           /download/<os>, /api/releases, /api/stars, /api/donations, /api/paypal
 ```
 
 The home, download and donate pages come in 11 languages (English at `/`, the others under
@@ -61,9 +63,9 @@ there are no analytics or cookies.
 
 `/donate` shows the total against the goal, the ten highest amounts and everyone's names, and
 the home page has the total on one line. The button in the top bar leads there. PayPal is the
-preferred way to donate, so its button comes first, but the numbers and names are only those from
-Buy Me a Coffee: donations through PayPal aren't in them, and the page says so. The build reads
-the numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
+preferred way to donate, so its button comes first; its donations count towards the total, but
+only Buy Me a Coffee's donors have their names shown (see PayPal below). The build reads the
+numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
 the API doesn't answer, it takes the ones the live site shows (`/donations.json`), and with
 neither the pages leave them out.
 
@@ -80,6 +82,28 @@ has the page open. The home page gets its total from the build, so within the ho
 - `donations.json` sets the `goal`. While `names` is `false`, the site shows the total and no
   names at all. Its `hide` list takes the IDs (`support_id`) of donations whose names shouldn't
   show.
+
+### PayPal
+
+PayPal reports each payment by itself: its "instant payment notifications" (Account Settings →
+Notifications) go to `https://rustcord.app/api/paypal/<key>`. The key is the Pages project's
+secret `PAYPAL_KEY`. The Function asks PayPal whether the message is genuine, then keeps the
+amount in a D1 database (`schema.sql`), in dollars at the European Central Bank's rate of the day.
+When something doesn't answer, PayPal sends the message again, for up to four days.
+
+- Payments through a button count, one-time and monthly ones: PayPal calls a donation the same as
+  a purchase through a Buy Now button, so an account that sells things needs a stricter check in
+  `lib/paypal.js`. Money sent by friends and payments in a shop don't count.
+- A refund or a chargeback takes the donation out of the total again.
+- Only payments to the PayPal account of the first donation count. After a move to another
+  account, set `receiver` in the rows there are to the new account's merchant ID.
+- Names aren't kept or shown: they are the ones on the payment, and nobody chose to show them.
+- `GET /api/paypal` answers with the count and the total, for the build. A preview of the site has
+  no database, so it can't change them.
+- To take a payment out by hand: `npx wrangler d1 execute rustcord-donations --remote --command
+  "DELETE FROM payments WHERE id = '<transaction number>'"`.
+
+`node --no-warnings lib/paypal.test.mjs` tests it.
 
 ## Run it locally
 
