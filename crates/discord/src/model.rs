@@ -2230,6 +2230,13 @@ pub struct AllowedMentions {
     pub replied_user: bool,
 }
 
+impl AllowedMentions {
+    /// A reply that doesn't ping its author (whoever its text names is still pinged).
+    pub fn all_but_reply() -> Self {
+        Self { parse: vec!["users".into(), "roles".into(), "everyone".into()], replied_user: false }
+    }
+}
+
 /// A message about to be sent. Rencord `before_send` hooks may rewrite it.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct OutgoingMessage {

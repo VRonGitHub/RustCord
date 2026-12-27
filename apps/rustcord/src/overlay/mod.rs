@@ -541,8 +541,7 @@ impl RustCord {
             self.overlay_open_channel(ctx, channel);
             return;
         }
-        let content = self.expand_shortcodes(&text, channel);
-        let content = self.resolve_mentions(&content, channel);
+        let content = self.outgoing_text(&text, channel);
         self.send_prepared(channel, content, Some(Vec::new()), None);
     }
 

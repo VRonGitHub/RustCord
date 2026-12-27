@@ -59,7 +59,8 @@ pub enum Command {
     /// Messages around one (paced like history), answered as `Event::Api`.
     FetchAround { tag: String, channel: Id, around: Id, limit: u8 },
     Send(OutgoingMessage),
-    Edit { channel: Id, id: Id, content: String },
+    /// `mentions`: whom it may ping, when not everyone its text names.
+    Edit { channel: Id, id: Id, content: String, mentions: Option<discord::model::AllowedMentions> },
     Delete { channel: Id, id: Id },
     Typing(Id),
     /// `burst`: a Super Reaction; `location`: where it was clicked, in
@@ -2344,10 +2345,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Send(msg) => {
                 let _ = send_queue.send(SendJob { http: http.clone(), em: em.clone(), kind: SendKind::Message(msg) });
             }
-            Command::Edit { channel, id, content } => {
+            Command::Edit { channel, id, content, mentions } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    let error = http.edit_message(channel, id, &content).await.err().map(|e| format!("{e:#}"));
+                    let error = http.edit_message(channel, id, &content, mentions.as_ref()).await.err().map(|e| format!("{e:#}"));
                     em.emit(Event::MessageChanged { channel, msg: id, deleted: false, error });
                 });
             }

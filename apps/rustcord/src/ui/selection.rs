@@ -190,8 +190,9 @@ fn take(ui: &Ui, id: Id, group: u64, line: Option<u64>, what: What) {
 }
 
 /// Applies the pointer and keyboard to this frame's text blocks, paints the
-/// selection behind them and copies it on Ctrl+C.
-pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect) {
+/// selection behind them and copies it on Ctrl+C. `edit_box`: the open edit
+/// box in the list, which selects its own text.
+pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>) {
     let (blocks, collecting) = ui.ctx().data_mut(|d| {
         let blocks = d
             .remove_temp::<Vec<TextBlock>>(blocks_id())
@@ -235,6 +236,7 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect) {
             if let Some(pos) = pointer {
                 let over_list = ui.rect_contains_pointer(list_rect);
                 if !over_list
+                    || edit_box.is_some_and(|r| r.contains(pos))
                     || (!selectable_area.contains(pos)
                         && !blocks.iter().any(|b| b.rect().contains(pos)))
                 {
@@ -264,6 +266,10 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect) {
             }
         }
 
+        // Dragging a player's slider in the list isn't dragging over its text.
+        if state.selection.is_some_and(|s| s.dragging) && ui.ctx().dragged_id().is_some() {
+            state.selection = None;
+        }
         if let Some(selection) = state.selection.as_mut() {
             if selection.dragging {
                 if let Some(pos) = pointer {

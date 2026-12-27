@@ -1646,7 +1646,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     }
                 });
             }
-            Command::Edit { channel, id, content } => {
+            Command::Edit { channel, id, content, .. } => {
                 dispatch(&em, "MESSAGE_UPDATE", json!({
                     "id": id.to_string(), "channel_id": channel.to_string(),
                     "guild_id": guild_of(channel.0).map(|g| g.to_string()),

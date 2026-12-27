@@ -172,7 +172,7 @@ impl RustCord {
             self.toast(trf("Slowmode: you can send again in {n} s.", &[("n", &(left.as_secs() + 1).to_string())]), true);
             return false;
         }
-        let content = self.resolve_mentions(&self.expand_shortcodes(text, channel), channel);
+        let content = self.outgoing_text(text, channel);
         // (A reply started in the full window isn't shown here, so it stays there.)
         let reply = self.reply.take();
         self.send_prepared(channel, content, Some(Vec::new()), None);
@@ -222,8 +222,11 @@ impl RustCord {
                 continue;
             }
             let at = m.id.0 >> 22;
+            // (From the group's first message, as the chat counts it.)
             let grouped = last.is_some_and(|(author, t)| author == m.author.id && at.saturating_sub(t) < 7 * 60 * 1000);
-            last = Some((m.author.id, at));
+            if !grouped {
+                last = Some((m.author.id, at));
+            }
             let mut text = self.words_of(guild, channel, m);
             if m.meta.failed {
                 text = format!("{text} ({})", tr("not sent"));

@@ -1696,6 +1696,14 @@ impl RustCord {
         r.map_or((false, false), |r| if burst { (r.me_burst, r.me) } else { (r.me, r.me_burst) })
     }
 
+    /// What goes to Discord for what was `typed`: emoticons (unless you
+    /// switched that off) and `:name:`s as emoji, "@name"s as mentions.
+    pub fn outgoing_text(&self, typed: &str, channel: Id) -> String {
+        // (Discord's TextAndImagesSettings.convert_emoticons.)
+        let typed = if self.account_proto.bool(&[6, 21]).unwrap_or(true) { crate::emoji::emoticons(typed) } else { typed.into() };
+        self.resolve_mentions(&self.expand_shortcodes(&typed, channel), channel)
+    }
+
     /// Turn `:name:` into `<:name:id>` (server emoji you may use in
     /// `channel`, its server first) or the Unicode emoji (`:smile:` → 😄),
     /// like Discord does when you send. A Nitro-locked emoji stays `:name:`

@@ -1103,8 +1103,8 @@ impl RustCord {
         let mut roles_row: Option<Response> = None;
         let mut move_to_row: Option<Response> = None;
         let mut apps_row: Option<Response> = None;
-        let area = egui::Area::new(egui::Id::new("member_menu")).order(Order::Foreground).fixed_pos(pos).constrain(true).show(ctx, |ui| {
-            super::ctx_menu_frame(&t).show(ui, |ui| {
+        let area = egui::Area::new(egui::Id::new("member_menu")).order(Order::Foreground).fixed_pos(pos).constrain_to(ctx.screen_rect().shrink(8.0)).show(ctx, |ui| {
+            super::scroll::menu(ui, super::ctx_menu_frame(&t), |ui| {
                 ui.set_width(MENU_W - 16.0);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 rows.item(ui, None, "Profile", false, Pick::Profile);

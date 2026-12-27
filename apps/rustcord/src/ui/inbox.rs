@@ -925,10 +925,7 @@ impl RustCord {
                         ib.editing = None;
                     }
                     let ch = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.channel);
-                    let content = ch.map(|ch| {
-                        let c = self.expand_shortcodes(&text, ch);
-                        self.resolve_mentions(&c, ch)
-                    });
+                    let content = ch.map(|ch| self.outgoing_text(&text, ch));
                     self.api(&format!("{SCHEDULED_EDIT}{id}"), Method::PATCH, format!("/users/@me/scheduled-messages/{id}"), Some(json!({ "content": content.unwrap_or(text), "flags": flags })));
                 }
                 Do::CancelEdit => {

@@ -524,10 +524,10 @@ impl RustCord {
             .order(if matches!(kind, VoiceMenuKind::Stream(_)) { Order::Tooltip } else { Order::Foreground })
             .pivot(pivot)
             .fixed_pos(pos)
-            .constrain(true)
+            .constrain_to(ctx.screen_rect().shrink(8.0))
             .sized_off_screen(ctx)
             .show(ctx, |ui| {
-                menu_frame(&t).show(ui, |ui| {
+                super::scroll::menu(ui, menu_frame(&t), |ui| {
                     // Discord's "More Options" is a little wider (its labels are long).
                     let width = if kind == VoiceMenuKind::CallMore { 256.0 } else { MENU_W };
                     ui.set_width(width - 2.0 * PAD);

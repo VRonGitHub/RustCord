@@ -131,6 +131,8 @@ pub(super) enum Row<A = GuildAct> {
     /// Discord's menu search control: what's typed is kept under `id` (see
     /// [`menu_query`]), the menu built from it the next frame.
     Search { id: egui::Id, hint: String },
+    /// A row with its keyboard shortcut at the end ("Ctrl+V").
+    Key { label: String, keys: String, act: A },
     /// An app's command: its app's icon (`image`), the name, and Discord's
     /// send arrow at the end.
     Command { image: Option<String>, label: String, act: A },
@@ -1284,7 +1286,7 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
     // Like Discord's popouts, a menu stays 8 px inside the window.
     let bounds = ctx.screen_rect().shrink(8.0);
     let area = egui::Area::new(id).order(order).fixed_pos(at).constrain_to(bounds).show(ctx, |ui| {
-        super::ctx_menu_frame(t).show(ui, |ui| {
+        super::scroll::menu(ui, super::ctx_menu_frame(t), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.set_width(width);
             for (i, row) in rows.iter().enumerate() {
@@ -1339,6 +1341,17 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                             Some(s) => sub_row(ui, t, *glyph, label, s, None, *enabled),
                             None => super::ctx_row(ui, t, *glyph, label, None, *danger, *enabled),
                         };
+                        if resp.hovered() {
+                            hovered_row = Some(i);
+                        }
+                        if resp.clicked() {
+                            *picked = Some(*act);
+                        }
+                    }
+                    Row::Key { label, keys, act } => {
+                        let resp = super::ctx_row(ui, t, None, label, None, false, true);
+                        let color = if resp.hovered() { t.interactive_hover } else { t.text_muted };
+                        ui.painter().text(pos2(resp.rect.right() - 8.0, resp.rect.center().y), Align2::RIGHT_CENTER, keys, FontId::proportional(12.0), color);
                         if resp.hovered() {
                             hovered_row = Some(i);
                         }
@@ -1427,6 +1440,7 @@ fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
             Row::Item { glyph, label, sub, .. } => text(label).max(second(sub)) + icon(glyph),
             Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
             Row::Radio { label, .. } => text(label) + 28.0,
+            Row::Key { label, keys, .. } => text(label) + 24.0 + ctx.fonts(|f| f.layout_no_wrap(keys.clone(), FontId::proportional(12.0), Color32::WHITE).size().x),
             Row::Label(label) => text(label),
             Row::Command { image, label, .. } => text(label) + 28.0 + if image.is_some() { 28.0 } else { 0.0 },
             Row::Search { .. } => 200.0,

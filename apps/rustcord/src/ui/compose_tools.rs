@@ -1093,8 +1093,7 @@ impl RustCord {
             self.toast(crate::i18n::tr("That time has already passed."), true);
             return;
         }
-        let content = self.expand_shortcodes(&text, ch);
-        let content = self.resolve_mentions(&content, ch);
+        let content = self.outgoing_text(&text, ch);
         let ts =at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         // (What the Inbox notice says once Discord has it, in Discord's words.)
         let date = crate::dates::format(&at, crate::dates::Format::LongDate);

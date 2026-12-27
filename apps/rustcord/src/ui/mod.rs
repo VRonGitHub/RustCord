@@ -82,6 +82,8 @@ pub mod gate;
 pub mod super_reactions;
 pub mod switcher;
 mod game_mode;
+mod message_box;
+
 mod system_lines;
 pub mod emoji_popout;
 pub mod expression_favorites;

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use eframe::egui::style::ScrollStyle;
-use eframe::egui::{Context, Event, RawInput, ScrollArea, TouchPhase};
+use eframe::egui::{Context, Event, Frame, InnerResponse, RawInput, ScrollArea, TouchPhase, Ui};
 
 /// The last pointer input came from a touch screen.
 static TOUCH: AtomicBool = AtomicBool::new(false);
@@ -102,6 +102,25 @@ pub fn horizontal() -> ScrollArea {
 /// Something that scrolls both ways.
 pub fn both() -> ScrollArea {
     ScrollArea::both().drag_to_scroll(touch())
+}
+
+/// A menu's rows in its `frame`: in a window too short for them all they
+/// scroll, as in Discord's menus, so that none is out of reach. A menu that
+/// opens again starts at its top.
+pub fn menu<R>(ui: &mut Ui, frame: Frame, rows: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    // (8 px to the window's edges, and the frame's own 8 px and border.)
+    let room = ui.ctx().screen_rect().height() - 2.0 * (8.0 + 9.0);
+    frame.show(ui, |ui| {
+        ui.set_max_height(room);
+        let id = ui.id().with("menu_scroll");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let seen = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0u64), pass));
+        let mut area = vertical().id_salt("menu_rows").max_height(room);
+        if seen + 2 < pass {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, rows).inner
+    })
 }
 
 #[cfg(test)]

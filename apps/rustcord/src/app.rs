@@ -4831,8 +4831,7 @@ impl RustCord {
     }
 
     pub fn send_message(&mut self, channel: Id, typed: String) {
-        let content = self.expand_shortcodes(&typed, channel);
-        let content = self.resolve_mentions(&content, channel);
+        let content = self.outgoing_text(&typed, channel);
         let Some(faked) = self.fake_nitro_emojis(&content, channel) else {
             self.send_prepared(channel, content, None, None);
             return;
@@ -4902,10 +4901,7 @@ impl RustCord {
             message_reference: reply
                 .as_ref()
                 .map(|r| MessageReference { kind: 0, message_id: r.msg, channel_id: channel, guild_id, forward_only: None }),
-            allowed_mentions: reply.as_ref().filter(|r| !r.mention).map(|_| AllowedMentions {
-                parse: vec!["users".into(), "roles".into(), "everyone".into()],
-                replied_user: false,
-            }),
+            allowed_mentions: reply.as_ref().filter(|r| !r.mention).map(|_| AllowedMentions::all_but_reply()),
             tts: voice.is_none() && self.tts_next.take_if(|c| *c == channel).is_some(),
             ..Default::default()
         };
@@ -4926,6 +4922,7 @@ impl RustCord {
             return;
         }
         self.notify_plugin_failure();
+        self.after_silent_send();
         if from_box {
             self.uploads.remove(&channel);
         }
@@ -4942,6 +4939,8 @@ impl RustCord {
             .as_ref()
             .and_then(|r| self.store.message(channel, r.msg).cloned())
             .map(Box::new);
+        // (A reply that pings names its author, as it comes back from Discord.)
+        let mentions = referenced.as_ref().filter(|_| reply.as_ref().is_some_and(|r| r.mention)).map(|m| m.author.clone()).into_iter().collect();
         // (Below what's shown even with the PC's clock behind Discord's, #273:
         // the echo and failures find it by its nonce, not this id.)
         let after = self.store.messages.get(&channel).and_then(|cm| cm.list.last()).map_or(nonce, |m| Id(m.id.0 + 1));
@@ -4955,6 +4954,7 @@ impl RustCord {
             nonce: Some(Value::String(out.nonce.clone())),
             kind: if referenced.is_some() { 19 } else { 0 },
             referenced_message: referenced,
+            mentions,
             meta: LocalMeta { pending: true, uploading, outgoing: Some(std::sync::Arc::new(out.clone())), ..Default::default() },
             ..Default::default()
         };
@@ -5097,7 +5097,7 @@ impl RustCord {
         }
         let typed = e.text.clone();
         // Emoji and mentions typed by name, as when sending.
-        e.text = self.resolve_mentions(&self.expand_shortcodes(&typed, e.channel), e.channel);
+        e.text = self.outgoing_text(&typed, e.channel);
         let unchanged = self.store.message(e.channel, e.msg).is_some_and(|m| m.content == e.text);
         if unchanged {
             return;
@@ -5190,6 +5190,12 @@ impl RustCord {
             return;
         }
         self.notify_plugin_failure();
+        // A reply sent without a ping is edited without one (as Discord web
+        // does), or the edit would make it a mention.
+        let mentions = self.store.message(e.channel, e.msg).filter(|m| m.kind == 19).and_then(|m| {
+            let author = m.referenced_message.as_ref()?.author.id;
+            (!m.mentions.iter().any(|u| u.id == author)).then(AllowedMentions::all_but_reply)
+        });
         // Shown at once (and logged, like Discord's echo of it would be);
         // put back if Discord refuses.
         if let Some(old) = self.store.message(e.channel, e.msg).cloned() {
@@ -5202,7 +5208,7 @@ impl RustCord {
             }
             self.unconfirmed.push((e.msg, false, old));
         }
-        self.backend.send(Command::Edit { channel: e.channel, id: e.msg, content: e.text });
+        self.backend.send(Command::Edit { channel: e.channel, id: e.msg, content: e.text, mentions });
     }
 
     pub fn delete_message(&mut self, channel: Id, msg: Id) {
@@ -5252,6 +5258,7 @@ impl RustCord {
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
             rencord::ActionOutcome::CopyText(text) => self.ctx.copy_text(text),
+            rencord::ActionOutcome::ShowRaw { text, data } => self.show_raw_message(text, data),
             rencord::ActionOutcome::InsertMention(user) => {
                 if self.store.channels.get(&channel).is_some_and(|c| self.store.can_send(c)) {
                     let draft = self.drafts.entry(channel).or_default();

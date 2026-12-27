@@ -389,9 +389,36 @@ fn short_ago(ms: u64) -> String {
     }
 }
 
-/// Regular (non-system) messages that can be grouped under one header.
+/// Regular (non-system) messages.
 fn is_regular(m: &Message) -> bool {
     matches!(m.kind, 0 | 19)
+}
+
+/// Whether `m` starts a group of its own (avatar, name and time) below the one
+/// `first` started. Discord's rule: the seven minutes count from the group's
+/// first message, and a silent message never goes under one that wasn't. (A new
+/// day, the NEW line and a post's first message end a group too.)
+fn starts_group(first: &Message, m: &Message) -> bool {
+    const HAS_THREAD: u64 = 1 << 5;
+    const SILENT: u64 = 1 << 12;
+    // What people and bots write; every other kind is a notice from Discord.
+    let written = |m: &Message| matches!(m.kind, 0 | 19 | 20 | 23 | 26 | 41 | 45 | 47 | 68);
+    let silent = |m: &Message| m.flags & SILENT != 0;
+    if m.flags & HAS_THREAD != 0 || matches!(m.kind, 20 | 23) {
+        return true;
+    }
+    if m.kind != 0 {
+        // Notices stand close together; a reply always has its own header.
+        return !is_system(m) || written(first);
+    }
+    !written(first)
+        || first.author.id != m.author.id
+        // (A webhook can speak under many names.)
+        || (m.webhook_id.is_some() && first.author.username != m.author.username)
+        || first.is_ephemeral() != m.is_ephemeral()
+        || m.id.timestamp_ms().abs_diff(first.id.timestamp_ms()) >= 7 * 60_000
+        || (silent(m) && !silent(first))
+        || (silent(first) && !silent(m) && (m.mention_everyone || !m.mentions.is_empty() || !m.mention_roles.is_empty()))
 }
 
 /// Discord offers Edit only on your own text messages: not on system messages
@@ -1405,10 +1432,6 @@ pub(super) fn request_bar(ui: &mut Ui, t: &crate::style::Theme) -> Option<bool> 
 
 /// A context-menu row with just a label (the message box's Cut / Copy /
 /// Paste); greyed out and inert when `enabled` is false.
-fn text_menu_row(ui: &mut Ui, t: &crate::style::Theme, label: &str, enabled: bool) -> Response {
-    super::ctx_row(ui, t, None, label, None, false, enabled)
-}
-
 /// A Discord-style context menu row: icon, label, optional submenu chevron.
 fn menu_row(ui: &mut Ui, t: &crate::style::Theme, glyph: &str, label: &str, danger: bool, chevron: bool) -> Response {
     super::ctx_row(ui, t, Some(glyph), label, chevron.then_some(icon::CHEVRON), danger, true)
@@ -3428,7 +3451,8 @@ impl RustCord {
                 let jump: Option<(Id, f64, bool)> = ui.data(|d| d.get_temp(jump_id(ch)));
                 let now = ui.input(|i| i.time);
                 let mut jumped = false;
-                let mut prev: Option<&Message> = None;
+                // The message the group so far started with.
+                let mut group: Option<&Message> = None;
                 // The previous row's day, so each row's time is parsed and
                 // moved to local time once a frame, not twice.
                 let mut prev_day: Option<Option<chrono::NaiveDate>> = None;
@@ -3463,7 +3487,7 @@ impl RustCord {
                         if let Some(f) = fold.take() {
                             f.close(ui, t.bg_message_hover);
                         }
-                        prev = None;
+                        group = None;
                     }
                     if let Some(kind) = fold_here {
                         if fold.is_none() {
@@ -3495,22 +3519,16 @@ impl RustCord {
                             new_day = false;
                             unread_here = false;
                             fold = Some(FoldRun { kind, open, bg, top });
-                            prev = None;
+                            group = None;
                         }
                         if !fold.as_ref().is_some_and(|f| f.open) {
                             prev_day = Some(day);
                             continue;
                         }
                     }
-                    let grouped = !new_day
-                        && !unread_here
-                        && prev.is_some_and(|p| {
-                            p.author.id == m.author.id
-                                && m.id.timestamp_ms().saturating_sub(p.id.timestamp_ms()) < 7 * 60_000
-                                && m.kind == 0
-                                && !m.is_forward()
-                                && is_regular(p)
-                        });
+                    let grouped = !new_day && !unread_here && group.is_some_and(|first| !starts_group(first, m));
+                    // (The post's bar ends the first message's group.)
+                    let group_after = if toolbar { None } else if grouped { group } else { Some(m) };
                     let y = ui.cursor().top() - origin;
                     if y >= viewport.bottom() && gone_look.is_none() {
                         below += 1;
@@ -3558,7 +3576,7 @@ impl RustCord {
                             // Exactly the height it took when laid out (no item spacing on
                             // top, which `allocate_space` would add).
                             ui.add_space(h);
-                            prev = (!toolbar).then_some(m);
+                            group = group_after;
                             prev_day = Some(day);
                             continue;
                         }
@@ -3621,8 +3639,7 @@ impl RustCord {
                     if look.is_none() {
                         heights.insert(m.id, ui.cursor().top() - start);
                     }
-                    // (The post's bar ends the first message's group.)
-                    prev = (!toolbar).then_some(m);
+                    group = group_after;
                     prev_day = Some(day);
                 }
                 if let Some(f) = fold.take() {
@@ -3756,7 +3773,8 @@ impl RustCord {
                 if watching {
                     actions.push(UiAction::VisibleText(ch, visible));
                 }
-                super::selection::finish(ui, ch.0, list_rect);
+                let edit_box = editing.as_ref().filter(|e| e.channel == ch).and_then(|e| e.rect);
+                super::selection::finish(ui, ch.0, list_rect, edit_box);
             });
         self.blur_pictures(None);
         // Rows above what you're reading changed height (older messages
@@ -4186,7 +4204,18 @@ impl RustCord {
                     ("More", UiAction::OpenContext { channel: ch, msg: id, pos: cell.left_bottom() + vec2(-200.0, 4.0) })
                 }
             };
-            if r.on_hover_text(crate::i18n::tr(tip)).clicked() {
+            // (ViewRaw's right-click, as Vencord's: the text alone.)
+            let raw = matches!(tool, Tool::Plugin(_, a) if a.hover_bar == Some(rencord::ActionIcon::Raw));
+            let r = r.on_hover_ui(|ui| {
+                ui.label(crate::i18n::tr(tip));
+                if raw {
+                    ui.label(RichText::new(crate::i18n::tr("Right-click to copy its text")).size(12.0).color(t.text_muted));
+                }
+            });
+            if raw && r.secondary_clicked() {
+                ui.ctx().copy_text(m.content.clone());
+            }
+            if r.clicked() {
                 actions.push(action);
             }
         }
@@ -5437,14 +5466,14 @@ impl RustCord {
                 self.author_menu(m, self.guild_of(m), resp, actions);
             };
             let system = is_system(m);
-            if grouped {
-                let (gutter, _) = ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
-                spine_x = Some(gutter.center().x);
-            } else if system {
+            if system {
                 // The gutter icon, level with the 22 px line.
                 let (rect, _) = ui.allocate_exact_size(vec2(40.0, 22.0), Sense::hover());
                 let kind = if m.kind == 3 && call_text(m, "", self.store.me_id()).1 { MISSED_CALL } else { m.kind };
                 system_icon(ui, t, kind, rect);
+            } else if grouped {
+                let (gutter, _) = ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                spine_x = Some(gutter.center().x);
             } else {
                 let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                 avatar = Some(rect);
@@ -5509,12 +5538,12 @@ impl RustCord {
                         let width = ui.painter().layout_no_wrap(time.text().to_owned(), crate::style::medium(12.0), t.text_muted).size().x;
                         let below = width > ui.available_width();
                         if !below {
-                            ui.label(time.clone());
+                            message_time(ui, m, time.clone(), t.text_muted);
                         }
                         below
                     }).inner);
                     if time_below {
-                        ui.label(time);
+                        ui.horizontal(|ui| message_time(ui, m, time, t.text_muted));
                     }
                     // Discord's header line is 22 px: the text follows 2 px sooner.
                     ui.add_space(-2.0);
@@ -5616,14 +5645,15 @@ impl RustCord {
         if hovered || focused {
             let frame = ui.ctx().cumulative_pass_nr();
             ui.data_mut(|d| d.insert_temp(egui::Id::new("chat_hover_msg"), (m.id, frame)));
-            if grouped {
-                ui.painter().text(
+            if grouped && !is_system(m) {
+                let at = ui.painter().text(
                     pos2(rect.left() + 36.0, top + 12.0),
                     Align2::CENTER_CENTER,
                     short_time(&m.timestamp),
                     FontId::proportional(10.5),
                     t.text_muted,
                 );
+                whole_date(ui.interact(at, egui::Id::new(("gutter_time", m.id.0)), Sense::hover()), m);
             }
             // Painted + interacted by hand: `ui.put` would move the layout
             // cursor back up and make the following messages overlap.
@@ -7095,6 +7125,7 @@ impl RustCord {
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
         let mic = self.voice_message_button_shown(ch, channel, has_uploads);
         let translate = self.translate_button_shown();
+        let plugin_buttons = self.plugin_buttons(&draft);
         let (mut plus, mut emoji_at, mut upload_action, mut gif_at) = (None, None, None, None);
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
@@ -7164,6 +7195,7 @@ impl RustCord {
                     };
                     let gifts = fits(show.gift);
                     let translate = fits(translate);
+                    let plugin_buttons: Vec<_> = plugin_buttons.iter().copied().filter(|_| fits(true)).collect();
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0) - mic_room).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
                     // layouter leaves a gap for each and the images go on top.
@@ -7310,7 +7342,10 @@ impl RustCord {
                         (r, b.on_hover_cursor(egui::CursorIcon::PointingHand))
                     };
 
-                    // The Translate plugin's button (Vencord's chat bar buttons come first).
+                    // The plugins' buttons (Vencord's chat bar buttons come first).
+                    for button in plugin_buttons {
+                        self.plugin_button(ui, ch, button, &draft);
+                    }
                     if translate {
                         self.translate_button(ui, ch);
                     }
@@ -7403,7 +7438,7 @@ impl RustCord {
             });
         let composer_frame = resp.response.rect;
         let resp = resp.inner;
-        // Right-click: Discord's Cut / Copy / Paste menu.
+        // Right-click: Discord's menu (see message_box.rs).
         if resp.secondary_clicked() {
             let at = resp.interact_pointer_pos().unwrap_or(resp.rect.center());
             self.compose.text_menu = Some((ch, at, ui.ctx().cumulative_pass_nr()));
@@ -7765,140 +7800,6 @@ impl RustCord {
 
     // ---- context menu -------------------------------------------------------
 
-    /// The message box's right-click menu: Cut and Copy (with a selection)
-    /// and Paste (text at the caret; files or a picture become uploads).
-    fn composer_menu(&mut self, ctx: &egui::Context, ch: Id, id: egui::Id, draft: &mut String) {
-        let Some((menu_ch, pos, opened)) = self.compose.text_menu else { return };
-        if menu_ch != ch {
-            return;
-        }
-        let t = self.theme.clone();
-        let state = TextEdit::load_state(ctx, id);
-        let end = draft.chars().count();
-        let (a, b) = state
-            .as_ref()
-            .and_then(|s| s.cursor.char_range())
-            .map_or((end, end), |r| (r.primary.index.min(r.secondary.index).min(end), r.primary.index.max(r.secondary.index).min(end)));
-        let selected = a != b;
-        let mut choice = None;
-        // (The word must still be where it was when the menu opened.)
-        let word = self.compose.text_menu_word.clone().filter(|(r, w)| draft.get(r.clone()) == Some(w.as_str()));
-        let mut replacement: Option<String> = None;
-        let area = egui::Area::new(egui::Id::new("composer_text_menu"))
-            .order(Order::Foreground)
-            .fixed_pos(pos)
-            .constrain(true)
-            .show(ctx, |ui| {
-                Frame::none()
-                    .fill(t.bg_floating)
-                    .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.bg_hover))
-                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(120) })
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.set_width(188.0);
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        // On a misspelled word: its corrections, then Add to Dictionary.
-                        if let Some((_, word)) = &word {
-                            match crate::spellcheck::suggestions(word) {
-                                Some(list) if !list.is_empty() => {
-                                    for (k, fix) in list.iter().enumerate() {
-                                        if text_menu_row(ui, &t, fix, true).clicked() {
-                                            choice = Some(10 + k);
-                                            replacement = Some(fix.clone());
-                                        }
-                                    }
-                                }
-                                Some(_) => {
-                                    text_menu_row(ui, &t, "No suggestions", false);
-                                }
-                                None => {
-                                    text_menu_row(ui, &t, "Checking…", false);
-                                }
-                            }
-                            menu_separator(ui, &t);
-                            if text_menu_row(ui, &t, "Add to Dictionary", true).clicked() {
-                                choice = Some(3);
-                            }
-                            menu_separator(ui, &t);
-                        }
-                        for (n, label, enabled) in [(0, "Cut", selected), (1, "Copy", selected), (2, "Paste", true), (5, "Paste as Plain Text", true)] {
-                            if text_menu_row(ui, &t, label, enabled).clicked() {
-                                choice = Some(n);
-                            }
-                        }
-                        menu_separator(ui, &t);
-                        let on = self.prefs.spellcheck;
-                        let row = text_menu_row(ui, &t, "Spellcheck", true);
-                        // Discord's menu checkbox: filled blurple with a tick when on.
-                        let boxr = Rect::from_center_size(pos2(row.rect.right() - 18.0, row.rect.center().y), vec2(18.0, 18.0));
-                        if on {
-                            ui.painter().rect_filled(boxr, 4.0, t.accent);
-                            ui.painter().text(boxr.center(), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), Color32::WHITE);
-                        } else {
-                            ui.painter().rect_stroke(boxr.shrink(0.5), 4.0, Stroke::new(1.0_f32, t.interactive_normal));
-                        }
-                        if row.clicked() {
-                            choice = Some(4);
-                        }
-                    });
-            });
-        let byte = |s: &str, ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(i, _)| i);
-        let (ba, bb) = (byte(draft, a), byte(draft, b));
-        let mut caret = None;
-        match choice {
-            Some(0) => {
-                ctx.copy_text(draft[ba..bb].to_string());
-                draft.replace_range(ba..bb, "");
-                caret = Some(a);
-            }
-            Some(1) => ctx.copy_text(draft[ba..bb].to_string()),
-            Some(3) => {
-                if let Some((_, w)) = &word {
-                    crate::spellcheck::add_to_dictionary(w);
-                }
-            }
-            Some(4) => {
-                self.prefs.spellcheck = !self.prefs.spellcheck;
-                self.save_prefs();
-            }
-            Some(n) if n >= 10 => {
-                if let (Some((r, _)), Some(fix)) = (&word, replacement) {
-                    let before = draft[..r.start].chars().count();
-                    draft.replace_range(r.clone(), &fix);
-                    caret = Some(before + fix.chars().count());
-                }
-            }
-            Some(n) => {
-                let clip = if n == 5 { crate::clipboard::read_text().map(crate::clipboard::Clip::Text) } else { crate::clipboard::read() };
-                match clip {
-                    Some(crate::clipboard::Clip::Text(text)) if pasted_as_file(&text) && self.may_attach(ch) => {
-                        self.add_upload_bytes(ch, "message.txt".into(), text.into_bytes());
-                    }
-                    Some(crate::clipboard::Clip::Text(text)) => {
-                        draft.replace_range(ba..bb, &text);
-                        caret = Some(a + text.chars().count());
-                    }
-                    Some(clip) => self.add_clip(ch, clip),
-                    None => {}
-                }
-            }
-            None => {}
-        }
-        if let Some(c) = caret {
-            let mut st = state.unwrap_or_default();
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
-            st.store(ctx, id);
-        }
-        let dismissed = ctx.input(|i| i.key_pressed(Key::Escape)) || (area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > opened + 1);
-        if choice.is_some() || dismissed {
-            self.compose.text_menu = None;
-            self.compose.text_menu_word = None;
-            ctx.memory_mut(|m| m.request_focus(id));
-            ctx.request_repaint();
-        }
-    }
-
     pub fn context_menu_ui(&mut self, ctx: &egui::Context) {
         // Copy Image / Save Image finishing in the background.
         for (text, error) in crate::media_copy::poll(ctx) {
@@ -7993,179 +7894,173 @@ impl RustCord {
         let area = egui::Area::new(egui::Id::new("message_context_menu"))
             .order(Order::Foreground)
             .fixed_pos(cm.pos)
-            .constrain(true)
+            .constrain_to(ctx.screen_rect().shrink(8.0))
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(t.bg_floating)
-                    .rounding(8.0)
-                    .stroke(Stroke::new(1.0_f32, t.bg_hover))
-                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(120) })
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.set_width(if moderates && clicked_emoji.is_some() { 264.0 } else { 204.0 });
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        if live {
-                            // Frequently used reactions and "Add Reaction", where you
-                            // may add new ones (Discord leaves both out elsewhere).
-                            if can_react {
-                                if !quick.is_empty() {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for q in quick.iter() {
-                                            let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
-                                            let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
-                                            let s = if b.hovered() { 26.0 } else { 24.0 };
-                                            egui::Image::new(q.picture()).paint_at(ui, Rect::from_center_size(r.center(), vec2(s, s)));
-                                            if b.on_hover_text(format!(":{}:", q.name)).clicked() {
-                                                choice = Some(Choice::React(q.emoji.clone()));
-                                            }
+                super::scroll::menu(ui, super::ctx_menu_frame(&t), |ui| {
+                    ui.set_width(if moderates && clicked_emoji.is_some() { 264.0 } else { 204.0 });
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    if live {
+                        // Frequently used reactions and "Add Reaction", where you
+                        // may add new ones (Discord leaves both out elsewhere).
+                        if can_react {
+                            if !quick.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    for q in quick.iter() {
+                                        let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
+                                        let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
+                                        let s = if b.hovered() { 26.0 } else { 24.0 };
+                                        egui::Image::new(q.picture()).paint_at(ui, Rect::from_center_size(r.center(), vec2(s, s)));
+                                        if b.on_hover_text(format!(":{}:", q.name)).clicked() {
+                                            choice = Some(Choice::React(q.emoji.clone()));
                                         }
-                                    });
-                                    ui.add_space(6.0);
-                                }
-                                let r = menu_row(ui, &t, icon::EMOJI, "Add Reaction", false, true);
-                                react_row = r.rect;
-                                if r.clicked() {
-                                    choice = Some(Choice::AddReaction(r.rect.right_top()));
-                                }
-                                menu_separator(ui, &t);
-                            }
-                            if mine && editable(&m) && menu_row(ui, &t, icon::EDIT, "Edit Message", false, false).clicked() {
-                                choice = Some(Choice::Edit);
-                            }
-                            if self.can_reply(cm.channel) && menu_row(ui, &t, icon::REPLY, "Reply", false, false).clicked() {
-                                choice = Some(Choice::Reply);
-                            }
-                            if menu_row(ui, &t, icon::FORWARD, "Forward", false, false).clicked() {
-                                choice = Some(Choice::Forward);
-                            }
-                            if can_thread && menu_row(ui, &t, icon::THREAD, "Create Thread", false, false).clicked() {
-                                choice = Some(Choice::CreateThread);
-                            }
-                            menu_separator(ui, &t);
-                        }
-                        if menu_row(ui, &t, icon::COPY, "Copy Text", false, false).clicked() {
-                            choice = Some(Choice::CopyText);
-                        }
-                        if !m.reactions.is_empty() && menu_row(ui, &t, icon::EMOJI, "View Reactions", false, false).clicked() {
-                            choice = Some(Choice::Reactions);
-                        }
-                        if live && mine && !self.store.lurking_in(cm.channel) && m.poll.as_ref().is_some_and(|poll| !super::compose_tools::poll_closed(poll))
-                            && menu_row(ui, &t, icon::CLOSE, "End Poll Now", true, false).clicked()
-                        {
-                            choice = Some(Choice::EndPoll);
-                        }
-                        if live && moderates && !m.reactions.is_empty() {
-                            if let Some(emoji) = &clicked_emoji {
-                                if menu_row(ui, &t, icon::DELETE, "Remove Reactions for Emoji", true, false).clicked() {
-                                    choice = Some(Choice::ClearReactions(Some(emoji.clone())));
-                                }
-                            }
-                            if menu_row(ui, &t, icon::DELETE, "Remove All Reactions", true, false).clicked() {
-                                choice = Some(Choice::ClearReactions(None));
-                            }
-                        }
-                        if live {
-                            let (glyph, label) = if m.pinned { (icon::UNPIN, "Unpin Message") } else { (icon::PIN, "Pin Message") };
-                            if can_pin && menu_row(ui, &t, glyph, label, false, false).clicked() {
-                                choice = Some(Choice::Pin);
-                            }
-                            if can_save {
-                                if reminder_due.is_none() {
-                                    let label = if bookmarked { "Remove Bookmark" } else { "Bookmark Message" };
-                                    if menu_row(ui, &t, "\u{E8A4}", label, false, false).clicked() {
-                                        choice = Some(Choice::Bookmark(!bookmarked));
                                     }
-                                }
-                                let label = if reminder_due.is_some() { "Edit Reminder" } else { "Create Reminder" };
-                                let r = menu_row(ui, &t, "\u{E823}", label, false, true);
-                                remind_row = r.rect;
+                                });
+                                ui.add_space(6.0);
                             }
-                            if apps_here {
-                                apps_row = menu_row(ui, &t, icon::APPS, "Apps", false, true).rect;
+                            let r = menu_row(ui, &t, icon::EMOJI, "Add Reaction", false, true);
+                            react_row = r.rect;
+                            if r.clicked() {
+                                choice = Some(Choice::AddReaction(r.rect.right_top()));
                             }
-                            if menu_row(ui, &t, icon::UNREAD, "Mark Unread", false, false).clicked() {
-                                choice = Some(Choice::MarkUnread);
-                            }
-                            if menu_row(ui, &t, icon::LINK, "Copy Message Link", false, false).clicked() {
-                                choice = Some(Choice::CopyLink);
-                            }
-                            // (Discord web: none for a message without text.)
-                            if !m.content.is_empty() && menu_row(ui, &t, icon::SPEAK, if speaking { "Stop Speaking Message" } else { "Speak Message" }, false, false).clicked() {
-                                choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
-                            }
+                            menu_separator(ui, &t);
                         }
-                        if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
-                                choice = Some(Choice::Delete);
-                            }
+                        if mine && editable(&m) && menu_row(ui, &t, icon::EDIT, "Edit Message", false, false).clicked() {
+                            choice = Some(Choice::Edit);
                         }
-                        if !plugin_actions.is_empty() {
-                            menu_separator(ui, &t);
-                            ui.label(bold("  RENCORD").size(10.5).color(t.text_muted));
-                            for (plugin, action) in &plugin_actions {
-                                if menu_row(ui, &t, plugin_icon(action.hover_bar), &action.label, action.danger, false).clicked() {
-                                    choice = Some(Choice::Plugin(*plugin, action.id));
-                                }
-                            }
+                        if self.can_reply(cm.channel) && menu_row(ui, &t, icon::REPLY, "Reply", false, false).clicked() {
+                            choice = Some(Choice::Reply);
                         }
-                        // On a picture, like Discord: the image itself, then its link.
-                        if media.is_some() {
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::COPY, "Copy Image", false, false).clicked() {
-                                choice = Some(Choice::CopyImage);
-                            }
-                            if menu_row(ui, &t, icon::COPY, "Copy Text From Image", false, false).clicked() {
-                                choice = Some(Choice::CopyPictureText);
-                            }
-                            if menu_row(ui, &t, icon::DOWNLOAD, "Save Image", false, false).clicked() {
-                                choice = Some(Choice::SaveImage);
-                            }
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
-                                choice = Some(Choice::CopyMediaLink);
-                            }
-                            if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
-                                choice = Some(Choice::OpenMediaLink);
-                            }
+                        if menu_row(ui, &t, icon::FORWARD, "Forward", false, false).clicked() {
+                            choice = Some(Choice::Forward);
                         }
-                        // On a video: its file, then its link.
-                        if video.is_some() {
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::DOWNLOAD, "Save Video", false, false).clicked() {
-                                choice = Some(Choice::SaveVideo);
-                            }
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
-                                choice = Some(Choice::CopyTextLink);
-                            }
-                            if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
-                                choice = Some(Choice::OpenTextLink);
-                            }
-                        }
-                        // A voice message: Discord's "Save File", the recording itself.
-                        if m.is_voice_message() && !m.attachments.is_empty() {
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::DOWNLOAD, "Save File", false, false).clicked() {
-                                choice = Some(Choice::SaveVoice);
-                            }
-                        }
-                        if text_link.is_some() {
-                            menu_separator(ui, &t);
-                            if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
-                                choice = Some(Choice::CopyTextLink);
-                            }
-                            if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
-                                choice = Some(Choice::OpenTextLink);
-                            }
+                        if can_thread && menu_row(ui, &t, icon::THREAD, "Create Thread", false, false).clicked() {
+                            choice = Some(Choice::CreateThread);
                         }
                         menu_separator(ui, &t);
-                        if menu_row(ui, &t, icon::ID, "Copy Message ID", false, false).clicked() {
-                            choice = Some(Choice::CopyId);
+                    }
+                    if menu_row(ui, &t, icon::COPY, "Copy Text", false, false).clicked() {
+                        choice = Some(Choice::CopyText);
+                    }
+                    if !m.reactions.is_empty() && menu_row(ui, &t, icon::EMOJI, "View Reactions", false, false).clicked() {
+                        choice = Some(Choice::Reactions);
+                    }
+                    if live && mine && !self.store.lurking_in(cm.channel) && m.poll.as_ref().is_some_and(|poll| !super::compose_tools::poll_closed(poll))
+                        && menu_row(ui, &t, icon::CLOSE, "End Poll Now", true, false).clicked()
+                    {
+                        choice = Some(Choice::EndPoll);
+                    }
+                    if live && moderates && !m.reactions.is_empty() {
+                        if let Some(emoji) = &clicked_emoji {
+                            if menu_row(ui, &t, icon::DELETE, "Remove Reactions for Emoji", true, false).clicked() {
+                                choice = Some(Choice::ClearReactions(Some(emoji.clone())));
+                            }
                         }
-                    });
+                        if menu_row(ui, &t, icon::DELETE, "Remove All Reactions", true, false).clicked() {
+                            choice = Some(Choice::ClearReactions(None));
+                        }
+                    }
+                    if live {
+                        let (glyph, label) = if m.pinned { (icon::UNPIN, "Unpin Message") } else { (icon::PIN, "Pin Message") };
+                        if can_pin && menu_row(ui, &t, glyph, label, false, false).clicked() {
+                            choice = Some(Choice::Pin);
+                        }
+                        if can_save {
+                            if reminder_due.is_none() {
+                                let label = if bookmarked { "Remove Bookmark" } else { "Bookmark Message" };
+                                if menu_row(ui, &t, "\u{E8A4}", label, false, false).clicked() {
+                                    choice = Some(Choice::Bookmark(!bookmarked));
+                                }
+                            }
+                            let label = if reminder_due.is_some() { "Edit Reminder" } else { "Create Reminder" };
+                            let r = menu_row(ui, &t, "\u{E823}", label, false, true);
+                            remind_row = r.rect;
+                        }
+                        if apps_here {
+                            apps_row = menu_row(ui, &t, icon::APPS, "Apps", false, true).rect;
+                        }
+                        if menu_row(ui, &t, icon::UNREAD, "Mark Unread", false, false).clicked() {
+                            choice = Some(Choice::MarkUnread);
+                        }
+                        if menu_row(ui, &t, icon::LINK, "Copy Message Link", false, false).clicked() {
+                            choice = Some(Choice::CopyLink);
+                        }
+                        // (Discord web: none for a message without text.)
+                        if !m.content.is_empty() && menu_row(ui, &t, icon::SPEAK, if speaking { "Stop Speaking Message" } else { "Speak Message" }, false, false).clicked() {
+                            choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
+                        }
+                    }
+                    if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
+                            choice = Some(Choice::Delete);
+                        }
+                    }
+                    if !plugin_actions.is_empty() {
+                        menu_separator(ui, &t);
+                        ui.label(bold("  RENCORD").size(10.5).color(t.text_muted));
+                        for (plugin, action) in &plugin_actions {
+                            if menu_row(ui, &t, plugin_icon(action.hover_bar), &action.label, action.danger, false).clicked() {
+                                choice = Some(Choice::Plugin(*plugin, action.id));
+                            }
+                        }
+                    }
+                    // On a picture, like Discord: the image itself, then its link.
+                    if media.is_some() {
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::COPY, "Copy Image", false, false).clicked() {
+                            choice = Some(Choice::CopyImage);
+                        }
+                        if menu_row(ui, &t, icon::COPY, "Copy Text From Image", false, false).clicked() {
+                            choice = Some(Choice::CopyPictureText);
+                        }
+                        if menu_row(ui, &t, icon::DOWNLOAD, "Save Image", false, false).clicked() {
+                            choice = Some(Choice::SaveImage);
+                        }
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
+                            choice = Some(Choice::CopyMediaLink);
+                        }
+                        if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
+                            choice = Some(Choice::OpenMediaLink);
+                        }
+                    }
+                    // On a video: its file, then its link.
+                    if video.is_some() {
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::DOWNLOAD, "Save Video", false, false).clicked() {
+                            choice = Some(Choice::SaveVideo);
+                        }
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
+                            choice = Some(Choice::CopyTextLink);
+                        }
+                        if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
+                            choice = Some(Choice::OpenTextLink);
+                        }
+                    }
+                    // A voice message: Discord's "Save File", the recording itself.
+                    if m.is_voice_message() && !m.attachments.is_empty() {
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::DOWNLOAD, "Save File", false, false).clicked() {
+                            choice = Some(Choice::SaveVoice);
+                        }
+                    }
+                    if text_link.is_some() {
+                        menu_separator(ui, &t);
+                        if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
+                            choice = Some(Choice::CopyTextLink);
+                        }
+                        if menu_row(ui, &t, icon::OPEN_EXTERNAL, "Open Link", false, false).clicked() {
+                            choice = Some(Choice::OpenTextLink);
+                        }
+                    }
+                    menu_separator(ui, &t);
+                    if menu_row(ui, &t, icon::ID, "Copy Message ID", false, false).clicked() {
+                        choice = Some(Choice::CopyId);
+                    }
+                });
             });
 
         // "Create Reminder" ▸: open while the pointer is on its row or the
@@ -8656,11 +8551,29 @@ fn filter_ime_enter(events: &mut Vec<egui::Event>, mut composing: bool) -> bool 
     composing
 }
 
+/// The time in a message's header, with the whole date under the pointer, and
+/// Discord's bell when the message came silently.
+fn message_time(ui: &mut Ui, m: &Message, time: RichText, color: Color32) {
+    whole_date(ui.label(time), m);
+    if m.flags & (1 << 12) != 0 {
+        super::message_box::silent_bell(ui, color);
+    }
+}
+
+/// "Sunday, December 27, 2026 at 5:51 PM", as Discord shows it for the times
+/// beside messages.
+fn whole_date(time: Response, m: &Message) {
+    time.on_hover_ui(|ui| {
+        ui.label(&*crate::dates::cached_iso(&m.timestamp, Shown::Format(Format::FullDateTime)));
+    });
+}
+
 /// A plugin message action's icon (the Rencord puzzle piece if it has none).
 fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
     match icon {
         Some(rencord::ActionIcon::Translate) => icon::LANGUAGE,
         Some(rencord::ActionIcon::Mention) => icon::USER,
+        Some(rencord::ActionIcon::Raw) => icon::CODE,
         None => icon::PLUGIN,
     }
 }
@@ -8668,7 +8581,7 @@ fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
 /// Pasted text that Discord attaches as message.txt instead of putting in
 /// the message box: over 4,000 characters (its `uploadPromptCharacterCount`,
 /// the same with or without Nitro), counted as JavaScript counts them.
-fn pasted_as_file(text: &str) -> bool {
+pub(super) fn pasted_as_file(text: &str) -> bool {
     const UPLOAD_PROMPT_CHARACTERS: usize = 4000;
     // A CRLF pair reaches the page as one "\n".
     text.encode_utf16().count() - text.matches("\r\n").count() > UPLOAD_PROMPT_CHARACTERS
@@ -8793,6 +8706,45 @@ mod tests {
             assert!(text >= 0.0);
         }
         assert_eq!(super::compact_text_room(90.0), 66.0);
+    }
+
+    #[test]
+    fn messages_are_grouped_as_on_discords_website() {
+        let minutes = |n: u64| Id(((1_000 + n) * 60_000) << 22);
+        let by = |author: u64, at: u64| Message {
+            id: minutes(at),
+            author: discord::model::User { id: Id(author), username: "a".into(), ..Default::default() },
+            ..Default::default()
+        };
+        let first = by(1, 0);
+        assert!(!starts_group(&first, &by(1, 6)));
+        // Counted from the group's first message, however much came between.
+        assert!(starts_group(&first, &by(1, 7)));
+        assert!(starts_group(&first, &by(2, 1)));
+        // A reply and a message with a thread have their own header.
+        assert!(starts_group(&first, &Message { kind: 19, ..by(1, 1) }));
+        assert!(starts_group(&first, &Message { flags: 1 << 5, ..by(1, 1) }));
+        assert!(!starts_group(&Message { kind: 19, ..first.clone() }, &by(1, 1)));
+        // Notices stand together, apart from what people write.
+        let joined = |at| Message { kind: 7, ..by(3, at) };
+        assert!(starts_group(&first, &joined(1)));
+        assert!(!starts_group(&joined(1), &Message { kind: 7, ..by(4, 60) }));
+        assert!(starts_group(&joined(1), &by(3, 1)));
+        // One webhook, two names.
+        let hook = |name: &str, at| {
+            let mut m = Message { webhook_id: Some(Id(9)), ..by(9, at) };
+            m.author.username = name.into();
+            m
+        };
+        assert!(starts_group(&hook("Ada", 0), &hook("Bob", 1)));
+        assert!(!starts_group(&hook("Ada", 0), &hook("Ada", 1)));
+        // A silent message isn't put under one that notified; after a silent
+        // one, only a message that pings someone stands out.
+        let silent = |at| Message { flags: 1 << 12, ..by(1, at) };
+        assert!(starts_group(&first, &silent(1)));
+        assert!(!starts_group(&silent(0), &silent(1)));
+        assert!(!starts_group(&silent(0), &by(1, 1)));
+        assert!(starts_group(&silent(0), &Message { mention_everyone: true, ..by(1, 1) }));
     }
 
     #[test]

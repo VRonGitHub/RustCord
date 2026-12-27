@@ -4,7 +4,7 @@
 //! names (see `fingerprint::browser_emulation`); everything else goes through
 //! an ordinary client.
 
-use crate::model::{Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
+use crate::model::{AllowedMentions, Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
 use crate::{guard, ratelimit, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
@@ -1851,12 +1851,13 @@ impl Http {
         Ok(())
     }
 
-    pub async fn edit_message(&self, channel: Id, id: Id, content: &str) -> Result<Message> {
+    pub async fn edit_message(&self, channel: Id, id: Id, content: &str, mentions: Option<&AllowedMentions>) -> Result<Message> {
         let path = format!("/channels/{channel}/messages/{id}");
-        Ok(serde_json::from_value(
-            self.request(Method::PATCH, &path, Some(json!({ "content": content })))
-                .await?,
-        )?)
+        let mut body = json!({ "content": content });
+        if let Some(mentions) = mentions {
+            body["allowed_mentions"] = json!(mentions);
+        }
+        Ok(serde_json::from_value(self.request(Method::PATCH, &path, Some(body)).await?)?)
     }
 
     pub async fn delete_message(&self, channel: Id, id: Id) -> Result<()> {
