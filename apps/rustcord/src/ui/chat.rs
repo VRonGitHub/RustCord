@@ -5675,6 +5675,7 @@ impl RustCord {
                     paint_composer_pills(ui, t, pills, &out, &es.text, picked);
                     keep_caret_off_atoms(ui, id, &mut out, &es.text, picked, caret_before.map(|r| r.primary.index));
                     paint_composer_emoji(ui, &out, &es.text, &|_| egui::Vec2::ZERO);
+                    super::format_bar::floating(ui, &out, id, &mut es.text, usize::MAX);
                     if es.focus {
                         out.response.request_focus();
                         es.focus = false;
