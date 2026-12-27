@@ -32,23 +32,26 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.60",
-    date: (2026, 12, 26),
+    version: "0.4.61",
+    date: (2026, 12, 27),
     sections: &[
-        Section {
-            kind: Kind::Improved,
-            changes: &[
-                ("A security update for your account.", "RustCord now sends blocks, friend requests and new DMs the way Discord's website does."),
-                ("More of RustCord in your language.", "About 600 texts that were still in English are translated, in all 30 languages."),
-            ],
-        },
         Section {
             kind: Kind::New,
             changes: &[
-                ("A warning before you log in.", "It says what to do if Discord suspends your account: check your email and set a new password."),
-                ("A warning at risky captchas.", "For friend requests and server joins, with a button that opens discord.com instead."),
-                ("More is on the way.", "New features come with the next release."),
+                ("Your ideas, built.", "Nearly everything asked for in the community server's event is in, and much more than fits here."),
+                ("A look of your own.", "Colours that move, your own background picture, fonts and app icons: Settings → Appearance."),
+                ("A command palette.", "Ctrl + Shift + P finds any setting, plugin, theme or action by its name."),
+                ("19 more plugins.", "Among them VolumeBooster, VoiceEffects, MessageFilter, ImageZoom and VcNarrator."),
+                ("More for pictures.", "Edit one before you send it, copy the text in it, or browse everything a chat has shared."),
             ],
+        },
+        Section {
+            kind: Kind::Improved,
+            changes: &[("Search, like on Discord.", "Each server and DM remembers its own search, and Enter searches right away.")],
+        },
+        Section {
+            kind: Kind::Fixed,
+            changes: &[("Sound that went missing.", "Calls and videos find your speakers again after you unplug or switch them.")],
         },
     ],
 };

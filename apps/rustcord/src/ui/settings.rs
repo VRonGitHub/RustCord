@@ -808,7 +808,7 @@ struct Sought {
 }
 
 /// How long the bar stays, and how much of that it takes to fade (seconds).
-const SOUGHT_BAR: (f64, f64) = (2.0, 0.4);
+const SOUGHT_BAR: (f64, f64) = (3.0, 0.4);
 
 /// Settings that are only there while another one is a certain way: that one
 /// is shown when they aren't.
@@ -3594,6 +3594,10 @@ impl RustCord {
         section(ui, t, 0, "What Activity I Share");
         if ready {
             self.discord_toggle(ui, t, "show_current_game", "Share my activity", "Share activity information from games and connected apps I use, including when and how I engage.", false, true);
+        }
+        if self.do_not_track() {
+            // (As on Registered Games: whoever wonders why nothing is shown looks here too, #671.)
+            note(ui, t, "The Rencord plugin DoNotTrack is on, so RustCord doesn't look for games.");
         }
         if !self.rpc_activities.is_empty() {
             let names: Vec<String> = self.rpc_activities.values().map(|(id, a)| a["details"].as_str().or(a["state"].as_str()).map_or_else(|| crate::i18n::trf("application {id}", &[("id", &id)]), String::from)).collect();

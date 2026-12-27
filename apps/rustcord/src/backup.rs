@@ -20,7 +20,7 @@ use std::path::Path;
 /// What a backup may hold: these files,
 const FILES: [&str; 8] = ["prefs.json", "rencord.json", "voice.json", "open-folders.json", "frequent-emoji.json", "recent-stickers.json", "dictionary.txt", "games.json"];
 /// and in these folders files of these kinds.
-const FOLDERS: [&str; 4] = ["themes", "background", "app-icon", "notification-sounds"];
+const FOLDERS: [&str; 5] = ["themes", "background", "app-icon", "looks", "notification-sounds"];
 const KINDS: [&str; 15] = ["css", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "mp3", "ogg", "wav", "flac", "m4a", "aac", "txt"];
 /// Preferences about this computer alone: they stay as they are here.
 const HERE: [&str; 3] = ["discord_links", "discord_links_before", "call_window"];
@@ -45,7 +45,13 @@ pub struct Backup {
 fn allowed(name: &str) -> bool {
     let Some((folder, file)) = name.split_once('/') else { return FILES.contains(&name) };
     let kind = file.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase());
-    FOLDERS.contains(&folder) && file.len() <= 200 && !file.starts_with('.') && !file.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c)) && kind.is_some_and(|k| KINDS.contains(&k.as_str()))
+    // (Your background picture is kept under a number, with no ending.)
+    let numbered = folder == "background" && file.len() == 16 && file.chars().all(|c| c.is_ascii_hexdigit());
+    FOLDERS.contains(&folder)
+        && file.len() <= 200
+        && !file.starts_with('.')
+        && !file.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+        && (numbered || kind.is_some_and(|k| KINDS.contains(&k.as_str())))
 }
 
 /// A settings file as it goes into a backup.
@@ -199,10 +205,10 @@ mod tests {
 
     #[test]
     fn only_settings_have_a_place_in_a_backup() {
-        for name in ["prefs.json", "themes/My theme.theme.css", "background/a1.webp", "notification-sounds/x.MP3"] {
+        for name in ["prefs.json", "themes/My theme.theme.css", "background/a1.webp", "background/0123456789abcdef", "looks/42-1798340000000.png", "notification-sounds/x.MP3"] {
             assert!(allowed(name), "{name}");
         }
-        for name in ["accounts.json", "registry-secret", "rustcord.log", "themes/../prefs.json", "themes/..\\x.css", "themes/a/b.css", "themes/run.exe", "plugins/x.wasm", "app-icon/c:x.ico", "themes/.css", "/prefs.json", "accounts/1/nav.json"] {
+        for name in ["accounts.json", "registry-secret", "rustcord.log", "themes/../prefs.json", "themes/..\\x.css", "themes/a/b.css", "themes/run.exe", "plugins/x.wasm", "looks/run", "themes/0123456789abcdef", "app-icon/c:x.ico", "themes/.css", "/prefs.json", "accounts/1/nav.json"] {
             assert!(!allowed(name), "{name}");
         }
     }

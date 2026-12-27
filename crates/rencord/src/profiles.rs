@@ -94,6 +94,7 @@ impl Rencord {
     }
 
     pub fn apply_profile(&mut self, profile: &Profile) {
+        let paused = self.paused;
         for (id, p) in self.validated(profile, false) {
             let Some(e) = self.entries.iter_mut().find(|e| e.meta.id == id) else { continue };
             if e.enabled && !p.enabled {
@@ -105,7 +106,10 @@ impl Rencord {
             for (key, v) in &changed {
                 e.guarded(self.me, (), |plugin, cx| plugin.setting_changed(cx, key, v));
             }
-            if p.enabled && !e.enabled && e.crashed.is_none() {
+            if paused {
+                // (Safe Mode starts none: the profile's are on from the next start.)
+                e.paused = p.enabled;
+            } else if p.enabled && !e.enabled && e.crashed.is_none() {
                 e.enabled = true;
                 e.guarded(self.me, (), |plugin, cx| plugin.start(cx));
             }
@@ -130,4 +134,18 @@ fn files_cannot_transfer_secrets_state_or_unrecognised_values() {
     r.apply_profile(&profile);
     assert!(!r.entries[i].enabled);
     assert_eq!(r.entries[i].settings.text("apiKey"), "sensitive");
+}
+
+#[test]
+fn a_profile_starts_no_plugin_in_safe_mode() {
+    let mut r = Rencord::load(None);
+    let i = r.entries.iter().position(|e| e.meta.id == "MusicRichPresence").unwrap();
+    r.set_enabled(i, true);
+    let profile = r.snapshot();
+    let mut safe = Rencord::load_as(None, true);
+    safe.apply_profile(&profile);
+    assert!(!safe.entries[i].enabled && safe.entries[i].on());
+    r.set_enabled(i, false);
+    safe.apply_profile(&r.snapshot());
+    assert!(!safe.entries[i].on());
 }

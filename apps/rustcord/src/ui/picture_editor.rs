@@ -180,7 +180,8 @@ impl Canvas {
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            ui.set_height(36.0);
+            // (As tall as the text field, so the window keeps its size between tools.)
+            ui.set_height(44.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             if !matches!(self.tool, Tool::Crop | Tool::Pixelate) {
                 for ink in INKS {
@@ -239,7 +240,8 @@ impl Canvas {
             }
         }
         if r.drag_stopped() || r.clicked() {
-            self.apply();
+            let others = if self.tool == Text { other_fonts(ui.ctx()) } else { Vec::new() };
+            self.apply(&others);
             self.points.clear();
             ui.ctx().request_repaint();
         } else if let (Some(a), Some(b)) = (self.points.first(), self.points.last()) {
@@ -250,7 +252,7 @@ impl Canvas {
             match self.tool {
                 Pen => { paint.add(egui::Shape::line(self.points.iter().map(screen).collect(), stroke)); }
                 Arrow => { paint.arrow(screen(a), screen(b) - screen(a), stroke); }
-                Text => { paint.text(screen(b), egui::Align2::LEFT_TOP, &self.text, egui::FontId::proportional(self.size * scale * 4.0), self.ink); }
+                Text => { paint.text(screen(b), egui::Align2::LEFT_TOP, &self.text, crate::style::bold_font(self.size * scale * 4.0), self.ink); }
                 Rectangle => { paint.rect_stroke(bounds, 0.0, stroke); }
                 _ => { paint.rect(bounds, 0.0, Color32::from_black_alpha(80), Stroke::new(1.5_f32, Color32::WHITE)); }
             };
@@ -259,7 +261,8 @@ impl Canvas {
         ui.label(egui::RichText::new(tr("An edited picture is sent as a PNG that doesn't move.")).size(12.0).color(t.text_muted));
     }
 
-    fn apply(&mut self) {
+    /// `others`: see [`label`].
+    fn apply(&mut self, others: &[egui::FontData]) {
         use Tool::*;
         let (Some(&a), Some(&b)) = (self.points.first(), self.points.last()) else { return };
         let area = Rect::from_two_pos(a, b);
@@ -301,7 +304,7 @@ impl Canvas {
                 line(b, q);
                 line(q, a);
             }
-            Text => label(im, b, &self.text, self.size * 4.0, ink),
+            Text => label(im, b, &self.text, self.size * 4.0, ink, others),
             Pixelate => {
                 let step = (self.size as u32 * 3).max(4);
                 for top in (y..y+h).step_by(step as usize) {
@@ -349,15 +352,34 @@ fn segment(im: &mut RgbaImage, a: Pos2, b: Pos2, width: f32, ink: Rgba<u8>) {
     }
 }
 
-fn label(im: &mut RgbaImage, at: Pos2, text: &str, size: f32, ink: Rgba<u8>) {
-    use ab_glyph::{point, Font, FontRef, ScaleFont};
+/// The fonts RustCord's own bold text is drawn with, for a label's letters
+/// that Hanken Grotesk lacks (Cyrillic, Greek, Japanese, Thai …).
+fn other_fonts(ctx: &egui::Context) -> Vec<egui::FontData> {
+    ctx.fonts(|fonts| {
+        let fonts = fonts.lock();
+        let all = fonts.fonts.definitions();
+        let bold = all.families.get(&crate::style::bold_font(1.0).family);
+        bold.into_iter().flatten().filter_map(|name| all.font_data.get(name).cloned()).collect()
+    })
+}
+
+/// Writes `text` in Hanken Grotesk, `size` pixels to the em as the preview
+/// is. The letters it lacks come from the first of `others` that has them.
+fn label(im: &mut RgbaImage, at: Pos2, text: &str, size: f32, ink: Rgba<u8>, others: &[egui::FontData]) {
+    use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
     use image::Pixel;
-    let Ok(font) = FontRef::try_from_slice(crate::style::HANKEN_GROTESK[3]) else { return };
-    let scaled = font.as_scaled(size);
-    let mut pen = point(at.x, at.y + scaled.ascent());
+    let Ok(own) = FontRef::try_from_slice(crate::style::HANKEN_GROTESK[3]) else { return };
+    let others: Vec<_> = others.iter().filter_map(|d| Some((FontRef::try_from_slice_and_index(&d.font, d.index).ok()?, d.only))).collect();
+    // (ab_glyph's scale is the height of a line, which differs between fonts of one size.)
+    let scale = |font: &FontRef| PxScale::from(size * font.height_unscaled() / font.units_per_em().unwrap_or(1000.0));
+    let mut pen = point(at.x, at.y + own.as_scaled(scale(&own)).ascent());
     for c in text.chars() {
-        let id = scaled.glyph_id(c);
-        if let Some(glyph) = font.outline_glyph(id.with_scale_and_position(size, pen)) {
+        let has = |font: &FontRef| font.glyph_id(c).0 != 0;
+        let other = || others.iter().find(|(font, only)| only.map_or(true, |takes| takes(c)) && has(font)).map(|(font, _)| font);
+        let font = if has(&own) { &own } else { other().unwrap_or(&own) };
+        let scaled = font.as_scaled(scale(font));
+        let id = font.glyph_id(c);
+        if let Some(glyph) = font.outline_glyph(id.with_scale_and_position(scaled.scale(), pen)) {
             let min = glyph.px_bounds().min;
             glyph.draw(|x, y, coverage| {
                 let (x, y) = (min.x as i32 + x as i32, min.y as i32 + y as i32);
@@ -385,12 +407,12 @@ mod tests {
         let mut c = Canvas::new(original.clone());
         c.points = vec![pos2(9.0, 9.0), pos2(1.0, 1.0)];
         c.tool = Tool::Pixelate;
-        c.apply();
+        c.apply(&[]);
         let sent = read(&png(&c.image).unwrap(), 64).unwrap();
         assert_eq!(sent.get_pixel(1, 1), sent.get_pixel(8, 8));
         assert_eq!(sent.get_pixel(9, 9), original.get_pixel(9, 9));
         c.tool = Tool::Crop;
-        c.apply();
+        c.apply(&[]);
         assert_eq!(c.image.dimensions(), (8, 8));
         c.history(true);
         assert_eq!(*c.image, sent);
@@ -407,8 +429,25 @@ mod tests {
             c.tool = tool;
             c.text = "abc".into();
             c.points = vec![pos2(48.0, 48.0), Pos2::ZERO];
-            c.apply();
+            c.apply(&[]);
             assert!(c.image.pixels().any(|p| p[3] != 0));
         }
+    }
+
+    #[test]
+    fn a_label_takes_the_letters_it_lacks_from_the_next_font() {
+        let fonts: Vec<_> = egui::FontDefinitions::default().font_data.into_values().collect();
+        let written = |text: &str, others: &[egui::FontData]| {
+            let mut im = RgbaImage::new(240, 80);
+            label(&mut im, Pos2::ZERO, text, 40.0, Rgba([255; 4]), others);
+            im
+        };
+        assert_ne!(written("Жук", &fonts), written("Жук", &[]));
+        // Another letter is another shape, not the same box twice.
+        assert_ne!(written("Ж", &fonts), written("Я", &fonts));
+        assert_eq!(written("Bug", &fonts), written("Bug", &[]));
+        // A font used for some letters only isn't asked for others.
+        let math: Vec<_> = fonts.into_iter().map(|f| f.only(|c| c == 'Я')).collect();
+        assert_eq!(written("Ж", &math), written("Ж", &[]));
     }
 }

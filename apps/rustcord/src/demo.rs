@@ -153,11 +153,27 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
             "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),
         },
         "guild_member": guild.map(|_| json!({ "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })),
-        "badges": [],
+        "badges": if user_id == CLIPPY { more_badges_than_fit() } else { json!([]) },
         "mutual_guilds": [{ "id": G_RUST.to_string() }, { "id": G_VEN.to_string() }],
         // A Nitro subscriber since September 2025 (Nitro Platinum).
         "premium_since": (user_id == ME && demo_nitro().as_deref() == Some("2")).then_some("2025-09-03T18:00:00+00:00"),
     })
+}
+
+/// Eight of Discord's badges: a profile shows six, and the rest behind "+2".
+fn more_badges_than_fit() -> Value {
+    [
+        ("premium", "Subscriber since Dec 1, 2024", "2ba85e8026a8614b640c2837bcdfe21b"),
+        ("hypesquad_house_1", "HypeSquad Bravery", "8a88d63823d8a71cd5e390baa45efa02"),
+        ("premium_early_supporter", "Early Supporter", "7060786766c9c840eb3019e725d2b358"),
+        ("verified_developer", "Early Verified Bot Developer", "6df5892e0f35b051f8b61eace34f4967"),
+        ("certified_moderator", "Moderator Programs Alumni", "fee1624003e2fee35cb398e125dc479b"),
+        ("active_developer", "Active Developer", "6bdc42827a38498929a4920da12695d9"),
+        ("legacy_username", "Originally known as Clippy#1997", "6de6d34650760ba5551a79732e98ed60"),
+        ("quest_completed", "Completed a Quest", "7d9ae358c8c5e118768335dbe68b4fb8"),
+    ]
+    .map(|(id, description, icon)| json!({ "id": id, "description": description, "icon": icon }))
+    .into()
 }
 
 /// Coloured roles: (Rust Lounge id, Vencord Refugees id, name, colour, position, role icon)
@@ -838,6 +854,12 @@ fn demo_ready() -> Value {
             },
             {
                 "id": G_VEN.to_string(), "name": "Vencord Refugees", "icon": null, "owner_id": FERRIS.to_string(),
+                // An event that's on now: its icon in the server list says so.
+                "guild_scheduled_events": [{
+                    "id": "1500000000000000077", "guild_id": G_VEN.to_string(), "creator_id": FERRIS.to_string(), "name": "Plugin showcase",
+                    "description": "Bring your favourite plugin.", "scheduled_start_time": iso(crate::app::now_ms() - 600_000),
+                    "status": 2, "privacy_level": 2, "entity_type": 3, "entity_metadata": { "location": "#plugins" },
+                }],
                 // A Community server (Discord's house badge before its name).
                 "features": ["COMMUNITY"],
                 "roles": roles_json(G_VEN),

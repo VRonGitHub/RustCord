@@ -1323,6 +1323,9 @@ impl RustCord {
         // its emoji picker, which sits outside the card, is open).
         let empty = d.question.is_empty() && d.answers.iter().all(|(a, e)| a.is_empty() && e.is_none());
         let click_off = empty && !busy && self.emoji_picker.is_none();
+        // Escape with that list open closes only the list (drawn after this,
+        // so the key is still there for it), not the draft with it.
+        let escape_is_the_lists = self.emoji_picker.is_some() && ctx.input(|i| i.key_pressed(Key::Escape));
         let open = modal(ctx, &t, "poll_dialog", "Create a Poll", 448.0, click_off, |ui| {
             section_label(ui, &t, "Question");
             form_input(ui, &t, &mut d.question, "What question do you want to ask?", 300, egui::Id::new("poll_question"));
@@ -1361,7 +1364,8 @@ impl RustCord {
                                 TextEdit::singleline(text)
                                     .id(egui::Id::new(("poll_answer", i)))
                                     .frame(false)
-                                    .desired_width(full - 24.0 - 24.0 - 16.0)
+                                    // (Beside the two buttons and the spaces between; the last 8 are its own margins.)
+                                    .desired_width(full - 24.0 - 24.0 - 16.0 - 8.0)
                                     .hint_text(RichText::new(crate::i18n::tr("Type your answer")).color(t.text_muted))
                                     .font(FontId::proportional(15.0))
                                     .text_color(t.text_normal)
@@ -1406,7 +1410,7 @@ impl RustCord {
             let label = POLL_HOURS.iter().find(|(h, _)| *h == d.hours).map(|(_, l)| crate::i18n::tr(l)).unwrap_or(crate::i18n::tr("24 hours"));
             ui.scope(|ui| {
                 input_look(ui, &t);
-                crate::ui::select::Select::from_id_salt("poll_duration").width(ui.available_width() - 8.0).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
+                crate::ui::select::Select::from_id_salt("poll_duration").width(ui.available_width()).selected_text(RichText::new(label).size(15.0)).show_ui(ui, |ui| {
                     for (h, l) in POLL_HOURS {
                         crate::ui::select::option_value(ui, &mut d.hours, *h, crate::i18n::tr(l));
                     }
@@ -1421,6 +1425,7 @@ impl RustCord {
                 });
             });
         });
+        let open = open || escape_is_the_lists;
         if let Some((i, at)) = pick_emoji {
             self.open_emoji_picker(PickerTarget::PollAnswer(i), at + vec2(8.0, -200.0));
         }

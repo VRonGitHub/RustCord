@@ -1316,6 +1316,7 @@ impl RustCord {
     pub fn serve_rpc(&self) {
         let Some(me) = &self.store.me else { return };
         let user = if self.do_not_track() {
+            log::info!("rpc: Rich Presence is off, because the DoNotTrack plugin is on");
             serde_json::Value::Null
         } else {
             serde_json::json!({

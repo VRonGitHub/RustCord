@@ -357,20 +357,26 @@ fn more_badges(ui: &mut Ui, t: &crate::style::Theme, user: Id, is_me: bool, hidd
             if let Some(i) = &b.icon {
                 super::paint_contained(ui, slot, egui::Image::new(i.as_str()));
             }
+            let name = RichText::new(&b.name).font(crate::style::medium(14.0)).color(t.header_primary);
+            if !about || b.about.is_empty() {
+                ui.label(name);
+                return;
+            }
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(&b.name).font(crate::style::medium(14.0)).color(t.header_primary));
-                if about && !b.about.is_empty() {
-                    ui.set_max_width(220.0);
-                    ui.label(RichText::new(&b.about).font(FontId::proportional(12.0)).color(t.text_muted));
-                }
+                ui.label(name);
+                ui.set_max_width(220.0);
+                ui.label(RichText::new(&b.about).font(FontId::proportional(12.0)).color(t.text_muted));
             });
         });
     };
     if ui.memory(|m| m.is_popup_open(popup)) {
-        egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        // (egui makes a popup as wide as what it hangs from less its margins,
+        // and the slot is narrower than those: a width of its own.)
+        let mut anchor = resp.clone();
+        anchor.rect.set_width(256.0);
+        egui::popup_below_widget(ui, popup, &anchor, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            ui.set_min_width(200.0);
             for b in hidden {
                 row(ui, b, 28.0, true);
             }

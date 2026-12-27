@@ -519,7 +519,8 @@ fn quick_actions(ui: &mut Ui, input: &Input, out: &mut Output) {
         if let Some(v) = voice {
             connection(ui, input, v);
         }
-        ui.horizontal(|ui| {
+        // (All of one height, so by their tops: each one centred would sit lower than the last.)
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (muted, deafened) = voice.map_or((false, false), |v| (v.muted, v.deafened));
             group(ui, |ui| {
@@ -973,7 +974,8 @@ fn message(ui: &mut Ui, input: &Input, line: &Line, in_game: bool) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             if line.grouped {
-                ui.add_space(32.0);
+                // (An avatar's width and the space after it.)
+                ui.add_space(44.0);
             } else {
                 avatar(ui, input, line.avatar, line.id.0, &line.author, 32.0, false);
             }
