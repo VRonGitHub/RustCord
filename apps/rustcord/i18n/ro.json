@@ -4818,7 +4818,7 @@
   "Toggle soundboard": "Comută Soundboard",
   "Toggle sticker picker": "Comută selectorul de stickere",
   "Toggle to enable/disable Streamer Mode.": "Comută pentru a activa/dezactiva Modul Streamer.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Comută pentru a porni/opri streamul în canalul vocal curent. Streamurile pot fi pornite cu această combinație de taste doar dacă RustCord recunoaște jocul pe care îl joci acum (Setări → Experimentale → Detectează jocurile care rulează).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Comută pentru a porni/opri streamul în canalul vocal curent. Streamurile pot fi pornite cu această combinație de taste doar dacă RustCord recunoaște jocul pe care îl joci acum (Setări → Jocuri înregistrate → Detectează jocurile care rulează).",
   "Tomorrow": "Mâine",
   "Tomorrow at 9:00am": "Mâine la 9:00",
   "Too fast! Wait a bit and try again.": "Prea repede! Așteaptă puțin și încearcă din nou.",

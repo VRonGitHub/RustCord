@@ -4845,7 +4845,7 @@
   "Toggle soundboard": "เปิด/ปิดกระดานเสียง",
   "Toggle sticker picker": "เปิด/ปิดหน้าต่างสติกเกอร์",
   "Toggle to enable/disable Streamer Mode.": "กดเพื่อปิด/เปิดโหมดสตรีมเมอร์",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "สลับเพื่อเริ่ม/หยุดการสตรีมในช่องเสียงปัจจุบันของคุณ จะเริ่มสตรีมด้วยปุ่มลัดนี้ได้ก็ต่อเมื่อ RustCord รู้จักเกมที่คุณกำลังเล่นอยู่ (การตั้งค่า → การทดลอง → ตรวจจับเกมที่กำลังเล่น)",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "สลับเพื่อเริ่ม/หยุดการสตรีมในช่องเสียงปัจจุบันของคุณ จะเริ่มสตรีมด้วยปุ่มลัดนี้ได้ก็ต่อเมื่อ RustCord รู้จักเกมที่คุณกำลังเล่นอยู่ (การตั้งค่า → เกมที่ลงทะเบียน → ตรวจจับเกมที่กำลังเล่น)",
   "Tomorrow": "พรุ่งนี้",
   "Tomorrow at 9:00am": "พรุ่งนี้เวลา 9:00",
   "Too fast! Wait a bit and try again.": "เร็วไป ๆ รอแป็ปเดียวแล้วลองอีกครั้ง",

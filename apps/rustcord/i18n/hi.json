@@ -4848,7 +4848,7 @@
   "Toggle soundboard": "साउंडबोर्ड टॉगल करें",
   "Toggle sticker picker": "स्टीकर पिकर को टॉगल करें",
   "Toggle to enable/disable Streamer Mode.": "स्ट्रीमर मोड को ऑन/ऑफ करने के लिए टॉगल करें.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "अपने मौजूदा वॉइस चैनल में स्ट्रीमिंग शुरू/बंद करने के लिए टॉगल करें। इस कीबाइंड से स्ट्रीम तभी शुरू की जा सकती हैं जब RustCord उस गेम को पहचानता हो जो आप अभी खेल रहे हैं (सेटिंग → एक्सपेरिमेंटल → चल रहे गेम पहचानें)।",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "अपने मौजूदा वॉइस चैनल में स्ट्रीमिंग शुरू/बंद करने के लिए टॉगल करें। इस कीबाइंड से स्ट्रीम तभी शुरू की जा सकती हैं जब RustCord उस गेम को पहचानता हो जो आप अभी खेल रहे हैं (सेटिंग → रज़िस्टर्ड गेम्स → चल रहे गेम पहचानें)।",
   "Tomorrow": "आने वाला कल",
   "Tomorrow at 9:00am": "कल सुबह 9:00 बजे",
   "Too fast! Wait a bit and try again.": "बहुत तेज़ है! थोड़ा इंतजार करने के बाद फिर से कोशिश करें.",

@@ -4837,7 +4837,7 @@
   "Toggle soundboard": "Ses panelini etkinleştir",
   "Toggle sticker picker": "Çıkartma seçiciyi aç/kapat",
   "Toggle to enable/disable Streamer Mode.": "Yayıncı Modunu etkinleştirmek/devre dışı bırakmak için aç/kapa.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Mevcut sesli kanalınızda yayını başlatmak/durdurmak için geçiş yapın. Yayınlar bu tuş atamasıyla yalnızca RustCord şu anda oynadığınız oyunu tanıyorsa başlatılabilir (Ayarlar → Deneysel → Çalışan Oyunları Algıla).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Mevcut sesli kanalınızda yayını başlatmak/durdurmak için geçiş yapın. Yayınlar bu tuş atamasıyla yalnızca RustCord şu anda oynadığınız oyunu tanıyorsa başlatılabilir (Ayarlar → Kayıtlı Oyunlar → Çalışan Oyunları Algıla).",
   "Tomorrow": "Yarın",
   "Tomorrow at 9:00am": "Yarın 09:00",
   "Too fast! Wait a bit and try again.": "Çok hızlı! Biraz bekle ve tekrar dene.",

@@ -4846,7 +4846,7 @@
   "Toggle soundboard": "切換音效板",
   "Toggle sticker picker": "開關貼圖選取器",
   "Toggle to enable/disable Streamer Mode.": "切換 啟用/停用直播模式。",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "切換以在你目前的語音頻道中開始／停止直播。只有當 RustCord 辨識出你正在玩的遊戲時，才能使用此快捷鍵開始直播（設定 → 實驗性 → 偵測執行中的遊戲）。",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "切換以在你目前的語音頻道中開始／停止直播。只有當 RustCord 辨識出你正在玩的遊戲時，才能使用此快捷鍵開始直播（設定 → 已註冊遊戲 → 偵測執行中的遊戲）。",
   "Tomorrow": "明天",
   "Tomorrow at 9:00am": "明天 9:00",
   "Too fast! Wait a bit and try again.": "太快了，稍等一下，再試一次。",

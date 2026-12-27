@@ -277,7 +277,7 @@ const STREAMER_MODE_SECTION: usize = 7;
 
 /// One line of text from `left` (its middle at `y`), ending in "…" where it
 /// would pass `max_w` (the sidebar's labels in a narrow window). Its width.
-fn text_line(ui: &Ui, left: f32, y: f32, text: &str, font: FontId, color: Color32, max_w: f32) -> f32 {
+pub(super) fn text_line(ui: &Ui, left: f32, y: f32, text: &str, font: FontId, color: Color32, max_w: f32) -> f32 {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let g = ui.painter().layout_job(job);
@@ -502,8 +502,7 @@ pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc
         egui::Image::new(src).paint_at(ui, Rect::from_center_size(badge.center(), vec2(20.0, 20.0)));
     }
     ui.painter().text(pos2(rect.left() + 48.0, rect.center().y - 10.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
-    let g = ui.painter().layout_no_wrap(desc.to_string(), FontId::proportional(14.0), t.text_muted);
-    ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 28.0)).galley(pos2(rect.left() + 48.0, rect.center().y + 2.0), g, t.text_muted);
+    text_line(ui, rect.left() + 48.0, rect.center().y + 11.0, desc, FontId::proportional(14.0), t.text_muted, rect.width() - 76.0);
     ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, "›", FontId::proportional(22.0), t.interactive_normal);
     ui.add_space(8.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -2766,7 +2765,7 @@ impl RustCord {
                 self.apply_theme();
             }
         }
-        ui.add_space(12.0);
+        ui.add_space(20.0);
         let styles = crate::emoji::Style::ALL;
         let current = styles.iter().position(|(s, _)| *s == self.prefs.emoji_style).unwrap_or(0);
         let desc = "Whose pictures emoji are drawn with, for you alone: everyone else sees their own. Windows uses Microsoft's, Macs and iPhones Apple's, and Android and most Linux desktops Google's.";
@@ -4150,7 +4149,7 @@ impl RustCord {
         });
         // Discord's descriptions, under the two that need one.
         match which {
-            Toggle::ScreenShare => note(ui, t, "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games)."),
+            Toggle::ScreenShare => note(ui, t, "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games)."),
             Toggle::StreamerMode => note(ui, t, "Toggle to enable/disable Streamer Mode."),
             Toggle::Mute | Toggle::Deafen => {}
         }

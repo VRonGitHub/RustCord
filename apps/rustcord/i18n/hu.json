@@ -4843,7 +4843,7 @@
   "Toggle soundboard": "Soundboard váltógombja",
   "Toggle sticker picker": "Matricaválogató be/ki",
   "Toggle to enable/disable Streamer Mode.": "Nyomd meg, hogy be-/kikapcsold a Közvetítői módot.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Kapcsold be a streamelés indításához/leállításához az aktuális hangcsatornában. Ezzel a billentyűkombinációval csak akkor indíthatsz streamet, ha a RustCord felismeri a játékot, amellyel éppen játszol (Beállítások → Kísérleti → Futó játékok észlelése).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Kapcsold be a streamelés indításához/leállításához az aktuális hangcsatornában. Ezzel a billentyűkombinációval csak akkor indíthatsz streamet, ha a RustCord felismeri a játékot, amellyel éppen játszol (Beállítások → Regisztrált játékok → Futó játékok észlelése).",
   "Tomorrow": "Holnap",
   "Tomorrow at 9:00am": "Holnap 9:00",
   "Too fast! Wait a bit and try again.": "Túl gyors! Várj egy kicsit, és próbáld újra.",

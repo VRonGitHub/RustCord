@@ -4827,7 +4827,7 @@
   "Toggle soundboard": "Buka/tutup soundboard",
   "Toggle sticker picker": "Buka/tutup pemilih stiker",
   "Toggle to enable/disable Streamer Mode.": "Alihkan untuk mengaktifkan/menonaktifkan Mode Streamer.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Aktifkan untuk mulai/berhenti streaming di kanal suara kamu saat ini. Stream hanya bisa dimulai dengan tombol pintas ini jika RustCord mengenali game yang sedang kamu mainkan (Pengaturan → Eksperimental → Deteksi Game yang Berjalan).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Aktifkan untuk mulai/berhenti streaming di kanal suara kamu saat ini. Stream hanya bisa dimulai dengan tombol pintas ini jika RustCord mengenali game yang sedang kamu mainkan (Pengaturan → Game Terdaftar → Deteksi Game yang Berjalan).",
   "Tomorrow": "Besok",
   "Tomorrow at 9:00am": "Besok pukul 09.00",
   "Too fast! Wait a bit and try again.": "Terlalu cepat! Tunggu sebentar lalu coba lagi.",

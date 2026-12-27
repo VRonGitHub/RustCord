@@ -222,7 +222,7 @@ fn gpu_totals(gpu: &Reading) -> (f32, u64) {
 fn tile(ui: &mut Ui, t: &Theme, rect: Rect, value: &str, label: &str, hint: &str) {
     ui.painter().rect(rect, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
     ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 26.0), Align2::LEFT_CENTER, value, bold_font(22.0), t.header_primary);
-    ui.painter().text(pos2(rect.left() + 14.0, rect.top() + 52.0), Align2::LEFT_CENTER, crate::i18n::tr(label), medium(13.0), t.text_muted);
+    super::settings::text_line(ui, rect.left() + 14.0, rect.top() + 52.0, crate::i18n::tr(label), medium(13.0), t.text_muted, rect.width() - 24.0);
     ui.interact(rect, ui.id().with(("pv_tile", label)), Sense::hover()).on_hover_text(crate::i18n::tr(hint));
 }
 
@@ -230,7 +230,7 @@ fn tile(ui: &mut Ui, t: &Theme, rect: Rect, value: &str, label: &str, hint: &str
 /// scale's top (`ceiling`) labelled.
 fn graph(ui: &mut Ui, t: &Theme, rect: Rect, title: &str, values: &VecDeque<f32>, ceiling: f32, top_label: &str, color: Color32) {
     ui.painter().rect(rect, 8.0, overlay(0.06), Stroke::new(1.0_f32, t.border_subtle));
-    ui.painter().text(pos2(rect.left() + 12.0, rect.top() + 16.0), Align2::LEFT_CENTER, crate::i18n::tr(title), medium(13.0), t.text_muted);
+    super::settings::text_line(ui, rect.left() + 12.0, rect.top() + 16.0, crate::i18n::tr(title), medium(13.0), t.text_muted, rect.width() - 76.0);
     ui.painter().text(pos2(rect.right() - 12.0, rect.top() + 16.0), Align2::RIGHT_CENTER, top_label, FontId::proportional(12.0), t.text_muted);
     let plot = Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 30.0), pos2(rect.right() - 12.0, rect.bottom() - 10.0));
     ui.painter().hline(plot.x_range(), plot.bottom(), Stroke::new(1.0_f32, t.border_subtle));

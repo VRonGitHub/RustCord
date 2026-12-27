@@ -4838,7 +4838,7 @@
   "Toggle soundboard": "Εναλλαγή soundboard",
   "Toggle sticker picker": "Εναλλαγή επιλογέα αυτοκόλλητων",
   "Toggle to enable/disable Streamer Mode.": "Ενεργοποίηση/απενεργοποίηση λειτουργίας Ζωντανής Μετάδοσης.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Εναλλαγή για έναρξη/διακοπή της ροής στο τρέχον φωνητικό κανάλι σου. Οι ροές μπορούν να ξεκινήσουν με αυτόν τον συνδυασμό πλήκτρων μόνο αν το RustCord αναγνωρίζει το παιχνίδι που παίζεις αυτή τη στιγμή (Ρυθμίσεις → Πειραματική → Εντοπισμός παιχνιδιών σε εκτέλεση).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Εναλλαγή για έναρξη/διακοπή της ροής στο τρέχον φωνητικό κανάλι σου. Οι ροές μπορούν να ξεκινήσουν με αυτόν τον συνδυασμό πλήκτρων μόνο αν το RustCord αναγνωρίζει το παιχνίδι που παίζεις αυτή τη στιγμή (Ρυθμίσεις → Καταχωρημένα παιχνίδια → Εντοπισμός παιχνιδιών σε εκτέλεση).",
   "Tomorrow": "Αύριο",
   "Tomorrow at 9:00am": "Αύριο στις 9:00 π.μ.",
   "Too fast! Wait a bit and try again.": "Πολύ βιάζεσαι! Περίμενε λίγο και προσπάθησε ξανά.",

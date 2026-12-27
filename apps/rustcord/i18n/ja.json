@@ -4849,7 +4849,7 @@
   "Toggle soundboard": "サウンドボードを切り替え",
   "Toggle sticker picker": "スタンプピッカーの切り替え",
   "Toggle to enable/disable Streamer Mode.": "配信モードを切り替えます。",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "切り替えると、現在のボイスチャンネルで配信を開始/停止します。このキーバインドで配信を開始できるのは、RustCordが現在プレイ中のゲームを認識している場合のみです(設定 → テスト → 実行中のゲームを検出)。",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "切り替えると、現在のボイスチャンネルで配信を開始/停止します。このキーバインドで配信を開始できるのは、RustCordが現在プレイ中のゲームを認識している場合のみです(設定 → 登録済みのゲーム → 実行中のゲームを検出)。",
   "Tomorrow": "明日",
   "Tomorrow at 9:00am": "明日の午前9:00",
   "Too fast! Wait a bit and try again.": "速すぎます。少しお待ちになって、再度お試しください！",

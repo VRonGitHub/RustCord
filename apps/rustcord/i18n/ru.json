@@ -4851,7 +4851,7 @@
   "Toggle soundboard": "Включить/выключить звуковую панель",
   "Toggle sticker picker": "Скрыть/показать меню выбора стикеров",
   "Toggle to enable/disable Streamer Mode.": "Переключает режим стримера.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Переключатель запуска/остановки трансляции в вашем текущем голосовом канале. Трансляцию с помощью этого сочетания клавиш можно запустить, только если RustCord распознаёт игру, в которую вы сейчас играете (Настройки → Эксперимент → Определять запущенные игры).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Переключатель запуска/остановки трансляции в вашем текущем голосовом канале. Трансляцию с помощью этого сочетания клавиш можно запустить, только если RustCord распознаёт игру, в которую вы сейчас играете (Настройки → Зарегистрированные игры → Определять запущенные игры).",
   "Tomorrow": "Завтра",
   "Tomorrow at 9:00am": "Завтра в 9:00",
   "Too fast! Wait a bit and try again.": "Слишком быстро! Подождите немного и попробуйте ещё раз.",

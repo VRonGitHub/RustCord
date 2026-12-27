@@ -4840,7 +4840,7 @@
   "Toggle soundboard": "Přepnout soundboard",
   "Toggle sticker picker": "Přepnout okno se samolepkami",
   "Toggle to enable/disable Streamer Mode.": "Přepnutím zapni/vypni streamovací režim.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Přepni pro zahájení/ukončení streamování ve tvém aktuálním hlasovém kanálu. Streamy lze touto klávesovou zkratkou zahájit, jen pokud RustCord rozpozná hru, kterou právě hraješ (Nastavení → Experimentální režim → Rozpoznávat spuštěné hry).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Přepni pro zahájení/ukončení streamování ve tvém aktuálním hlasovém kanálu. Streamy lze touto klávesovou zkratkou zahájit, jen pokud RustCord rozpozná hru, kterou právě hraješ (Nastavení → Registrované hry → Rozpoznávat spuštěné hry).",
   "Tomorrow": "Zítra",
   "Tomorrow at 9:00am": "Zítra v 9:00",
   "Too fast! Wait a bit and try again.": "Moc rychlé! Počkej chvilku a zkus to znovu.",

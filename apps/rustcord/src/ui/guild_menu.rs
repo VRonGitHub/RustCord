@@ -1417,8 +1417,9 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
 /// for each 20 px icon, checkbox, radio or arrow (8 px gap), plus the row's
 /// 8 px padding on each side. The menu around them is 144-320 px wide.
 fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
-    let text = |label: &str| ctx.fonts(|f| f.layout_no_wrap(label.to_string(), crate::style::medium(14.0), Color32::WHITE).size().x);
-    let second = |sub: &Option<String>| sub.as_deref().map_or(0.0, |s| ctx.fonts(|f| f.layout_no_wrap(s.to_string(), FontId::proportional(12.0), Color32::WHITE).size().x));
+    // (In your language, as the rows are drawn.)
+    let text = |label: &str| ctx.fonts(|f| f.layout_no_wrap(crate::i18n::tr(label).to_string(), crate::style::medium(14.0), Color32::WHITE).size().x);
+    let second = |sub: &Option<String>| sub.as_deref().map_or(0.0, |s| ctx.fonts(|f| f.layout_no_wrap(crate::i18n::tr(s).to_string(), FontId::proportional(12.0), Color32::WHITE).size().x));
     let icon = |glyph: &Option<&str>| if glyph.is_some() { 28.0 } else { 0.0 };
     let widest = rows
         .iter()

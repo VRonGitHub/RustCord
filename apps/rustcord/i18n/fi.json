@@ -4842,7 +4842,7 @@
   "Toggle soundboard": "Vaihda äänipankin käyttötila",
   "Toggle sticker picker": "Vaihda tarravalitsin",
   "Toggle to enable/disable Streamer Mode.": "Vaihda striimaustila päälle tai pois päältä.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Vaihda aloittaaksesi tai lopettaaksesi suoratoiston nykyisellä puhekanavallasi. Suoratoiston voi aloittaa tällä pikanäppäimellä vain, jos RustCord tunnistaa pelaamasi pelin (Asetukset → Kokeellinen → Tunnista käynnissä olevat pelit).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Vaihda aloittaaksesi tai lopettaaksesi suoratoiston nykyisellä puhekanavallasi. Suoratoiston voi aloittaa tällä pikanäppäimellä vain, jos RustCord tunnistaa pelaamasi pelin (Asetukset → Rekisteröidyt pelit → Tunnista käynnissä olevat pelit).",
   "Tomorrow": "Huomenna",
   "Tomorrow at 9:00am": "Huomenna klo 9.00",
   "Too fast! Wait a bit and try again.": "Liian nopeaa toimintaa! Odota hetki, ja yritä sitten uudelleen.",

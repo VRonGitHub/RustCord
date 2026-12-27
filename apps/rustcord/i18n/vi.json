@@ -4839,7 +4839,7 @@
   "Toggle soundboard": "Bật/tắt biểu cảm tiếng",
   "Toggle sticker picker": "Mở/đóng trình chọn sticker",
   "Toggle to enable/disable Streamer Mode.": "Nhấn để bật/tắt chế độ streamer.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Bật/tắt để bắt đầu/dừng phát trực tiếp trong kênh thoại hiện tại của bạn. Chỉ có thể bắt đầu phát trực tiếp bằng phím tắt này nếu RustCord nhận ra trò chơi bạn đang chơi (Cài đặt → Thử nghiệm → Phát hiện trò chơi đang chạy).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Bật/tắt để bắt đầu/dừng phát trực tiếp trong kênh thoại hiện tại của bạn. Chỉ có thể bắt đầu phát trực tiếp bằng phím tắt này nếu RustCord nhận ra trò chơi bạn đang chơi (Cài đặt → Trò chơi đã đăng ký → Phát hiện trò chơi đang chạy).",
   "Tomorrow": "Ngày mai",
   "Tomorrow at 9:00am": "Ngày mai lúc 9:00",
   "Too fast! Wait a bit and try again.": "Quá nhanh! Vui lòng chờ một chút và thử lại sau nhé.",

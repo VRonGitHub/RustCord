@@ -4825,7 +4825,7 @@
   "Toggle soundboard": "Slå lydkatalog på/av",
   "Toggle sticker picker": "Åpne/lukk klistremerkevelger",
   "Toggle to enable/disable Streamer Mode.": "Marker for å aktivere/deaktivere strømmemodus.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Slå på for å starte/stoppe strømming i den gjeldende stemmekanalen. Strømmer kan bare startes med denne hurtigtasten hvis RustCord gjenkjenner spillet du spiller akkurat nå (Innstillinger → Eksperimentell → Oppdag spill som kjører).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Slå på for å starte/stoppe strømming i den gjeldende stemmekanalen. Strømmer kan bare startes med denne hurtigtasten hvis RustCord gjenkjenner spillet du spiller akkurat nå (Innstillinger → Registrerte spill → Oppdag spill som kjører).",
   "Tomorrow": "I morgen",
   "Tomorrow at 9:00am": "I morgen kl. 09.00",
   "Too fast! Wait a bit and try again.": "For fort! Vent litt og prøv igjen.",

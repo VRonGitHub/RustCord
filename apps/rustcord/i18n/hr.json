@@ -4824,7 +4824,7 @@
   "Toggle soundboard": "Uključi zvučnu ploču",
   "Toggle sticker picker": "Uključi/isključi birač naljepnica",
   "Toggle to enable/disable Streamer Mode.": "Uključi ili isključi Streamer Mode.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Uključi za početak/prekid streamanja u trenutačnom glasovnom kanalu. Streamovi se ovom tipkom mogu pokrenuti samo ako RustCord prepoznaje igru koju trenutačno igraš (Postavke → Eksperimentalno → Prepoznaj pokrenute igre).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Uključi za početak/prekid streamanja u trenutačnom glasovnom kanalu. Streamovi se ovom tipkom mogu pokrenuti samo ako RustCord prepoznaje igru koju trenutačno igraš (Postavke → Registrirane igre → Prepoznaj pokrenute igre).",
   "Tomorrow": "Sutra",
   "Tomorrow at 9:00am": "Sutra u 9:00",
   "Too fast! Wait a bit and try again.": "Prebrzo! Pričekaj malo i pokušaj ponovo.",

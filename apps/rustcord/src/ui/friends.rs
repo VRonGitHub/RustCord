@@ -1462,9 +1462,14 @@ fn blocked_notice_ui(ui: &mut Ui, t: &Theme) -> Option<FriendAction> {
         ui.painter().circle_filled(c, 9.0, t.interactive_normal);
         ui.painter().text(c, Align2::CENTER_CENTER, "i", bold_font(13.0), t.bg_secondary);
         let font = bold_font(14.0);
-        let r = ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Looking for accounts you’ve blocked or ignored? "), font.clone(), t.header_primary);
-        let g = ui.painter().layout_no_wrap(crate::i18n::tr("Go to settings").into(), font, t.text_link);
-        let link = Rect::from_min_size(pos2(r.right(), rect.center().y - g.size().y / 2.0), g.size());
+        let (left, room, question) = (rect.left() + 48.0, rect.width() - 92.0, crate::i18n::tr("Looking for accounts you’ve blocked or ignored? "));
+        let g = ui.painter().layout_no_wrap(crate::i18n::tr("Go to settings").into(), font.clone(), t.text_link);
+        let wide = ui.painter().layout_no_wrap(question.into(), font.clone(), t.header_primary).size().x + g.size().x;
+        // (The link under the question, where both don't fit beside each other.)
+        let under = if wide > room { 10.0 } else { 0.0 };
+        let w = super::settings::text_line(ui, left, rect.center().y - under, question, font, t.header_primary, room);
+        let x = if under > 0.0 { left } else { left + w };
+        let link = Rect::from_min_size(pos2(x, rect.center().y + under - g.size().y / 2.0), g.size());
         let lr = ui.interact(link, egui::Id::new("blocked_notice_link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if lr.hovered() {
             ui.painter().hline(link.x_range(), link.bottom(), Stroke::new(1.0_f32, t.text_link));

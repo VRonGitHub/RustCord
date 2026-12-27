@@ -4844,7 +4844,7 @@
   "Toggle soundboard": "Įjungti / išjungti garsų grotuvą",
   "Toggle sticker picker": "Perjungti lipduko paiešką",
   "Toggle to enable/disable Streamer Mode.": "Įjungti / išjungti tiesioginių transliacijų režimą.",
-  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Experimental → Detect Running Games).": "Perjunk, kad pradėtum / sustabdytum transliaciją dabartiniame balso kanale. Transliaciją šiuo spartusis klavišu galima pradėti tik jei RustCord atpažįsta žaidžiamą žaidimą (Nustatymai → Eksperimentinė funkcija → Aptikti veikiančius žaidimus).",
+  "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games).": "Perjunk, kad pradėtum / sustabdytum transliaciją dabartiniame balso kanale. Transliaciją šiuo spartusis klavišu galima pradėti tik jei RustCord atpažįsta žaidžiamą žaidimą (Nustatymai → Registruoti žaidimai → Aptikti veikiančius žaidimus).",
   "Tomorrow": "Rytoj",
   "Tomorrow at 9:00am": "Rytoj 9:00",
   "Too fast! Wait a bit and try again.": "Per greitai! Šiek tiek luktelėk ir bandyk dar kartą.",
