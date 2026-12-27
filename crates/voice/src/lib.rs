@@ -51,6 +51,8 @@ mod mic_app;
 mod mic_sound;
 mod mixer;
 mod limiter;
+mod effects;
+pub use effects::{VoiceEffects, set_voice_effects};
 pub use limiter::{set_volume_limit, volume_limit};
 mod presentation;
 mod regions;

@@ -1346,7 +1346,7 @@ impl RustCord {
 
         crate::ui::sidebar::keep_selections(&app.ctx, &app.last_channel);
         app.restore_theme();
-        app.apply_volume_booster();
+        app.apply_audio_plugins();
         // The Spotify controller was an experiment before it became the
         // SpotifyControls plugin: whoever had it on keeps it.
         if app.prefs.experiments.spotify_player {

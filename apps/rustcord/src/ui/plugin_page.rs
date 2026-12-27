@@ -157,7 +157,7 @@ impl RustCord {
             self.rencord.set_setting(i, key, value);
         }
         if changed {
-            self.apply_volume_booster();
+            self.apply_audio_plugins();
         }
         if custom_rpc_changed {
             self.custom_rpc_refresh();

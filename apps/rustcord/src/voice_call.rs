@@ -1433,7 +1433,12 @@ impl RustCord {
 
     // The audio worker caps saved values at playback, so switching the plugin
     // off takes effect mid-call without losing the previous slider positions.
-    pub fn apply_volume_booster(&self) {
+    pub fn apply_audio_plugins(&self) {
+        use rencord::plugins::voice_effects;
+        let effects = self.rencord.enabled(voice_effects::ID).map(|p| voice_effects::options(&p.settings)).unwrap_or_default();
+        voice::set_voice_effects(voice::VoiceEffects {
+            eq: effects.eq, pitch: effects.pitch, echo: effects.echo, robot: effects.robot, radio: effects.radio,
+        });
         use rencord::plugins::volume_booster::{ID, highest};
         let limit = self.rencord.enabled(ID).map_or(200, |p| highest(&p.settings.text("highestVolume")));
         voice::set_volume_limit(limit);
