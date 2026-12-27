@@ -23,6 +23,8 @@ pub struct AudioSettings {
     pub output_device: Option<String>,
     /// Microphone gain, `0.0..=1.0` (Discord's Microphone Volume).
     pub input_volume: f32,
+    /// Manual gain in dB, counted by the meter and send gate.
+    pub microphone_boost: f32,
     /// Playback gain, `0.0..=2.0` (Discord's Speaker Volume).
     pub output_volume: f32,
     /// RNNoise noise suppression on the microphone ("Voice Isolation"); off is "Studio":
@@ -54,6 +56,7 @@ impl Default for AudioSettings {
             input_device: None,
             output_device: None,
             input_volume: 1.0,
+            microphone_boost: 0.0,
             output_volume: 1.0,
             voice_isolation: false,
             echo_cancellation: false,
@@ -73,6 +76,7 @@ static LISTEN: AtomicBool = AtomicBool::new(false);
 static DEVICES: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
 /// Bumped when a chosen device changes, so the worker only reopens on real changes.
 static DEVICE_REVISION: AtomicU64 = AtomicU64::new(0);
+static BOOST_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static INPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static OUTPUT_GAIN: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static ISOLATION: AtomicBool = AtomicBool::new(false);
@@ -96,6 +100,8 @@ pub fn set_audio_settings(settings: &AudioSettings) {
             1.0
         }
     };
+    let db = if settings.microphone_boost.is_finite() { settings.microphone_boost.clamp(0.0, 24.0) } else { 0.0 };
+    BOOST_GAIN.store(10.0f32.powf(db / 20.0).to_bits(), Ordering::Release);
     INPUT_GAIN.store(gain(settings.input_volume, 1.0).to_bits(), Ordering::Release);
     OUTPUT_GAIN.store(gain(settings.output_volume, 2.0).to_bits(), Ordering::Release);
     ISOLATION.store(settings.voice_isolation, Ordering::Release);
@@ -130,6 +136,7 @@ pub fn audio_settings() -> AudioSettings {
         input_device,
         output_device,
         input_volume: input_gain(),
+        microphone_boost: 20.0 * f32::from_bits(BOOST_GAIN.load(Ordering::Acquire)).log10(),
         output_volume: output_gain(),
         voice_isolation: ISOLATION.load(Ordering::Acquire),
         echo_cancellation: ECHO_CANCELLATION.load(Ordering::Acquire),
@@ -363,6 +370,12 @@ impl Processing {
             self.transient = 0;
         }
         scale(frame, input_gain());
+        let boost = f32::from_bits(BOOST_GAIN.load(Ordering::Acquire));
+        if boost > 1.0 {
+            for sample in frame {
+                *sample = crate::limiter::soft(*sample * boost);
+            }
+        }
         raised
     }
 
@@ -557,6 +570,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manual_boost_counts_for_the_gate_and_limits_peaks() {
+        let _serial = test_serial();
+        let mut processing = Processing::default();
+        let mut frame = [0.01; 960];
+        let before = crate::activity::level_db(&frame);
+        set_audio_settings(&AudioSettings {
+            microphone_boost: 12.0, automatic_gain_control: false, echo_cancellation: false,
+            voice_isolation: false, ..Default::default()
+        });
+        assert_eq!(processing.apply(&mut frame), 0.0);
+        assert!((crate::activity::level_db(&frame) - before - 12.0).abs() < 0.01);
+        frame.fill(-0.9);
+        processing.apply(&mut frame);
+        assert!(frame.iter().all(|s| *s > -1.0 && *s < -0.9));
+        set_audio_settings(&AudioSettings::default());
+    }
+
+    #[test]
     fn preferences_round_trip_and_clamp() {
         let _serial = test_serial();
         let before = device_revision();
@@ -564,6 +595,7 @@ mod tests {
             input_device: Some("wasapi:mic".into()),
             output_device: None,
             input_volume: 3.0,
+            microphone_boost: 32.0,
             output_volume: f32::NAN,
             voice_isolation: true,
             echo_cancellation: true,
@@ -574,6 +606,7 @@ mod tests {
             stream_attenuation: 7.0,
         });
         let now = audio_settings();
+        assert!((now.microphone_boost - 24.0).abs() < 0.001);
         assert!(now.listen_to_mic && now.echo_cancellation);
         assert_eq!(now.input_sensitivity_db, -80.0);
         assert_eq!(now.input_device.as_deref(), Some("wasapi:mic"));

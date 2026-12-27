@@ -4239,6 +4239,17 @@ impl RustCord {
                         self.voice_ui.apply();
                     }
                     save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    if input {
+                        ui.add_space(12.0);
+                        field_label(ui, t, "Microphone Boost");
+                        let r = level_slider(ui, t, &mut self.voice_ui.prefs.microphone_boost, 24.0, col, |db| {
+                            crate::i18n::trf("+{db} dB", &[("db", &db.round())])
+                        });
+                        if r.changed() {
+                            self.voice_ui.apply();
+                        }
+                        save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    }
                 });
             }
         };
@@ -4486,6 +4497,10 @@ pub(super) fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
 /// Discord's volume slider: a thin track filled in blurple up to a white
 /// knob, the percentage above the knob while you drag. Snaps to 100%.
 fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) -> egui::Response {
+    level_slider(ui, t, value, max, width, |v| format!("{v:.0}%"))
+}
+
+fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
@@ -4511,7 +4526,7 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) 
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.dragged() {
-        let text = format!("{:.0}%", *value);
+        let text = label(*value);
         let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
         let bubble = Rect::from_center_size(pos2(x, rect.top() - 14.0), g.size() + vec2(12.0, 6.0));
         let layer = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, egui::Id::new("voice_volume_bubble")));
@@ -4521,7 +4536,7 @@ fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) 
     if resp.dragged() {
         resp
     } else {
-        resp.on_hover_text(format!("{:.0}%", *value))
+        resp.on_hover_text(label(*value))
     }
 }
 

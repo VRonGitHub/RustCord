@@ -356,6 +356,7 @@ pub struct VoicePrefs {
     pub output_name: Option<String>,
     /// Microphone volume, 0–100 %.
     pub input_volume: f32,
+    pub microphone_boost: f32,
     /// Speaker volume, 0–200 %.
     pub output_volume: f32,
     /// Input profile: Voice Isolation (noise suppression) or Studio (none).
@@ -485,6 +486,7 @@ impl Default for VoicePrefs {
             output_device: None,
             output_name: None,
             input_volume: 100.0,
+            microphone_boost: 0.0,
             output_volume: 100.0,
             voice_isolation: true,
             automatic_gain_control: true,
@@ -660,6 +662,7 @@ impl VoicePrefs {
             input_device: self.input_device.clone(),
             output_device: self.output_device.clone(),
             input_volume: self.input_volume / 100.0,
+            microphone_boost: self.microphone_boost,
             output_volume: self.output_volume / 100.0,
             voice_isolation: self.voice_isolation,
             echo_cancellation: if self.custom_profile { self.echo_cancellation } else { self.voice_isolation },
