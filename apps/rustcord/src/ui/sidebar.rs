@@ -3597,8 +3597,9 @@ impl RustCord {
             Some(doing) => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {doing}")),
             None => super::a11y(&resp, egui::WidgetType::Button, format_args!("{name}, {sub}")),
         }
-        let palette = me.as_ref().and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-        let plated = me.as_ref().is_some_and(|m| m.nameplate_url().is_some());
+        let plate = super::worn(&super::NAMEPLATES, me.as_ref());
+        let palette = plate.and_then(|m| m.nameplate_color()).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+        let plated = plate.is_some_and(|m| m.nameplate_url().is_some());
         if let Some(me) = &me {
             super::paint_nameplate(ui, row, 8.0, me, super::Plate::Account, resp.hovered(), false, None);
         }

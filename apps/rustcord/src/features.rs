@@ -938,6 +938,11 @@ pub struct LocalPrefs {
     pub reduced_motion_sync: bool,
     /// People's Nitro display-name fonts (Accessibility → Display Name Styles).
     pub name_styles: bool,
+    /// Shop cosmetics people wear, each kind shown or not (Appearance → Profiles).
+    pub avatar_decorations: bool,
+    pub nameplates: bool,
+    pub profile_effects: bool,
+    pub profile_frames: bool,
     /// Popouts, menus and dialogs ease in and out (see `ui/motion.rs`).
     pub open_animations: bool,
     // ---- Typing effects (RustCord's own; see ui/typing_fx.rs) ----
@@ -1152,6 +1157,10 @@ impl Default for LocalPrefs {
             switch_icons: false,
             reduced_motion_sync: false,
             name_styles: true,
+            avatar_decorations: true,
+            nameplates: true,
+            profile_effects: true,
+            profile_frames: true,
             open_animations: true,
             typing_animation: 0,
             typing_color_mode: 0,
@@ -1393,6 +1402,10 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::ui::SWITCH_ICONS.store(prefs.switch_icons, Relaxed);
     crate::ui::ROLE_COLORS.store(prefs.role_colors, Relaxed);
     crate::ui::NAME_STYLES.store(prefs.name_styles, Relaxed);
+    crate::ui::AVATAR_DECORATIONS.store(prefs.avatar_decorations, Relaxed);
+    crate::ui::NAMEPLATES.store(prefs.nameplates, Relaxed);
+    crate::ui::PROFILE_EFFECTS.store(prefs.profile_effects, Relaxed);
+    crate::ui::PROFILE_FRAMES.store(prefs.profile_frames, Relaxed);
     discord::reqlog::set_enabled(prefs.experiments.request_log);
     voice::set_macos_cameras(prefs.experiments.macos_cameras);
     crate::ui::COMPACT.store(prefs.compact_chat, Relaxed);
@@ -2690,6 +2703,15 @@ mod tests {
         let back = super::load_prefs(Some(&dir));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(back.self_mute && back.self_deaf);
+    }
+
+    #[test]
+    fn cosmetics_show_until_turned_off() {
+        let old: super::LocalPrefs = serde_json::from_str(r#"{"zoom":1.1}"#).unwrap();
+        assert!(old.avatar_decorations && old.nameplates && old.profile_effects && old.profile_frames);
+        let off = super::LocalPrefs { nameplates: false, profile_frames: false, ..Default::default() };
+        let back: super::LocalPrefs = serde_json::from_value(serde_json::to_value(&off).unwrap()).unwrap();
+        assert!(back.avatar_decorations && !back.nameplates && back.profile_effects && !back.profile_frames);
     }
 
     #[test]

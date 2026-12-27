@@ -740,6 +740,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
     (SettingsTab::Appearance, 0, &["Same as Device Theme", "Default Themes", "Colour Themes", "Accent Colour", "Single Colours", "Font"]),
     (SettingsTab::Appearance, 0, &["Background Picture", "Share Your Look", "Zoom Level", "Emoji Style", "Window Transparency"]),
+    (SettingsTab::Appearance, 0, &["Avatar Decorations", "Nameplates", "Profile Effects", "Profile Frames"]),
     (SettingsTab::Appearance, 3, &["Show spoiler content", "Show user avatars", "Show Favourites server"]),
     (SettingsTab::Appearance, 4, &["Spellcheck", "Show send message button"]),
     (SettingsTab::Accessibility, 0, &["Text size in chat", "Always underline links", "Display Name Styles"]),
@@ -2821,6 +2822,24 @@ impl RustCord {
         }
         if let Some(v) = toggle_row(ui, t, "Show other users' profile themes", "Off: everyone's profile is drawn in your theme's colours instead of their own.", self.prefs.profile_themes) {
             self.prefs.profile_themes = v;
+            self.save_prefs();
+        }
+        subheading(ui, t, "Profiles");
+        note(ui, t, "Turn off what you don't want to see, on yourself too: it is then neither downloaded nor drawn. Others still see what you wear.");
+        let p = &mut self.prefs;
+        let mut changed = false;
+        for (name, shown) in [
+            ("Avatar Decorations", &mut p.avatar_decorations),
+            ("Nameplates", &mut p.nameplates),
+            ("Profile Effects", &mut p.profile_effects),
+            ("Profile Frames", &mut p.profile_frames),
+        ] {
+            if let Some(v) = toggle_row(ui, t, name, "", *shown) {
+                *shown = v;
+                changed = true;
+            }
+        }
+        if changed {
             self.save_prefs();
         }
         subheading(ui, t, "Zoom Level");

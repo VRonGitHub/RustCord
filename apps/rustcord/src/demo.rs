@@ -97,6 +97,9 @@ fn user(id: u64) -> Value {
         "discriminator": disc, "primary_guild": primary_guild, "system": id == SYSTEM,
         // A Nitro gradient display name on you.
         "display_name_styles": if id == ME { json!({ "font_id": 11, "effect_id": 2, "colors": [0x5865F2, 0xEB459E] }) } else { Value::Null },
+        // Ferris wears an avatar decoration and a nameplate.
+        "avatar_decoration_data": (id == FERRIS).then(|| json!({ "asset": "a_fed43ab12698df65902ba06727e20c0e", "sku_id": "1144058844004233369" })),
+        "collectibles": (id == FERRIS).then(|| json!({ "nameplate": { "asset": "nameplates/nameplates/twilight/", "palette": "cobalt", "label": "", "sku_id": "2247558840304243" } })),
         // Verified app flag on the demo bot.
         "public_flags": if id == BOT { 1 << 16 } else { 0 },
     })
