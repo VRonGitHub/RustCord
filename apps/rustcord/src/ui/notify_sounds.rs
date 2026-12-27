@@ -1,5 +1,5 @@
 //! Sounds of your own for new messages, and Quiet Mode (both under Settings →
-//! Notifications).
+//! Notifications), and one for joining a call (Voice & Video → Soundboard).
 //!
 //! A sound can be for everything, for the channel you're reading, or for one
 //! person, channel or server ("Notification Sound…" in their right-click
@@ -33,6 +33,8 @@ pub enum SoundFor {
     All,
     /// Those in the channel you're reading.
     Reading,
+    /// Not messages: you joining a server's voice channel.
+    Joining,
     Guild(Id),
     Channel(Id),
     User(Id),
@@ -98,24 +100,50 @@ impl RustCord {
         }
     }
 
+    /// A sound's file, as long as it's still in the folder.
+    fn sound_bytes(&mut self, file: &str) -> Option<Arc<[u8]>> {
+        if let Some((_, bytes)) = self.sound_files.iter().find(|(f, _)| f == file) {
+            return Some(bytes.clone());
+        }
+        let bytes: Arc<[u8]> = std::fs::read(self.sounds_dir()?.join(file)).ok()?.into();
+        if self.sound_files.len() >= 4 {
+            self.sound_files.remove(0);
+        }
+        self.sound_files.push((file.to_string(), bytes.clone()));
+        Some(bytes)
+    }
+
+    /// Your own sound for joining a server's voice channel, if you picked one.
+    pub(crate) fn join_sound(&self) -> Option<&MessageSound> {
+        self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::Joining && !s.file.is_empty())
+    }
+
+    /// Plays it to the call you've just joined, as your voice: nothing while
+    /// you're muted or can't speak there. You hear it too.
+    pub(crate) fn play_join_sound(&mut self) {
+        let Some(sound) = self.join_sound().cloned() else { return };
+        let Some(bytes) = self.sound_bytes(&sound.file) else { return };
+        let volume = (sound.volume / 100.0).clamp(0.0, 1.0);
+        if volume > 0.0 && self.sound_file_to_mic(bytes.clone(), volume) {
+            self.audio.own_sound(bytes, volume * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0);
+        }
+    }
+
+    /// Settings → Voice & Video → Soundboard: that sound.
+    pub(super) fn join_sound_ui(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.add_space(24.0);
+        field_label(ui, t, "Your Own Entrance Sound");
+        note(ui, t, "A sound file of yours, played through your microphone when you join a server's voice channel: its first 10 seconds, in place of the one above. The others hear it as your voice, and nothing plays while you're muted. No Nitro needed.");
+        ui.add_space(8.0);
+        self.sound_row(ui, t, SoundFor::Joining, "", None);
+    }
+
     fn play_own_sound(&mut self, sound: &MessageSound) {
         if sound.file.is_empty() {
             return;
         }
-        let bytes = match self.sound_files.iter().find(|(f, _)| *f == sound.file) {
-            Some((_, bytes)) => bytes.clone(),
-            None => {
-                let read = self.sounds_dir().and_then(|d| std::fs::read(d.join(&sound.file)).ok());
-                // Gone from the folder: Discord's sound rather than none.
-                let Some(read) = read else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume()) };
-                let bytes: Arc<[u8]> = read.into();
-                if self.sound_files.len() >= 4 {
-                    self.sound_files.remove(0);
-                }
-                self.sound_files.push((sound.file.clone(), bytes.clone()));
-                bytes
-            }
-        };
+        // Gone from the folder: Discord's sound rather than none.
+        let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume()) };
         // (As loud as Discord plays its own message sound.)
         let volume = crate::audio::Cue::Message.gain(self.cue_volume()) * (sound.volume / 100.0).clamp(0.0, 1.0);
         self.audio.own_sound(bytes, volume);
@@ -127,7 +155,7 @@ impl RustCord {
             SoundFor::Guild(g) => self.store.guilds.get(&g).map(|gs| gs.guild.name.clone()),
             SoundFor::Channel(c) => self.store.channels.get(&c).map(|c| if c.guild_id.is_some() { format!("#{}", crate::store::Store::channel_label(c)) } else { self.store.label(c) }),
             SoundFor::User(u) => self.store.users.get(&u).map(|u| u.display_name().to_string()),
-            SoundFor::All | SoundFor::Reading => None,
+            SoundFor::All | SoundFor::Reading | SoundFor::Joining => None,
         };
         self.sound_dialog = Some(SoundDialog { of, label: label.unwrap_or_default() });
     }
@@ -153,8 +181,9 @@ impl RustCord {
     fn sound_row(&mut self, ui: &mut Ui, t: &Theme, of: SoundFor, label: &str, title: Option<&str>) {
         let at = self.prefs.message_sounds.iter().position(|s| s.of == of);
         let now = at.map(|i| self.prefs.message_sounds[i].clone());
-        let own = !matches!(of, SoundFor::All | SoundFor::Reading);
-        let unset = if own { tr("Same as everywhere else") } else { tr("Discord's sound") };
+        let own = !matches!(of, SoundFor::All | SoundFor::Reading | SoundFor::Joining);
+        let joining = of == SoundFor::Joining;
+        let unset = if joining { tr("None") } else if own { tr("Same as everywhere else") } else { tr("Discord's sound") };
         let mut choice = None;
         let mut play = false;
         let mut remove = false;
@@ -175,7 +204,7 @@ impl RustCord {
                 if super::select::option(ui, now.is_none(), unset).clicked() {
                     choice = Some(Choice::Discord);
                 }
-                if super::select::option(ui, now.as_ref().is_some_and(|s| s.file.is_empty()), tr("No sound")).clicked() {
+                if !joining && super::select::option(ui, now.as_ref().is_some_and(|s| s.file.is_empty()), tr("No sound")).clicked() {
                     choice = Some(Choice::Silent);
                 }
                 if super::select::option(ui, now.as_ref().is_some_and(|s| !s.file.is_empty()), tr("Choose a file…")).clicked() {
@@ -221,6 +250,7 @@ impl RustCord {
         if play {
             match self.prefs.message_sounds.iter().find(|s| s.of == of).cloned() {
                 Some(s) => self.play_own_sound(&s),
+                None if joining => {}
                 None if own => {
                     match self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned() {
                         Some(s) => self.play_own_sound(&s),
@@ -286,7 +316,7 @@ impl RustCord {
         ui.add_space(8.0);
         self.sound_row(ui, t, SoundFor::All, "", Some(tr("New Message")));
         self.sound_row(ui, t, SoundFor::Reading, "", Some(tr("In the channel I'm reading")));
-        let own: Vec<(SoundFor, String)> = self.prefs.message_sounds.iter().filter(|s| !matches!(s.of, SoundFor::All | SoundFor::Reading)).map(|s| (s.of, s.label.clone())).collect();
+        let own: Vec<(SoundFor, String)> = self.prefs.message_sounds.iter().filter(|s| !matches!(s.of, SoundFor::All | SoundFor::Reading | SoundFor::Joining)).map(|s| (s.of, s.label.clone())).collect();
         for (of, label) in own {
             self.sound_row(ui, t, of, &label, Some(&label));
         }

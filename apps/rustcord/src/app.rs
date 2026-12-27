@@ -425,6 +425,13 @@ pub struct RustCord {
     pub friends_search: String,
     /// A friend row's ⋮ menu: (user, where, frame it opened, confirming removal).
     pub friend_menu: Option<(Id, Pos2, u64, bool)>,
+    /// Battery Saver last asked about the battery.
+    pub battery_checked: Option<Instant>,
+    /// The friends list's own menu (its order, filter and your labels):
+    /// where, and the frame it opened.
+    pub friend_list_menu: Option<(Pos2, u64)>,
+    pub friend_filter: crate::ui::friend_list_tools::FriendFilter,
+    pub new_friend_label: Option<crate::ui::friend_list_tools::NewLabel>,
     /// Right-click menu of a DM in the list: (channel, where, frame it opened).
     pub dm_menu: Option<(Id, Pos2, u64)>,
     /// "Looking for accounts you've blocked or ignored?" still showing.
@@ -1129,6 +1136,10 @@ impl RustCord {
             friends_tab: Default::default(),
             friends_search: String::new(),
             friend_menu: None,
+            battery_checked: None,
+            friend_list_menu: None,
+            friend_filter: Default::default(),
+            new_friend_label: None,
             dm_menu: None,
             blocked_notice,
             expanded_folders,
@@ -4963,6 +4974,21 @@ impl RustCord {
         self.backend.send(Command::Send(out));
     }
 
+    /// Battery Saver: High Performance Mode's savings while the PC runs on
+    /// its battery.
+    pub fn battery_tick(&mut self) {
+        let wanted = self.prefs.battery_saver;
+        if !wanted && !crate::battery::saving() || self.battery_checked.is_some_and(|at| at.elapsed() < crate::battery::EVERY) {
+            return;
+        }
+        self.battery_checked = Some(Instant::now());
+        if crate::battery::set_saving(wanted && crate::battery::power() == crate::battery::Power::OnBattery) {
+            crate::features::apply_prefs(&self.prefs);
+            self.apply_discord_settings();
+            self.ctx.request_repaint();
+        }
+    }
+
     pub fn maybe_send_typing(&mut self, channel: Id) {
         self.typing_signal.typed(channel, Instant::now());
     }
@@ -6868,6 +6894,7 @@ impl eframe::App for RustCord {
         }
         self.check_window_frame(ctx);
         self.typing_tick(ctx);
+        self.battery_tick();
         self.sync_backdrop(ctx);
         // Games the profile cards drew but RustCord doesn't know yet.
         let wanted: Vec<Id> = self.apps_wanted.borrow_mut().drain().filter(|id| self.apps_requested.insert(*id)).collect();

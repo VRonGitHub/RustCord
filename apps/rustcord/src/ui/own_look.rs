@@ -140,7 +140,7 @@ fn forget() {
 }
 
 /// A colour's button, which opens the colour picker. True once it changed.
-fn color_button(ui: &mut Ui, c: &mut Rgb) -> bool {
+pub(super) fn color_button(ui: &mut Ui, c: &mut Rgb) -> bool {
     ui.scope(|ui| {
         ui.spacing_mut().interact_size = vec2(48.0, 32.0);
         egui::color_picker::color_edit_button_srgb(ui, c).changed()

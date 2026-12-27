@@ -581,7 +581,7 @@ fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
 
 /// Title and description with a dropdown on the right. Returns the option
 /// picked, when it changed.
-fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options: &[&str], current: usize) -> Option<usize> {
+pub(super) fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &str, options: &[&str], current: usize) -> Option<usize> {
     let mut pick = None;
     side_row(ui, t, title, desc, false, 236.0, |ui| {
         let w = ui.available_width().min(196.0);
@@ -698,7 +698,7 @@ const NAV: &[(&str, &[Page])] = &[
             // (Listed while Detect Running Games is on, in Experimental.)
             page(SettingsTab::RegisteredGames, "Registered Games", icon::GAME_CONTROLLER, &[]),
             // (Windows only: where RustCord has an overlay.)
-            page(SettingsTab::GameOverlay, "Game Overlay", icon::DESKTOP, &["Overview", "General", "Widgets", "Voice Widget", "Notifications", "Games"]),
+            page(SettingsTab::GameOverlay, "Game Overlay", icon::DESKTOP, &["Overview", "General", "Widgets", "Voice Widget", "Chat Widget", "Notifications", "Games"]),
             page(SettingsTab::Connections, "Connected Apps", "connections", &["Connections", "Authorised Apps"]),
         ],
     ),
@@ -3114,7 +3114,7 @@ impl RustCord {
             self.save_prefs();
         }
         if ready {
-            if self.prefs.high_performance {
+            if super::high_performance() {
                 ui.label(RichText::new(crate::i18n::tr("High Performance Mode pauses GIFs and emoji. Stickers can only play on hover.")).color(t.text_muted));
             }
             self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when RustCord is focused", "When off, GIFs play only on hover.", false, self.prefs.gif_auto_play);
@@ -4229,7 +4229,22 @@ impl RustCord {
             changed = true;
         }
 
-        section(ui, t, 4, "Notifications");
+        section(ui, t, 4, "Chat Widget");
+        if let Some(v) = toggle_row(ui, t, "Keep it on screen in game", "The chat stays there while you play, with new messages as they come, and clicks go through it. Unlock the overlay to write in it or switch channels.", prefs.overlay_widgets.chat.pinned) {
+            prefs.overlay_widgets.chat.pinned = v;
+            prefs.overlay_widgets.chat.on |= v;
+            changed = true;
+        }
+        if prefs.overlay_widgets.chat.pinned {
+            field_label(ui, t, "Background");
+            let width = ui.available_width().min(400.0);
+            let r = volume_slider(ui, t, &mut prefs.overlay_chat_solid, 100.0, width);
+            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+            note(ui, t, "How solid the chat is behind its messages: at 0% only the text is over your game.");
+            ui.add_space(16.0);
+        }
+
+        section(ui, t, 5, "Notifications");
         if let Some(v) = toggle_row(ui, t, "Messages", "For each text message notification, shows a notice that you can reply to.", prefs.overlay_notify_messages) {
             prefs.overlay_notify_messages = v;
             changed = true;
@@ -4244,7 +4259,7 @@ impl RustCord {
 
         // Discord turns the overlay off for a game in Registered Games, which
         // RustCord lists only with game detection on; here it works without.
-        section(ui, t, 5, "Games");
+        section(ui, t, 6, "Games");
         note(ui, t, "The overlay shows over the games it recognizes. Each game it has been over is listed here, and its button turns the overlay off for that game.");
         let (seen, off) = (&self.overlay.seen, &self.voice_ui.prefs.overlay_off_games);
         let mut toggled: Option<(String, String)> = None;
@@ -4527,6 +4542,7 @@ impl RustCord {
             self.ptt_shortcut_row(ui, t);
         }
         ui.add_space(12.0);
+        self.speaking_ring_ui(ui, t);
 
         section(ui, t, 1, "Camera");
         self.camera_settings(ui, t);
@@ -4599,6 +4615,7 @@ impl RustCord {
 
         section(ui, t, 5, "Soundboard");
         self.entrance_sounds_setting(ui, t);
+        self.join_sound_ui(ui, t);
 
         section(ui, t, 6, "Advanced");
         if let Some(on) = toggle_row(ui, t, "Leave calls when alone", "Disconnect after 5 minutes alone in a one-to-one DM call.", self.voice_ui.prefs.leave_when_alone) {

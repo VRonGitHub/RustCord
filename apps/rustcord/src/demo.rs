@@ -1446,7 +1446,11 @@ async fn live_script(em: Emitter, ids: Arc<IdGen>, state: Arc<DemoState>) {
         sleep(Duration::from_secs(8)).await;
         let (author, text, then) = &lines[i % lines.len()];
         i += 1;
-        dispatch(&em, "TYPING_START", json!({ "channel_id": C_GENERAL.to_string(), "user_id": author.to_string() }));
+        // (Corro has a typing indicator of their own.)
+        let style = (*author == CORRO).then(|| json!({
+            "emojis": [{ "unicode_emoji": "🐶" }, { "unicode_emoji": "🦴" }, { "unicode_emoji": "🐾" }], "animation": 3, "typing_suggestion": 4,
+        }));
+        dispatch(&em, "TYPING_START", json!({ "channel_id": C_GENERAL.to_string(), "user_id": author.to_string(), "typing_indicator_style": style }));
         sleep(Duration::from_secs(2)).await;
         let id = ids.next();
         let v = message(id, C_GENERAL, *author, text);

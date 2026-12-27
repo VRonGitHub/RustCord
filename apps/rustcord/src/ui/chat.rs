@@ -7575,7 +7575,21 @@ impl RustCord {
             // without Reduced Motion): in the background they stand still and
             // the window stays idle.
             let still = self.rencord.enabled(rencord::plugins::no_typing_animation::ID).is_some();
-            super::typing_dots::paint(&p, pos2(band.left() + 16.0 + 4.0, band.center().y), t.text_normal, super::animating() && !still);
+            let moves = super::animating() && !still;
+            // Somebody's own typing indicator: their emojis, centred over the
+            // message box's 40 px button, and their word for "typing".
+            let style = self.store.typing_style(ch);
+            let is_typing = crate::i18n::tr(style.map_or(" is typing…", |s| s.verb()));
+            let text_left = match style.filter(|s| s.has_emojis()) {
+                Some(style) => {
+                    super::typing_style::paint(ui, &p, pos2(band.left() + 16.0 + 20.0, band.center().y), style, moves);
+                    band.left() + 16.0 + 40.0 + 16.0
+                }
+                None => {
+                    super::typing_dots::paint(&p, pos2(band.left() + 16.0 + 4.0, band.center().y), t.text_normal, moves);
+                    band.left() + 16.0 + 24.0
+                }
+            };
             // Rencord's TypingTweaks (Vencord's): avatars and role colours
             // beside the names, and when several people type, who they are.
             if let Some(plugin) = self.rencord.enabled(rencord::plugins::ui_plugins::TYPING_TWEAKS_ID) {
@@ -7601,7 +7615,7 @@ impl RustCord {
                     .collect();
                 let n = rows.len();
                 let y = band.center().y;
-                let mut x = band.left() + 16.0 + 24.0;
+                let mut x = text_left;
                 if n <= 2 {
                     for (i, row) in rows.iter().enumerate() {
                         if i > 0 {
@@ -7609,7 +7623,7 @@ impl RustCord {
                         }
                         paint_typing_row(&p, ui.ctx(), show_avatars, y, &mut x, row);
                     }
-                    paint_typing_word(&p, y, &mut x, crate::i18n::tr(if n == 1 { " is typing…" } else { " are typing…" }), t.text_muted);
+                    paint_typing_word(&p, y, &mut x, if n == 1 { is_typing } else { crate::i18n::tr(" are typing…") }, t.text_muted);
                 } else if alternative {
                     // Vencord's: the first two, and how many more.
                     paint_typing_row(&p, ui.ctx(), show_avatars, y, &mut x, &rows[0]);
@@ -7631,7 +7645,7 @@ impl RustCord {
                 match names.len() {
                     1 => {
                         push(&names[0], true);
-                        push(crate::i18n::tr(" is typing…"), false);
+                        push(is_typing, false);
                     }
                     2 => {
                         push(&names[0], true);
@@ -7642,7 +7656,7 @@ impl RustCord {
                     _ => push(crate::i18n::tr("Several people are typing…"), false),
                 }
                 let galley = p.layout_job(job);
-                p.galley(pos2(band.left() + 16.0 + 24.0, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
+                p.galley(pos2(text_left, band.center().y - galley.size().y / 2.0), galley, t.text_normal);
             }
         }
     }

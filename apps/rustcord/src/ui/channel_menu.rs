@@ -197,7 +197,7 @@ impl RustCord {
         if voice {
             // (Shown with an entrance sound picked, here or for All Servers.)
             let in_it = self.voice.as_ref().is_some_and(|v| v.channel == ch);
-            if has(1 << 20) && !in_it && self.account_proto.join_sound(guild).or_else(|| self.account_proto.join_sound(Id(0))).is_some() {
+            if has(1 << 20) && !in_it && (self.join_sound().is_some() || self.account_proto.join_sound(guild).or_else(|| self.account_proto.join_sound(Id(0))).is_some()) {
                 voice_rows.push(item(None, crate::i18n::tr("Join Without Entrance Sound"), ChannelAct::JoinQuiet));
             }
             if has(1 << 20) {

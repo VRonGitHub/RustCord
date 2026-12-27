@@ -6,6 +6,7 @@ mod apex;
 mod app;
 mod app_links;
 mod backup;
+mod battery;
 mod box_map;
 mod cache;
 mod channels;

@@ -169,6 +169,9 @@ enum FriendAct {
     Block(bool),
     CopyId,
     CopyUrl,
+    /// One of your labels for friends, on or off for them.
+    Label(usize),
+    NewLabel,
 }
 
 enum FriendAction {
@@ -395,9 +398,10 @@ impl RustCord {
             })
             .chain(suggested.into_iter().flatten())
             .filter(|r| query.is_empty() || r.name.to_lowercase().contains(&query) || r.user.username.to_lowercase().contains(&query))
+            .filter(|r| r.kind != 1 || self.friend_shown(r.id))
             .collect();
-        // Received before sent, then by name.
-        rows.sort_by_cached_key(|r| (r.kind == 4, r.name.to_lowercase()));
+        // Received before sent, friends in the order picked, then by name.
+        rows.sort_by_cached_key(|r| (r.kind == 4, if r.kind == 1 { self.friend_rank(r.id) } else { (0, 0) }, r.name.to_lowercase()));
         // Dev aid: RUSTCORD_DUMP_FRIENDS=1 logs each row's text once (for
         // comparing with the web client).
         static DUMPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -474,6 +478,16 @@ impl RustCord {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
                     ui.painter().text(pos2(r.left() + 10.0, r.top() + 25.0), Align2::LEFT_CENTER, text, FontId::proportional(14.0), t.text_normal);
                 };
+                let friends = matches!(tab, FriendsTab::Online | FriendsTab::All);
+                if rows.is_empty() && friends && self.friend_filter != Default::default() {
+                    // Nobody the filter lets through: the way out of it stays.
+                    let top = ui.cursor().min;
+                    section(ui, title(0));
+                    self.friend_list_button(ui, &t, pos2(top.x + ui.available_width() - 10.0, top.y + 25.0));
+                    ui.add_space(10.0);
+                    ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("No friends match this filter.")).size(15.0).color(t.text_muted)));
+                    return;
+                }
                 if rows.is_empty() {
                     ui.add_space(60.0);
                     ui.vertical_centered(|ui| {
@@ -493,7 +507,11 @@ impl RustCord {
                 crate::ui::scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
+                        let top = ui.cursor().min;
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
+                        if friends {
+                            self.friend_list_button(ui, &t, pos2(top.x + ui.available_width() - 10.0, top.y + 25.0));
+                        }
                         // Five or more received: Discord's "Clear all" at the header's end.
                         if tab == FriendsTab::Pending && received >= 5 {
                             let head = ui.min_rect();
@@ -531,6 +549,7 @@ impl RustCord {
             });
 
         self.apply_friend_action(action);
+        self.friend_list_menu_ui(ui.ctx());
         self.friend_menu_ui(ui.ctx());
         self.clear_requests_ui(ui.ctx());
     }
@@ -774,6 +793,8 @@ impl RustCord {
             // (Copied without a toast, as on Discord.)
             FriendAct::CopyId => ctx.copy_text(user.to_string()),
             FriendAct::CopyUrl => ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(user)),
+            FriendAct::Label(i) => self.toggle_friend_label(i, user),
+            FriendAct::NewLabel => self.open_new_friend_label(user),
         }
     }
 
@@ -814,6 +835,12 @@ impl RustCord {
             rows.push(Row::Sub { glyph: None, label: "Invite to Server".into(), sub: None, rows: servers });
         }
         if friend {
+            let mut labels: Vec<Row<FriendAct>> = self.friend_label_states(user).into_iter().enumerate().map(|(i, (label, on))| Row::Check { glyph: None, label, on, act: FriendAct::Label(i) }).collect();
+            if !labels.is_empty() {
+                labels.push(Row::Sep);
+            }
+            labels.push(item(None, "New Label…", FriendAct::NewLabel));
+            rows.push(Row::Sub { glyph: None, label: "Labels".into(), sub: None, rows: labels });
             rows.push(item(None, "Remove Friend", FriendAct::Remove));
         }
         if !blocked {

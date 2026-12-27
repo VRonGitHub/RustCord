@@ -601,7 +601,7 @@ impl RustCord {
     /// the Favourites server, or Home's DMs), top to bottom as its list shows
     /// them: text channels and joined threads, a folded category's only while
     /// unread or open. The open channel counts whatever its kind.
-    fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
+    pub(crate) fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
         use crate::store::ChannelRow;
         let open = |id: Id| Some(id) == self.current_channel;
         let text = |id: Id| open(id) || self.store.channels.get(&id).is_some_and(|c| channel_kind::is_text(c.kind));

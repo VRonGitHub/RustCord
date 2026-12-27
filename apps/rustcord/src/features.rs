@@ -713,6 +713,8 @@ pub struct LocalPrefs {
     /// Spotify player pages, no webview made ahead on a hover). Your Discord
     /// settings themselves stay as they are.
     pub high_performance: bool,
+    /// The same by itself while the PC runs on its battery.
+    pub battery_saver: bool,
     /// Settings → System → Game Mode: what the window shows while a game is open.
     pub game_mode: crate::hibernate::GameMode,
     /// ... and whether pictures are let go while RustCord is minimized or in the tray.
@@ -854,8 +856,15 @@ pub struct LocalPrefs {
     pub app_icon: crate::ui::app_icon::AppIcon,
     /// The Home button shows it too.
     pub home_shows_icon: bool,
+    /// The friends list's order, and your own labels for friends.
+    pub friend_order: crate::ui::friend_list_tools::FriendOrder,
+    pub friend_labels: Vec<crate::ui::friend_list_tools::FriendLabel>,
     /// Whose pictures emoji are drawn with.
     pub emoji_style: crate::emoji::Style,
+    /// The ring around people while they talk (see `ui::speaking_ring`).
+    pub speaking_shape: u8,
+    pub speaking_thickness: u8,
+    pub speaking_color: Option<[u8; 3]>,
     /// How see-through the see-through window's panels are, 0 (solid) to 100 %.
     pub glass_transparency: f32,
     /// An Acrylic see-through window stays see-through while another window
@@ -1047,7 +1056,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, background: None,
+        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,
@@ -1091,7 +1100,12 @@ impl Default for LocalPrefs {
             ui_theme: Default::default(),
             app_icon: Default::default(),
             home_shows_icon: true,
+            friend_order: Default::default(),
+            friend_labels: Vec::new(),
             emoji_style: Default::default(),
+            speaking_shape: 0,
+            speaking_thickness: 1,
+            speaking_color: None,
             glass_transparency: crate::ui::ui_theme::TRANSPARENCY,
             glass_unfocused: false,
             see_through_material: Default::default(),
@@ -1349,9 +1363,10 @@ pub fn own_zoom_keys(ctx: &egui::Context) {
 pub fn apply_prefs(prefs: &LocalPrefs) {
     use std::sync::atomic::Ordering::Relaxed;
     let reduced = if prefs.reduced_motion_sync { !crate::tray::system_animations() } else { prefs.reduced_motion };
-    crate::ui::HIGH_PERFORMANCE.store(prefs.high_performance, Relaxed);
-    crate::ui::REDUCED_MOTION.store(reduced || prefs.high_performance, Relaxed);
-    crate::ui::motion::ENABLED.store(prefs.open_animations && !prefs.high_performance, Relaxed);
+    let high_performance = prefs.high_performance || crate::battery::saving();
+    crate::ui::HIGH_PERFORMANCE.store(high_performance, Relaxed);
+    crate::ui::REDUCED_MOTION.store(reduced || high_performance, Relaxed);
+    crate::ui::motion::ENABLED.store(prefs.open_animations && !high_performance, Relaxed);
     crate::ui::CHAT_TEXT.store(prefs.chat_font_size.clamp(12.0, 24.0).to_bits(), Relaxed);
     crate::ui::GROUP_SPACING.store(prefs.group_spacing.clamp(0.0, 24.0).to_bits(), Relaxed);
     crate::ui::UNDERLINE_LINKS.store(prefs.underline_links, Relaxed);
@@ -1373,9 +1388,10 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::diagnostics::set_debug(prefs.debug_logging);
     crate::dates::set_clock(prefs.clock());
     crate::spellcheck::ENABLED.store(prefs.spellcheck, Relaxed);
-    crate::ui::ANIMATE_EMOJI.store(prefs.animate_emoji && !prefs.high_performance, Relaxed);
+    crate::ui::ANIMATE_EMOJI.store(prefs.animate_emoji && !high_performance, Relaxed);
     crate::ui::GIF_AUTO_PLAY.store(prefs.gif_auto_play, Relaxed);
-    crate::ui::STICKER_ANIM.store(sticker_animation(prefs.animate_stickers, prefs.high_performance), Relaxed);
+    crate::ui::STICKER_ANIM.store(sticker_animation(prefs.animate_stickers, high_performance), Relaxed);
+    crate::ui::speaking_ring::set(prefs.speaking_shape, prefs.speaking_color, prefs.speaking_thickness);
 }
 
 /// Discord's "Play sticker animations" (0 always, 1 on hover, 2 never) as

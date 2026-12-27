@@ -279,6 +279,15 @@ impl RustCord {
             self.save_prefs();
             self.apply_discord_settings();
         }
+        if crate::battery::power() != crate::battery::Power::NoBattery || self.prefs.battery_saver {
+            let desc = if crate::battery::saving() { "On right now, as this PC runs on its battery." } else { "Does the same by itself while this PC runs on its battery." };
+            if let Some(on) = super::settings::toggle_row(ui, t, "Battery Saver", desc, self.prefs.battery_saver) {
+                self.prefs.battery_saver = on;
+                self.battery_checked = None;
+                self.save_prefs();
+                self.battery_tick();
+            }
+        }
         ui.add_space(16.0);
         let pv = &self.process_viewer;
 

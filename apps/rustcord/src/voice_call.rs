@@ -489,6 +489,8 @@ pub struct VoicePrefs {
     pub overlay_large_avatars: bool,
     /// Voice Widget "Max Users Displayed" (0: Off); 8 like Discord's.
     pub overlay_max_users: u32,
+    /// How solid the chat kept on screen in game is behind its messages, in percent.
+    pub overlay_chat_solid: f32,
     /// "Toggle Overlay Lock": a Windows virtual-key code and its modifiers
     /// (`overlay::MOD_*`). Shift + ` by default, like Discord's.
     pub overlay_lock_key: u32,
@@ -571,6 +573,7 @@ impl Default for VoicePrefs {
             overlay_names: OverlayNames::Always,
             overlay_large_avatars: true,
             overlay_max_users: 8,
+            overlay_chat_solid: 60.0,
             // Shift + ` (VK_OEM_3 with MOD_SHIFT).
             overlay_lock_key: 0xc0,
             overlay_lock_mods: 4,
@@ -627,6 +630,7 @@ impl VoicePrefs {
         self.overlay_names = old.overlay_names;
         self.overlay_large_avatars = old.overlay_large_avatars;
         self.overlay_max_users = old.overlay_max_users;
+        self.overlay_chat_solid = old.overlay_chat_solid;
         self.overlay_lock_key = old.overlay_lock_key;
         self.overlay_lock_mods = old.overlay_lock_mods;
         self.overlay_clickable = old.overlay_clickable;
