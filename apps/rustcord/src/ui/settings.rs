@@ -752,7 +752,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::System, 3, &["Single games", "Save memory in the tray"]),
     (SettingsTab::System, 4, &["Push to Talk"]),
     (SettingsTab::Language, 0, &["Time format"]),
-    (SettingsTab::RegisteredGames, 0, &["Detect Running Games"]),
+    (SettingsTab::RegisteredGames, 0, &["Detect Running Games", "Add my games to Recent Activity"]),
     (SettingsTab::GameOverlay, 0, &["Enable Overlay", "Only show in games", "Overlay Position"]),
     (SettingsTab::GameOverlay, 4, &["Keep it on screen in game"]),
     (SettingsTab::Themes, 0, &["Load a Theme", "Local Themes", "QuickCSS"]),

@@ -746,19 +746,18 @@ impl RustCord {
                 actions.push(UiAction::VideoVolume { volume, done });
             }
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
-            // around the slash. Left out where the box is too narrow for it.
-            let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
-            let mut x = bar.left() + 32.0 + 8.0 + 4.0;
-            let parts = [crate::video_player::fmt_time(st.position), "/".to_string(), total].map(|s| painter.layout_no_wrap(s, crate::style::medium(12.0), Color32::WHITE));
-            let time_w = parts.iter().map(|g| g.size().x).sum::<f32>() + 4.0;
-            if x + time_w + 4.0 <= bar.right() - 64.0 {
-                for (i, g) in parts.into_iter().enumerate() {
+            // around the slash. A narrow video (a tall one) has the seek bar
+            // in its place, which says the time while the pointer is on it.
+            let mut x = bar.left() + 32.0;
+            if bar.width() > TIME_FROM_WIDTH {
+                let total = st.duration.map(crate::video_player::fmt_time).unwrap_or_else(|| "-:--".into());
+                x += 8.0 + 4.0;
+                for (i, text) in [crate::video_player::fmt_time(st.position), "/".to_string(), total].into_iter().enumerate() {
+                    let g = painter.layout_no_wrap(text, crate::style::medium(12.0), Color32::WHITE);
                     let w = g.size().x;
                     painter.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, Color32::WHITE);
                     x += w + if i < 2 { 2.0 } else { 4.0 };
                 }
-            } else {
-                x = bar.left() + 32.0;
             }
             // Seek bar in what is left (7 px either side): a 6 px rail with
             // round ends, blurple up to the position, a knob on hover.
@@ -776,7 +775,18 @@ impl RustCord {
                 };
                 painter.rect_filled(rail, 3.0, crate::style::rgba(201, 202, 206, 77));
                 let filled = Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * shown, rail.max.y));
+                // The place the pointer is at: brighter up to there, and its time above.
+                let pointed = match sr.dragged() {
+                    true => Some(shown),
+                    false => sr.hover_pos().map(|pos| at(pos.x)),
+                };
+                if let Some(to) = pointed.filter(|_| !sr.dragged()) {
+                    painter.rect_filled(rail.with_max_x(rail.left() + rail.width() * to), 3.0, Color32::from_white_alpha(77));
+                }
                 painter.rect_filled(filled, 3.0, self.theme.accent);
+                if let (Some(to), Some(length)) = (pointed, st.duration) {
+                    time_bubble(&painter, rect, pos2(rail.left() + rail.width() * to, rail.top()), length * f64::from(to));
+                }
                 if sr.hovered() || sr.dragged() {
                     painter.circle_filled(pos2(filled.right(), rail.center().y), 6.0, Color32::WHITE);
                 }
@@ -1767,6 +1777,23 @@ fn component_button(ui: &mut Ui, t: &crate::style::Theme, m: &Message, c: &Compo
     })
 }
 
+
+/// A video wider than this shows its time beside the seek bar.
+const TIME_FROM_WIDTH: f32 = 250.0;
+
+/// The time of the place pointed at on a seek bar, in a black 18 px bubble
+/// 10 px above the bar (`tip` is on its top edge), its arrow pointing there.
+/// It stays inside the video's box.
+fn time_bubble(painter: &egui::Painter, video: Rect, tip: egui::Pos2, secs: f64) {
+    let text = painter.layout_no_wrap(crate::video_player::fmt_time(secs), bold_font(12.0), Color32::WHITE);
+    let half = text.size().x / 2.0 + 8.0;
+    let x = tip.x.clamp(video.left() + half, (video.right() - half).max(video.left() + half));
+    let bubble = Rect::from_min_max(pos2(x - half, tip.y - 28.0), pos2(x + half, tip.y - 10.0));
+    painter.rect_filled(bubble, 3.0, Color32::BLACK);
+    let arrow = [pos2(tip.x - 5.0, bubble.bottom()), pos2(tip.x + 5.0, bubble.bottom()), pos2(tip.x, bubble.bottom() + 5.0)];
+    painter.add(egui::Shape::convex_polygon(arrow.to_vec(), Color32::BLACK, Stroke::NONE));
+    painter.galley(bubble.center() - text.size() / 2.0, text, Color32::WHITE);
+}
 
 /// Discord's volume slider over a media player's speaker button: while the
 /// pointer is on the button (`button_on`) or the slider, and 150 ms after it

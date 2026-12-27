@@ -508,6 +508,19 @@ fn interaction_bar(ui: &mut Ui, t: &crate::style::Theme, id: egui::Id, over: Rec
     picked
 }
 
+/// A popout keeps this far from the window's top and bottom (Discord's is at
+/// most as tall as the window less 20 px).
+const POPOUT_MARGIN: f32 = 10.0;
+
+/// Where a popout may be on screen, for the frame it wears to fit as well.
+fn popout_bounds(screen: Rect, frame: super::profile_frame::Overflow) -> Rect {
+    let margin = vec2(8.0 + frame.side, 0.0);
+    Rect::from_min_max(
+        screen.min + margin + vec2(0.0, POPOUT_MARGIN + frame.top),
+        screen.max - margin - vec2(0.0, POPOUT_MARGIN + frame.bottom),
+    )
+}
+
 /// Which card `profile_card` draws; Discord's layouts differ a little.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardKind {
@@ -2289,7 +2302,9 @@ impl RustCord {
             // Like Discord: a popout taller than the window (20 px to spare)
             // scrolls between its header and its message box.
             if kind == CardKind::Popout {
-                let room = (ui.ctx().screen_rect().height() - 20.0 - (BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
+                // (Less what its frame takes above and below it.)
+                let frame = self.frame_overflow(ui.ctx(), profile.and_then(|p| p.profile_frame()), w);
+                let room = (ui.ctx().screen_rect().height() - 2.0 * POPOUT_MARGIN - frame.top - frame.bottom - (BANNER_H + 43.0 + inset) - (16.0 + 46.0 + 16.0 + inset)).max(120.0);
                 crate::ui::scroll::vertical().id_salt(("profile_popout_body", user.id.0)).max_height(room).auto_shrink([false, true]).show(ui, |ui| sections(ui));
             } else {
                 sections(ui);
@@ -2519,11 +2534,12 @@ impl RustCord {
             let hovered = eframe::pointer_over(ui, rect);
             self.paint_profile_effect(ui, rect.shrink(inset), sku, opened, kind as u8, hovered);
         }
-        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, 480.0);
+        let around = self.profile_frame_shapes(ui.ctx(), rect, frame, super::profile_frame::SHORT_WINDOW);
         ui.painter().set(behind, egui::Shape::Vec(around.back));
         ui.painter().extend(around.front);
     }
 
+    /// Someone's profile card, where it was opened.
     pub fn profile_ui(&mut self, ctx: &egui::Context) {
         let Some(p) = &self.profile else { return };
         let (user, guild, pos, opened) = (p.user.clone(), p.guild, p.pos, p.opened_frame);
@@ -2538,11 +2554,17 @@ impl RustCord {
         let mut draft = self.profile.as_mut().map(|p| std::mem::take(&mut p.dm_draft)).unwrap_or_default();
         let mut actions = Vec::new();
         let mut out = CardOut::default();
+        // The card moves up (or in) until all of it shows, with the frame
+        // around it: Discord counts that in the card's size too.
+        let frame = self.frame_overflow(ctx, worn.1, POPOUT_W + 2.0 * self.popout_inset(user.id, guild));
+        let bounds = popout_bounds(ctx.screen_rect(), frame);
         let area = egui::Area::new(egui::Id::new("profile_popout"))
             .order(Order::Foreground)
             .fixed_pos(pos)
-            .constrain(true)
+            .constrain_to(bounds)
             .show(ctx, |ui| {
+                // (egui cuts an area off where it's kept; the frame goes past that.)
+                ui.set_clip_rect(ctx.screen_rect());
                 // Discord's popout slides 10 px towards what it opened from
                 // (the click, left or right of it); again for the next person.
                 let leftwards = ctx.input(|i| i.pointer.press_origin()).is_some_and(|click| click.x > pos.x + POPOUT_W / 2.0);
@@ -2756,7 +2778,7 @@ impl RustCord {
         let menu_id = egui::Id::new("recent_activity_menu");
         let Some((key, pos, track, opened)) = ctx.data(|d| d.get_temp::<RecentMenu>(menu_id)) else { return };
         let mine = self.full_profile.as_ref().is_some_and(|fp| Some(fp.user.id) == self.store.me_id());
-        let clear = mine.then(|| self.outbox_entry(key).map(|e| clear_history_label(&e))).flatten();
+        let clear = mine.then(|| self.recent_entry(key).map(|e| clear_history_label(&e))).flatten();
         if self.full_profile.is_none() {
             ctx.data_mut(|d| d.remove::<RecentMenu>(menu_id));
             return;
@@ -2786,11 +2808,12 @@ impl RustCord {
         }
     }
 
-    /// Your own Recent Activity entry, by its ID.
-    fn outbox_entry(&self, key: u64) -> Option<serde_json::Value> {
+    /// Your own Recent Activity entry, by its ID: Discord's, or a game played here.
+    fn recent_entry(&self, key: u64) -> Option<serde_json::Value> {
         let me = self.store.me_id()?;
-        let Some(Ok(v)) = self.api_results.get(&format!("outbox:{me}")) else { return None };
-        v["entries"].as_array()?.iter().find(|e| e["id"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(key)).cloned()
+        let is_it = |e: &&serde_json::Value| e["id"].as_str().and_then(|s| s.parse::<u64>().ok()) == Some(key);
+        let discords = self.api_results.get(&format!("outbox:{me}")).and_then(|r| r.as_ref().ok()?["entries"].as_array()?.iter().find(is_it).cloned());
+        discords.or_else(|| crate::games::lock(&self.games.times).latest().iter().map(played_here).find(|e| is_it(&e)))
     }
 
     /// "Clear … History": Discord's question, then the entry leaves your
@@ -2812,15 +2835,27 @@ impl RustCord {
             None => {}
         }
         let Some(key) = ctx.data(|d| d.get_temp::<u64>(clear_history_id())) else { return };
-        let Some(entry) = self.outbox_entry(key) else {
+        let Some(entry) = self.recent_entry(key) else {
             ctx.data_mut(|d| d.remove::<u64>(clear_history_id()));
             return;
         };
-        let subtitle = crate::i18n::tr("This will remove this activity from your history across all surfaces on Discord. You can also manage your activity privacy in settings.");
+        let here = entry[PLAYED_HERE].as_str().map(String::from);
+        let subtitle = if here.is_some() {
+            crate::i18n::tr("RustCord will forget when and how long you played this game. That is kept on this computer only.")
+        } else {
+            crate::i18n::tr("This will remove this activity from your history across all surfaces on Discord. You can also manage your activity privacy in settings.")
+        };
         let answer = super::button::Alert::new("clear_history", crate::i18n::tr(clear_history_label(&entry)), super::button::Button::critical("Clear")).subtitle(subtitle).order(Order::Tooltip).show(ctx, &self.theme.clone(), |_| {});
         if answer.confirm {
-            self.api("outbox:clear", reqwest::Method::DELETE, format!("/content-inventory/users/@me/outbox/entries/id/{key}/history"), None);
-            ctx.data_mut(|d| d.insert_temp(clear_history_id().with("sent"), key));
+            // (Off Discord's list as well: a game played here would come back from there.)
+            let application = entry["extra"]["application_id"].as_str();
+            if here.is_some() || application.is_some() {
+                self.games.forget(application, here.as_deref().unwrap_or_default());
+            }
+            if here.is_none() {
+                self.api("outbox:clear", reqwest::Method::DELETE, format!("/content-inventory/users/@me/outbox/entries/id/{key}/history"), None);
+                ctx.data_mut(|d| d.insert_temp(clear_history_id().with("sent"), key));
+            }
         }
         if answer.confirm || answer.cancel {
             ctx.data_mut(|d| d.remove::<u64>(clear_history_id()));
@@ -3131,10 +3166,13 @@ impl RustCord {
             ui.add_space(9.0);
         };
 
+        // (A frame around it takes its room: below and beside it, and above.)
+        let around = self.frame_overflow(ctx, worn.1, POPOUT_W + 2.0 * self.popout_inset(me.id, None));
+        let foot = anchor.y - 8.0 - around.bottom;
         let area = egui::Area::new(egui::Id::new("account_menu"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
-            .fixed_pos(anchor - vec2(0.0, 8.0))
+            .fixed_pos(pos2(anchor.x + around.side, foot))
             .constrain(true)
             .sized_off_screen(ctx)
             .show(ctx, |ui| {
@@ -3144,9 +3182,12 @@ impl RustCord {
                 let bg_slot = ui.painter().add(egui::Shape::Noop);
                 let inset = self.popout_inset(me.id, None);
                 // Like Discord's: its foot stays just above your panel, it is
-                // no taller than the room above (12 px to spare), and what
-                // doesn't fit scrolls (a short window used to push it down).
-                let room = (anchor.y - 8.0 - ctx.screen_rect().top() - 12.0).max(160.0);
+                // no taller than the room above (12 px to spare, and never more
+                // than the window less 124 px), and what doesn't fit scrolls (a
+                // short window used to push it down).
+                let screen = ctx.screen_rect();
+                let room = (foot - screen.top() - 12.0).min(screen.height() - 124.0 - around.bottom) - around.top;
+                let room = room.max(160.0);
                 let frame = Frame::none().rounding(8.0).show(ui, |ui| {
                     crate::ui::scroll::vertical().id_salt("account_menu_scroll").max_height(room).min_scrolled_height(room).auto_shrink([true, true]).show(ui, |ui| {
                         out = self.profile_card(ui, POPOUT_W, &me, None, bg, None, CardKind::Account, inset, &mut actions, None);
@@ -3549,6 +3590,12 @@ impl RustCord {
     pub fn open_full_profile_on(&mut self, user: User, guild: Option<Id>, tab: u8) {
         self.want_profile(user.id, guild);
         self.tag_picker = None;
+        // Recent Activity is asked for anew each time, as in Discord web (at
+        // most once a minute): what was played since belongs in it.
+        if !user.bot && self.outbox_asked.is_none_or(|(of, at)| of != user.id || at.elapsed() >= std::time::Duration::from_secs(60)) {
+            self.outbox_asked = Some((user.id, std::time::Instant::now()));
+            self.api_refresh(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
+        }
         self.full_profile = Some(crate::features::FullProfile { user, guild, tab, opened_frame: self.ctx.cumulative_pass_nr() });
     }
 
@@ -3826,10 +3873,13 @@ impl RustCord {
                     }
                     _ => {
                         let acts: Vec<discord::model::Activity> = self.store.activities_of(user.id).iter().filter(|a| a.kind != 4).cloned().collect();
-                        let recent: Vec<serde_json::Value> = match self.api_results.get(&format!("outbox:{}", user.id)) {
+                        let mut recent: Vec<serde_json::Value> = match self.api_results.get(&format!("outbox:{}", user.id)) {
                             Some(Ok(v)) => v["entries"].as_array().cloned().unwrap_or_default(),
                             _ => Vec::new(),
                         };
+                        // Yours: with the games played here, and for how long.
+                        let played = if is_me { crate::games::lock(&self.games.times).latest() } else { Vec::new() };
+                        add_games_played_here(&mut recent, &played);
                         for (i, a) in acts.iter().enumerate() {
                             let top = ui.cursor().top();
                             listen |= self.activity_card(ui, a, user.id, false);
@@ -3846,7 +3896,7 @@ impl RustCord {
                             ui.add_space(12.0);
                         }
                         if !recent.is_empty() {
-                            self.recent_activity_ui(ui, &ct, &recent, is_me);
+                            self.recent_activity_ui(ui, &ct, &recent, &played, is_me);
                         }
                         if acts.is_empty() && recent.is_empty() {
                             ui.add_space((right.height() * 0.3).max(40.0));
@@ -4610,6 +4660,32 @@ fn returning_after(last_played: chrono::DateTime<chrono::Utc>, now: chrono::Date
     }
 }
 
+/// Marks a Recent Activity entry that is RustCord's own, with the game's program.
+const PLAYED_HERE: &str = "played_here";
+/// The most games played here that join Discord's entries.
+const PLAYED_HERE_SHOWN: usize = 10;
+
+/// A game played on this computer, in the form of Discord's entries: one it
+/// last made when the game was last played.
+fn played_here(p: &crate::play_time::Played) -> serde_json::Value {
+    let id = Id::from_timestamp_ms(p.last.max(0) as u64 * 1000);
+    serde_json::json!({ "id": id.to_string(), "extra": { "type": "played_game_extra", "application_id": p.application_id, "game_name": p.name }, PLAYED_HERE: p.exe })
+}
+
+/// The games played here that Discord doesn't list for you, among its entries
+/// by when they were last played.
+fn add_games_played_here(entries: &mut Vec<serde_json::Value>, played: &[crate::play_time::Played]) {
+    let listed = |entries: &[serde_json::Value], p: &crate::play_time::Played| {
+        p.application_id.is_some() && entries.iter().any(|e| e["extra"]["type"] == "played_game_extra" && e["extra"]["application_id"].as_str() == p.application_id.as_deref())
+    };
+    // (A minute at least: not something that only started and closed.)
+    let new: Vec<_> = played.iter().filter(|p| p.total >= 60 && !listed(entries, p)).take(PLAYED_HERE_SHOWN).map(played_here).collect();
+    if !new.is_empty() {
+        entries.extend(new);
+        entries.sort_by_key(|e| std::cmp::Reverse(e["id"].as_str().and_then(|id| id.parse::<u64>().ok())));
+    }
+}
+
 impl RustCord {
     /// Discord's "Recent activity": a 12 px medium label, then a card each
     /// (mod 16 %, 12 px corners and padding, 8 px apart): a 60 px picture
@@ -4617,8 +4693,8 @@ impl RustCord {
     /// it) and a 12 px line of what's notable: 🎮 "3w ago", ⚡ "3x Streak",
     /// 🔥 "Trending", ↻ "Returning after 2 months", "5h Marathon",
     /// 🌱 "New Player". Games and listening sessions; times count from the
-    /// entry's id.
-    fn recent_activity_ui(&self, ui: &mut Ui, t: &crate::style::Theme, entries: &[serde_json::Value], mine: bool) {
+    /// entry's id. A game of `played` also says for how long in 14 days.
+    fn recent_activity_ui(&self, ui: &mut Ui, t: &crate::style::Theme, entries: &[serde_json::Value], played: &[crate::play_time::Played], mine: bool) {
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.label(RichText::new(crate::i18n::tr("Recent activity")).font(crate::style::medium(12.0)).color(subtle(t)));
         ui.add_space(8.0);
@@ -4728,6 +4804,16 @@ impl RustCord {
             if let Some((short, long)) = age.map(ago) {
                 piece(Some(glyph), &short, Some(long));
             }
+            let game = (e["extra"]["type"] == "played_game_extra").then(|| played.iter().find(|p| p.is(e["extra"]["application_id"].as_str(), e[PLAYED_HERE].as_str().unwrap_or_default()))).flatten();
+            if let Some(p) = game {
+                use crate::play_time::{short, DAYS_KEPT};
+                let today = crate::play_time::day(now.with_timezone(&chrono::Local));
+                let (week, two) = (p.over(7, today), p.over(DAYS_KEPT, today));
+                if two >= 60 {
+                    let tip = [("Last 7 days: {time}", week), ("Last 14 days: {time}", two), ("In all: {time}", p.total)].map(|(text, secs)| crate::i18n::trf(text, &[("time", &short(secs))])).join("\n");
+                    piece(Some("\u{E823}"), &crate::i18n::trf("{time} in 14 days", &[("time", &short(two))]), Some(tip));
+                }
+            }
             // In Discord's order (web module 322789): New Player, Streak,
             // Trending, Returning, Marathon.
             let traits = e["traits"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -4782,6 +4868,16 @@ mod tests {
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(3)))), now), ClearAfter::Hours4);
         assert_eq!(ClearAfter::initial(Some(&status(Some(now + chrono::Duration::hours(5)))), now), ClearAfter::Today);
         assert_eq!(ClearAfter::initial(Some(&status(Some(tomorrow))), now), ClearAfter::Today);
+    }
+
+    /// The frame around a card has to fit on screen with it.
+    #[test]
+    fn a_framed_popout_keeps_its_frame_on_screen() {
+        use super::super::profile_frame::Overflow;
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        assert_eq!(popout_bounds(screen, Overflow::default()), Rect::from_min_max(pos2(8.0, 10.0), pos2(1272.0, 790.0)));
+        let frame = Overflow { top: 74.0, bottom: 52.0, side: 14.0 };
+        assert_eq!(popout_bounds(screen, frame), Rect::from_min_max(pos2(22.0, 84.0), pos2(1258.0, 738.0)));
     }
 
     #[test]

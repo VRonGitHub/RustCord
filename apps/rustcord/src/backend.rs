@@ -1232,6 +1232,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 // Dev aid: RUSTCORD_DUMP_API="/a|/b" saves those GET responses
                 // as JSON next to the log (for studying Discord's API shapes),
                 // once READY has had time to arrive: web asks nothing before it.
+                // More can follow while the window runs: paths written one per
+                // line to `rustcord-dev-api.txt` in the temp folder. One every
+                // four seconds, a person's pace.
                 if let Ok(paths) = crate::diagnostics::dev_var("RUSTCORD_DUMP_API") {
                     let http = http.clone();
                     tokio::spawn(async move {
@@ -1239,13 +1242,24 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         let dir = crate::paths::config_dir().map(|d| d.join("api-dump"));
                         let Some(dir) = dir else { return };
                         let _ = std::fs::create_dir_all(&dir);
-                        for (i, path) in paths.split('|').filter(|p| !p.is_empty()).enumerate() {
-                            let body = match http.request(reqwest::Method::GET, path, None).await {
-                                Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
-                                Err(e) => format!("error: {e:#}"),
-                            };
-                            let _ = std::fs::write(dir.join(format!("{i}.json")), body);
-                            log::info!("api dump {i}: {path}");
+                        let more = std::env::temp_dir().join("rustcord-dev-api.txt");
+                        let mut queue: std::collections::VecDeque<String> = paths.split('|').filter(|p| !p.is_empty()).map(String::from).collect();
+                        let mut i = 0;
+                        loop {
+                            if let Ok(text) = std::fs::read_to_string(&more) {
+                                let _ = std::fs::remove_file(&more);
+                                queue.extend(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from));
+                            }
+                            if let Some(path) = queue.pop_front() {
+                                let body = match http.request(reqwest::Method::GET, &path, None).await {
+                                    Ok(v) => serde_json::to_string_pretty(&v).unwrap_or_default(),
+                                    Err(e) => format!("error: {e:#}"),
+                                };
+                                let _ = std::fs::write(dir.join(format!("{i}.json")), body);
+                                log::info!("api dump {i}: {path}");
+                                i += 1;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
                         }
                     });
                 }

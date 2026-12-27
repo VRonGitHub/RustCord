@@ -269,6 +269,15 @@ fn set_layout(state: &mut State, out: &mut Output, layout: OverlayLayout) {
 /// to the screen's nearest edges), with its title and buttons beside it
 /// while the pointer is on it.
 fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out: &mut Output) {
+    let area_id = Id::new(("overlay_widget", kind as u8));
+    let before = ctx.memory(|m| m.area_rect(area_id));
+    let screen = ctx.screen_rect();
+    // Dragged: where the pointer has it now, before it's drawn.
+    let dragging = state.drag.filter(|(k, _)| *k == kind).map(|(_, grab)| grab);
+    if let (Some(grab), Some(before), Some(p)) = (dragging, before, ctx.input(|i| i.pointer.interact_pos())) {
+        stick_to_edges(state.layout.get_mut(kind), Rect::from_min_size(p - grab, before.size()), screen);
+    }
+    let dragging = dragging.is_some();
     let place = *state.layout.get(kind);
     let unlocked = input.unlocked;
     if !unlocked && !place.pinned {
@@ -283,12 +292,8 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
     if !has_content {
         return;
     }
-    let screen = ctx.screen_rect();
-    let area_id = Id::new(("overlay_widget", kind as u8));
     let pivot = Align2([if place.right { Align::Max } else { Align::Min }, if place.bottom { Align::Max } else { Align::Min }]);
     let anchor = pos2(if place.right { screen.right() - place.x } else { screen.left() + place.x }, if place.bottom { screen.bottom() - place.y } else { screen.top() + place.y });
-    let before = ctx.memory(|m| m.area_rect(area_id));
-    let dragging = state.drag.is_some_and(|(k, _)| k == kind);
     let pointer = ctx.input(|i| i.pointer.hover_pos());
     let extras_id = Id::new(("overlay_extras", kind as u8));
     let near = |r: Option<Rect>| r.zip(pointer).is_some_and(|(r, p)| r.expand(4.0).contains(p));
@@ -320,12 +325,6 @@ fn widget(ctx: &egui::Context, state: &mut State, input: &Input, kind: Kind, out
             }
         }
         if dragging {
-            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
-                let grab = state.drag.map_or(Vec2::ZERO, |(_, g)| g);
-                let moved = Rect::from_min_size(p - grab, rect.size());
-                stick_to_edges(state.layout.get_mut(kind), moved, screen);
-                ctx.request_repaint();
-            }
             if drag.drag_stopped() || !ctx.input(|i| i.pointer.primary_down()) {
                 state.drag = None;
                 out.actions.push(Action::Layout(state.layout));

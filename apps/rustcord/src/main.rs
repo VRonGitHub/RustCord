@@ -65,6 +65,7 @@ mod lottie;
 mod narrator;
 mod palette;
 mod paths;
+mod play_time;
 mod picture_text;
 mod presence;
 mod shortcodes;
@@ -197,7 +198,8 @@ fn main() -> eframe::Result<()> {
         .with_icon(app_icon())
         // Started at sign-in with "Start RustCord minimized": shown without
         // taking the focus, on its way to the tray (see `RustCord::update`).
-        .with_active(!autostart::started_minimized());
+        // (A test window never takes the keyboard from what is being used.)
+        .with_active(!autostart::started_minimized() && diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_none());
     // Discord's desktop app draws its own title bar. On macOS it keeps the
     // window's traffic lights, over the left end of that bar. On Windows it
     // can be Windows' own instead (see window_frame.rs).

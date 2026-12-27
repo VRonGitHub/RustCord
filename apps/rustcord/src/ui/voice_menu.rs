@@ -508,7 +508,7 @@ impl RustCord {
         let notify_state = match kind {
             VoiceMenuKind::Notify(ch) => {
                 let level = if self.is_thread(ch) { self.thread_level(ch) } else { self.store.channel_notify.get(&ch).copied().unwrap_or(3) };
-                let muted = if self.is_thread(ch) { self.store.thread_muted(ch) } else { self.store.muted_channels.contains(&ch) };
+                let muted = self.store.muted_itself(ch);
                 Some((ch, muted, level))
             }
             _ => None,

@@ -16,9 +16,10 @@
 //! no download and no file written.
 //! Linux also keeps Windows executables for games running under Wine or Proton.
 
+use crate::play_time::{PlayTime, Reports};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Where Discord's apps download the list from.
@@ -32,6 +33,8 @@ const LIST_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const LIST_RETRY: Duration = Duration::from_secs(60 * 60);
 /// How often the running programs are looked at.
 const SCAN_EVERY: Duration = Duration::from_secs(15);
+/// How often a running game's play time is written down.
+const SAVE_EVERY: Duration = Duration::from_secs(2 * 60);
 /// The cache folder's copy of the list ([`SYSTEMS`]' executables only).
 const LIST_FILE: &str = "detectable-games.tsv";
 /// The config folder's Registered Games.
@@ -58,6 +61,9 @@ pub struct Playing {
     pub application_id: Option<String>,
     /// The program's file name, lowercase.
     pub exe: String,
+    /// Its folder's name and the file name ("win64/game.exe", lowercase): all
+    /// of its path Discord is ever told (see `crate::play_time`).
+    pub exe_path: String,
     /// Its process (Toggle Screen Share streams this process's window).
     pub pid: u32,
     /// When RustCord first saw it running (Unix milliseconds).
@@ -107,7 +113,7 @@ fn save_registered(games: &[Registered]) {
 }
 
 /// Write a file whole, through a temporary one, so a crash never leaves half of it.
-fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_replacing(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let partial = path.with_extension("partial");
     let written = std::fs::write(&partial, bytes).and_then(|()| std::fs::rename(&partial, path));
     if let Err(e) = &written {
@@ -420,6 +426,13 @@ impl Process {
             self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s)))
         })
     }
+
+    /// The last folder of its path, and its name (see [`Playing::exe_path`]).
+    fn short_path(&self) -> String {
+        let path = self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s))).unwrap_or_else(|| self.name.clone());
+        let from = path.rmatch_indices('/').nth(1).map_or(0, |(at, _)| at + 1);
+        path.get(from..).unwrap_or_default().to_string()
+    }
 }
 
 /// Whether the game was switched off in Registered Games.
@@ -452,13 +465,13 @@ fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: 
             if g.off {
                 continue;
             }
-            return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), pid: p.pid, since_ms });
+            return Some(Playing { name: g.name.clone(), application_id: None, exe: p.name.clone(), exe_path: p.short_path(), pid: p.pid, since_ms });
         }
         if let Some((id, name)) = p.listed(catalog) {
             if switched_off(games, &p.name, Some(id)) || !users(p.pid) {
                 continue;
             }
-            return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), pid: p.pid, since_ms });
+            return Some(Playing { name: name.to_string(), application_id: Some(id.to_string()), exe: p.name.clone(), exe_path: p.short_path(), pid: p.pid, since_ms });
         }
     }
     None
@@ -737,6 +750,9 @@ enum Ask {
     Reload,
     /// List the running programs (for "Add it!").
     Programs,
+    /// Forget when and how long a game was played (its ID in Discord's list,
+    /// its program).
+    Forget(Option<String>, String),
 }
 
 /// What the detection thread tells RustCord.
@@ -750,6 +766,8 @@ enum Report {
     /// A streaming program (OBS, XSplit…) started running, or the last one
     /// quit.
     StreamerTools(bool),
+    /// The game is still being played: its time was saved.
+    StillPlaying,
 }
 
 /// The detection thread, while the experiment is on. Dropping it ends the thread.
@@ -759,14 +777,14 @@ struct Detector {
 }
 
 impl Detector {
-    fn start(games: Vec<Registered>, ctx: eframe::egui::Context) -> Option<Self> {
+    fn start(games: Vec<Registered>, times: Arc<Mutex<PlayTime>>, ctx: eframe::egui::Context) -> Option<Self> {
         let (asks, asked) = mpsc::channel();
         let (report, reports) = mpsc::channel();
         let tell = move |r: Report| {
             let _ = report.send(r);
             ctx.request_repaint();
         };
-        std::thread::Builder::new().name("game detection".into()).spawn(move || run(&asked, tell, games)).ok()?;
+        std::thread::Builder::new().name("game detection".into()).spawn(move || run(&asked, tell, games, &times)).ok()?;
         Some(Self { asks, reports })
     }
 
@@ -775,7 +793,14 @@ impl Detector {
     }
 }
 
-fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Registered>) {
+/// The play times, whatever happened to another thread that held them.
+pub fn lock(times: &Mutex<PlayTime>) -> MutexGuard<'_, PlayTime> {
+    times.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Registered>, times: &Mutex<PlayTime>) {
+    *lock(times) = PlayTime::load();
+    let (mut looked_at, mut saved_at) = (Instant::now(), Instant::now());
     let (mut catalog, mut etag, mut fetched) = load_list();
     let can_save = list_path().is_some();
     let mut asked_for_list: Option<Instant> = None;
@@ -795,11 +820,27 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
         }
         let processes = os::processes();
         let now = scan(&processes, &catalog, &games, playing.as_ref(), os::users);
+        // How long it was played: the time since the last look, unless the
+        // computer slept in between.
+        let since = std::mem::replace(&mut looked_at, Instant::now()).elapsed();
+        if let Some(p) = &now {
+            let same = playing.as_ref().is_some_and(|before| before.exe == p.exe && before.application_id == p.application_id);
+            let time = if same && since < SCAN_EVERY * 3 { since } else { Duration::ZERO };
+            lock(times).played(p, time, chrono::Local::now());
+        }
         // (The first look is told even when it finds nothing.)
         let first = !std::mem::replace(&mut looked, true);
         if first || now != playing {
+            if playing.is_some() || now.is_some() {
+                lock(times).save();
+                saved_at = Instant::now();
+            }
             playing = now;
             tell(Report::Playing(playing.clone()));
+        } else if playing.is_some() && saved_at.elapsed() >= SAVE_EVERY {
+            lock(times).save();
+            saved_at = Instant::now();
+            tell(Report::StillPlaying);
         }
         // The same look serves Streamer Mode's automatic switch.
         let tools = processes.iter().any(|p| is_streamer_tool(crate::streamer::STREAMER_TOOLS, p));
@@ -815,9 +856,17 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
                 crate::diagnostics::release_this_threads_memory();
             }
             Ok(Ask::Programs) => tell(Report::Programs(programs())),
+            Ok(Ask::Forget(application_id, exe)) => {
+                let mut times = lock(times);
+                times.forget(application_id.as_deref(), &exe);
+                times.save();
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
+    }
+    if playing.is_some() {
+        lock(times).save();
     }
 }
 
@@ -840,6 +889,10 @@ pub struct Games {
     pub adding: Option<(Option<String>, String)>,
     /// The detected game last put in your presence (None: nothing yet this session).
     pub sent: Option<Option<serde_json::Value>>,
+    /// When and how long each game was played here.
+    pub times: Arc<Mutex<PlayTime>>,
+    /// What Discord was told of it, for Recent Activity.
+    pub reports: Reports,
 }
 
 /// What [`Games::poll`] found.
@@ -861,7 +914,15 @@ impl Games {
     pub fn start(&mut self, ctx: &eframe::egui::Context) {
         self.on = true;
         self.registered = load_registered();
-        self.detector = Detector::start(self.registered.clone(), ctx.clone());
+        self.detector = Detector::start(self.registered.clone(), self.times.clone(), ctx.clone());
+    }
+
+    /// Forget when and how long a game was played.
+    pub fn forget(&self, application_id: Option<&str>, exe: &str) {
+        lock(&self.times).forget(application_id, exe);
+        if let Some(d) = &self.detector {
+            d.ask(Ask::Forget(application_id.map(String::from), exe.to_string()));
+        }
     }
 
     /// Switched off: the thread ends, and the game it found is forgotten
@@ -884,6 +945,7 @@ impl Games {
                 Report::ListDue(etag) => out.list_due = Some(etag),
                 Report::Programs(p) => self.programs = Some(p),
                 Report::StreamerTools(on) => out.streamer_tools = Some(on),
+                Report::StillPlaying => {}
             }
         }
         // A game of Discord's list played here for the first time joins
@@ -1135,7 +1197,7 @@ mod tests {
     /// A detected game goes out as Discord's desktop app sends one.
     #[test]
     fn a_game_is_an_activity() {
-        let p = Playing { name: "Deep Game".into(), application_id: Some("2".into()), exe: "game.exe".into(), pid: 7, since_ms: 5 };
+        let p = Playing { name: "Deep Game".into(), application_id: Some("2".into()), exe: "game.exe".into(), exe_path: "bin/game.exe".into(), pid: 7, since_ms: 5 };
         assert_eq!(p.activity(), serde_json::json!({ "type": 0, "name": "Deep Game", "application_id": "2", "timestamps": { "start": 5 } }));
         let own = Playing { application_id: None, ..p };
         assert!(own.activity().get("application_id").is_none());

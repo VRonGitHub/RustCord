@@ -3,6 +3,7 @@
 use super::button::{Button, Look, Size};
 use super::{format_timestamp, format_unix, human_size, paint_avatar, short_time};
 use super::chat_placeholder::Placeholder;
+use super::emoji_frecency::{QuickPlace, QuickReaction};
 use super::system_lines;
 use crate::app::{ContextMenu, EditState, RustCord};
 use crate::dates::{Format, Relative, Shown};
@@ -2038,7 +2039,7 @@ impl RustCord {
                         if let Some(g) = channel.guild_id {
                             if !self.store.lurking.contains(&g) {
                                 let kind = super::voice_menu::VoiceMenuKind::Notify(ch);
-                                let muted = if channel_kind::is_thread(channel.kind) { self.store.thread_muted(ch) } else { self.store.muted_channels.contains(&ch) };
+                                let muted = self.store.muted_itself(ch);
                                 let r = header_icon(ui, &t, if muted { icon::BELL_SLASH } else { icon::BELL }, self.voice_menu_open(kind), crate::i18n::tr("Notification Settings"));
                                 if r.clicked() {
                                     open_notify = Some(r.rect);
@@ -3957,7 +3958,7 @@ impl RustCord {
             Bookmark(bool),
             Pin(bool),
             Thread,
-            React(&'a str),
+            React(&'a QuickReaction),
             Separator,
             AddReaction,
             Reply,
@@ -3983,7 +3984,7 @@ impl RustCord {
             && !self.msg_focus.keyboard
             && !self.context_menu.is_some_and(|c| c.msg == id)
             && !self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, PickerTarget::React { msg, .. } if msg == id));
-        let quick = self.quick_reactions(3);
+        let quick = self.quick_reactions(ch, QuickPlace::HoverBar);
         // Plugins' buttons (Vencord's message popover buttons) come first.
         let plugin_buttons: Vec<(usize, rencord::MessageAction)> = if live { self.rencord.message_actions(m).into_iter().filter(|(_, a)| a.hover_bar.is_some() && (a.hover_bar != Some(rencord::ActionIcon::Mention) || self.store.channels.get(&ch).is_some_and(|c| self.store.can_send(c)))).collect() } else { Vec::new() };
         let mut tools: Vec<Tool> = plugin_buttons.iter().map(|(plugin, action)| Tool::Plugin(*plugin, action)).collect();
@@ -4010,7 +4011,7 @@ impl RustCord {
             }
             if self.can_add_reactions(ch) {
                 if !expanded {
-                    tools.extend(quick.iter().map(|e| Tool::React(e.as_str())));
+                    tools.extend(quick.iter().map(Tool::React));
                     tools.push(Tool::Separator);
                 }
                 tools.push(Tool::AddReaction);
@@ -4082,7 +4083,7 @@ impl RustCord {
             // goes up and down, and a press begun on one button mustn't end
             // as a click on another.
             let key = match tool {
-                Tool::React(e) => egui::Id::new(("message_toolbar", id.0, "react", *e)),
+                Tool::React(q) => egui::Id::new(("message_toolbar", id.0, "react", q.emoji.id, &q.name)),
                 Tool::Plugin(plugin, action) => egui::Id::new(("message_toolbar", id.0, "plugin", *plugin, action.id)),
                 Tool::CopyId => egui::Id::new(("message_toolbar", id.0, "copy-id")),
                 Tool::CopyLink => egui::Id::new(("message_toolbar", id.0, "copy-link")),
@@ -4116,10 +4117,19 @@ impl RustCord {
                     glyph(plugin_icon(action.hover_bar));
                     (action.label.as_str(), UiAction::RunPlugin { channel: ch, msg: id, plugin: *plugin, action: action.id })
                 }
-                Tool::React(e) => {
-                    egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(cell.center(), vec2(size, size)));
-                    let emoji = ReactionEmoji::unicode(e);
-                    ("React", UiAction::React { channel: ch, msg: id, emoji, burst: false, location: crate::backend::react_from::HOVER_BAR })
+                Tool::React(q) => {
+                    egui::Image::new(q.picture()).paint_at(ui, Rect::from_center_size(cell.center(), vec2(size, size)));
+                    // (A click takes your reaction back, if you gave it.)
+                    let given = m.reactions.iter().any(|r| r.me && r.emoji.same(&q.emoji));
+                    let r = r.on_hover_ui(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(RichText::new(format!(":{}:", q.name)).font(crate::style::medium(14.0)).color(t.header_primary));
+                        ui.label(RichText::new(crate::i18n::tr(if given { "Click to remove" } else { "Click to react" })).size(12.0).color(t.text_normal));
+                    });
+                    if r.clicked() {
+                        actions.push(UiAction::React { channel: ch, msg: id, emoji: q.emoji.clone(), burst: false, location: crate::backend::react_from::HOVER_BAR });
+                    }
+                    continue;
                 }
                 Tool::CopyId => {
                     glyph(icon::ID);
@@ -7919,7 +7929,7 @@ impl RustCord {
         let can_thread = self.can_create_thread(&m);
         let plugin_actions = self.rencord.message_actions(&m);
         let speaking = self.is_speaking_message(cm.msg);
-        let quick: Vec<String> = self.quick_reactions(4);
+        let quick = self.quick_reactions(cm.channel, QuickPlace::Menu);
         // Bookmarks and reminders, as Discord web offers them: not in a
         // server channel whose history you can't read (unless already saved).
         let saved = self.saved.get(cm.channel, cm.msg).cloned();
@@ -7933,6 +7943,10 @@ impl RustCord {
         let remind_sub_id = egui::Id::new("msg_remind_sub");
         let (mut remind_open, last_sub): (bool, Rect) = ctx.data(|d| d.get_temp(remind_sub_id)).unwrap_or((false, Rect::NOTHING));
         let mut remind_row = Rect::NOTHING;
+        // "Add Reaction" ▸: more of them, by name.
+        let react_sub_id = egui::Id::new("msg_react_sub");
+        let (mut react_open, last_react): (bool, Rect) = ctx.data(|d| d.get_temp::<(u64, bool, Rect)>(react_sub_id)).filter(|(opened, ..)| *opened == cm.opened_frame).map_or((false, Rect::NOTHING), |(_, open, rect)| (open, rect));
+        let mut react_row = Rect::NOTHING;
         // "Apps" ▸: the apps' message commands (Discord leaves it out of
         // channels without text, and media posts).
         let apps_sub_id = egui::Id::new("msg_apps_sub");
@@ -7943,7 +7957,7 @@ impl RustCord {
 
         enum Choice {
             StopSpeaking,
-            React(String),
+            React(ReactionEmoji),
             AddReaction(Pos2),
             Edit,
             Reply,
@@ -7994,21 +8008,24 @@ impl RustCord {
                             // Frequently used reactions and "Add Reaction", where you
                             // may add new ones (Discord leaves both out elsewhere).
                             if can_react {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    for e in &quick {
-                                        let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
-                                        let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
-                                        let s = if b.hovered() { 26.0 } else { 24.0 };
-                                        egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(r.center(), vec2(s, s)));
-                                        if b.clicked() {
-                                            choice = Some(Choice::React(e.clone()));
+                                if !quick.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for q in quick.iter() {
+                                            let (r, b) = ui.allocate_exact_size(vec2(46.5, 44.0), Sense::click());
+                                            let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            ui.painter().rect_filled(r, 8.0, if b.hovered() { t.bg_hover } else { t.bg_secondary });
+                                            let s = if b.hovered() { 26.0 } else { 24.0 };
+                                            egui::Image::new(q.picture()).paint_at(ui, Rect::from_center_size(r.center(), vec2(s, s)));
+                                            if b.on_hover_text(format!(":{}:", q.name)).clicked() {
+                                                choice = Some(Choice::React(q.emoji.clone()));
+                                            }
                                         }
-                                    }
-                                });
-                                ui.add_space(6.0);
+                                    });
+                                    ui.add_space(6.0);
+                                }
                                 let r = menu_row(ui, &t, icon::EMOJI, "Add Reaction", false, true);
+                                react_row = r.rect;
                                 if r.clicked() {
                                     choice = Some(Choice::AddReaction(r.rect.right_top()));
                                 }
@@ -8194,6 +8211,37 @@ impl RustCord {
             sub_rect = sub.response.rect;
         }
         ctx.data_mut(|d| d.insert_temp(remind_sub_id, (remind_open, sub_rect)));
+        // "Add Reaction" ▸ the same way.
+        if let Some(p) = pointer {
+            let bridge = Rect::from_min_max(pos2(react_row.right() - 4.0, react_row.top()), pos2(last_react.left() + 4.0, react_row.bottom()));
+            react_open = react_row.contains(p) || last_react.contains(p) || (react_open && bridge.contains(p));
+        }
+        let mut react_rect = Rect::NOTHING;
+        if react_open && react_row.is_positive() {
+            let more = self.quick_reactions(cm.channel, QuickPlace::Submenu);
+            let sub = egui::Area::new(egui::Id::new("message_react_menu")).order(Order::Foreground).fixed_pos(pos2(react_row.right() + 12.0, react_row.top() - 8.0)).constrain(true).show(ctx, |ui| {
+                ui.ctx().move_to_top(ui.layer_id());
+                super::ctx_menu_frame(&t).show(ui, |ui| {
+                    ui.set_width(188.0);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    for q in more.iter() {
+                        let r = menu_row(ui, &t, "", &format!(":{}:", q.name), false, false);
+                        egui::Image::new(q.picture()).paint_at(ui, Rect::from_center_size(pos2(r.rect.left() + 18.0, r.rect.center().y), vec2(18.0, 18.0)));
+                        if r.clicked() {
+                            choice = Some(Choice::React(q.emoji.clone()));
+                        }
+                    }
+                    if !more.is_empty() {
+                        menu_separator(ui, &t);
+                    }
+                    if menu_row(ui, &t, icon::EMOJI, "View More", false, false).clicked() {
+                        choice = Some(Choice::AddReaction(react_row.right_top()));
+                    }
+                });
+            });
+            react_rect = sub.response.rect;
+        }
+        ctx.data_mut(|d| d.insert_temp(react_sub_id, (cm.opened_frame, react_open, react_rect)));
         // "Apps" ▸ the same way; each app's own submenu counts as part of it.
         if let Some(p) = pointer {
             let first = last_apps.first().copied().unwrap_or(Rect::NOTHING);
@@ -8219,14 +8267,16 @@ impl RustCord {
             self.run_context_command(cm.channel, &cmd, cm.msg);
             return;
         }
-        let clicked_away = area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > cm.opened_frame + 1 && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| sub_rect.contains(p) || apps_rects.iter().any(|r| r.contains(p))));
+        let clicked_away = area.response.clicked_elsewhere() && ctx.cumulative_pass_nr() > cm.opened_frame + 1 && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| sub_rect.contains(p) || react_rect.contains(p) || apps_rects.iter().any(|r| r.contains(p))));
         let (c, id) = (cm.channel, cm.msg);
         if let Some(choice) = choice {
             self.context_menu = None;
             match choice {
                 Choice::React(e) => {
-                    self.use_emoji(&e);
-                    self.add_reaction(c, id, ReactionEmoji::unicode(&e), crate::backend::react_from::CONTEXT_MENU, false);
+                    if let (None, Some(name)) = (e.id, &e.name) {
+                        self.use_emoji(name);
+                    }
+                    self.add_reaction(c, id, e, crate::backend::react_from::CONTEXT_MENU, false);
                 }
                 Choice::AddReaction(at) => self.open_emoji_picker(PickerTarget::React { channel: c, msg: id }, at + vec2(8.0, 0.0)),
                 Choice::Edit => self.start_edit(c, id),

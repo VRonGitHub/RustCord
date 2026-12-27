@@ -173,7 +173,20 @@ pub enum ChannelRow {
     /// Discord's "Pinned Channels" header, above the channels you pinned
     /// to the top ("Pin Channel to Top"); they leave their category for it.
     Pinned,
-    Channel { id: Id, name: Arc<str>, kind: u8, parent: Option<Id> },
+    /// Discord's "Suggested" header, in a server where you pick your
+    /// channels: above those you didn't pick but want now ([`Store::suggested`]).
+    Suggested,
+    /// Where the voice channels you didn't pick start, at the end of such a
+    /// server's list. `all`: every one of them shows, under their categories'
+    /// names (`bare`: the first ones have none); otherwise only those with
+    /// someone in them ("Active Now").
+    VoicePart { all: bool, bare: bool },
+    /// A category's name within that part.
+    VoiceCategory { id: Id, name: Arc<str> },
+    /// The button at its end: "Show All", or "Hide Voice Channels".
+    VoiceButton { all: bool },
+    /// `own`: in its own place, not under one of the headers above.
+    Channel { id: Id, name: Arc<str>, kind: u8, parent: Option<Id>, own: bool },
     /// A thread you've joined, under its channel. `category`: the channel's
     /// category (rows fold away with it); `last`: the channel's last thread.
     Thread { id: Id, name: Arc<str>, category: Option<Id>, last: bool },
@@ -361,6 +374,19 @@ pub struct FriendSuggestion {
     pub name: Option<String>,
 }
 
+/// The part of a server's channel list a channel is in.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Its category's, or above the categories when it has none.
+    Own,
+    Pinned,
+    /// [`ChannelRow::Suggested`]. `must`: it always shows there; the others
+    /// fill it up to five.
+    Suggested { must: bool },
+    /// [`ChannelRow::VoicePart`]. `shown`: it's listed there now.
+    Voice { shown: bool },
+}
+
 /// What determines a row's place in the list, before sorting. A thread
 /// uses its last message for ordering. An ordinary channel never does.
 #[derive(Clone, Copy, PartialEq)]
@@ -369,7 +395,7 @@ struct RowShape {
     kind: u8,
     parent: Option<Id>,
     position: i32,
-    pinned: bool,
+    place: Place,
     show_empty: bool,
     thread_order: Option<Id>,
 }
@@ -382,6 +408,8 @@ struct CachedChannel {
 struct ChannelList {
     /// The [`Store::version`] it was last found right for.
     version: u64,
+    /// [`Store::all_voice`] for it.
+    all_voice: bool,
     inputs: Vec<CachedChannel>,
     rows: Rc<[ChannelRow]>,
 }
@@ -452,6 +480,13 @@ pub struct Store {
     pub dm_flags: HashMap<Id, u64>,
     /// Servers where muted channels are hidden from the list.
     pub hide_muted: HashSet<Id>,
+    /// The channel or thread you have open: its channel is always listed.
+    pub open_channel: Option<Id>,
+    /// Servers whose voice channels you didn't pick all show ("Show All" /
+    /// "Hide Voice Channels", see [`ChannelRow::VoicePart`]).
+    pub all_voice: HashSet<Id>,
+    /// When you last cleared a server's "Suggested" channels (Unix ms).
+    pub suggested_cleared: HashMap<Id, u64>,
     /// Notification level per server: 0 all, 1 @mentions, 2 nothing.
     pub notify_level: HashMap<Id, u8>,
     /// Each server's default notification level (0 all, 1 only @mentions).
@@ -1483,6 +1518,12 @@ impl Store {
         self.thread_mutes.get(&id).is_some_and(|end| !mute_ran_out(end.as_ref()))
     }
 
+    /// Is this channel, category, DM or thread muted by itself (its category
+    /// doesn't count), and not with a timed mute that has run out?
+    pub fn muted_itself(&self, id: Id) -> bool {
+        self.thread_muted(id) || (self.muted_channels.contains(&id) && !mute_ran_out(self.channel_mute_until.get(&id)))
+    }
+
     /// A channel RustCord can open: one it knows, of a kind Discord's channel
     /// list shows (so not the server hub), or a thread.
     pub fn can_open(&self, id: Id) -> bool {
@@ -1866,7 +1907,8 @@ impl Store {
     /// [`Self::channel_rows`] as a shared slice, no copy of the rows.
     pub fn channel_rows_shared(&self, gid: Id) -> Rc<[ChannelRow]> {
         let version = self.version;
-        if let Some(list) = self.channel_rows_memo.borrow_mut().get_mut(&gid) {
+        let all_voice = self.all_voice.contains(&gid);
+        if let Some(list) = self.channel_rows_memo.borrow_mut().get_mut(&gid).filter(|l| l.all_voice == all_voice) {
             if version != 0 && list.version == version {
                 return list.rows.clone();
             }
@@ -1879,8 +1921,8 @@ impl Store {
             }
         }
         let inputs: Vec<_> = self.channel_inputs(gid).map(|(shape, name)| CachedChannel { shape, name: name.into() }).collect();
-        let rows: Rc<[ChannelRow]> = Self::build_channel_rows(&inputs).into();
-        self.channel_rows_memo.borrow_mut().insert(gid, ChannelList { version, inputs, rows: rows.clone() });
+        let rows: Rc<[ChannelRow]> = Self::build_channel_rows(&inputs, all_voice).into();
+        self.channel_rows_memo.borrow_mut().insert(gid, ChannelList { version, all_voice, inputs, rows: rows.clone() });
         rows
     }
 
@@ -1920,22 +1962,109 @@ impl Store {
             && self.guilds.get(&gid).is_some_and(|g| g.guild.has_feature("COMMUNITY"))
     }
 
+    /// With "Show All Channels" off: did you pick this channel, or its category?
+    pub fn channel_picked(&self, c: &Channel) -> bool {
+        let picked = |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
+        picked(c.id) || c.parent_id.is_some_and(picked)
+    }
+
+    /// Read less than three days ago (and since its server's suggestions
+    /// were last cleared), by the last message read.
+    fn read_lately(&self, gid: Id, ch: Id) -> bool {
+        const DAYS: u64 = 3 * 24 * 60 * 60 * 1000;
+        let Some(read) = self.read_states.get(&ch).and_then(|r| r.last_read).map(Id::timestamp_ms) else { return false };
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        read + DAYS > now && read > self.suggested_cleared.get(&gid).copied().unwrap_or(0) && self.channels.get(&ch).is_some_and(|c| c.last_message_id.is_some())
+    }
+
+    /// A server's new channels among those you didn't pick, newest first: not
+    /// a week old, younger than your membership, never opened.
+    fn new_channels(&self, gid: Id) -> Vec<Id> {
+        const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+        let Some(joined) = self.my_member.get(&gid).map(|m| m.joined_ms.max(0) as u64).filter(|j| *j > 0) else { return Vec::new() };
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let since = joined.max(now.saturating_sub(WEEK)).max(self.suggested_cleared.get(&gid).copied().unwrap_or(0));
+        let mut new: Vec<Id> = self
+            .guild_channel_ids(gid)
+            .filter(|id| id.timestamp_ms() > since && self.read_states.get(id).is_none_or(|r| r.last_read.is_none()))
+            .filter(|id| self.channels.get(id).is_some_and(|c| channel_kind::is_listed(c.kind) && c.kind != channel_kind::GUILD_CATEGORY && !self.channel_picked(c)))
+            .collect();
+        new.sort_unstable_by_key(|id| std::cmp::Reverse(*id));
+        new
+    }
+
     /// Filter before comparing. Permission changes matter when they change
     /// which channels are visible or whether an empty category is shown.
+    ///
+    /// Which channels show, and where, follows Discord's own rules (its
+    /// channel list module, read on 2026-12-27). The channel that is open, the
+    /// one you're in a call in, one that mentions you and one with news in a
+    /// thread you joined always show. "Hide Muted Channels" hides those muted
+    /// themselves: a muted category stays, with its channels.
     fn channel_inputs(&self, gid: Id) -> impl Iterator<Item = (RowShape, std::borrow::Cow<'_, str>)> {
         let hide_muted = self.hide_muted.contains(&gid);
         let opt_in = self.picks_channels(gid);
-        let picked = move |id: Id| self.channel_flags.get(&id).is_some_and(|f| f & GuildNotify::CHANNEL_OPT_IN != 0);
-        // (Discord lists the voice channels you didn't pick too, while
-        // someone is in them: a bot's temporary ones can't be picked at all.)
-        let in_use = move |c: &Channel| channel_kind::is_voice(c.kind) && self.voice.get(&c.id).is_some_and(|users| !users.is_empty());
+        let all_voice = self.all_voice.contains(&gid);
+        let open = self.open_channel;
+        let open_parent = open.and_then(|id| self.channels.get(&id)).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id);
+        let me = self.me.as_ref().map(|m| m.id);
+        let in_use = move |c: &Channel| self.voice.get(&c.id).is_some_and(|users| !users.is_empty());
+        let in_call = move |c: &Channel| me.is_some_and(|me| self.voice.get(&c.id).is_some_and(|users| users.contains(&me)));
+        // Channels with something new in a thread you joined: whether it's a
+        // mention. (Only these servers' lists ask.)
+        let mut thread_news: HashMap<Id, bool> = HashMap::new();
+        if hide_muted || opt_in {
+            for t in self.joined_threads.iter().filter_map(|id| self.channels.get(id)).filter(|t| t.guild_id == Some(gid) && !t.archived()) {
+                let (Some(parent), mentioned) = (t.parent_id, self.mentions(t.id) > 0) else { continue };
+                if mentioned || self.is_unread(t.id) || (opt_in && self.read_lately(gid, t.id)) {
+                    *thread_news.entry(parent).or_default() |= mentioned;
+                }
+            }
+        }
+        let new = if opt_in { self.new_channels(gid) } else { Vec::new() };
+        // Should a channel you didn't pick be suggested, and always?
+        let suggested = {
+            let thread_news = thread_news.clone();
+            move |c: &Channel| {
+                let thread = thread_news.get(&c.id).copied();
+                if Some(c.id) == open || Some(c.id) == open_parent || self.mentions(c.id) > 0 || thread == Some(true) {
+                    return Some(true);
+                }
+                if thread.is_some() {
+                    return Some(false);
+                }
+                if self.muted_itself(c.id) || c.parent_id.is_some_and(|p| self.muted_itself(p)) {
+                    return None;
+                }
+                let nth = new.iter().position(|id| *id == c.id);
+                (nth.is_some_and(|n| n < 2) || self.read_lately(gid, c.id)).then_some(nth.is_some() && new.len() <= 2)
+            }
+        };
         let base = self.base_perms(gid);
         let channels = self.guild_channel_ids(gid).filter_map(move |id| {
             let c = self.channels.get(&id)?;
             let category = c.kind == channel_kind::GUILD_CATEGORY;
-            if !channel_kind::is_listed(c.kind) || (!self.show_hidden && c.flags & Channel::FLAG_OBFUSCATED != 0)
-                || (hide_muted && self.muted_channels.contains(&id))
-                || (opt_in && !category && !picked(id) && !c.parent_id.is_some_and(picked) && !in_use(c))
+            if !channel_kind::is_listed(c.kind) || (!self.show_hidden && c.flags & Channel::FLAG_OBFUSCATED != 0) {
+                return None;
+            }
+            let picked = !opt_in || self.channel_picked(c);
+            let place = if category {
+                Place::Own
+            } else if self.is_pinned_channel(id) {
+                Place::Pinned
+            } else if picked {
+                Place::Own
+            } else if channel_kind::is_voice(c.kind) && (all_voice || in_use(c)) {
+                Place::Voice { shown: true }
+            } else if let Some(must) = suggested(c) {
+                Place::Suggested { must }
+            } else if channel_kind::is_voice(c.kind) {
+                Place::Voice { shown: false }
+            } else {
+                return None;
+            };
+            if hide_muted && !category && place == Place::Own && self.muted_itself(id)
+                && !(Some(id) == open || Some(id) == open_parent || self.mentions(id) > 0 || in_call(c) || thread_news.contains_key(&id))
             {
                 return None;
             }
@@ -1944,14 +2073,14 @@ impl Store {
             } else {
                 base.and_then(|b| self.channel_perms_from(c, b))
             };
-            if !category && !self.show_hidden && perms.is_some_and(|p| p & permissions::VIEW_CHANNEL == 0) {
+            // (Someone may be in a call they were let into and may not see.)
+            if !category && !self.show_hidden && !in_call(c) && perms.is_some_and(|p| p & permissions::VIEW_CHANNEL == 0) {
                 return None;
             }
             let manage = permissions::VIEW_CHANNEL | permissions::MANAGE_CHANNELS;
             let shape = RowShape {
-                id, kind: c.kind, parent: c.parent_id, position: c.position,
-                pinned: !category && self.is_pinned_channel(id),
-                show_empty: category && perms.is_some_and(|p| p & manage == manage),
+                id, kind: c.kind, parent: c.parent_id, position: c.position, place,
+                show_empty: category && picked && perms.is_some_and(|p| p & manage == manage),
                 thread_order: None,
             };
             Some((shape, Self::sidebar_label(c)))
@@ -1961,8 +2090,12 @@ impl Store {
             if t.guild_id != Some(gid) || t.archived() || t.parent_id.is_none() {
                 return None;
             }
+            // (Muted ones go with "Hide Muted Channels" too.)
+            if hide_muted && self.thread_muted(t.id) && self.mentions(t.id) == 0 && Some(t.id) != open && t.parent_id != open {
+                return None;
+            }
             let shape = RowShape {
-                id: t.id, kind: t.kind, parent: t.parent_id, position: 0, pinned: false, show_empty: false,
+                id: t.id, kind: t.kind, parent: t.parent_id, position: 0, place: Place::Own, show_empty: false,
                 thread_order: Some(t.last_message_id.unwrap_or(t.id)),
             };
             Some((shape, Self::sidebar_label(t)))
@@ -1970,8 +2103,9 @@ impl Store {
         channels.chain(threads)
     }
 
-    fn build_channel_rows(inputs: &[CachedChannel]) -> Vec<ChannelRow> {
+    fn build_channel_rows(inputs: &[CachedChannel], all_voice: bool) -> Vec<ChannelRow> {
         let (mut pins, mut top, mut cats) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut suggested, mut voice, mut voice_left) = (Vec::new(), Vec::new(), false);
         let mut children: HashMap<Id, Vec<&CachedChannel>> = HashMap::new();
         let mut threads: HashMap<Id, Vec<&CachedChannel>> = HashMap::new();
         for c in inputs {
@@ -1980,16 +2114,31 @@ impl Store {
                 if let Some(parent) = s.parent {
                     threads.entry(parent).or_default().push(c);
                 }
-            } else if s.pinned {
-                pins.push(c);
             } else if s.kind == channel_kind::GUILD_CATEGORY {
                 cats.push(c);
-            } else if let Some(parent) = s.parent {
-                children.entry(parent).or_default().push(c);
             } else {
-                top.push(c);
+                match (s.place, s.parent) {
+                    (Place::Pinned, _) => pins.push(c),
+                    (Place::Suggested { .. }, _) => suggested.push(c),
+                    (Place::Voice { shown }, _) => {
+                        voice_left = true;
+                        if shown {
+                            voice.push(c);
+                        }
+                    }
+                    (Place::Own, Some(parent)) => children.entry(parent).or_default().push(c),
+                    (Place::Own, None) => top.push(c),
+                }
             }
         }
+        // Five suggestions at most, by their place in the server, besides
+        // those that always show.
+        suggested.sort_by_key(|c| (c.shape.position, c.shape.id));
+        let mut nth = 0;
+        suggested.retain(|c| {
+            nth += 1;
+            nth <= 5 || matches!(c.shape.place, Place::Suggested { must: true })
+        });
         for list in threads.values_mut() {
             list.sort_by_key(|t| std::cmp::Reverse(t.shape.thread_order));
         }
@@ -1997,10 +2146,11 @@ impl Store {
         let append = |rows: &mut Vec<ChannelRow>, mut group: Vec<&CachedChannel>| {
             group.sort_by_key(|c| (channel_kind::is_voice(c.shape.kind), c.shape.position, c.shape.id));
             for c in group {
-                let RowShape { id, kind, parent, pinned, .. } = c.shape;
-                // Pinned channels and their threads never fold with a category.
-                let parent = if pinned { None } else { parent };
-                rows.push(ChannelRow::Channel { id, name: c.name.clone(), kind, parent });
+                let RowShape { id, kind, parent, place, .. } = c.shape;
+                // Only what is in its category folds with it.
+                let own = place == Place::Own;
+                let parent = parent.filter(|_| own);
+                rows.push(ChannelRow::Channel { id, name: c.name.clone(), kind, parent, own });
                 if let Some(list) = threads.get(&id) {
                     rows.extend(list.iter().enumerate().map(|(i, t)| ChannelRow::Thread {
                         id: t.shape.id, name: t.name.clone(), category: parent, last: i + 1 == list.len(),
@@ -2012,8 +2162,27 @@ impl Store {
             rows.push(ChannelRow::Pinned);
             append(&mut rows, pins);
         }
+        if !suggested.is_empty() {
+            rows.push(ChannelRow::Suggested);
+            append(&mut rows, suggested);
+        }
         append(&mut rows, top);
         cats.sort_by_key(|c| (c.shape.position, c.shape.id));
+        // The voice channels you didn't pick, in their categories' order.
+        let mut voice_groups: Vec<(Option<&CachedChannel>, Vec<&CachedChannel>)> = Vec::new();
+        if voice_left {
+            for cat in std::iter::once(None).chain(cats.iter().copied().map(Some)) {
+                let group: Vec<_> = voice.iter().copied().filter(|c| match (c.shape.parent, cat) {
+                    (Some(parent), Some(cat)) => parent == cat.shape.id,
+                    // (A category that isn't there any more counts as none.)
+                    (parent, None) => !parent.is_some_and(|p| cats.iter().any(|c| c.shape.id == p)),
+                    (None, Some(_)) => false,
+                }).collect();
+                if !group.is_empty() {
+                    voice_groups.push((cat, group));
+                }
+            }
+        }
         for cat in cats {
             let id = cat.shape.id;
             let group = children.remove(&id).unwrap_or_default();
@@ -2021,6 +2190,19 @@ impl Store {
                 rows.push(ChannelRow::Category { id, name: cat.name.clone() });
                 append(&mut rows, group);
             }
+        }
+        if voice_left {
+            // (While none of them is in use there's only the button.)
+            if let Some((cat, _)) = voice_groups.first() {
+                rows.push(ChannelRow::VoicePart { all: all_voice, bare: cat.is_none() });
+            }
+            for (cat, group) in voice_groups {
+                if let Some(cat) = cat.filter(|_| all_voice) {
+                    rows.push(ChannelRow::VoiceCategory { id: cat.shape.id, name: cat.name.clone() });
+                }
+                append(&mut rows, group);
+            }
+            rows.push(ChannelRow::VoiceButton { all: all_voice });
         }
         rows
     }
@@ -2101,10 +2283,17 @@ impl Store {
         }
         match guild {
             None => self.dm_list().first().copied(),
-            Some(g) => self.channel_rows_shared(g).iter().find_map(|r| match r {
-                ChannelRow::Channel { id, kind, .. } if channel_kind::is_text(*kind) && self.can_open_unasked(*id) => Some(*id),
-                _ => None,
-            }),
+            // (Not one that is only pinned or suggested, if there's another.)
+            Some(g) => {
+                let rows = self.channel_rows_shared(g);
+                let first = |any: bool| {
+                    rows.iter().find_map(|r| match r {
+                        ChannelRow::Channel { id, kind, own, .. } if (any || *own) && channel_kind::is_text(*kind) && self.can_open_unasked(*id) => Some(*id),
+                        _ => None,
+                    })
+                };
+                first(false).or_else(|| first(true))
+            }
         }
     }
 
@@ -2118,10 +2307,33 @@ impl Store {
         self.is_unread_with(c, base)
     }
 
+    /// [`Self::row_unread_with`] for one channel.
+    pub fn row_unread(&self, ch: Id) -> bool {
+        self.channels.get(&ch).is_some_and(|c| self.row_unread_with(c, c.guild_id.and_then(|g| self.base_perms(g))))
+    }
+
     /// [`is_unread`] with the server's [`base_perms`] already known.
     pub(crate) fn is_unread_with(&self, c: &Channel, base: Option<u64>) -> bool {
+        self.has_news(c, base) && !self.channel_muted(c.id) && self.news_count(c)
+    }
+
+    /// Does the channel's row in the list show it as unread? As on Discord a
+    /// muted category only dims its own name: the channels in it keep theirs.
+    pub(crate) fn row_unread_with(&self, c: &Channel, base: Option<u64>) -> bool {
+        self.has_news(c, base) && !self.row_muted(c.id) && self.news_count(c)
+    }
+
+    /// Does the channel's row look muted: it is muted itself, or (a thread)
+    /// its channel is?
+    pub fn row_muted(&self, id: Id) -> bool {
+        self.muted_itself(id)
+            || self.channels.get(&id).filter(|c| channel_kind::is_thread(c.kind)).and_then(|c| c.parent_id).is_some_and(|p| self.muted_itself(p))
+    }
+
+    /// Messages you haven't read, muted or not.
+    pub(crate) fn has_news(&self, c: &Channel, base: Option<u64>) -> bool {
         let Some(last) = c.last_message_id else { return false };
-        if !channel_kind::is_text(c.kind) || self.channel_muted(c.id) {
+        if !channel_kind::is_text(c.kind) {
             return false;
         }
         // A thread you never joined isn't yours to read: as in Discord, it
@@ -2141,6 +2353,17 @@ impl Store {
                     }
             }
         }
+    }
+
+    /// In a server where you pick your channels, Discord counts as unread
+    /// only what is less than a week old, in a channel you picked, read
+    /// lately or are mentioned in.
+    fn news_count(&self, c: &Channel) -> bool {
+        const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
+        let Some(gid) = c.guild_id.filter(|g| self.picks_channels(*g)) else { return true };
+        let recent = c.last_message_id.is_some_and(|m| m.timestamp_ms() + WEEK > chrono::Utc::now().timestamp_millis() as u64);
+        let place = c.parent_id.filter(|_| channel_kind::is_thread(c.kind)).and_then(|p| self.channels.get(&p)).unwrap_or(c);
+        recent && (self.channel_picked(place) || self.mentions(c.id) > 0 || self.read_lately(gid, c.id))
     }
 
     pub fn mentions(&self, ch: Id) -> u32 {
@@ -3675,6 +3898,10 @@ mod tests {
             .map(|r| match r {
                 ChannelRow::Category { name, .. } => format!("[{name}]"),
                 ChannelRow::Pinned => "[Pinned Channels]".to_string(),
+                ChannelRow::Suggested => "[Suggested]".to_string(),
+                ChannelRow::VoicePart { all, bare } => format!("--{}", if !all { " Active Now" } else if bare { " gap" } else { "" }),
+                ChannelRow::VoiceCategory { name, .. } => format!("({name})"),
+                ChannelRow::VoiceButton { all } => format!("<{}>", if all { "Hide Voice Channels" } else { "Show All" }),
                 ChannelRow::Channel { name, .. } => name.to_string(),
                 ChannelRow::Thread { name, last, .. } => format!("  {name}{}", if last { " (last)" } else { "" }),
             })
@@ -4827,6 +5054,111 @@ mod tests {
         assert_eq!(rows(&store, gid), ["[Pinned Channels]", "staff", "[Admin]"]);
     }
 
+    /// A server with two categories, for the channel list's tests.
+    fn listed_server() -> (Store, Id) {
+        let mut store = Store::default();
+        store.me = Some(discord::model::User { id: Id(1), ..Default::default() });
+        let gid = store
+            .upsert_guild(&json!({
+                "id": "500", "name": "Server", "features": ["COMMUNITY"], "owner_id": "1",
+                "roles": [{ "id": "500", "name": "@everyone", "permissions": permissions::VIEW_CHANNEL.to_string(), "position": 0 }],
+                "channels": [
+                    { "id": "10", "type": 0, "name": "rules", "position": 0 },
+                    { "id": "30", "type": 4, "name": "Social", "position": 1 },
+                    { "id": "11", "type": 0, "name": "general", "position": 1, "parent_id": "30" },
+                    { "id": "12", "type": 0, "name": "pets", "position": 2, "parent_id": "30" },
+                    { "id": "13", "type": 2, "name": "hang out", "position": 3, "parent_id": "30" },
+                    { "id": "40", "type": 4, "name": "Gaming", "position": 2 },
+                    { "id": "14", "type": 2, "name": "couch", "position": 1, "parent_id": "40" },
+                ],
+            }))
+            .unwrap();
+        (store, gid)
+    }
+
+    /// Discord's "Hide Muted Channels": a muted category stays, with every
+    /// channel that isn't muted itself (#90 in the forum: whole categories
+    /// were gone), and so does a muted channel that is open or mentions you.
+    #[test]
+    fn hide_muted_channels_leaves_a_muted_categorys_channels() {
+        let (mut store, gid) = listed_server();
+        store.hide_muted.insert(gid);
+        store.muted_channels.extend([Id(30), Id(12)]);
+        assert_eq!(rows(&store, gid), ["rules", "[Social]", "general", "hang out", "[Gaming]", "couch"]);
+        store.open_channel = Some(Id(12));
+        assert_eq!(rows(&store, gid), ["rules", "[Social]", "general", "pets", "hang out", "[Gaming]", "couch"]);
+        store.open_channel = None;
+        store.read_states.entry(Id(12)).or_default().mentions = 1;
+        assert!(rows(&store, gid).contains(&"pets".to_string()));
+        store.read_states.clear();
+        // A timed mute that has run out hides nothing.
+        store.channel_mute_until.insert(Id(12), "2020-01-01T00:00:00+00:00".into());
+        assert!(rows(&store, gid).contains(&"pets".to_string()));
+        store.channel_mute_until.insert(Id(12), "2999-01-01T00:00:00+00:00".into());
+        assert!(!rows(&store, gid).contains(&"pets".to_string()));
+    }
+
+    /// Where you pick your channels: the voice channels you didn't pick are
+    /// at the end, those with someone in them until "Show All"; a text channel
+    /// you didn't pick is suggested while it's open, mentions you or was read
+    /// lately.
+    #[test]
+    fn channels_you_did_not_pick_are_still_reachable() {
+        let (mut store, gid) = listed_server();
+        store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
+        store.channel_flags.insert(Id(11), GuildNotify::CHANNEL_OPT_IN);
+        assert_eq!(rows(&store, gid), ["[Social]", "general", "<Show All>"]);
+        store.voice.insert(Id(14), vec![Id(7)]);
+        assert_eq!(rows(&store, gid), ["[Social]", "general", "-- Active Now", "couch", "<Show All>"]);
+        store.all_voice.insert(gid);
+        assert_eq!(rows(&store, gid), ["[Social]", "general", "--", "(Social)", "hang out", "(Gaming)", "couch", "<Hide Voice Channels>"]);
+        store.all_voice.clear();
+        store.voice.clear();
+        // Opened (from a link, say): it has a place in the list while it's open.
+        store.open_channel = Some(Id(12));
+        assert_eq!(rows(&store, gid), ["[Suggested]", "pets", "[Social]", "general", "<Show All>"]);
+        assert_eq!(store.first_text_channel(Some(gid)), Some(Id(11)), "a suggestion isn't the server's first channel");
+        store.open_channel = None;
+        // Read less than three days ago, until the suggestions are cleared.
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        store.channels.get_mut(&Id(12)).unwrap().last_message_id = Some(Id::from_timestamp_ms(now - 1000));
+        store.read_states.insert(Id(12), ReadState { last_read: Some(Id::from_timestamp_ms(now - 1000)), mentions: 0 });
+        assert_eq!(rows(&store, gid)[..2], ["[Suggested]", "pets"]);
+        store.suggested_cleared.insert(gid, now);
+        assert_eq!(rows(&store, gid)[0], "[Social]");
+        // Picking its category puts it there.
+        store.channel_flags.insert(Id(30), GuildNotify::CHANNEL_OPT_IN);
+        assert_eq!(rows(&store, gid), ["[Social]", "general", "pets", "hang out", "<Show All>"]);
+    }
+
+    /// A muted category only dims its name: the channels in it keep their
+    /// unread look (#83 in the forum), the server doesn't light up for them.
+    #[test]
+    fn channels_in_a_muted_category_still_look_unread() {
+        let (mut store, gid) = listed_server();
+        store.channels.get_mut(&Id(11)).unwrap().last_message_id = Some(Id(99));
+        store.muted_channels.insert(Id(30));
+        assert!(store.row_unread(Id(11)) && !store.row_muted(Id(11)));
+        assert!(!store.is_unread(Id(11)) && !store.guild_has_unread(gid));
+        store.muted_channels.insert(Id(11));
+        assert!(!store.row_unread(Id(11)) && store.row_muted(Id(11)));
+    }
+
+    /// In a server where you pick your channels, the others don't light it up.
+    #[test]
+    fn channels_you_did_not_pick_do_not_light_up_the_server() {
+        let (mut store, gid) = listed_server();
+        store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        store.channels.get_mut(&Id(12)).unwrap().last_message_id = Some(Id::from_timestamp_ms(now - 1000));
+        assert!(!store.guild_has_unread(gid));
+        store.channel_flags.insert(Id(12), GuildNotify::CHANNEL_OPT_IN);
+        assert!(store.guild_has_unread(gid));
+        // Nor does what is more than a week old.
+        store.channels.get_mut(&Id(12)).unwrap().last_message_id = Some(Id::from_timestamp_ms(now - 8 * 24 * 60 * 60 * 1000));
+        assert!(!store.guild_has_unread(gid));
+    }
+
     #[test]
     fn channel_rows_cache_tracks_membership_and_thread_order() {
         let mut store = Store::default();
@@ -4898,13 +5230,13 @@ mod tests {
         store.my_roles.insert(gid, vec![]);
         store.guild_notify.entry(gid).or_default().flags = GuildNotify::OPT_IN_CHANNELS_ON;
         store.channel_flags.insert(Id(10), GuildNotify::CHANNEL_OPT_IN);
-        assert_eq!(rows(&store, gid), ["general"]);
+        assert_eq!(rows(&store, gid), ["general", "<Show All>"]);
         store.upsert_channel(&json!({"id":"13", "guild_id":"500", "type":2, "name":"Corro's room", "parent_id":"30"}));
-        assert_eq!(rows(&store, gid), ["general"]);
+        assert_eq!(rows(&store, gid), ["general", "<Show All>"]);
         store.voice_state_update(&json!({"guild_id":"500", "channel_id":"13", "user_id":"7"}));
-        assert_eq!(rows(&store, gid), ["general", "[Rooms]", "Corro's room"]);
+        assert_eq!(rows(&store, gid), ["general", "-- Active Now", "Corro's room", "<Show All>"]);
         store.voice_state_update(&json!({"guild_id":"500", "channel_id":null, "user_id":"7"}));
-        assert_eq!(rows(&store, gid), ["general"]);
+        assert_eq!(rows(&store, gid), ["general", "<Show All>"]);
 
         // No Community (any more): there's no switch to show the rest with.
         store.guilds.get_mut(&gid).unwrap().guild.features = Some(vec![]);

@@ -638,7 +638,7 @@ impl RustCord {
             .store
             .channels
             .values()
-            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.is_unread(c.id) || self.store.mentions(c.id) > 0))
+            .filter(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)) && (self.store.has_news(c, c.guild_id.and_then(|g| self.store.base_perms(g))) || self.store.mentions(c.id) > 0))
             .map(|c| c.id)
             .collect();
         if self.new_since.is_some_and(|n| self.store.channels.get(&n.channel).is_some_and(|c| c.guild_id.is_some_and(|g| guilds.contains(&g)))) {
@@ -918,9 +918,9 @@ impl RustCord {
         let mut v: Vec<(Id, String, Option<u8>, bool)> = gs
             .channels
             .iter()
-            .filter(|c| self.store.channel_notify.contains_key(c) || self.store.muted_channels.contains(c))
+            .filter(|c| self.store.channel_notify.contains_key(c) || self.store.muted_itself(**c))
             .filter_map(|c| self.store.channels.get(c))
-            .map(|c| (c.id, override_label(c), self.store.channel_notify.get(&c.id).copied(), self.store.muted_channels.contains(&c.id)))
+            .map(|c| (c.id, override_label(c), self.store.channel_notify.get(&c.id).copied(), self.store.muted_itself(c.id)))
             .collect();
         v.sort_by(|a, b| a.1.cmp(&b.1));
         v

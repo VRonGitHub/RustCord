@@ -155,6 +155,13 @@ fn script(challenge: &Challenge, capability: &str) -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
+impl Drop for CaptchaView {
+    fn drop(&mut self) {
+        crate::linux::close_page(&self.view);
+    }
+}
+
 impl CaptchaView {
     pub fn open(parent: &impl HasWindowHandle, challenge: &Challenge, rect: egui::Rect, pixels_per_point: f32) -> Result<Self, String> {
         #[cfg(target_os = "linux")]

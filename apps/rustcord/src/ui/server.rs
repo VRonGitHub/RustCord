@@ -73,13 +73,16 @@ impl RustCord {
         let medium14 = crate::style::medium(14.0);
 
         // Discord web's GuildHeaderPopout (measured 2026-12-14): a 220 px menu
-        // centred under the header, 4 px below it, with the usual menu rows
-        // (36 px, a 20 px icon 8 px in, the label in 14/18 medium) and a
-        // lighter edge than the right-click menus (mod 12 %).
+        // 4 px below the header, with the usual menu rows (36 px, a 20 px icon
+        // 8 px in, the label in 14/18 medium) and a lighter edge than the
+        // right-click menus (mod 12 %). Discord centres it under the header; a
+        // list made wider left it far from the name, so there it starts where
+        // the name's button does.
         const MENU_W: f32 = 220.0;
+        let x = (anchor.center().x - MENU_W / 2.0).min(anchor.left() + 8.0).round();
         let area = egui::Area::new(egui::Id::new("server_menu"))
             .order(Order::Foreground)
-            .fixed_pos(pos2((anchor.center().x - MENU_W / 2.0).round(), anchor.bottom() + 4.0))
+            .fixed_pos(pos2(x, anchor.bottom() + 4.0))
             .constrain(true)
             .show(ctx, |ui| {
                 super::ctx_menu_frame(&t)

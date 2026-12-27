@@ -618,7 +618,7 @@ impl RustCord {
                 .filter_map(|r| match r {
                     ChannelRow::Channel { id, parent, .. } => (text(id) && self.store.can_open_unasked(id) && shown(id, parent)).then_some(id),
                     ChannelRow::Thread { id, category, .. } => shown(id, category).then_some(id),
-                    ChannelRow::Category { .. } | ChannelRow::Pinned => None,
+                    _ => None,
                 })
                 .collect(),
         }

@@ -129,6 +129,29 @@ pub fn pump(ctx: &eframe::egui::Context, web_page_open: bool) {
     }
 }
 
+/// As a web page closes: takes wry's message handler off it. The handler
+/// holds on to the very page it belongs to, so WebKit's network process of
+/// every page ever opened (Discord's login page, each web player) went on
+/// running until RustCord closed: 7 MB and nine threads each, on Ubuntu 22.04
+/// and 24.04.
+pub fn close_page(page: &wry::WebView) {
+    use gtk::glib::translate::ToGlibPtr;
+    use gtk::glib::{gobject_ffi, Cast, Object};
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    let Some(messages) = page.webview().user_content_manager() else { return };
+    let object: *mut gobject_ffi::GObject = messages.upcast_ref::<Object>().to_glib_none().0;
+    // SAFETY: `messages` keeps the object, and with it its class, alive. A
+    // signal is only looked for by its name, and only its handlers go.
+    unsafe {
+        let signal = gobject_ffi::g_signal_lookup(c"script-message-received".as_ptr(), (*(*object).g_type_instance.g_class).g_type);
+        if signal != 0 {
+            let any = std::ptr::null_mut;
+            gobject_ffi::g_signal_handlers_disconnect_matched(object, gobject_ffi::G_SIGNAL_MATCH_ID, signal, 0, any(), any(), any());
+        }
+    }
+}
+
 /// Open a folder in the file manager.
 pub fn open_folder(dir: &std::path::Path) {
     let _ = desktop_command("xdg-open").arg(dir).spawn();

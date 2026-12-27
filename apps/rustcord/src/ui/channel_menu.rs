@@ -156,7 +156,7 @@ impl RustCord {
         let thread = channel_kind::is_thread(c.kind);
         let perms = self.store.channel_perms(c).unwrap_or(0);
         let has = |p: u64| perms & p != 0;
-        let unread = self.store.is_unread(ch) || self.store.mentions(ch) > 0;
+        let unread = self.store.is_unread(ch) || self.store.row_unread(ch) || self.store.mentions(ch) > 0;
         let favorite = self.store.is_favorite(ch);
 
         let read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
@@ -320,7 +320,7 @@ impl RustCord {
         let has = |p: u64| perms & p != 0;
         let categories = self.guild_categories(guild);
         let picking = self.store.picks_channels(guild);
-        let unread = self.category_channels(cat.id).iter().any(|&c| self.store.is_unread(c) || self.store.mentions(c) > 0);
+        let unread = self.category_channels(cat.id).iter().any(|&c| self.store.row_unread(c) || self.store.mentions(c) > 0);
 
         let read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
 
@@ -369,7 +369,7 @@ impl RustCord {
         if let Some(end) = self.store.thread_mutes.get(&ch).filter(|_| self.store.thread_muted(ch)) {
             let sub = end.as_ref().and_then(|end| mute_until_label(end));
             Row::Item { glyph: None, label: crate::i18n::tr(unmute).into(), sub, act: ChannelAct::Unmute, danger: false, enabled: true }
-        } else if self.store.muted_channels.contains(&ch) && !self.is_thread(ch) {
+        } else if self.store.muted_itself(ch) && !self.is_thread(ch) {
             let sub = self.store.channel_mute_until.get(&ch).and_then(|end| mute_until_label(end));
             Row::Item { glyph: None, label: crate::i18n::tr(unmute).into(), sub, act: ChannelAct::Unmute, danger: false, enabled: true }
         } else {

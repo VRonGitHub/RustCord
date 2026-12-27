@@ -26,10 +26,12 @@
 //!   when that changed. When the game leaves the front, the thread ends and
 //!   its windows are destroyed.
 //!
-//! The game keeps the keyboard: the overlay's windows don't come to the
-//! front, and only a click in the overlay chat's message box takes the
-//! keyboard, until the message is sent or Esc is pressed. While a game is
-//! in front, the lock shortcut is the overlay's alone.
+//! Locked, the overlay leaves the game in front with the mouse and the
+//! keyboard. Unlocked, on Windows, it comes to the front until it's locked
+//! again, so a click in it isn't one in the game too; elsewhere only a click
+//! in the overlay chat's message box takes the keyboard, until the message is
+//! sent or Esc is pressed. While a game is in front, the lock shortcut is the
+//! overlay's alone.
 
 mod detect;
 mod model;
@@ -1083,7 +1085,7 @@ mod tests {
             let full = full.unwrap();
             let prims = ctx.tessellate(full.shapes, full.pixels_per_point);
             let mut bgra = vec![0u8; w * h * 4];
-            raster::draw(&prims, &textures, 1.0, &mut raster::Target { bgra: &mut bgra, width: w, height: h, origin: [0, 0] });
+            raster::draw(&prims, &textures, 1.0, &mut raster::Target { bgra: &mut bgra, width: w, height: h, origin: [0, 0], part: None });
             // Over a grey "game" so see-through parts show.
             let rgb: Vec<u8> = bgra
                 .chunks_exact(4)

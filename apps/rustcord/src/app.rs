@@ -294,6 +294,9 @@ pub struct RustCord {
     /// Voice channels whose people show as a row of avatars (Discord's
     /// "Hide Names"; kept on this computer only, as Discord keeps it).
     pub voice_names_hidden: HashSet<Id>,
+    /// Servers whose voice channels you didn't pick all show (see
+    /// `store::ChannelRow::VoicePart`); Discord keeps this on the device too.
+    pub voice_all_shown: HashSet<Id>,
     /// When folds made here go to Discord (15 s after the last one).
     pub fold_save_at: Option<Instant>,
     /// Chats you'd scrolled up in this session: channel → (message at the
@@ -738,6 +741,8 @@ pub struct RustCord {
     pub settings_retry: Option<(Instant, u32)>,
     /// Detect Running Games (Settings → Experimental) and Registered Games.
     pub games: crate::games::Games,
+    /// Whose Recent Activity the full profile last asked for, and when.
+    pub outbox_asked: Option<(Id, Instant)>,
     /// Rencord's AutoDNDWhilePlaying already dealt with the game running now.
     pub auto_status_seen: bool,
     /// When it last tried to put your status back.
@@ -1078,6 +1083,7 @@ impl RustCord {
             collapsed: nav.as_ref().map(|n| n.collapsed.iter().copied().collect()).unwrap_or_default(),
             collapsed_synced: HashSet::new(),
             voice_names_hidden: nav.as_ref().map(|n| n.voice_names_hidden.iter().copied().collect()).unwrap_or_default(),
+            voice_all_shown: nav.as_ref().map(|n| n.voice_all_shown.iter().copied().collect()).unwrap_or_default(),
             channel_history: nav.as_ref().map(|n| n.channel_history.clone()).unwrap_or_default(),
             search_history: nav.as_ref().map(|n| n.search_history.clone()).unwrap_or_default(),
             fold_save_at: None,
@@ -1300,7 +1306,8 @@ impl RustCord {
             custom_rpc_due: None,
             music_presence_due: None,
             settings_retry: None,
-            games: Default::default(),
+            games: if demo { crate::demo::games() } else { Default::default() },
+            outbox_asked: None,
             auto_status_seen: false,
             auto_status_tried: None,
             streamer_mode_streaming: false,
@@ -1619,6 +1626,7 @@ impl RustCord {
         self.channel_scroll_restored.clear();
         self.collapsed = nav.as_ref().map(|n| n.collapsed.iter().copied().collect()).unwrap_or_default();
         self.voice_names_hidden = nav.as_ref().map(|n| n.voice_names_hidden.iter().copied().collect()).unwrap_or_default();
+        self.voice_all_shown = nav.as_ref().map(|n| n.voice_all_shown.iter().copied().collect()).unwrap_or_default();
         self.channel_history = nav.as_ref().map(|n| n.channel_history.clone()).unwrap_or_default();
         self.search_history = nav.as_ref().map(|n| n.search_history.clone()).unwrap_or_default();
         self.drafts = nav.as_ref().map(|n| n.drafts.iter().cloned().collect()).unwrap_or_default();
@@ -2607,6 +2615,13 @@ impl RustCord {
             Event::StreamHandle(gen, own, watch) => self.on_stream_handle(gen, own, watch),
             // The POST of a button click / form: only a failure matters
             // (the answer itself comes over the gateway).
+            Event::Api { tag, result } if tag.starts_with(crate::play_time::REPORT_TAG) => {
+                self.api_pending.remove(&tag);
+                if let Err(e) = &result {
+                    log::info!("games: Discord wasn't told of the game being played ({e})");
+                }
+                self.games.reports.answered(&tag[crate::play_time::REPORT_TAG.len()..], &result);
+            }
             Event::Api { tag, result } if tag.starts_with("onboard:") => {
                 if self.api_pending.remove(&tag) {
                     self.onboarding_result(&tag, result);
@@ -3479,6 +3494,7 @@ impl RustCord {
             collapsed: self.collapsed.iter().copied().collect(),
             // (Like Discord, gone ones are let go once the channels are known.)
             voice_names_hidden: self.voice_names_hidden.iter().copied().filter(|c| self.store.channels.is_empty() || self.store.channels.contains_key(c)).collect(),
+            voice_all_shown: self.voice_all_shown.iter().copied().collect(),
             channel_scroll: self.channel_scroll.iter().map(|(&g, &y)| (g, y)).collect(),
             channel_history: self.channel_history.clone(),
             search_history: self.search_history.clone(),
@@ -4612,7 +4628,8 @@ impl RustCord {
     /// Where you'd read up to in `ch`, if it has unread messages.
     fn unread_snapshot(&self, ch: Id) -> Option<NewSince> {
         let last_read = self.store.read_states.get(&ch)?.last_read?;
-        self.store.is_unread(ch).then_some(NewSince { channel: ch, last_read, bar: true })
+        // (Muted or not: Discord marks what is new in either.)
+        self.store.channels.get(&ch).is_some_and(|c| self.store.has_news(c, None)).then_some(NewSince { channel: ch, last_read, bar: true })
     }
 
     /// Messages arriving in the open channel while RustCord isn't focused:
@@ -5571,6 +5588,7 @@ impl RustCord {
         }
         self.store.folders = s.folders;
         self.store.favorites = s.favorites;
+        self.store.suggested_cleared = s.raw.suggested_cleared().into_iter().collect();
         if with_status {
             self.store.chosen_status = s.status.clone();
             self.store.my_status = s.status;
@@ -6735,6 +6753,12 @@ impl eframe::App for RustCord {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
+        // (What the channel list follows besides the server itself.)
+        if self.store.open_channel != self.current_channel || self.store.all_voice != self.voice_all_shown {
+            self.store.open_channel = self.current_channel;
+            self.store.all_voice.clone_from(&self.voice_all_shown);
+            self.store.version += 1;
+        }
         self.usrbg_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;

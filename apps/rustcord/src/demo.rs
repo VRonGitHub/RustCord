@@ -1889,6 +1889,18 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     dispatch(&em, "MESSAGE_CREATE", v);
                 });
             }
+            // Recent Activity: a game on a streak and a new one.
+            Command::Api { tag, path, .. } if path.starts_with("/content-inventory/users/") && path.ends_with("/outbox") => {
+                let entry = |hours: u64, application: &str, name: &str, traits: Value| {
+                    let at = discord::model::Id::from_timestamp_ms((chrono::Utc::now().timestamp_millis() as u64).saturating_sub(hours * 3_600_000));
+                    json!({ "id": at.to_string(), "content_type": 1, "traits": traits, "extra": { "type": "played_game_extra", "application_id": application, "game_name": name } })
+                };
+                let entries = [
+                    entry(3, "1402418491272986635", "Minecraft", json!([{ "type": 8, "streak_count_days": 4 }])),
+                    entry(76, "1124352351269048370", "Minecraft Dungeons", json!([{ "type": 1, "first_time": true }])),
+                ];
+                em.emit(Event::Api { tag, result: Ok(json!({ "entries": entries })) });
+            }
             // "@game": a few games whose names hold the words.
             Command::Api { tag, path, .. } if path.starts_with("/games/autocomplete?") => {
                 let words = path.split("q=").nth(1).and_then(|q| q.split('&').next()).unwrap_or_default().replace("%20", " ");
@@ -2250,3 +2262,23 @@ const DEMO_NOTES: &str = "# Parser notes
 
 Next: `match` arms and *nicer* messages.
 ";
+
+/// Games "played" on the demo's computer, for Registered Games and your
+/// Recent Activity.
+pub fn games() -> crate::games::Games {
+    use crate::games::{lock, Games, Playing, Registered};
+    const HOUR: u64 = 3600;
+    let games = [("1402418491272986635", "Minecraft", "javaw.exe", 3, [2, 11, 26]), ("", "Crab Rave Racing", "crabrave.exe", 20, [1, 3, 0])];
+    let mut all = Games::default();
+    let now = chrono::Local::now();
+    for (id, name, exe, hours_ago, days) in games {
+        let application_id = (!id.is_empty()).then(|| id.to_string());
+        let game = Playing { name: name.into(), application_id: application_id.clone(), exe: exe.into(), exe_path: format!("bin/{exe}"), pid: 0, since_ms: 0 };
+        for (ago, hours) in [12, 5, 0].into_iter().zip(days.into_iter().rev()) {
+            let at = now - chrono::Duration::hours(hours_ago + ago * 24);
+            lock(&all.times).played(&game, std::time::Duration::from_secs(hours * HOUR + 600), at);
+        }
+        all.registered.push(Registered { exe: exe.into(), name: name.into(), application_id, off: false });
+    }
+    all
+}

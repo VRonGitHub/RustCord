@@ -1028,11 +1028,14 @@ pub struct Experiments {
     pub macos_cameras: bool,
     /// Detect the game being played from the running programs (`crate::games`).
     pub game_detection: bool,
+    /// Tell Discord which detected game runs and for how long, for Recent
+    /// Activity on your profile (`crate::play_time::Reports`).
+    pub game_reports: bool,
 }
 
 impl Default for Experiments {
     fn default() -> Self {
-        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false, game_detection: false }
+        Self { spam_warnings: true, request_log: false, spotify_player: false, emoji_sync: false, macos_cameras: false, game_detection: false, game_reports: false }
     }
 }
 
@@ -1318,6 +1321,9 @@ pub struct NavState {
     pub collapsed: Vec<Id>,
     /// Voice channels with "Hide Names" on (see `RustCord::voice_names_hidden`).
     pub voice_names_hidden: Vec<Id>,
+    /// Servers with "Hide Voice Channels" at the end of the list, not "Show
+    /// All" (see `RustCord::voice_all_shown`).
+    pub voice_all_shown: Vec<Id>,
     /// (server or None for Home, its channel list's scroll offset in points).
     pub channel_scroll: Vec<(Option<Id>, f32)>,
     /// The quick switcher's "Previous Channels", newest first.

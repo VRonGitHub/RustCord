@@ -285,7 +285,7 @@ impl RustCord {
     fn reaction_picker_at(&self, m: &Message) -> egui::Pos2 {
         match self.hover_toolbar.get().filter(|(id, _)| *id == m.id) {
             Some((_, bar)) => {
-                let cell = bar.left() + 2.0 + 32.0 * self.quick_reactions(3).len() as f32;
+                let cell = bar.left() + 2.0 + 32.0 * self.quick_reactions(m.channel_id, super::emoji_frecency::QuickPlace::HoverBar).len() as f32;
                 // (The cell's bottom: 2 px inside the bar.)
                 pos2(cell, bar.bottom() - 2.0) + vec2(-360.0, 4.0)
             }
