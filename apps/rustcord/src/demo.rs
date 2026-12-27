@@ -1086,6 +1086,11 @@ fn script(channel: u64) -> &'static [(u64, &'static str)] {
             (CORRO, "our own server: discord.gg/rust-lounge"),
             (CLIPPY, "voice tonight https://discord.com/invite/voice-nook and the group chat https://discord.gg/crab-rave"),
             (FERRIS, "this one's old https://discord.gg/expired-invite"),
+            // Gifts: Nitro in its box, a game with copies left, one that's
+            // claimed and one that doesn't exist.
+            (FERRIS, "happy holidays! https://discord.gift/demoNitro"),
+            (CLIPPY, "first come, first served https://discord.gift/demoGame"),
+            (CORRO, "too late https://discord.gift/demoTaken and https://discord.gift/demoGone"),
             // Activity invites: Clippy's Spotify (still on), Ferris's (over),
             // Ferris's game invite that has expired and Corro's (still on).
             (CLIPPY, "[[listen]]"),
@@ -1313,6 +1318,27 @@ fn demo_form(channel: Id) -> Value {
             { "type": 18, "id": 5, "label": "Pictures", "component": { "type": 19, "id": 6, "custom_id": "pictures", "min_values": 0, "max_values": 3, "required": false, "file_types": ["image"] } },
         ],
     })
+}
+
+/// What Discord would answer to looking up the demo's gifts: (status, body).
+fn gift_lookup(code: &str) -> (u16, Value) {
+    let nitro = |uses: u64| {
+        json!({
+            "code": code, "sku_id": "521847234246082599", "application_id": "521842831262875670", "uses": uses, "max_uses": 1, "redeemed": false,
+            "expires_at": (chrono::Utc::now() + chrono::Duration::hours(47)).to_rfc3339(), "gift_style": 4, "flags": 0, "user": user(FERRIS),
+            "store_listing": { "id": "9", "sku": { "id": "521847234246082599", "name": "Nitro", "application_id": "521842831262875670" } },
+            "subscription_plan": { "id": "511651880837840896", "name": "Nitro Monthly", "interval": 1, "interval_count": 1 },
+        })
+    };
+    match code {
+        "demoNitro" => (200, nitro(0)),
+        "demoTaken" => (200, nitro(1)),
+        "demoGame" => (200, json!({
+            "code": code, "sku_id": "81", "application_id": "80", "uses": 2, "max_uses": 5, "redeemed": false, "expires_at": null, "flags": 0, "user": user(CLIPPY),
+            "store_listing": { "id": "82", "sku": { "id": "81", "name": "Crab Quest", "application_id": "80" } },
+        })),
+        _ => (404, json!({ "message": "Unknown gift code", "code": crate::gifts::UNKNOWN_GIFT_CODE })),
+    }
 }
 
 /// What Discord would answer to looking up the demo's invites: (status, body).
@@ -1747,6 +1773,23 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     sleep(Duration::from_millis(700)).await;
                     let (status, body) = invite_lookup(crate::invites::base_code(&key));
                     em.emit(Event::InviteLookedUp { key, answer: crate::invites::Answer::Status { status, body, retry_after: None } });
+                });
+            }
+            // Its gifts the same way. Claiming "Crab Quest" comes too late.
+            Command::LookupGift { code, .. } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(700)).await;
+                    let (status, body) = gift_lookup(&code);
+                    em.emit(Event::GiftLookedUp { code, answer: crate::invites::Answer::Status { status, body, retry_after: None } });
+                });
+            }
+            Command::ClaimGift { code, .. } => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(700)).await;
+                    let result = if code == "demoGame" { Err(crate::backend::Refusal { status: Some(400), code: Some(50050), message: "demo".into() }) } else { Ok(()) };
+                    em.emit(Event::GiftClaimed { code, result });
                 });
             }
             Command::CreateInvite { channel, .. } => em.emit(Event::Invite { channel, result: Ok("https://discord.gg/rustcord-demo".into()) }),

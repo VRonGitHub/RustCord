@@ -47,6 +47,10 @@ pub enum UiAction {
     InviteJoin { key: String, msg: Id, channel: Id },
     /// An invite card's Go to Server / Joined / Send a Message.
     InviteGo(String),
+    /// A gift card's Accept / Open Gift: the gift window.
+    GiftOpen { code: String, channel: Id, custom: bool },
+    /// Your own gift that doesn't work: Settings → Gift Inventory.
+    GiftInventory,
     Reveal(Id, usize),
     LoadOlder(Id),
     /// The next page below history a jump loaded.
@@ -2566,6 +2570,8 @@ impl RustCord {
             }
             UiAction::InviteJoin { key, msg, channel } => self.join_invite(&key, Some((msg, channel)), None),
             UiAction::InviteGo(key) => self.go_to_invite(&key),
+            UiAction::GiftOpen { code, channel, custom } => self.open_gift(code, channel, custom),
+            UiAction::GiftInventory => self.open_gift_inventory(),
             UiAction::PollVote { channel, msg, answers } => self.vote_poll(channel, msg, answers),
             UiAction::OpenVotes { channel, msg, answer } => self.open_votes(channel, msg, answer),
             UiAction::AutoMod { guild, clear_raid: true } => {
@@ -5840,6 +5846,9 @@ impl RustCord {
         // Invite cards come before attachments, as on Discord web.
         if let (Some(keys), _) = self.invites.of(m) {
             self.invite_cards(ui, m, &keys, actions);
+        }
+        if let Some(codes) = self.invites.gifts_of(m) {
+            self.gift_cards(ui, m, &codes, actions);
         }
         // (FakeNitro draws GIF uploads that are stickers as stickers.)
         let sticker_files = fake.as_ref().map(|f| &f.sticker_files).filter(|s| !s.is_empty());

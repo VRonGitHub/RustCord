@@ -120,6 +120,12 @@ pub enum Command {
     /// message's card (`card`: not sent while the route is held) or a
     /// clicked link. Answered as `Event::InviteLookedUp`.
     LookupInvite { key: String, path: String, card: bool },
+    /// Look up the gift `code`, once, for a card; `agreement`: ask for its
+    /// subscription's terms too (your own gifts and ones with a message, as
+    /// web does). Answered as `Event::GiftLookedUp`.
+    LookupGift { code: String, agreement: bool },
+    /// Claim the gift `code`, found in `channel`. Answered as `Event::GiftClaimed`.
+    ClaimGift { code: String, channel: Id },
     /// An invite to a channel: expiry in seconds (0 = never), uses (0 = no
     /// limit), and "Invite a Guest" (temporary membership).
     CreateInvite { channel: Id, max_age: u32, max_uses: u32, temporary: bool },
@@ -313,6 +319,27 @@ pub fn page_request(request: discord::http::PageRequest, wanted: std::sync::Arc<
     });
 }
 
+/// Why Discord refused a request: its status and error code (None: no answer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Refusal {
+    pub status: Option<u16>,
+    pub code: Option<u64>,
+    pub message: String,
+}
+
+/// A lookup's outcome, as the cards read it.
+fn looked_up<E: std::fmt::Display>(result: Result<discord::http::InviteLookup, E>) -> crate::invites::Answer {
+    use crate::invites::Answer;
+    match result {
+        Ok(discord::http::InviteLookup::Answered { status, body }) => {
+            let retry_after = body["retry_after"].as_f64();
+            Answer::Status { status, body, retry_after }
+        }
+        Ok(discord::http::InviteLookup::Held(_)) => Answer::Held,
+        Err(e) => Answer::Failed(format!("{e:#}")),
+    }
+}
+
 pub enum Event {
     Gateway(GatewayEvent),
     /// Discord refused the login on a request: the session is over, as
@@ -344,6 +371,8 @@ pub enum Event {
     AddServer { request: crate::features::AddServerRequest, result: Result<Id, String>, captcha: Option<crate::captcha_view::Challenge>, code: Option<u64> },
     /// What looking up an invite came to.
     InviteLookedUp { key: String, answer: crate::invites::Answer },
+    GiftLookedUp { code: String, answer: crate::invites::Answer },
+    GiftClaimed { code: String, result: Result<(), Refusal> },
     /// An invite accepted into a server's application rather than the
     /// server: Discord's whole answer (`join_request`, `guild`, `show_verification_form`).
     InviteApplication { key: String, invite: serde_json::Value },
@@ -1371,16 +1400,27 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::LookupInvite { key, path, card } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
-                    use crate::invites::Answer;
-                    let answer = match http.lookup_invite(&path, card).await {
-                        Ok(discord::http::InviteLookup::Answered { status, body }) => {
-                            let retry_after = body["retry_after"].as_f64();
-                            Answer::Status { status, body, retry_after }
-                        }
-                        Ok(discord::http::InviteLookup::Held(_)) => Answer::Held,
-                        Err(e) => Answer::Failed(format!("{e:#}")),
-                    };
+                    let answer = looked_up(http.lookup_invite(&path, card).await);
                     em.emit(Event::InviteLookedUp { key, answer });
+                });
+            }
+            Command::LookupGift { code, agreement } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    let answer = looked_up(http.lookup_gift(&code, agreement).await);
+                    em.emit(Event::GiftLookedUp { code, answer });
+                });
+            }
+            Command::ClaimGift { code, channel } => {
+                let (http, em) = (http.clone(), em.clone());
+                tokio::spawn(async move {
+                    let result = http.claim_gift(&code, Some(channel)).await.map(|_| ()).map_err(|e| {
+                        let refused = e.downcast_ref::<discord::http::ApiError>();
+                        // (Sent again after each "slow down", until it gave up.)
+                        let status = refused.map(|a| a.status).or(format!("{e}").starts_with("rate limited").then_some(429));
+                        Refusal { status, code: refused.and_then(|a| a.code), message: format!("{e:#}") }
+                    });
+                    em.emit(Event::GiftClaimed { code, result });
                 });
             }
             Command::CreateInvite { channel, max_age, max_uses, temporary } => {

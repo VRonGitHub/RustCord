@@ -641,6 +641,8 @@ pub struct RustCord {
     /// Invites in messages: their cards' lookups, clicked invite links and
     /// the invite window.
     pub invites: crate::invites::Invites,
+    /// Gift links in messages: their cards' lookups, claims and the gift window.
+    pub gifts: crate::gifts::Gifts,
     /// Discover (Discord's server discovery) while it's open.
     pub discover: Option<crate::ui::discover::Discover>,
     /// Discover's server lists and the server being previewed from it.
@@ -1208,6 +1210,7 @@ impl RustCord {
             add_server: None,
             open_when_joined: None,
             invites,
+            gifts: Default::default(),
             discover: None,
             discovery: Default::default(),
             gateway_session: None,
@@ -2097,6 +2100,9 @@ impl RustCord {
         // (A join Discord stopped was this account's, and so was the rest.)
         self.invites.stopped_at = None;
         self.risky = None;
+        // (What you claimed, too; the open messages' gifts are read again.)
+        self.gifts.forget();
+        self.invites.dirty = true;
         // (Its answer, if one was on its way, is dropped with the session.)
         self.usrbg_loading = false;
         // Scans asked for, and filters read, for the account that left.
@@ -2286,6 +2292,8 @@ impl RustCord {
             Event::AddServer { request, result, captcha, code } => self.add_server_done(request, result, captcha, code),
             Event::InviteApplication { key, invite } => self.invite_application(&key, &invite),
             Event::InviteLookedUp { key, answer } => self.invite_looked_up(key, answer),
+            Event::GiftLookedUp { code, answer } => self.gifts.answered(&code, &answer, Instant::now()),
+            Event::GiftClaimed { code, result } => self.gift_claimed(&code, result),
             Event::SpotifyPlayer(result) => self.spotify_player_answer(result),
             Event::SpotifyMyPlaylists(result) => self.spotify_playlists_answer(result),
             Event::SpotifyFailed(e) => {
@@ -3241,6 +3249,7 @@ impl RustCord {
                     self.delete_message_locally(channel, id);
                 }
             }
+            "GIFT_CODE_UPDATE" => self.gifts.updated(&d),
             // Saved (or removed) here, in another app or on another device.
             "SAVED_MESSAGE_CREATE" => {
                 if let Some(s) = crate::saved::SavedMessage::parse(&d) {
@@ -6629,6 +6638,7 @@ impl eframe::App for RustCord {
         self.translator.poll();
         self.translate_online_tick();
         self.invites_tick(ctx);
+        self.gifts_tick(ctx);
         if let (Some(action), Some(ch)) = (DEV_ACTION.lock().ok().and_then(|mut a| a.take()), self.current_channel) {
             match action {
                 DevAction::Send(text) => self.send_message(ch, text),
@@ -6742,6 +6752,7 @@ impl eframe::App for RustCord {
             self.spam_warnings_ui(ctx);
             self.voice_warning_ui(ctx);
             self.invite_window_ui(ctx);
+            self.gift_window_ui(ctx);
             self.leaving_ui(ctx);
             self.fake_nitro_ui(ctx);
         }

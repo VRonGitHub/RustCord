@@ -2388,7 +2388,7 @@ impl RustCord {
                     });
                 });
                 if redeem && !gift_code.is_empty() {
-                    self.api("us:gift-redeem", reqwest::Method::POST, format!("/entitlements/gift-codes/{gift_code}/redeem"), Some(json!({ "channel_id": null, "payment_source_id": null })));
+                    self.api("us:gift-redeem", reqwest::Method::POST, format!("/entitlements/gift-codes/{gift_code}/redeem"), Some(json!({ "channel_id": null, "gateway_checkout_context": null })));
                 }
             }
             Some(Err(e)) => {

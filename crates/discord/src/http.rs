@@ -510,6 +510,11 @@ pub fn invite_lookup_path(code: &str, event: Option<Id>, channel: Option<Id>, me
     Some(path)
 }
 
+/// A gift code's path, or None for text that can't be one.
+fn gift_path(code: &str) -> Option<String> {
+    (!code.is_empty() && code.len() <= 64 && code.bytes().all(|b| b.is_ascii_alphanumeric())).then(|| format!("/entitlements/gift-codes/{code}"))
+}
+
 /// A snowflake sent as a JSON string.
 fn id_field(v: &Value) -> Option<Id> {
     v.as_str()?.parse().ok().map(Id)
@@ -1803,6 +1808,19 @@ impl Http {
         Ok(InviteLookup::Answered { status, body })
     }
 
+    /// Look a gift up for its card, once and not while its route is held
+    /// (like [`Http::lookup_invite`]).
+    pub async fn lookup_gift(&self, code: &str, agreement: bool) -> Result<InviteLookup> {
+        let path = gift_path(code).ok_or_else(|| anyhow!("That isn't a gift code."))?;
+        self.lookup_invite(&format!("{path}?with_application=false&with_subscription_plan=true&with_gift_subscription_agreement={agreement}"), true).await
+    }
+
+    /// Claim a gift, found in `channel` if it was in a message.
+    pub async fn claim_gift(&self, code: &str, channel: Option<Id>) -> Result<Value> {
+        let path = gift_path(code).ok_or_else(|| anyhow!("That isn't a gift code."))?;
+        self.request(Method::POST, &format!("{path}/redeem"), Some(json!({ "channel_id": channel.map(|c| c.to_string()), "gateway_checkout_context": null }))).await
+    }
+
     /// Accept an invite the way Discord web does from a message's invite
     /// card or its invite window: `POST /invites/{code}` with the gateway
     /// session (and the card's `invite_instance_id`) in the body, and where
@@ -2328,6 +2346,8 @@ mod tests {
         );
         assert_eq!(invite_lookup_path("../users/@me", None, None, None), None);
         assert_eq!(invite_lookup_path("", None, None, None), None);
+        assert_eq!(gift_path("Ab3dEf").as_deref(), Some("/entitlements/gift-codes/Ab3dEf"));
+        assert_eq!((gift_path("../../users/@me"), gift_path("")), (None, None));
     }
 
     /// What web's client sends with a click on a person: where it was, and for

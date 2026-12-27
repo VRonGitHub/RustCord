@@ -62,6 +62,7 @@ mod shortcodes;
 mod spellcheck;
 mod hibernate;
 mod highlight;
+mod gifts;
 mod invites;
 mod hotkey;
 #[cfg(target_os = "linux")]

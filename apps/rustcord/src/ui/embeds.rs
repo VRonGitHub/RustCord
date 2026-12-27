@@ -324,7 +324,8 @@ impl RustCord {
         let fake = self.fake_nitro().filter(|o| o.transforms() && !m.embeds.is_empty());
         let mask = self.sensitive_mask(m);
         for (idx, e, extras) in merged(&m.embeds) {
-            if e.kind.as_deref() == Some("poll_result") || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
+            // (A gift's is its card.)
+            if matches!(e.kind.as_deref(), Some("poll_result" | "gift")) || fake.as_ref().is_some_and(|o| self.fake_nitro_hides_embed(o, m, e)) {
                 continue;
             }
             let parts = Parts::of(e);

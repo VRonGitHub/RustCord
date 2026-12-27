@@ -3,6 +3,7 @@
 
 mod always_trust;
 mod anonymise_file_names;
+pub mod auto_claim_gifts;
 pub mod better_folders;
 pub mod better_gif_picker;
 pub mod better_sessions;
@@ -184,6 +185,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(custom_rpc::CustomRpc),
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
+        Box::new(auto_claim_gifts::AutoClaimGifts),
     ]
 }
 

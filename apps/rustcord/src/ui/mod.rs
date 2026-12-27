@@ -97,6 +97,7 @@ pub mod standing;
 pub mod soundboard;
 pub mod badges;
 pub mod invite;
+pub mod gift_card;
 pub mod invite_card;
 mod store;
 pub mod switch_accounts;
