@@ -3021,11 +3021,15 @@ impl RustCord {
         // its own group, newest message first like the rest).
         use super::pin_dms::Entry;
         let groups = self.dm_groups().unwrap_or_default();
+        let mut drops = Vec::new();
+        let dragging = !groups.is_empty() && egui::DragAndDrop::has_payload_of_type::<Entry>(ui.ctx());
         for entry in self.dm_entries(&groups) {
             let id = match entry {
                 Entry::Dm(id) => id,
                 Entry::Group(i) => {
-                    self.dm_group_header(ui, t, i, &groups);
+                    if let Some(rect) = self.dm_group_header(ui, t, i, &groups) {
+                        if dragging { drops.push((entry, rect)); }
+                    }
                     continue;
                 }
                 Entry::DirectMessages => {
@@ -3033,6 +3037,7 @@ impl RustCord {
                         ui.add_space(8.0);
                     }
                     let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                    if dragging { drops.push((entry, hr)); }
                     ui.painter().text(pos2(hr.left() + 16.0, hr.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Direct Messages"), crate::style::medium(14.0), t.channel_default);
                     let pr = Rect::from_center_size(pos2(hr.right() - 24.0, hr.center().y), vec2(18.0, 18.0));
                     let pb = ui.interact(pr, ui.id().with("dm_plus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3061,7 +3066,9 @@ impl RustCord {
             };
             let tag = recipient.and_then(|u| u.server_tag());
 
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), super::dense(44.0)), if groups.is_empty() { Sense::click() } else { Sense::click_and_drag() });
+            if !groups.is_empty() { resp.dnd_set_drag_payload(entry); }
+            if dragging { drops.push((entry, rect)); }
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             super::a11y(&resp, egui::WidgetType::Button, &name);
             let inner = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 1.0), pos2(rect.right() - 8.0, rect.bottom() - 1.0));
@@ -3187,6 +3194,9 @@ impl RustCord {
             if resp.secondary_clicked() {
                 menu_at = Some((id, resp.interact_pointer_pos().unwrap_or(rect.center())));
             }
+        }
+        if dragging {
+            self.dm_drop(ui, t, groups, &drops);
         }
         if let Some((id, at)) = menu_at {
             self.open_dm_menu(id, at);

@@ -48,6 +48,7 @@ fn about(section: Section) -> (&'static str, &'static str, &'static str) {
 /// What a frame on the page asked for, done once it's drawn.
 #[derive(Default)]
 struct Asked {
+    rpc: Option<(usize, super::rpc_profiles::Change)>,
     /// Plugins switched on or off, by index.
     toggles: Vec<(usize, bool)>,
     /// Settings changed: the plugin's index, the setting and its new value.
@@ -61,6 +62,7 @@ impl RustCord {
         heading(ui, t, "Rencord Plugins");
         ui.label(RichText::new(tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.")).color(t.text_muted));
         ui.add_space(12.0);
+        self.plugin_profiles(ui);
         // (The plugins from files are counted on the front page: look for them.)
         if !self.rencord.external.scanned {
             if let Some(dir) = crate::paths::config_dir() {
@@ -137,10 +139,16 @@ impl RustCord {
         if asked.window.is_some() {
             self.plugin_search.window = asked.window;
         }
+        if let Some((i, change)) = asked.rpc {
+            self.switch_rpc(i, change);
+        }
         let mut custom_rpc_changed = false;
         for (i, on) in asked.toggles {
             let custom = self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID);
             self.rencord.set_enabled(i, on);
+            if on && self.rencord.entries().get(i).is_some_and(|e| e.meta.id == "UserHistory") {
+                self.history_contacts(true);
+            }
             if custom {
                 custom_rpc_changed = true;
             }
@@ -157,6 +165,9 @@ impl RustCord {
         }
         if custom_rpc_changed {
             self.custom_rpc_refresh();
+        }
+        if self.plugin_search.window == Some("MessageLogger") {
+            self.message_log(ui.ctx());
         }
     }
 
@@ -388,6 +399,9 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
         ui.label(RichText::new(tr("Settings")).font(bold_font(14.0)).color(t.header_secondary));
         ui.add_space(8.0);
         crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            if e.meta.id == "MessageLogger" && e.enabled && Button::secondary("Open message log").show(ui, t).clicked() {
+                super::message_log::open(ctx);
+            }
             if e.meta.id == rencord::plugins::custom_rpc::ID {
                 custom_rpc_form(ui, t, i, e, words, asked);
                 return;
@@ -398,6 +412,15 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
                 } else {
                     setting_widget(ui, t, i, def, e.settings.get(def.key), words)
                 };
+                if e.meta.id == "MessageFilter" {
+                    if let Some(rules) = rencord::plugins::message_filter::rules(e) {
+                        for &(key, line, error) in &rules.errors {
+                            if key == def.key {
+                                ui.colored_label(t.danger, trf("Line {line} — {error}", &[("line", &line), ("error", &tr(error))]));
+                            }
+                        }
+                    }
+                }
                 if let Some(v) = changed {
                     asked.changes.push((i, def.key, v));
                 }
@@ -453,6 +476,7 @@ fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current
 /// highlighting and saved values work the same.
 fn custom_rpc_form(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) {
     use rencord::plugins::custom_rpc as rpc;
+    asked.rpc = super::rpc_profiles::controls(ui, &e.settings).map(|change| (i, change));
     rpc_section(ui, t, i, e, words, asked, "Presence", &[rpc::ENABLE_PRESENCE]);
     rpc_section(
         ui,

@@ -9,6 +9,7 @@
 //! ported natively. Settings are declarative and rendered by the client.
 
 pub mod plugins;
+pub mod profiles;
 pub mod settings;
 pub mod theme;
 pub mod wasm;
@@ -225,12 +226,15 @@ pub struct ThemeConfig {
 #[derive(Default, Serialize, Deserialize)]
 struct ConfigFile {
     #[serde(default)]
+    profiles: BTreeMap<String, profiles::Profile>,
+    #[serde(default)]
     plugins: BTreeMap<String, PluginConfig>,
     #[serde(default)]
     theme: ThemeConfig,
 }
 
 pub struct Rencord {
+    pub profiles: BTreeMap<String, profiles::Profile>,
     pub external: wasm::External,
     entries: Vec<Entry>,
     path: Option<PathBuf>,
@@ -287,7 +291,7 @@ impl Rencord {
             })
             .collect();
 
-        let mut r = Self { entries, path, me: None, theme: file.theme, external: Default::default() };
+        let mut r = Self { profiles: file.profiles.into_iter().take(20).collect(), entries, path, me: None, theme: file.theme, external: Default::default() };
         let me = r.me;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
@@ -298,6 +302,7 @@ impl Rencord {
     pub fn save(&self) {
         let Some(path) = &self.path else { return };
         let file = ConfigFile {
+            profiles: self.profiles.clone(),
             plugins: self
                 .entries
                 .iter()
@@ -355,6 +360,18 @@ impl Rencord {
             e.guarded(me, (), |p, cx| p.start(cx));
         } else {
             e.guarded(me, (), |p, cx| p.stop(cx));
+        }
+        self.save();
+    }
+
+    /// Apply a preset as one change on disk.
+    pub fn set_settings(&mut self, index: usize, values: BTreeMap<String, SettingValue>) {
+        let Some(e) = self.entries.get_mut(index) else { return };
+        for (key, value) in &values {
+            e.settings.set(key, value.clone());
+        }
+        for (key, value) in values {
+            e.guarded(self.me, (), |p, cx| p.setting_changed(cx, &key, &value));
         }
         self.save();
     }

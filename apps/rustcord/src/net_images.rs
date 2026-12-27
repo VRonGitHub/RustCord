@@ -677,6 +677,16 @@ fn read_file(path: &std::path::Path) -> Option<Arc<[u8]>> {
     Some(buf)
 }
 
+/// Earlier avatars are cache-only. Never fall back to a download on a miss.
+pub(crate) fn cached_avatar(url: &str) -> Option<Arc<[u8]>> {
+    if let Some(Entry::Ready(bytes, _, _)) = FILES.get()?.lock().ok()?.get(url) {
+        return Some(bytes.clone());
+    }
+    let file = FETCHER.get()?.disk.as_ref()?.join(disk_name(url));
+    if file.metadata().ok()?.len() > 512 * 1024 { return None; }
+    read_file(&file)
+}
+
 /// The disk cache's folder (under RustCord's cache folder).
 const DISK_DIR: &str = "img-v2";
 

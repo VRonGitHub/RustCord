@@ -291,6 +291,7 @@ fn snippet(text: &str, words: &[String]) -> String {
 /// The plugin page: what's typed, the filter, the suggestions, and what's open.
 #[derive(Default)]
 pub struct PluginSearch {
+    pub(super) profiles: super::plugin_profiles::Editor,
     pub query: String,
     pub filter: Filter,
     /// The category open (none: the front, a box for each).
