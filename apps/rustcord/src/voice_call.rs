@@ -4,6 +4,8 @@
 //! "Voice Connected" panel above the user panel (with its connection stats),
 //! and the Voice & Video preferences. The call view is in `ui/call.rs`.
 
+mod quality;
+
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::style::{bold_font, icon_font, rgba, Theme};
@@ -159,6 +161,7 @@ pub struct VoiceSession {
     /// The connection stats popover is open.
     pub stats_open: bool,
     alone_since: Option<Instant>,
+    quality: quality::Quality,
     /// When the call connected (the call view's timer).
     pub connected_at: Option<Instant>,
     /// Where connecting stands (`VoiceEvent::Progress`), shown while not connected.
@@ -1113,6 +1116,7 @@ impl RustCord {
                 pings: VecDeque::new(),
                 stats_open: false,
                 alone_since: None,
+                quality: Default::default(),
                 connected_at: Some(now),
                 phase: "",
                 gateway_session: None,
@@ -1553,6 +1557,7 @@ impl RustCord {
             pings: VecDeque::with_capacity(PING_HISTORY),
             stats_open: false,
             alone_since: None,
+            quality: Default::default(),
             connected_at: None,
             phase: "",
             gateway_session: self.store.session_id.clone(),
@@ -2015,6 +2020,7 @@ impl RustCord {
                     v.speaking.remove(&user_id);
                 }
             }
+            voice::VoiceEvent::Quality { jitter_ms, loss } => v.quality.report(jitter_ms, loss),
             voice::VoiceEvent::Ping(ms) => {
                 v.ping = Some(ms);
                 if v.pings.len() >= PING_HISTORY {
@@ -2269,8 +2275,10 @@ impl RustCord {
     /// Discord's connection stats (click "Voice Connected"): ping over the last
     /// minutes, the voice server, average / last ping and the encryption.
     fn voice_stats_popover(&mut self, ctx: &egui::Context, t: &Theme, panel: Rect, status: Rect) {
-        let Some(v) = self.voice.as_ref() else { return };
-        let pings: Vec<(Instant, u32)> = v.pings.iter().copied().collect();
+        let Some(v) = self.voice.as_mut() else { return };
+        let region = self.calls.get(&v.channel).and_then(|c| c.region.as_deref())
+            .or_else(|| self.store.channels.get(&v.channel).and_then(|c| c.rtc_region.as_deref()));
+        let pings: Vec<_> = v.pings.iter().copied().filter(|(at, _)| at.elapsed() <= GRAPH_WINDOW).collect();
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
         let (connected, encrypted, last) = (v.connected, v.encrypted, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
@@ -2287,12 +2295,18 @@ impl RustCord {
                     .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(120) })
                     .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
-                        ui.set_width(276.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.set_width(292.0);
+                        egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 64.0).min(580.0).max(120.0)).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new(crate::i18n::tr("Ping (ms)")).size(12.0).color(t.text_normal));
                         ping_graph(ui, t, &pings);
+                        v.quality.graphs(ui, t);
                         ui.add_space(10.0);
                         let title = server.unwrap_or_else(|| crate::i18n::tr("Voice server").into());
                         ui.label(RichText::new(title).font(bold_font(15.0)).color(t.header_primary));
+                        if let Some(region) = region {
+                            ui.label(region);
+                        }
                         ui.add_space(2.0);
                         let ms = |v: Option<u64>| v.map_or_else(|| "–".to_string(), |v| format!("{v} ms"));
                         for (name, value) in [(crate::i18n::tr("Average ping"), ms(average)), (crate::i18n::tr("Last ping"), ms(last.map(u64::from)))] {
@@ -2321,6 +2335,11 @@ impl RustCord {
                             ui.label(RichText::new(title).size(13.0).color(glyph_color));
                         });
                         ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(t.text_muted)).wrap());
+                        ui.add_space(6.0);
+                        if let Some(command) = v.quality.compare(ui, t) {
+                            self.backend.send(command);
+                        }
+                        });
                     });
             });
         // Click elsewhere or Escape closes it (the status line toggles it itself).
@@ -2336,7 +2355,7 @@ impl RustCord {
 /// Ping over the last five minutes: a green line with a soft fill, ms on the
 /// right, clock times underneath.
 fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 8.0, t.bg_tertiary);
     let plot = Rect::from_min_max(rect.min + vec2(10.0, 10.0), rect.max - vec2(30.0, 22.0));

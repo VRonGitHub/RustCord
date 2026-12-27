@@ -79,6 +79,14 @@ impl Regions {
     }
 }
 
+/// A single comparison from the voice panel, independent of the join ranking.
+pub async fn compare(client: &reqwest::Client) -> Vec<voice::RegionLatency> {
+    match fetch(client).await {
+        Ok(list) if !list.is_empty() => voice::rank_regions(&list).await,
+        _ => Vec::new(),
+    }
+}
+
 async fn refresh(state: &Mutex<State>, client: &reqwest::Client) {
     let list = match fetch(client).await {
         Ok(list) if !list.is_empty() => list,

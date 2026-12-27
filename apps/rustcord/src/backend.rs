@@ -230,6 +230,7 @@ pub enum Command {
     VoiceUserVolume { user: Id, volume: f32 },
     /// The call's outgoing voice bitrate (bit/s), from its channel.
     VoiceBitrate(u32),
+    CompareRegions(std::sync::mpsc::Sender<Vec<voice::RegionLatency>>),
     /// Any REST call (settings screens use this): the answer comes back as
     /// `Event::Api` with the same `tag`.
     Api { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value> },
@@ -1652,6 +1653,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Some(g) = &gateway {
                     let _ = g.send(GatewayCommand::Send(payload));
                 }
+            }
+            Command::CompareRegions(reply) => {
+                let client = http.plain_client().clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(crate::rtc_regions::compare(&client).await);
+                });
             }
             Command::VoiceBitrate(bitrate) => {
                 log::info!("voice: sending at the channel's {} kbit/s", bitrate / 1000);
