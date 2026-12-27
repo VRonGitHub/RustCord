@@ -629,6 +629,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | SendTimestamps | SendTimestamps | Write `HH:MM` in a message and it becomes a live Discord timestamp for today, or tomorrow if the time has passed. |
 | VoiceMessages | VoiceMessages | Hold the microphone button in the message box to record a voice message, let go to send it; drag away or press Escape to cancel. |
 | SpotifyControls | SpotifyControls | A Spotify player above the account panel: play and pause, next and previous, shuffle, repeat, the seek bar, volume and your playlists. Needs Spotify Premium, connected to your Discord account. |
+| VolumeBooster | VolumeBooster | Raises the local volume limit for people and streams to 300%, 400% or 500%, with clipping protection. |
 | MicSoundboard | (none) | Where Discord's soundboard can't be used, sounds play through your mic. Also plays another application's live audio through your mic (Windows and Linux), with its own volume. |
 | MemberCount | MemberCount | How many people a server has, and how many are online, in its server-list tooltip and at the top of the member list. |
 | PlatformIndicators | PlatformIndicators | Which devices people are on (desktop, mobile, web or console), beside their names in the member list, DMs and chat. |

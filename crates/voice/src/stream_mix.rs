@@ -27,7 +27,7 @@ const ATTENUATION_RELEASE: f32 = 0.1;
 struct Input {
     id: u64,
     receive: Receiver<PlaybackFrame>,
-    /// Playback percentage, 0..=200.
+    /// Playback percentage, 0..=500.
     volume: Arc<AtomicU16>,
     playout: Playout,
 }
@@ -113,6 +113,7 @@ impl StreamMix {
         self.lowered.store(to.to_bits(), Ordering::Relaxed);
         let step = (to - from) / 960.0;
         let mut output = call;
+        let boost = crate::volume_limit() > 200;
         for input in inputs.iter_mut() {
             let volume = input.volume.load(Ordering::Relaxed);
             let Some(frame) = input.playout.next(&input.receive, volume, enabled, stalled) else {
@@ -126,7 +127,8 @@ impl StreamMix {
             for (i, (out, sample)) in mixed.iter_mut().zip(frame.samples).enumerate() {
                 let gain = 1.0 - (from + step * (i + 1) as f32);
                 for (out, sample) in out.iter_mut().zip(sample) {
-                    *out = (*out + sample * gain).clamp(-1.0, 1.0);
+                    let sum = *out + sample * gain;
+                    *out = if boost { sum } else { sum.clamp(-1.0, 1.0) };
                 }
             }
         }

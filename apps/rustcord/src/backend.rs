@@ -226,7 +226,7 @@ pub enum Command {
     DetectedGame(Option<serde_json::Value>),
     /// Download Discord's list of detectable games (sending the saved list's ETag) and save it.
     FetchDetectables(Option<String>),
-    /// How loud one person plays (0.0–2.0; 0 for a local mute). Kept for later calls too.
+    /// How loud one person plays (0.0–5.0; 0 for a local mute). Kept for later calls too.
     VoiceUserVolume { user: Id, volume: f32 },
     /// The call's outgoing voice bitrate (bit/s), from its channel.
     VoiceBitrate(u32),

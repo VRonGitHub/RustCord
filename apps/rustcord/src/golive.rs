@@ -1493,11 +1493,11 @@ impl RustCord {
         self.set_call_fullscreen(on);
     }
 
-    /// `streamer`'s stream volume (0–2), applied at once; remembered for that
+    /// `streamer`'s stream volume (0–5), applied at once; remembered for that
     /// streamer and saved when `save` (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, f32::from(voice::volume_limit()) / 100.0);
         if let Some(h) = &w.handle {
             h.set_volume(w.playback_volume());
         }
@@ -1559,7 +1559,7 @@ impl RustCord {
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
     pub fn watched_stream_volume(&self, streamer: Id) -> Option<f32> {
-        self.watching.iter().find(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.volume * 100.0).clamp(0.0, f32::from(voice::volume_limit())))
     }
 
     /// Whether `streamer`'s stream is the one shown full screen.

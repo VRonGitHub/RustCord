@@ -17,6 +17,7 @@ mod member_count;
 mod message_logger;
 pub mod message_select;
 pub mod mic_soundboard;
+pub mod volume_booster;
 mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
@@ -144,6 +145,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(SpotifyControls),
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
+        Box::new(volume_booster::VolumeBooster),
         Box::new(VoiceMessages),
         Box::new(OpenInApp),
         Box::new(StaffTag),

@@ -376,9 +376,9 @@ pub struct VoicePrefs {
     pub automatic_sensitivity: Option<bool>,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
-    /// "User Volume" per person (0–200 %), like Discord's right-click slider.
+    /// "User Volume" per person (0–500 %), like Discord's right-click slider.
     pub user_volumes: std::collections::HashMap<u64, f32>,
-    /// "Stream Volume" per streamer (0–200 %), kept for their next stream like Discord's.
+    /// "Stream Volume" per streamer (0–500 %), kept for their next stream like Discord's.
     pub stream_volumes: std::collections::HashMap<u64, f32>,
     /// Streamers whose stream plays silent for you (a stream's "Mute"), kept like the volume.
     pub stream_mutes: HashSet<u64>,
@@ -897,6 +897,10 @@ impl VoiceUi {
 
     /// Someone's "User Volume" (percent, 100 unless changed).
     pub fn user_volume(&self, user: Id) -> f32 {
+        self.saved_volume(user).clamp(0.0, f32::from(voice::volume_limit()))
+    }
+
+    fn saved_volume(&self, user: Id) -> f32 {
         self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0)
     }
 
@@ -912,12 +916,12 @@ impl VoiceUi {
         self.prefs.disabled_videos.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
+    /// What the call plays them at (0.0–5.0): their volume, or 0 while muted for you.
     pub fn playback_gain(&self, user: Id) -> f32 {
         if self.locally_muted(user) {
             0.0
         } else {
-            self.user_volume(user) / 100.0
+            self.saved_volume(user) / 100.0
         }
     }
 }
@@ -1360,9 +1364,17 @@ impl RustCord {
         }
     }
 
+    // The audio worker caps saved values at playback, so switching the plugin
+    // off takes effect mid-call without losing the previous slider positions.
+    pub fn apply_volume_booster(&self) {
+        use rencord::plugins::volume_booster::{ID, highest};
+        let limit = self.rencord.enabled(ID).map_or(200, |p| highest(&p.settings.text("highestVolume")));
+        voice::set_volume_limit(limit);
+    }
+
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
-        let percent = percent.clamp(0.0, 200.0);
+        let percent = percent.clamp(0.0, f32::from(voice::volume_limit()));
         if (percent - 100.0).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {

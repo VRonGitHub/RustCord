@@ -561,6 +561,11 @@ fn worker(
             };
             if gate.playback() {
                 crate::settings::scale(frame.as_flattened_mut(), speaker);
+                if crate::volume_limit() > 200 {
+                    for sample in frame.as_flattened_mut() {
+                        *sample = crate::limiter::soft(*sample);
+                    }
+                }
                 if active.output.push(frame).is_err() {
                     crate::health::count(&crate::health::PLAYBACK_DROPPED);
                 }

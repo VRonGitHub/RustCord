@@ -138,6 +138,7 @@ impl RustCord {
             self.plugin_search.window = asked.window;
         }
         let mut custom_rpc_changed = false;
+        let changed = !asked.toggles.is_empty() || !asked.changes.is_empty();
         for (i, on) in asked.toggles {
             let custom = self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID);
             self.rencord.set_enabled(i, on);
@@ -154,6 +155,9 @@ impl RustCord {
                 custom_rpc_changed = true;
             }
             self.rencord.set_setting(i, key, value);
+        }
+        if changed {
+            self.apply_volume_booster();
         }
         if custom_rpc_changed {
             self.custom_rpc_refresh();
