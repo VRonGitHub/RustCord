@@ -86,11 +86,15 @@ export function tally(rows, { goal, names = true, hide = [] }) {
   };
 }
 
-// The name someone typed, made safe to show; null when their message is private, without a name,
-// and for names that are an address or an advert.
+// The name someone typed, unless their message is private.
 function publicName(row) {
   if (Number(row.support_visibility) !== 1 || Number(row.support_hidden)) return null;
-  const name = String(row.supporter_name ?? "")
+  return shownName(row.supporter_name);
+}
+
+/** A name made safe to show; null without one, and for names that are an address or an advert. */
+export function shownName(text) {
+  const name = String(text ?? "")
     .normalize("NFC")
     .replace(/\p{C}/gu, "")
     .replace(/\p{Z}+/gu, " ")

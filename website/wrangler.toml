@@ -8,6 +8,12 @@ binding = "DB"
 database_name = "rustcord-donations"
 database_id = "f12b2549-afe3-41e7-b2f6-d73fb14b95e5"
 
+# The Discord application, RustCord's server and the role donors get there (lib/discord.js).
+[vars]
+DISCORD_ID = "1586801952526700547"
+DISCORD_GUILD = "1578413456925663434"
+DISCORD_ROLE = "1585095805948399749"
+
 # A preview has no database, so trying something never changes the real total.
 [env.preview]
 d1_databases = []

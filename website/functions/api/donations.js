@@ -24,7 +24,7 @@ export async function onRequestGet({ env, request, waitUntil }) {
   };
   const [given, paypal] = await Promise.all([
     donations(env.BMC_TOKEN, config, before).catch(instead(before)),
-    summary(env.DB).catch(instead(before?.paypal)),
+    summary(env.DB, config).catch(instead(before?.paypal)),
   ]);
   if (!given) return json({ error: "unavailable" }, 0, 503);
   last = { ...given, paypal };

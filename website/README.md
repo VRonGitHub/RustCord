@@ -11,10 +11,12 @@ static/              copied as is: styles, script, fonts, icons, screenshots, _h
 lib/github.js        reads releases and stars from GitHub (used by the build and the Functions)
 lib/donations.js     reads the donations from Buy Me a Coffee (used by the build and a Function)
 lib/paypal.js        counts the donations through PayPal (used by the Functions)
+lib/discord.js       connects a donor's Discord account and gives them the role (the same)
 schema.sql           the database those are in (Cloudflare D1)
 lib/team-message.js  checks the RustCord team's message (used by the build)
 donations.json       the donation goal, and donations whose names stay off the site
-functions/           /download/<os>, /api/releases, /api/stars, /api/donations, /api/paypal
+functions/           /download/<os>, /api/releases, /api/stars, /api/donations, /api/paypal,
+                     /api/discord
 ```
 
 The home, download and donate pages come in 11 languages (English at `/`, the others under
@@ -57,15 +59,16 @@ A release published after the build goes on top with a link to its notes, from
 
 The pages load nothing from other sites: the font (Inter, SIL Open Font License, see
 `static/fonts/OFL.txt`) and the screenshots (RustCord's demo mode) are served from here, and
-there are no analytics or cookies.
+there are no analytics. The one cookie is set by "Connect Discord" on the way to Discord and
+lasts ten minutes at most: it shows that the answer coming back belongs to the same visitor.
 
 ## Donations
 
 `/donate` shows the total against the goal, the ten highest amounts and everyone's names, and
-the home page has the total on one line. The button in the top bar leads there. PayPal is the
-preferred way to donate, so its button comes first; its donations count towards the total, but
-only Buy Me a Coffee's donors have their names shown (see PayPal below). The build reads the
-numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
+the home page has the total on one line. The button in the top bar leads there, and so does the
+one in the repository's README. PayPal is the preferred way to donate, so its button comes first.
+It leads to `/donate/paypal`, where donors can connect Discord before they pay (see Discord
+below). The build reads the numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
 the API doesn't answer, it takes the ones the live site shows (`/donations.json`), and with
 neither the pages leave them out.
 
@@ -97,13 +100,40 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 - A refund or a chargeback takes the donation out of the total again.
 - Only payments to the PayPal account of the first donation count. After a move to another
   account, set `receiver` in the rows there are to the new account's merchant ID.
-- Names aren't kept or shown: they are the ones on the payment, and nobody chose to show them.
-- `GET /api/paypal` answers with the count and the total, for the build. A preview of the site has
+- The name on the payment isn't kept or shown: nobody chose to show that one. Who connected
+  Discord is shown under their name there, everyone else counts as "without a public name". One
+  Discord account is one person; the same name on Buy Me a Coffee can be somebody else.
+- `GET /api/paypal` answers with the count, the total and what the donate page shows of the donors,
+  for the build. A preview of the site has
   no database, so it can't change them.
 - To take a payment out by hand: `npx wrangler d1 execute rustcord-donations --remote --command
   "DELETE FROM payments WHERE id = '<transaction number>'"`.
 
-`node --no-warnings lib/paypal.test.mjs` tests it.
+### Discord
+
+"Connect Discord" (`/api/discord/connect`) asks Discord who the donor is and whether they may be
+added to the server. The answer goes into the `donors` table under a random code, and the code
+goes to PayPal in the link. When PayPal reports the payment, the code comes back with it: the
+donor's display name goes onto the site, and Discord adds them to the server with the donor role,
+or gives them the role if they are in it already. A payment without a code counts all the same.
+
+- It takes a Discord application with a bot, but no bot has to run or be hosted. The bot has to be
+  in the server with the permissions Create Invite and Manage Roles, and its own role has to stand
+  above the donor role in the server's list of roles.
+- `wrangler.toml` has the application's ID, the server's and the role's (`DISCORD_ID`,
+  `DISCORD_GUILD`, `DISCORD_ROLE`). The Pages project's secrets are `DISCORD_SECRET`, the
+  application's client secret, and `DISCORD_TOKEN`, the bot's token. The application's redirect is
+  `https://rustcord.app/api/discord/callback`. While one of the five is
+  missing, "Connect Discord" leads straight to PayPal.
+- `donors.role` says `given`, or what Discord answered when it refused. Such a donor needs the role
+  by hand.
+- Discord's permission to add somebody is deleted and handed back once it's used. Whoever connects
+  and doesn't donate is deleted after a week, when the next donor connects.
+- To take a name off the site: `npx wrangler d1 execute rustcord-donations --remote --command
+  "UPDATE donors SET name = '' WHERE discord = '<their user ID>'"`. It's gone within the hour, or
+  at once after a run of the workflow.
+
+`node --no-warnings lib/paypal.test.mjs` tests PayPal and Discord.
 
 ## Run it locally
 

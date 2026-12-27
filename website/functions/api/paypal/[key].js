@@ -9,7 +9,7 @@ export async function onRequestPost({ env, params, request }) {
   const body = await request.text();
   if (body.length > LONGEST) return answer(413);
   try {
-    const result = await record(env.DB, body);
+    const result = await record(env, body);
     console.log(`paypal: ${result}`);
     return answer(result === "invalid" ? 400 : 200);
   } catch (error) {

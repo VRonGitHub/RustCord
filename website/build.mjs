@@ -21,7 +21,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { donations } from "./lib/donations.js";
-import { withPayPal } from "./lib/paypal.js";
+import { publicParts, withPayPal } from "./lib/paypal.js";
 import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
@@ -51,8 +51,9 @@ const PAGES = [
   { id: "home", src: "home.html", path: "/", localized: true, title: "meta.homeTitle", description: "meta.homeDescription" },
   { id: "download", src: "download.html", path: "/download", localized: true, title: "meta.downloadTitle", description: "meta.downloadDescription" },
   { id: "donate", src: "donate.html", path: "/donate", localized: true, title: "donate.heading", description: "meta.donateDescription" },
+  { id: "donate-paypal", src: "donate-paypal.html", path: "/donate/paypal", localized: true, title: "donate.button", description: "donate.paypalLede" },
   { id: "legal", src: "terms.html", path: "/terms", title: "RustCord terms of use", description: "The terms for using rustcord.app and the RustCord downloads offered on it." },
-  { id: "legal", src: "privacy.html", path: "/privacy", title: "RustCord privacy notice", description: "What rustcord.app and the RustCord app collect, send and keep: no analytics, no cookies, no telemetry." },
+  { id: "legal", src: "privacy.html", path: "/privacy", title: "RustCord privacy notice", description: "What rustcord.app and the RustCord app collect, send and keep: no analytics, no tracking, no telemetry." },
   { id: "legal", src: "security.html", path: "/security", title: "RustCord security policy", description: "How to report a security problem in RustCord privately, and how to check that a download is genuine." },
   { id: "notfound", src: "404.html", path: "/404", title: "Page not found · RustCord", description: "This page doesn't exist on rustcord.app." },
 ];
@@ -283,12 +284,12 @@ async function loadDonations(offline) {
   const paypal = counted ?? built?.paypal;
   if (process.env.BMC_TOKEN) {
     try {
-      return { ...(await donations(process.env.BMC_TOKEN, config)), paypal };
+      return publicParts({ ...(await donations(process.env.BMC_TOKEN, config)), paypal }, config);
     } catch (error) {
       console.log(`donations: ${error.message}, using the live site's`);
     }
   }
-  return built && { ...built, goal: config.goal, paypal };
+  return built && publicParts({ ...built, goal: config.goal, paypal }, config);
 }
 
 // The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),

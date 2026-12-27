@@ -1,0 +1,16 @@
+    <div class="container donate donate-paypal">
+      <header class="rise">
+        <h1>{{t:donate.button}}</h1>
+        <p class="lede">{{t:donate.paypalLede}}</p>
+      </header>
+
+      <div class="donate-go rise d1">
+        <a class="btn btn-primary btn-lg" rel="nofollow" href="/api/discord/connect?back={{href:/donate/paypal}}"><svg width="19" height="19" aria-hidden="true"><use href="/icons.svg#discord"/></svg> {{t:donate.connect}}</a>
+        <a class="btn btn-ghost btn-lg" href="https://www.paypal.com/donate/?hosted_button_id=MQZPL8ARUGUG2">{{t:donate.without}} <svg class="arrow" width="13" height="13" aria-hidden="true"><use href="/icons.svg#arrow-ne"/></svg></a>
+      </div>
+      <p class="donate-failed" id="not-connected" role="alert">{{t:donate.connectFailed}}</p>
+
+      <div class="donate-notes rise d2">
+        <p>{{t:donate.paypalNote}}</p>
+      </div>
+    </div>

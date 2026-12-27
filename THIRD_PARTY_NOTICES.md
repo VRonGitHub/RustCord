@@ -283,8 +283,7 @@ beside profile connections and in "Member Since") are from [Simple Icons](https:
 13.21.0, released under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 (Its `add/` and `tile/` folders are covered under "Discord's artwork and fonts" below.)
 The logos themselves remain trademarks of their owners; RustCord only uses them
-to say which service an account is on, as Discord does. The PayPal logo is also on the README's
-donate button (`docs/donate-paypal.svg`).
+to say which service an account is on, as Discord does.
 
 ## eframe, egui_glow, egui-winit and epaint
 

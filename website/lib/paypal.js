@@ -2,6 +2,9 @@
 // every payment to /api/paypal/<key>. record() has PayPal confirm it and keeps the amount in the
 // site's database (schema.sql). The payer's name, e-mail address and note are in the message
 // too, and are never kept: people pay under their own name there and haven't chosen to show it.
+// Who connected Discord first (lib/discord.js) is shown under that name.
+import { thank } from "./discord.js";
+
 const CONFIRM = "https://ipnpb.paypal.com/cgi-bin/webscr";
 const RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 
@@ -10,13 +13,15 @@ const RATES = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml";
 const DONATIONS = new Set(["web_accept", "subscr_payment", "recurring_payment"]);
 // What can happen to one later, and whether the money goes or comes back.
 const LATER = new Map([["Refunded", -1], ["Reversed", -1], ["Canceled_Reversal", 1]]);
+const TOP = 10;
 
 /**
  * Keeps the payment a message is about. Answers "recorded", "ignored" for what isn't a donation
- * and "invalid" for a message PayPal didn't send. It throws when PayPal, the exchange rates or
- * the database don't answer: PayPal then sends the message again later.
+ * and "invalid" for a message PayPal didn't send. It throws when PayPal, the exchange rates, the
+ * database or Discord don't answer: PayPal then sends the message again later.
  */
-export async function record(db, body) {
+export async function record(env, body) {
+  const db = env.DB;
   const message = new URLSearchParams(body);
   const field = (name) => message.get(name) ?? "";
   const status = field("payment_status");
@@ -31,10 +36,15 @@ export async function record(db, body) {
 
   const cents = donation ? await dollarCents(amount, field("mc_currency")) : null;
   if (donation && !cents) return "ignored";
+  const code = donation && /\b[0-9a-f]{32}\b/.exec(`${field("custom")} ${field("item_number")} ${field("memo")}`)?.[0];
+  const donor = code ? await db.prepare("SELECT * FROM donors WHERE code = ?").bind(code).first() : null;
   // PayPal can send a message more than once; the same payment in the same state stays one row.
   // A refund can come before its donation, so it is kept either way and counts once both are here.
   await db
-    .prepare("INSERT OR IGNORE INTO payments (id, status, parent, amount, currency, cents, receiver, received) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+    .prepare(
+      `INSERT INTO payments (id, status, parent, amount, currency, cents, receiver, received, donor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id, status) DO UPDATE SET donor = COALESCE(donor, excluded.donor)`,
+    )
     .bind(
       field("txn_id"),
       status,
@@ -44,37 +54,86 @@ export async function record(db, body) {
       cents,
       field("receiver_id"),
       Math.floor(Date.now() / 1000),
+      donor?.code ?? null,
     )
     .run();
+  if (donor) await thank(env, donor);
   return "recorded";
 }
 
 /**
- * How many donations came through PayPal, how many of them weren't paid back, and their total in
- * dollars: each one's share that is left, at the exchange rate of the day it was made.
+ * How many donations came through PayPal and their total in dollars: each one's share that wasn't
+ * paid back, at the exchange rate of the day it was made. For those who connected Discord also the
+ * ten highest amounts and everyone's names, newest first; `names` false keeps every name off.
  */
-export async function summary(db) {
-  const row = await db
+export async function summary(db, { names = true } = {}) {
+  const { results } = await db
     .prepare(
-      `WITH later AS (SELECT parent, SUM(amount) AS amount FROM payments WHERE parent IS NOT NULL GROUP BY parent),
-            kept AS (SELECT MIN(MAX(ROUND(gift.cents * (gift.amount + COALESCE(later.amount, 0)) / gift.amount), 0), gift.cents) AS cents
-                     FROM payments AS gift LEFT JOIN later ON later.parent = gift.id WHERE gift.status = 'Completed')
-       SELECT COUNT(*) AS count, COALESCE(SUM(cents > 0), 0) AS unnamed, COALESCE(SUM(cents), 0) AS cents FROM kept`,
+      `WITH later AS (SELECT parent, SUM(amount) AS amount FROM payments WHERE parent IS NOT NULL GROUP BY parent)
+       SELECT MIN(MAX(ROUND(gift.cents * (gift.amount + COALESCE(later.amount, 0)) / gift.amount), 0), gift.cents) AS cents,
+              donors.discord, donors.name
+       FROM payments AS gift
+       LEFT JOIN later ON later.parent = gift.id
+       LEFT JOIN donors ON donors.code = gift.donor
+       WHERE gift.status = 'Completed' ORDER BY gift.received DESC, gift.rowid DESC`,
     )
-    .first();
-  return { count: row.count, unnamed: row.unnamed, total: row.cents / 100 };
+    .all();
+  const people = new Map();
+  let total = 0;
+  let unnamed = 0;
+  for (const { cents, discord, name } of results) {
+    if (!cents) continue;
+    total += cents;
+    if (!names || !name) {
+      unnamed++;
+      continue;
+    }
+    const person = people.get(discord) ?? { name, cents: 0 };
+    person.cents += cents;
+    people.set(discord, person);
+  }
+  const named = [...people.values()];
+  return {
+    count: results.length,
+    unnamed,
+    total: total / 100,
+    top: named.toSorted((a, b) => b.cents - a.cents).slice(0, TOP).map(({ name, cents }) => ({ name, amount: cents / 100 })),
+    names: named.map(({ name }) => name),
+  };
 }
 
-/** The donations from Buy Me a Coffee (lib/donations.js) and the ones in their `paypal` as one tally. */
+/**
+ * The donations from Buy Me a Coffee (lib/donations.js) and the ones in their `paypal` as one tally.
+ * The same name on both can be two people, so each stays by itself.
+ */
 export function withPayPal({ paypal, ...given }) {
   if (!paypal || given.currency !== "USD") return given;
   return {
     ...given,
     count: given.count + paypal.count,
     total: Math.round((given.total + paypal.total) * 100) / 100,
+    top: highest(given.top, paypal.top),
+    names: [...(paypal.names ?? []), ...given.names],
     unnamed: given.unnamed + paypal.unnamed,
   };
 }
+
+/**
+ * The same two tallies side by side, as they are published for the next build: without amounts that
+ * aren't among the ten highest of both together, and without any name if `names` is false.
+ */
+export function publicParts({ paypal, ...given }, { names = true } = {}) {
+  const top = highest(given.top, paypal?.top);
+  const part = (tally) => ({
+    ...tally,
+    top: names ? (tally.top ?? []).filter((one) => top.includes(one)) : [],
+    names: names ? (tally.names ?? []) : [],
+    unnamed: tally.unnamed + (names ? 0 : (tally.names ?? []).length),
+  });
+  return { ...part(given), ...(paypal && { paypal: part(paypal) }) };
+}
+
+const highest = (one = [], other = []) => [...one, ...other].sort((a, b) => b.amount - a.amount).slice(0, TOP);
 
 // PayPal wants its message back exactly as it came, and answers with one word.
 async function confirmed(body) {

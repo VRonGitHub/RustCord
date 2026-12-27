@@ -34,5 +34,5 @@ SOFTWARE.
 
 - **Inter** (`static/fonts`), by Rasmus Andersson: SIL Open Font License 1.1, see
   `static/fonts/OFL.txt`.
-- **Apple, Linux (Tux) and GitHub marks** in `static/icons.svg`: from
+- **Apple, Linux (Tux), GitHub and Discord marks** in `static/icons.svg`: from
   [Simple Icons](https://simpleicons.org), CC0 1.0. The logos remain trademarks of their owners.
