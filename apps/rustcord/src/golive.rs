@@ -8,6 +8,9 @@
 //! crate's `start_stream` / `watch_stream`). STREAM_UPDATE lists viewers;
 //! STREAM_DELETE ends it. Who is live comes from `self_stream` in voice states.
 
+mod overlay;
+pub mod presets;
+
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::live_picture::LivePicture;
@@ -68,6 +71,7 @@ fn delete_reason(reason: Option<&str>) -> Option<&'static str> {
 /// The second voice connection's credentials, as they arrive.
 #[derive(Default)]
 struct Setup {
+    ping: Option<u32>,
     /// (rtc_server_id, rtc_channel_id) from STREAM_CREATE.
     rtc: Option<(u64, u64)>,
     /// (token, endpoint) from STREAM_SERVER_UPDATE.
@@ -361,6 +365,7 @@ struct StreamCell {
 /// still of each. Stream Mode, quality and "Mute stream audio" live in the
 /// Voice & Video preferences (voice.json), so the next stream starts with them.
 pub struct SharePicker {
+    preset_name: String,
     sources: Option<Result<Vec<voice::ScreenSource>, String>>,
     rx: std::sync::mpsc::Receiver<PickerMsg>,
     thumbs: HashMap<String, egui::TextureHandle>,
@@ -380,6 +385,7 @@ pub struct SharePicker {
 /// Custom's submenus in the Options menu, and Stream Audio's (Linux).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OptionsSub {
+    Presets,
     Resolution,
     FrameRate,
     Apps,
@@ -568,6 +574,7 @@ impl RustCord {
             (prefs.stream_resolution, prefs.stream_fps) = (720, 30);
         }
         self.share_picker = Some(SharePicker {
+            preset_name: String::new(),
             sources: None,
             rx,
             thumbs: HashMap::new(),
@@ -1143,7 +1150,13 @@ impl RustCord {
                     log::info!("watch: connected (stream {gen})");
                 }
             }
-            voice::StreamEvent::Ping(_) => {}
+            voice::StreamEvent::Ping(ms) => {
+                if let Some(g) = self.go_live.as_mut().filter(|_| mine) {
+                    g.setup.ping = Some(ms);
+                } else if let Some(w) = self.watching.iter_mut().find(|w| w.gen == gen) {
+                    w.setup.ping = Some(ms);
+                }
+            }
             voice::StreamEvent::Changed { error } => {
                 let Some(g) = self.go_live.as_mut().filter(|_| mine) else { return };
                 let change = g.changing.take();
@@ -1389,7 +1402,6 @@ impl RustCord {
         let Some(w) = self.watching.iter().find(|w| w.streamer == streamer) else { return out };
         let (connected, size, tex, channel, muted) = (w.connected, w.size, w.frame.drawn(&ctx), w.channel, w.muted);
         let (zoom, cover, mut pan) = (w.zoom, w.cover, w.pan);
-        let stats = w.handle.as_ref().map(|h| h.stats()).unwrap_or_default();
         // Zoomed in, the picture can be dragged about (Discord's repositioning).
         let sense = if zoom > 1.0 { Sense::click_and_drag() } else { Sense::click() };
         let resp = ui.interact(rect, egui::Id::new(("watch_video", streamer.0)), sense);
@@ -1425,7 +1437,10 @@ impl RustCord {
             }
         }
         // Stream Info, top-left, while the pointer is on it (unless Stream Info Overlay is off).
-        if hovered && tex.is_some() && !small && !self.voice_ui.prefs.hide_stream_info {
+        if self.voice_ui.prefs.stream_statistics {
+            self.stream_overlay(ui, rect, Some(streamer));
+        } else if hovered && tex.is_some() && !small && !self.voice_ui.prefs.hide_stream_info {
+            let stats = self.watching.iter().find(|w| w.streamer == streamer).and_then(|w| w.handle.as_ref()).map(|h| h.stats()).unwrap_or_default();
             let rows = [
                 ("Video Codec:", if stats.codec.is_empty() { "H264".to_string() } else { stats.codec.to_string() }),
                 ("Resolution:", if stats.width > 0 { format!("{} x {}", stats.width, stats.height) } else { format!("{} x {}", size.0, size.1) }),
@@ -1493,11 +1508,11 @@ impl RustCord {
         self.set_call_fullscreen(on);
     }
 
-    /// `streamer`'s stream volume (0–2), applied at once; remembered for that
+    /// `streamer`'s stream volume (0–5), applied at once; remembered for that
     /// streamer and saved when `save` (the slider let go).
     pub fn set_watch_volume(&mut self, streamer: Id, v: f32, save: bool) {
         let Some(w) = self.watching.iter_mut().find(|w| w.streamer == streamer) else { return };
-        w.volume = v.clamp(0.0, 2.0);
+        w.volume = v.clamp(0.0, f32::from(voice::volume_limit()) / 100.0);
         if let Some(h) = &w.handle {
             h.set_volume(w.playback_volume());
         }
@@ -1559,7 +1574,7 @@ impl RustCord {
 
     /// The volume of `streamer`'s stream in percent, while you watch it.
     pub fn watched_stream_volume(&self, streamer: Id) -> Option<f32> {
-        self.watching.iter().find(|w| w.streamer == streamer).map(|w| w.volume * 100.0)
+        self.watching.iter().find(|w| w.streamer == streamer).map(|w| (w.volume * 100.0).clamp(0.0, f32::from(voice::volume_limit())))
     }
 
     /// Whether `streamer`'s stream is the one shown full screen.
@@ -1903,6 +1918,7 @@ impl RustCord {
         let mut preset = saved.stream_preset;
         let mut custom = voice::StreamQuality { max_height: saved.stream_resolution, fps: saved.stream_fps };
         let mut mute = saved.mute_stream_audio;
+        let mut presets_changed = false;
         let Some(pk) = self.share_picker.as_mut() else { return };
         if let Playing::Listing(rx) = &pk.playing {
             match rx.try_recv() {
@@ -2142,6 +2158,10 @@ impl RustCord {
                             .fold(0.0, f32::max);
                         ui.set_width((longest + 50.0).clamp(OPTIONS_MENU_WIDTH, 320.0));
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                        let resp = menu_submenu_row(ui, &t, crate::i18n::tr("Saved presets"), sub.is_some_and(|(s, _)| s == OptionsSub::Presets));
+                        if resp.hovered() || resp.clicked() {
+                            sub = Some((OptionsSub::Presets, resp.rect.top()));
+                        }
                         menu_heading(ui, &t, crate::i18n::tr("Stream Mode"));
                         for (value, detail) in modes {
                             let resp = menu_radio(ui, &t, crate::i18n::tr(preset_name(value)), detail.as_deref(), preset == value, false, None);
@@ -2179,9 +2199,9 @@ impl RustCord {
                 });
             let menu = menu.response.rect;
             let mut submenu = Rect::NOTHING;
-            let shown = |which: OptionsSub| if which == OptionsSub::Apps { PICKS_APPS && !mute } else { preset == PRESET_CUSTOM };
+            let shown = |which: OptionsSub| if which == OptionsSub::Apps { PICKS_APPS && !mute } else { which == OptionsSub::Presets || preset == PRESET_CUSTOM };
             if let Some((which, top)) = sub.filter(|(which, _)| shown(*which)) {
-                let sub_width = if which == OptionsSub::Apps { OPTIONS_APPS_WIDTH } else { OPTIONS_SUB_WIDTH };
+                let sub_width = if which == OptionsSub::Apps { OPTIONS_APPS_WIDTH } else if which == OptionsSub::Presets { 280.0 } else { OPTIONS_SUB_WIDTH };
                 if which == OptionsSub::Apps && matches!(pk.playing, Playing::Unlisted) {
                     // Asking the sound server takes a moment: off the UI thread.
                     let (tx, rx) = std::sync::mpsc::channel();
@@ -2204,6 +2224,9 @@ impl RustCord {
                         ui.set_width(sub_width);
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         match which {
+                            OptionsSub::Presets => {
+                                presets_changed = presets::menu(ui, &t, &mut self.voice_ui.prefs.saved_streams, &mut pk.preset_name, &mut preset, &mut custom, premium, tier);
+                            }
                             OptionsSub::Resolution => {
                                 for height in [720u32, 1080, 1440, 0] {
                                     let lock = needs(height, custom.fps);
@@ -2239,7 +2262,7 @@ impl RustCord {
         }
         let chosen = (preset, custom.max_height, custom.fps, mute);
         let prefs = &mut self.voice_ui.prefs;
-        if (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps, prefs.mute_stream_audio) != chosen {
+        if presets_changed || (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps, prefs.mute_stream_audio) != chosen {
             (prefs.stream_preset, prefs.stream_resolution, prefs.stream_fps, prefs.mute_stream_audio) = chosen;
             self.voice_ui.changed();
         }

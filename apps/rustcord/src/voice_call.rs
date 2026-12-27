@@ -4,6 +4,8 @@
 //! "Voice Connected" panel above the user panel (with its connection stats),
 //! and the Voice & Video preferences. The call view is in `ui/call.rs`.
 
+mod quality;
+
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::style::{bold_font, icon_font, rgba, Theme};
@@ -158,6 +160,8 @@ pub struct VoiceSession {
     pub pings: VecDeque<(Instant, u32)>,
     /// The connection stats popover is open.
     pub stats_open: bool,
+    alone_since: Option<Instant>,
+    quality: quality::Quality,
     /// When the call connected (the call view's timer).
     pub connected_at: Option<Instant>,
     /// Where connecting stands (`VoiceEvent::Progress`), shown while not connected.
@@ -180,6 +184,27 @@ fn bitrate_limit(premium_tier: u8, vip: bool) -> u32 {
         2 => 256_000,
         _ => 384_000,
     }
+}
+
+fn alone_remaining(since: &mut Option<Instant>, alone: bool, now: Instant) -> Option<Duration> {
+    if !alone {
+        *since = None;
+        return None;
+    }
+    let elapsed = now.saturating_duration_since(*since.get_or_insert(now));
+    Some(Duration::from_secs(300).saturating_sub(elapsed))
+}
+
+#[test]
+fn only_five_uninterrupted_minutes_alone_end_the_call() {
+    let mut since = None;
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    assert_eq!(alone_remaining(&mut since, true, at(0)), Some(Duration::from_secs(300)));
+    assert_eq!(alone_remaining(&mut since, true, at(299)), Some(Duration::from_secs(1)));
+    assert_eq!(alone_remaining(&mut since, false, at(300)), None);
+    assert_eq!(alone_remaining(&mut since, true, at(301)), Some(Duration::from_secs(300)));
+    assert_eq!(alone_remaining(&mut since, true, at(601)), Some(Duration::ZERO));
 }
 
 /// Signal colour for a ping, like Discord's: green, yellow from 150 ms, red from 300 ms.
@@ -356,8 +381,12 @@ pub struct VoicePrefs {
     pub output_name: Option<String>,
     /// Microphone volume, 0–100 %.
     pub input_volume: f32,
+    pub microphone_boost: f32,
     /// Speaker volume, 0–200 %.
     pub output_volume: f32,
+    pub voices_volume: f32,
+    pub streams_volume: f32,
+    pub leave_when_alone: bool,
     /// Input profile: Voice Isolation (noise suppression) or Studio (none).
     pub voice_isolation: bool,
     /// Input Profile → Custom's "Automatic Gain Control"; the other profiles decide it
@@ -376,9 +405,9 @@ pub struct VoicePrefs {
     pub automatic_sensitivity: Option<bool>,
     /// Chimes on mute, deafen, join and leave (Discord's "Sounds").
     pub sounds: bool,
-    /// "User Volume" per person (0–200 %), like Discord's right-click slider.
+    /// "User Volume" per person (0–500 %), like Discord's right-click slider.
     pub user_volumes: std::collections::HashMap<u64, f32>,
-    /// "Stream Volume" per streamer (0–200 %), kept for their next stream like Discord's.
+    /// "Stream Volume" per streamer (0–500 %), kept for their next stream like Discord's.
     pub stream_volumes: std::collections::HashMap<u64, f32>,
     /// Streamers whose stream plays silent for you (a stream's "Mute"), kept like the volume.
     pub stream_mutes: HashSet<u64>,
@@ -401,6 +430,7 @@ pub struct VoicePrefs {
     pub skip_hide_own_video_alert: bool,
     /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
     pub hide_stream_info: bool,
+    pub stream_statistics: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -438,6 +468,7 @@ pub struct VoicePrefs {
     /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
     /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
     pub stream_preset: u8,
+    pub saved_streams: Vec<crate::golive::presets::Preset>,
     /// Custom's Screen Resolution (720, 1080, 1440, or 0 for Source) and Frame Rate.
     pub stream_resolution: u32,
     pub stream_fps: u32,
@@ -485,7 +516,11 @@ impl Default for VoicePrefs {
             output_device: None,
             output_name: None,
             input_volume: 100.0,
+            microphone_boost: 0.0,
             output_volume: 100.0,
+            voices_volume: 100.0,
+            streams_volume: 100.0,
+            leave_when_alone: true,
             voice_isolation: true,
             automatic_gain_control: true,
             echo_cancellation: true,
@@ -505,6 +540,7 @@ impl Default for VoicePrefs {
             message_previews_off: Default::default(),
             skip_hide_own_video_alert: false,
             hide_stream_info: false,
+            stream_statistics: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
@@ -525,6 +561,7 @@ impl Default for VoicePrefs {
             video_hardware_acceleration: true,
             fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
+            saved_streams: Vec::new(),
             stream_resolution: 720,
             stream_fps: 30,
             mute_stream_audio: false,
@@ -660,7 +697,10 @@ impl VoicePrefs {
             input_device: self.input_device.clone(),
             output_device: self.output_device.clone(),
             input_volume: self.input_volume / 100.0,
+            microphone_boost: self.microphone_boost,
             output_volume: self.output_volume / 100.0,
+            voices: self.voices_volume / 100.0,
+            streams: self.streams_volume / 100.0,
             voice_isolation: self.voice_isolation,
             echo_cancellation: if self.custom_profile { self.echo_cancellation } else { self.voice_isolation },
             automatic_gain_control: if self.custom_profile { self.automatic_gain_control } else { self.voice_isolation },
@@ -897,6 +937,10 @@ impl VoiceUi {
 
     /// Someone's "User Volume" (percent, 100 unless changed).
     pub fn user_volume(&self, user: Id) -> f32 {
+        self.saved_volume(user).clamp(0.0, f32::from(voice::volume_limit()))
+    }
+
+    fn saved_volume(&self, user: Id) -> f32 {
         self.prefs.user_volumes.get(&user.0).copied().unwrap_or(100.0)
     }
 
@@ -912,12 +956,12 @@ impl VoiceUi {
         self.prefs.disabled_videos.contains(&user.0)
     }
 
-    /// What the call plays them at (0.0–2.0): their volume, or 0 while muted for you.
+    /// What the call plays them at (0.0–5.0): their volume, or 0 while muted for you.
     pub fn playback_gain(&self, user: Id) -> f32 {
         if self.locally_muted(user) {
             0.0
         } else {
-            self.user_volume(user) / 100.0
+            self.saved_volume(user) / 100.0
         }
     }
 }
@@ -950,6 +994,11 @@ impl RustCord {
     /// CALL_CREATE / CALL_UPDATE / CALL_DELETE: a call in one of your DMs.
     pub fn call_dispatch(&mut self, name: &str, d: &Value) {
         let Some(channel) = Id::from_value(&d["channel_id"]) else { return };
+        if name != "CALL_UPDATE" || d["ringing"].as_array().is_some_and(|r| !r.is_empty()) {
+            if let Some(v) = self.voice.as_mut().filter(|v| v.channel == channel) {
+                v.alone_since = None;
+            }
+        }
         if name == "CALL_DELETE" {
             log::info!("call: the call in {channel} ended");
             self.calls.remove(&channel);
@@ -1070,6 +1119,8 @@ impl RustCord {
                 speaking: HashSet::new(),
                 pings: VecDeque::new(),
                 stats_open: false,
+                alone_since: None,
+                quality: Default::default(),
                 connected_at: Some(now),
                 phase: "",
                 gateway_session: None,
@@ -1154,6 +1205,26 @@ impl RustCord {
         let ring = ring.filter(|c| *c != crate::audio::Cue::Ringing || self.prefs.quiet.calls || !self.prefs.quiet.now());
         let ring = ring.filter(|c| self.prefs.sounds_allowed() && (*c != crate::audio::Cue::Ringing || self.prefs.sound_ring) && !self.prefs.muted_cues.iter().any(|m| m == c.name()));
         self.audio.set_ring(ring, self.cue_volume());
+        self.check_alone();
+    }
+
+    fn check_alone(&mut self) {
+        let Some(v) = self.voice.as_mut().filter(|v| v.guild.is_none()) else { return };
+        // Only an active one-to-one call with a confirmed roster. CALL_DELETE
+        // removes the call, and declining a ring is a separate user action.
+        let eligible = self.voice_ui.prefs.leave_when_alone && v.connected && !v.dropped
+            && v.rejoin.is_none() && !v.leave_pending && self.ring_when_connected.is_none()
+            && self.store.channels.get(&v.channel).is_some_and(|c| c.kind == discord::model::channel_kind::DM)
+            && self.calls.get(&v.channel).is_some_and(|call| call.ringing.is_empty())
+            && self.store.me_id().is_some_and(|me| self.store.voice.get(&v.channel).is_some_and(|users| users.as_slice() == [me]));
+        match alone_remaining(&mut v.alone_since, eligible, Instant::now()) {
+            Some(Duration::ZERO) => {
+                self.leave_voice();
+                self.toast(crate::i18n::tr("RustCord left the call because you were alone for 5 minutes."), false);
+            }
+            Some(after) => self.ctx.request_repaint_after(after),
+            None => {}
+        }
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -1361,9 +1432,22 @@ impl RustCord {
         }
     }
 
+    // The audio worker caps saved values at playback, so switching the plugin
+    // off takes effect mid-call without losing the previous slider positions.
+    pub fn apply_audio_plugins(&self) {
+        use rencord::plugins::voice_effects;
+        let effects = self.rencord.enabled(voice_effects::ID).map(|p| voice_effects::options(&p.settings)).unwrap_or_default();
+        voice::set_voice_effects(voice::VoiceEffects {
+            eq: effects.eq, pitch: effects.pitch, echo: effects.echo, robot: effects.robot, radio: effects.radio,
+        });
+        use rencord::plugins::volume_booster::{ID, highest};
+        let limit = self.rencord.enabled(ID).map_or(200, |p| highest(&p.settings.text("highestVolume")));
+        voice::set_volume_limit(limit);
+    }
+
     /// Set someone's "User Volume" (percent); applied to the call at once, saved on `save`.
     pub fn set_user_volume(&mut self, user: Id, percent: f32, save: bool) {
-        let percent = percent.clamp(0.0, 200.0);
+        let percent = percent.clamp(0.0, f32::from(voice::volume_limit()));
         if (percent - 100.0).abs() < 0.5 {
             self.voice_ui.prefs.user_volumes.remove(&user.0);
         } else {
@@ -1482,6 +1566,8 @@ impl RustCord {
             speaking: HashSet::new(),
             pings: VecDeque::with_capacity(PING_HISTORY),
             stats_open: false,
+            alone_since: None,
+            quality: Default::default(),
             connected_at: None,
             phase: "",
             gateway_session: self.store.session_id.clone(),
@@ -1683,6 +1769,12 @@ impl RustCord {
         let my_session = self.store.session_id.clone();
         let mut moved = false;
         let Some(v) = self.voice.as_mut() else { return };
+        // A join and a leave can both arrive before the next frame.
+        if name == "VOICE_STATE_UPDATE" && Id::from_value(&d["channel_id"]) == Some(v.channel)
+            && Id::from_value(&d["user_id"]) != me
+        {
+            v.alone_since = None;
+        }
         match name {
             "VOICE_STATE_UPDATE" if Id::from_value(&d["user_id"]) == me => {
                 match own_voice_state(v.guild, v.channel, v.session_id.is_some(), my_session.as_deref(), d) {
@@ -1938,6 +2030,7 @@ impl RustCord {
                     v.speaking.remove(&user_id);
                 }
             }
+            voice::VoiceEvent::Quality { jitter_ms, loss } => v.quality.report(jitter_ms, loss),
             voice::VoiceEvent::Ping(ms) => {
                 v.ping = Some(ms);
                 if v.pings.len() >= PING_HISTORY {
@@ -2192,8 +2285,10 @@ impl RustCord {
     /// Discord's connection stats (click "Voice Connected"): ping over the last
     /// minutes, the voice server, average / last ping and the encryption.
     fn voice_stats_popover(&mut self, ctx: &egui::Context, t: &Theme, panel: Rect, status: Rect) {
-        let Some(v) = self.voice.as_ref() else { return };
-        let pings: Vec<(Instant, u32)> = v.pings.iter().copied().collect();
+        let Some(v) = self.voice.as_mut() else { return };
+        let region = self.calls.get(&v.channel).and_then(|c| c.region.as_deref())
+            .or_else(|| self.store.channels.get(&v.channel).and_then(|c| c.rtc_region.as_deref()));
+        let pings: Vec<_> = v.pings.iter().copied().filter(|(at, _)| at.elapsed() <= GRAPH_WINDOW).collect();
         let server = v.server.as_ref().map(|(_, e)| endpoint_name(e)).filter(|s| !s.is_empty());
         let (connected, encrypted, last) = (v.connected, v.encrypted, v.ping);
         let average = (!pings.is_empty()).then(|| pings.iter().map(|(_, ms)| u64::from(*ms)).sum::<u64>() / pings.len() as u64);
@@ -2210,12 +2305,18 @@ impl RustCord {
                     .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 20.0, spread: 0.0, color: Color32::from_black_alpha(120) })
                     .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
-                        ui.set_width(276.0);
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.set_width(292.0);
+                        egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 64.0).min(580.0).max(120.0)).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.label(RichText::new(crate::i18n::tr("Ping (ms)")).size(12.0).color(t.text_normal));
                         ping_graph(ui, t, &pings);
+                        v.quality.graphs(ui, t);
                         ui.add_space(10.0);
                         let title = server.unwrap_or_else(|| crate::i18n::tr("Voice server").into());
                         ui.label(RichText::new(title).font(bold_font(15.0)).color(t.header_primary));
+                        if let Some(region) = region {
+                            ui.label(region);
+                        }
                         ui.add_space(2.0);
                         let ms = |v: Option<u64>| v.map_or_else(|| "–".to_string(), |v| format!("{v} ms"));
                         for (name, value) in [(crate::i18n::tr("Average ping"), ms(average)), (crate::i18n::tr("Last ping"), ms(last.map(u64::from)))] {
@@ -2244,6 +2345,11 @@ impl RustCord {
                             ui.label(RichText::new(title).size(13.0).color(glyph_color));
                         });
                         ui.add(egui::Label::new(RichText::new(sub).size(12.0).color(t.text_muted)).wrap());
+                        ui.add_space(6.0);
+                        if let Some(command) = v.quality.compare(ui, t) {
+                            self.backend.send(command);
+                        }
+                        });
                     });
             });
         // Click elsewhere or Escape closes it (the status line toggles it itself).
@@ -2259,7 +2365,7 @@ impl RustCord {
 /// Ping over the last five minutes: a green line with a soft fill, ms on the
 /// right, clock times underneath.
 fn ping_graph(ui: &mut Ui, t: &Theme, pings: &[(Instant, u32)]) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 76.0), Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 8.0, t.bg_tertiary);
     let plot = Rect::from_min_max(rect.min + vec2(10.0, 10.0), rect.max - vec2(30.0, 22.0));

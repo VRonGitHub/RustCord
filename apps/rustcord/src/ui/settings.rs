@@ -654,7 +654,7 @@ const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 const SYSTEM_SECTIONS: &[&str] = if cfg!(any(windows, target_os = "linux")) { &["General", "Game Mode", "Custom Keybinds", "Default Keybinds"] } else { &["Game Mode", "Custom Keybinds", "Default Keybinds"] };
 
 /// Voice & Video's sections.
-const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Soundboard", "Advanced"];
+const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
 
 const NAV: &[(&str, &[Page])] = &[
     (
@@ -4200,6 +4200,45 @@ impl RustCord {
         }
     }
 
+    fn audio_mixer(&mut self, ui: &mut Ui, t: &Theme) {
+        let w = ui.available_width().min(420.0);
+        let prefs = &mut self.voice_ui.prefs;
+        let mut apply = false;
+        let mut save = false;
+        for (title, value) in [
+            ("Voices in calls", &mut prefs.voices_volume),
+            ("Streams you watch", &mut prefs.streams_volume),
+            ("Soundboard Volume", &mut prefs.soundboard_volume),
+        ] {
+            field_label(ui, t, title);
+            let r = volume_slider(ui, t, value, 100.0, w);
+            apply |= r.changed();
+            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            ui.add_space(12.0);
+        }
+        if save {
+            self.voice_ui.changed();
+        } else if apply {
+            self.voice_ui.apply();
+        }
+        field_label(ui, t, "Notification Volume");
+        let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
+        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+            self.save_prefs();
+        }
+        ui.add_space(12.0);
+        field_label(ui, t, "Videos, music and voice messages");
+        let mut media = if self.prefs.media_muted { 0.0 } else { self.prefs.media_volume * 100.0 };
+        let r = volume_slider(ui, t, &mut media, 100.0, w);
+        if r.changed() || r.drag_stopped() {
+            self.audio.mix_media(media / 100.0);
+            if let Some(video) = &mut self.video_player {
+                video.set_volume(media / 100.0);
+            }
+            self.remember_media_volume(!r.dragged());
+        }
+    }
+
     /// Voice & Video, like Discord's but only what matters: microphone and
     /// speaker (System Default follows Windows), their volumes, a mic test and
     /// the input profile. Everything applies to a call in progress at once.
@@ -4243,6 +4282,17 @@ impl RustCord {
                         self.voice_ui.apply();
                     }
                     save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    if input {
+                        ui.add_space(12.0);
+                        field_label(ui, t, "Microphone Boost");
+                        let r = level_slider(ui, t, &mut self.voice_ui.prefs.microphone_boost, 24.0, col, |db| {
+                            crate::i18n::trf("+{db} dB", &[("db", &db.round())])
+                        });
+                        if r.changed() {
+                            self.voice_ui.apply();
+                        }
+                        save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    }
                 });
             }
         };
@@ -4433,18 +4483,17 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(jump_id(), 1usize));
         }
 
-        section(ui, t, 4, "Soundboard");
-        field_label(ui, t, "Soundboard Volume");
-        let w = ui.available_width().min(420.0);
-        let r = volume_slider(ui, t, &mut self.voice_ui.prefs.soundboard_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-            self.voice_ui.changed();
-        }
-        note(ui, t, "Control how loud sounds are for you personally.");
-        ui.add_space(16.0);
+        section(ui, t, 4, "Audio Mixer");
+        self.audio_mixer(ui, t);
+
+        section(ui, t, 5, "Soundboard");
         self.entrance_sounds_setting(ui, t);
 
-        section(ui, t, 5, "Advanced");
+        section(ui, t, 6, "Advanced");
+        if let Some(on) = toggle_row(ui, t, "Leave calls when alone", "Disconnect after 5 minutes alone in a one-to-one DM call.", self.voice_ui.prefs.leave_when_alone) {
+            self.voice_ui.prefs.leave_when_alone = on;
+            self.voice_ui.changed();
+        }
         note(ui, t, "Voice and video calls are end-to-end encrypted (DAVE).");
         note(ui, t, crate::voice_call::STAGE_NOT_ENCRYPTED);
         if let Some(v) = toggle_row(
@@ -4490,6 +4539,10 @@ pub(super) fn field_label(ui: &mut Ui, t: &Theme, text: &str) {
 /// Discord's volume slider: a thin track filled in blurple up to a white
 /// knob, the percentage above the knob while you drag. Snaps to 100%.
 pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32) -> egui::Response {
+    level_slider(ui, t, value, max, width, |v| format!("{v:.0}%"))
+}
+
+fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, width: f32, label: impl Fn(f32) -> String) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(pos2(rect.left() + 5.0, rect.center().y - 4.0), pos2(rect.right() - 5.0, rect.center().y + 4.0));
     if let Some(p) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
@@ -4515,7 +4568,7 @@ pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, w
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if resp.dragged() {
-        let text = format!("{:.0}%", *value);
+        let text = label(*value);
         let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
         let bubble = Rect::from_center_size(pos2(x, rect.top() - 14.0), g.size() + vec2(12.0, 6.0));
         let layer = ui.ctx().layer_painter(egui::LayerId::new(Order::Tooltip, egui::Id::new("voice_volume_bubble")));
@@ -4525,7 +4578,7 @@ pub(super) fn volume_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, w
     if resp.dragged() {
         resp
     } else {
-        resp.on_hover_text(format!("{:.0}%", *value))
+        resp.on_hover_text(label(*value))
     }
 }
 

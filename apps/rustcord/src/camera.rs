@@ -406,6 +406,9 @@ impl RustCord {
         p.rect_filled(stage, 12.0, Color32::BLACK);
         let video = crate::golive::fit(stage, tex.size_vec2().x, tex.size_vec2().y);
         egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
+        if own {
+            self.stream_overlay(ui, stage, None);
+        }
         // Whose camera it is, bottom-left.
         let gid = self.viewport_channel().and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);
         let name = self
