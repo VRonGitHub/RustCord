@@ -172,9 +172,6 @@ impl RustCord {
         if custom_rpc_changed {
             self.custom_rpc_refresh();
         }
-        if self.plugin_search.window == Some("MessageLogger") {
-            self.message_log(ui.ctx());
-        }
     }
 
     /// Turn plugin number `i` on or off, with what hangs on it.
@@ -422,8 +419,11 @@ fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[S
         ui.label(RichText::new(tr("Settings")).font(bold_font(14.0)).color(t.header_secondary));
         ui.add_space(8.0);
         crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
-            if e.meta.id == "MessageLogger" && e.enabled && Button::secondary("Open message log").show(ui, t).clicked() {
-                super::message_log::open(ctx);
+            if e.meta.id == "MessageLogger" && e.enabled {
+                if Button::secondary("Open message log").show(ui, t).clicked() {
+                    super::message_log::open(ctx);
+                }
+                ui.add_space(8.0);
             }
             if e.meta.id == rencord::plugins::custom_rpc::ID {
                 custom_rpc_form(ui, t, i, e, words, asked);

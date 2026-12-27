@@ -6963,6 +6963,7 @@ impl eframe::App for RustCord {
         self.manage_players(ctx, frame);
         if !hibernated {
             self.settings_window(ctx);
+            self.message_log(ctx);
             self.keyboard_combos_ui(ctx);
             self.request_log_ui(ctx);
             self.spam_warnings_ui(ctx);

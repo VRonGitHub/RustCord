@@ -38,6 +38,7 @@ pub(super) enum Cmd {
     Plugin(&'static str, bool),
     /// One of Settings → System → Window Layouts.
     Layout(usize),
+    MessageLog,
     WhatsNew,
     CheckUpdates,
     Restart,
@@ -128,6 +129,9 @@ impl RustCord {
         add("Message Requests", home(), icon::MAIL, Cmd::Requests);
         add("Shop", home(), icon::SHOP, Cmd::Store(StorePage::Shop));
         add("Quests", home(), icon::BOLT, Cmd::Store(StorePage::Quests));
+        if self.rencord.enabled("MessageLogger").is_some() {
+            add("Message Log", "MessageLogger".into(), icon::MESSAGE, Cmd::MessageLog);
+        }
         for (name, base) in [("Dark", "dark"), ("Ash", "ash"), ("Onyx", "onyx"), ("Light", "light")] {
             if self.rencord.theme.base != base {
                 add(name, tr("Theme").to_string(), "appearance", Cmd::Theme(base));
@@ -240,6 +244,7 @@ impl RustCord {
                 }
             }
             Cmd::Layout(i) => self.use_window_layout(ctx, i),
+            Cmd::MessageLog => super::message_log::open(ctx),
             Cmd::WhatsNew => self.whats_new = true,
             Cmd::CheckUpdates => {
                 self.settings_tab = SettingsTab::About;

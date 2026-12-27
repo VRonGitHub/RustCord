@@ -4660,10 +4660,7 @@ impl RustCord {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());
                 ui.painter().rect_filled(rect, rounding, crate::style::overlay(0.06));
-                if super::vencord_extras::blurred(ui, rect) {
-                    ui.painter().rect_filled(rect, rounding, Color32::from_gray(58));
-                    ui.painter().add(super::media_stand_in(ui.ctx(), rect, rounding, a.placeholder.as_deref()));
-                } else {
+                if !super::vencord_extras::cover_blurred(ui, rect, rounding, a.placeholder.as_deref()) {
                     super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &picture_url(a, cw, ch)), rounding);
                 }
                 super::note_media(ui, &resp, if proxy.starts_with("bytes://") { proxy } else { &a.url }, &a.url);

@@ -13,6 +13,8 @@ use rencord::plugins::MessageLogger;
 struct Search {
     query: String,
     deleted: Option<bool>,
+    /// Just opened: typing goes to its search box.
+    fresh: bool,
 }
 
 const ID: &str = "message_log";
@@ -22,7 +24,7 @@ fn id() -> egui::Id {
 }
 
 pub(super) fn open(ctx: &Context) {
-    ctx.data_mut(|d| d.insert_temp(id(), Search::default()));
+    ctx.data_mut(|d| d.insert_temp(id(), Search { fresh: true, ..Default::default() }));
     // (Over the plugin's own window, which is at the same level.)
     ctx.move_to_top(LayerId::new(Order::Tooltip, egui::Id::new((ID, "dim"))));
 }
@@ -33,13 +35,20 @@ pub(super) fn is_open(ctx: &Context) -> bool {
 }
 
 impl RustCord {
-    pub(super) fn message_log(&mut self, ctx: &Context) {
+    pub(crate) fn message_log(&mut self, ctx: &Context) {
         let Some(mut search) = ctx.data(|d| d.get_temp::<Search>(id())) else { return };
         let Some(me) = self.store.me_id() else { return };
         let Some(entry) = self.rencord.enabled("MessageLogger") else { return };
         let plugin: &dyn std::any::Any = &*entry.plugin;
         let Some(log) = plugin.downcast_ref::<MessageLogger>() else { return };
         let t = &self.theme;
+        // (With the Enter that opened it still coming in, the box would let go again.)
+        if search.fresh && !ctx.input(|i| i.key_pressed(Key::Enter)) {
+            search.fresh = false;
+            ctx.memory_mut(|m| m.request_focus(id().with("query")));
+        } else if search.fresh {
+            ctx.request_repaint();
+        }
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut jump = None;
         let screen = ctx.screen_rect().size();

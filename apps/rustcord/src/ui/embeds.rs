@@ -459,11 +459,13 @@ impl RustCord {
             // later. It plays only if the clip can't.
             let video = e.video_url();
             let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-            let url = match video.as_deref() {
-                Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
-                _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
-            };
-            egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
+            if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {
+                let url = match video.as_deref() {
+                    Some(v) if !crate::video::failed(v) => crate::video::current_frame(ui.ctx(), v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                    _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
+                };
+                egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
+            }
             super::note_media(ui, &r, &e.gif_url().unwrap_or_else(|| still.clone()), e.url.as_deref().unwrap_or(&media.url));
             let id = r.id;
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -518,7 +520,7 @@ impl RustCord {
             self.report_player(ui, key, rect, rounding);
             return;
         }
-        if let Some(p) = &parts.poster {
+        if let Some(p) = parts.poster.as_ref().filter(|_| !super::vencord_extras::cover_blurred(ui, rect, rounding, None)) {
             super::paint_cover(ui, rect, p, Rounding::same(rounding));
         }
         let src = crate::embed_view::player_src(provider, &v.url);
@@ -639,7 +641,9 @@ impl RustCord {
                 bare = false;
             }
             None => {
-                if let Some(p) = poster {
+                if super::vencord_extras::cover_blurred(ui, rect, rounding, None) {
+                    bare = false;
+                } else if let Some(p) = poster {
                     let image = egui::Image::new(p).rounding(rounding);
                     let poll = image.load_for_size(ui.ctx(), rect.size());
                     bare = !matches!(poll, Ok(egui::load::TexturePoll::Ready { .. }));
@@ -1173,7 +1177,9 @@ impl RustCord {
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
             let shown = media_sized(ui, img, nw * cover, nh * cover);
-            super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
+            if !super::vencord_extras::cover_blurred(ui, r, rounding, img.placeholder.as_deref()) {
+                super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
+            }
             let resp = ui.interact(r, ui.id().with(("gallery", i, &img.url)), Sense::click());
             super::note_media(ui, &resp, &url, &img.url);
             let id = resp.id;
@@ -1304,7 +1310,9 @@ impl RustCord {
                     }
                     let url = media.best_url();
                     let (rect, r) = ui.allocate_exact_size(vec2(85.0, 85.0), Sense::click());
-                    egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
+                    if !super::vencord_extras::cover_blurred(ui, rect, 8.0, None) {
+                        egui::Image::new(super::chat_anim(ui, rect, &url)).rounding(8.0).paint_at(ui, rect);
+                    }
                     super::note_media(ui, &r, &url, &media.url);
                     if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         let size = media.width.zip(media.height).map(|(w, h)| (w as f32, h as f32));

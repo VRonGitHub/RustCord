@@ -15,9 +15,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// BlurNSFW: the pictures being drawn now are blurred until pointed at.
 static BLUR: AtomicBool = AtomicBool::new(false);
 
-/// Whether the picture at `rect` is blurred right now.
-pub(super) fn blurred(ui: &Ui, rect: Rect) -> bool {
-    BLUR.load(Ordering::Relaxed) && !eframe::pointer_over(ui, rect)
+/// BlurNSFW: when the picture at `rect` is blurred right now, that's drawn
+/// instead of it: Discord's tiny preview (`placeholder`), or grey without one.
+pub(super) fn cover_blurred(ui: &Ui, rect: Rect, rounding: impl Into<egui::Rounding>, placeholder: Option<&str>) -> bool {
+    if !BLUR.load(Ordering::Relaxed) || eframe::pointer_over(ui, rect) {
+        return false;
+    }
+    let rounding = rounding.into();
+    ui.painter().rect_filled(rect, rounding, Color32::from_gray(58));
+    ui.painter().add(super::media_stand_in(ui.ctx(), rect, rounding, placeholder));
+    true
 }
 
 /// The room UserVoiceShow's speaker takes after a name.

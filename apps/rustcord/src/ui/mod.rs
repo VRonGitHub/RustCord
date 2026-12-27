@@ -2131,9 +2131,7 @@ pub fn media_image(ui: &mut Ui, url: &str, size: egui::Vec2, rounding: f32, plac
     let url = chat_anim(ui, rect, url);
     let ready = matches!(egui::Image::new(url.as_str()).load_for_size(ui.ctx(), size), Ok(egui::load::TexturePoll::Ready { .. }));
     let fade = egui::Id::new(("media_fade", url.as_str()));
-    if ready && vencord_extras::blurred(ui, rect) {
-        ui.painter().rect_filled(rect, rounding, Color32::from_gray(58));
-        ui.painter().add(media_stand_in(ui.ctx(), rect, rounding, placeholder));
+    if ready && vencord_extras::cover_blurred(ui, rect, rounding, placeholder) {
         return resp;
     }
     if ready {
