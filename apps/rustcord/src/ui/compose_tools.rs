@@ -312,13 +312,13 @@ fn emoji_json(e: &PickedEmoji) -> Value {
 fn emoji_image(e: &PickedEmoji) -> String {
     match e {
         PickedEmoji::Unicode(s) => crate::emoji::twemoji_url(s),
-        PickedEmoji::Custom { id, animated, .. } => format!("https://cdn.discordapp.com/emojis/{id}.{}?size=48", if *animated { "gif" } else { "png" }),
+        PickedEmoji::Custom { id, animated, .. } => super::emoji_img(*id, *animated, 48),
     }
 }
 
 fn reaction_image(e: &discord::model::ReactionEmoji) -> Option<String> {
     match (e.id, e.name.as_deref()) {
-        (Some(id), _) => Some(format!("https://cdn.discordapp.com/emojis/{id}.{}?size=48", if e.animated { "gif" } else { "png" })),
+        (Some(id), _) => Some(super::emoji_img(id, e.animated, 48)),
         (None, Some(n)) if !n.is_empty() => Some(crate::emoji::twemoji_url(n)),
         _ => None,
     }

@@ -739,6 +739,9 @@ pub struct LocalPrefs {
     /// 1 on hover, 2 never), used from launch until your settings arrive:
     /// before, stickers played for the first seconds and then stopped.
     pub animate_stickers: u8,
+    /// The other two animation choices, also remembered until Discord replies.
+    pub animate_emoji: bool,
+    pub gif_auto_play: bool,
     /// The Nitro colour theme RustCord shows: None = your account's (as set in
     /// Discord), "none" = Discord's plain colours, "preset:<id>" = one of
     /// Discord's gradient presets, "rgb" = plain colours with an accent that
@@ -1109,6 +1112,8 @@ impl Default for LocalPrefs {
             ui_density: 1,
             toast_seconds: crate::ui::toast::DEFAULT_SECONDS,
             animate_stickers: 0,
+            animate_emoji: true,
+            gif_auto_play: true,
             experiments: Experiments::default(),
             trusted_domains: Vec::new(),
             invite_lookup_failures: Vec::new(),
@@ -1321,6 +1326,8 @@ pub fn apply_prefs(prefs: &LocalPrefs) {
     crate::diagnostics::set_debug(prefs.debug_logging);
     crate::dates::set_clock(prefs.clock());
     crate::spellcheck::ENABLED.store(prefs.spellcheck, Relaxed);
+    crate::ui::ANIMATE_EMOJI.store(prefs.animate_emoji && !prefs.high_performance, Relaxed);
+    crate::ui::GIF_AUTO_PLAY.store(prefs.gif_auto_play, Relaxed);
     crate::ui::STICKER_ANIM.store(sticker_animation(prefs.animate_stickers, prefs.high_performance), Relaxed);
 }
 
