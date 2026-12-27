@@ -1654,8 +1654,8 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let messages: Vec<Message> = if before.is_some() { Vec::new() } else { state.pins(channel, None).iter().filter_map(|v| Message::deserialize(v).ok()).collect() };
                 em.emit(Event::Pins { channel, before, result: Ok(discord::http::PinsPage { messages, last_pinned_at: None, has_more: false }) });
             }
-            Command::Search { query, filters, .. } => {
-                // The words and who wrote it; the other filters aren't modelled.
+            Command::Search { query, filters, channel, guild, dms } => {
+                // Honour the gallery's channel and media filters before paging.
                 let q = filters.content.to_lowercase();
                 let mut hits: Vec<Message> = state
                     .messages
@@ -1664,6 +1664,15 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     .unwrap_or_default()
                     .iter()
                     .filter_map(|v| Message::deserialize(v).ok())
+                    .filter(|m| guild.is_some() || dms || m.channel_id == channel)
+                    .filter(|m| filters.channel_id.is_empty() || filters.channel_id.contains(&m.channel_id))
+                    .filter(|m| filters.has.iter().all(|kind| match kind.as_str() {
+                        "image" => m.attachments.iter().any(|a| a.is_image()) || m.embeds.iter().any(|e| e.image.is_some() || e.kind.as_deref() == Some("image")),
+                        "video" => m.attachments.iter().any(|a| crate::video_player::is_video(&a.filename, a.content_type.as_deref())) || m.embeds.iter().any(|e| e.video.is_some()),
+                        "link" => m.content.contains("https://") || m.content.contains("http://"),
+                        "file" => !m.attachments.is_empty(),
+                        _ => true,
+                    }))
                     .filter(|m| filters.author_id.is_empty() || filters.author_id.contains(&m.author.id))
                     .collect();
                 // (Most Relevant: newest first, as nothing ranks the words here.)
