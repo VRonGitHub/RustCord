@@ -25,6 +25,7 @@ mod soundcloud;
 mod saved;
 mod sensitive;
 mod social_watch;
+mod spotifast;
 mod tray;
 mod typing_signal;
 mod voice_call;

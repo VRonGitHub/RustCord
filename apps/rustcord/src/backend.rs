@@ -1950,7 +1950,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::SpotifyPlay { track, position_ms } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
+                    let asked = std::time::Instant::now();
                     if let Err(e) = http.spotify_play(&track, position_ms).await {
+                        // Spotify won't start a song in Spotifast for
+                        // another app; Spotifast itself will.
+                        let at = position_ms + asked.elapsed().as_millis() as u64;
+                        if tokio::task::spawn_blocking(move || crate::spotifast::play(&track, at)).await.unwrap_or(false) {
+                            return;
+                        }
                         em.emit(Event::Error(crate::i18n::trf("Listen Along: {e}", &[("e", &format!("{e:#}"))])));
                     }
                 });
