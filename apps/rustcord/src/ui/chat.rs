@@ -1429,6 +1429,7 @@ pub(super) enum UploadAction {
     CancelCompression,
     Spoiler,
     Modify,
+    Preview,
     Remove,
 }
 
@@ -1436,7 +1437,12 @@ pub(super) enum UploadAction {
 /// (its button shows it).
 fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>, anonymise: Option<bool>) -> Option<UploadAction> {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
-    ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let (fill, border) = if u.is_image {
+        (t.bg_secondary.lerp_to_gamma(Color32::WHITE, 0.06), t.bg_secondary.lerp_to_gamma(t.text_normal, 0.32))
+    } else {
+        (t.bg_secondary, t.bg_tertiary)
+    };
+    ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, border));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
     if u.spoiler {
         ui.painter().rect_filled(preview, 4.0, spoiler_colors(t).0);
@@ -1483,6 +1489,8 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     let width = actions.len() as f32 * 32.0;
     let bar = Rect::from_min_size(pos2(rect.right() + 6.0 - width, rect.top() - 10.0), vec2(width, 32.0));
     ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let previewed = u.is_image && compression.is_none() && ui.interact(preview, egui::Id::new(("preview_upload", &u.uri)), Sense::click())
+        .on_hover_cursor(CursorIcon::ZoomIn).on_hover_text(crate::i18n::tr("Preview")).clicked();
     let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
     for (i, &(action, glyph, label)) in actions.iter().enumerate() {
         let cell = Rect::from_min_size(bar.min + vec2(i as f32 * 32.0, 0.0), vec2(32.0, 32.0));
@@ -1509,7 +1517,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
             picked = Some(action);
         }
     }
-    picked
+    picked.or_else(|| previewed.then_some(UploadAction::Preview))
 }
 
 /// CompressToFit over an attachment's preview: "Compressing…" with how far
@@ -1591,6 +1599,14 @@ impl RustCord {
             UploadAction::CancelCompression => self.cancel_compression(ch, i),
             UploadAction::Remove => self.remove_upload(ch, i),
             UploadAction::Spoiler => u.spoiler = !u.spoiler,
+            UploadAction::Preview => {
+                if let discord::model::UploadData::Memory(bytes) = &u.data {
+                    ctx.include_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()));
+                    self.viewer = Some(crate::features::MediaView {
+                        image: u.uri.clone(), link: u.uri.clone(), video: None, file: None, size: None,
+                    }.into());
+                }
+            }
             UploadAction::Modify => {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new(("upload_name", &u.uri))));
                 self.compose.upload_edit = Some(crate::features::UploadEdit {

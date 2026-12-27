@@ -146,6 +146,7 @@ impl RustCord {
         let mut more_button = Rect::NOTHING;
         // The message the pictures are from: its author and time at the top, Forward.
         let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
+        let pending = v.image.starts_with("bytes://upload/");
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
         let uri = v
@@ -224,13 +225,15 @@ impl RustCord {
             if v.file.is_some() && forwardable {
                 tools.push(Tool::Forward);
             }
-            if v.video.is_none() {
+            if !pending && v.video.is_none() {
                 tools.push(Tool::Save);
             }
             if http {
                 tools.push(Tool::Open);
             }
-            tools.push(Tool::More);
+            if !pending {
+                tools.push(Tool::More);
+            }
             let n = tools.len() as f32;
             let bar = Rect::from_min_size(pos2(grid.right() - 52.0 - (n * 32.0 + (n - 1.0) * 4.0 + 8.0), grid.top()), vec2(n * 32.0 + (n - 1.0) * 4.0 + 8.0, 40.0));
             ui.painter().rect_filled(bar, 12.0, SURFACE);
