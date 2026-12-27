@@ -430,6 +430,7 @@ pub struct VoicePrefs {
     pub skip_hide_own_video_alert: bool,
     /// Voice & Video "Stream Info Overlay" turned off: no Stream Info card on a hovered stream.
     pub hide_stream_info: bool,
+    pub stream_statistics: bool,
     /// Soundboard Volume (0–100 %): how loud sounds play for you.
     pub soundboard_volume: f32,
     /// How often you played each sound (the picker's "Frequently Used").
@@ -467,6 +468,7 @@ pub struct VoicePrefs {
     /// Go Live's Stream Mode, by Discord's preset numbers: 1 Gaming (smoother
     /// video), 2 Screenshare (clearer text), 3 Custom (golive.rs `PRESET_*`).
     pub stream_preset: u8,
+    pub saved_streams: Vec<crate::golive::presets::Preset>,
     /// Custom's Screen Resolution (720, 1080, 1440, or 0 for Source) and Frame Rate.
     pub stream_resolution: u32,
     pub stream_fps: u32,
@@ -538,6 +540,7 @@ impl Default for VoicePrefs {
             message_previews_off: Default::default(),
             skip_hide_own_video_alert: false,
             hide_stream_info: false,
+            stream_statistics: false,
             soundboard_volume: 100.0,
             sound_uses: Default::default(),
             push_to_talk: false,
@@ -558,6 +561,7 @@ impl Default for VoicePrefs {
             video_hardware_acceleration: true,
             fullscreen_fix: true,
             stream_preset: crate::golive::PRESET_GAMING,
+            saved_streams: Vec::new(),
             stream_resolution: 720,
             stream_fps: 30,
             mute_stream_audio: false,

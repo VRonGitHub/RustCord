@@ -932,6 +932,8 @@ pub struct StreamStats {
     pub engine: &'static str,
     /// Frames dropped / keyframes requested since start (diagnostics).
     pub dropped: u64,
+    /// Pictures decoded too late for presentation (watching only).
+    pub late: u64,
     pub keyframe_requests: u64,
 }
 

@@ -682,6 +682,9 @@ impl RustCord {
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
                 let rect = Rect::from_min_size(min, size);
                 let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+                if tile.screen {
+                    self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                }
                 if let Some(act) = tile_buttons(ui, rect, tile, names) {
                     tile_act = Some((tile.id, act));
                 }
@@ -706,6 +709,9 @@ impl RustCord {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
                     let rect = Rect::from_min_size(min, size);
                     let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+                    if tile.screen {
+                        self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                    }
                     if let Some(act) = tile_buttons(ui, rect, tile, names) {
                         tile_act = Some((tile.id, act));
                     }
