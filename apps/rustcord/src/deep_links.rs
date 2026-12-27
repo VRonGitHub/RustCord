@@ -264,7 +264,9 @@ pub mod mac {
         impl LinkListener {
             #[unsafe(method(openLink:withReply:))]
             fn open_link(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-                let link = event.paramDescriptorForKeyword(DIRECT_OBJECT).and_then(|d| d.stringValue()).map(|s| s.to_string());
+                // SAFETY: an AEKeyword is a u32; the answer is a descriptor or nil.
+                let direct: Option<Retained<NSAppleEventDescriptor>> = unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT] };
+                let link = direct.and_then(|d| d.stringValue()).map(|s| s.to_string());
                 if let (Some(link), Ok(mut left)) = (link, LEFT.lock()) {
                     *left = Some(link);
                     drop(left);
@@ -281,9 +283,10 @@ pub mod mac {
     /// for as soon as the app runs.
     pub fn listen() {
         let listener: Retained<LinkListener> = unsafe { msg_send![LinkListener::alloc(), init] };
+        let events = NSAppleEventManager::sharedAppleEventManager();
         // SAFETY: the method takes the two descriptors AppKit passes, and
         // the listener stays for as long as RustCord runs.
-        unsafe { NSAppleEventManager::sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID(&listener, sel!(openLink:withReply:), GET_URL, GET_URL) };
+        let _: () = unsafe { msg_send![&*events, setEventHandler: &*listener, andSelector: sel!(openLink:withReply:), forEventClass: GET_URL, andEventID: GET_URL] };
         std::mem::forget(listener);
     }
 

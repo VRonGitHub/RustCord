@@ -122,6 +122,12 @@ impl RustCord {
         }
         draft.push_str(url);
         draft.push(' ');
+        // The caret after it.
+        let end = eframe::egui::text::CCursor::new(draft.chars().count());
+        let id = eframe::egui::Id::new(("composer", channel.0));
+        let mut state = eframe::egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(eframe::egui::text::CCursorRange::one(end)));
+        state.store(&self.ctx, id);
         self.compose.focus_composer = true;
         true
     }

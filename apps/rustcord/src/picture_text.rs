@@ -231,7 +231,6 @@ mod system {
     use super::{Word, UNREADABLE};
     use eframe::egui::{pos2, Rect};
     use image::RgbaImage;
-    use objc2::rc::Retained;
     use objc2::{sel, AnyThread};
     use objc2_core_foundation::CGRect;
     use objc2_foundation::{NSArray, NSData, NSDictionary, NSObjectProtocol, NSRange};
