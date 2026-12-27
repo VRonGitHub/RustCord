@@ -590,8 +590,23 @@ pub(super) fn sticker_uri(ctx: &egui::Context, id: discord::model::Id, format: u
     still
 }
 
+fn sticker_motion(requested: bool, mode: u8, fast: bool, hovered: impl FnOnce() -> bool) -> bool {
+    mode != 2 && if fast { hovered() } else { requested }
+}
+
+#[test]
+fn fast_stickers_require_the_pointer_even_with_an_open_popout() {
+    assert!(!sticker_motion(true, 1, true, || false));
+    assert!(sticker_motion(false, 1, true, || true));
+    assert!(!sticker_motion(true, 2, true, || true));
+    assert!(sticker_motion(true, 0, false, || false));
+}
+
 /// Draw a sticker into `rect` (a faint tile until it has loaded).
 pub(super) fn paint_sticker(ui: &Ui, rect: egui::Rect, id: discord::model::Id, format: u8, play: bool, tint: Option<Color32>) {
+    // A popout or keyboard selection normally counts as interaction.
+    // In High Performance Mode only the picture under the pointer plays.
+    let play = sticker_motion(play, super::sticker_animation(), super::high_performance(), || eframe::pointer_over(ui, rect));
     match sticker_uri(ui.ctx(), id, format, rect.width(), play) {
         Some(uri) => {
             let img = egui::Image::new(uri).show_loading_spinner(false).maintain_aspect_ratio(true);
@@ -987,7 +1002,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
                 }
                 // (Cropped to fill the tile: decoded as wide as the tile, at least.)
                 let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width().max(rect.height())));
-                let frame = if autoplay { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
+                let frame = if autoplay || hot { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
                 paint_cover(ui, rect, frame.as_deref().unwrap_or(&still), rounding);
             }
             let shade = if i == 0 {
@@ -1327,7 +1342,7 @@ impl RustCord {
         });
         // Discord's "Play GIFs when Discord is focused" (and RustCord focused,
         // reduced motion off: `playing` checks those).
-        let autoplay = self.discord_setting("gif_auto_play", true);
+        let autoplay = super::GIF_AUTO_PLAY.load(Relaxed);
         let mut action = None;
         let mut played = Vec::new();
         {

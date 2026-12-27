@@ -3415,6 +3415,7 @@ impl RustCord {
             rows.push(row(None, "Remove from Favourites", true, true, DM_FAV_REMOVE));
         }
         rows.push(Row::Sep);
+        rows.push(row(Some(icon::DOWNLOAD), "Export chat…", false, true, 15));
         rows.push(row(Some(icon::ID), "Copy Channel ID", false, true, 5));
         let mut pick: Option<u16> = None;
         let mut rects = Vec::new();
@@ -3490,6 +3491,7 @@ impl RustCord {
                 let was_open = self.current_channel == Some(id) && !self.friends_open;
                 self.close_dm_channel(id, was_open);
             }
+            Some(15) => self.open_chat_export(id),
             Some(5) => ctx.copy_text(id.to_string()),
             Some(DM_UNMUTE) => self.mute_channel(id, None),
             Some(n) if n >= DM_GROUP => {

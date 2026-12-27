@@ -805,17 +805,15 @@ impl RustCord {
 
     /// Settings RustCord follows itself (animated emoji…).
     pub fn apply_discord_settings(&mut self) {
-        let fast = self.prefs.high_performance;
-        super::ANIMATE_EMOJI.store(self.discord_setting("animate_emoji", true) && !fast, std::sync::atomic::Ordering::Relaxed);
-        super::GIF_AUTO_PLAY.store(self.discord_setting("gif_auto_play", true), std::sync::atomic::Ordering::Relaxed);
-        // Sticker animations: kept for the next launch too (see LocalPrefs).
-        if let Some(n) = self.sticker_animation() {
-            let n = n.min(2) as u8;
-            super::STICKER_ANIM.store(crate::features::sticker_animation(n, fast), std::sync::atomic::Ordering::Relaxed);
-            if self.prefs.animate_stickers != n {
-                self.prefs.animate_stickers = n;
-                self.save_prefs();
-            }
+        // A partial settings response mustn't turn animations back on.
+        let emoji = self.discord_setting("animate_emoji", self.prefs.animate_emoji);
+        let gifs = self.discord_setting("gif_auto_play", self.prefs.gif_auto_play);
+        let stickers = self.sticker_animation().map_or(self.prefs.animate_stickers, |n| n.min(2) as u8);
+        if (emoji, gifs, stickers) != (self.prefs.animate_emoji, self.prefs.gif_auto_play, self.prefs.animate_stickers) {
+            self.prefs.animate_emoji = emoji;
+            self.prefs.gif_auto_play = gifs;
+            self.prefs.animate_stickers = stickers;
+            self.save_prefs();
         }
         // "Share my activity" may have changed (or just become known): games
         // and the detected one come or go with it (only sent when changed).
@@ -3043,10 +3041,13 @@ impl RustCord {
             self.save_prefs();
         }
         if ready {
-            self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when RustCord is focused", "", false, true);
-            self.discord_toggle(ui, t, "animate_emoji", "Play animated emojis", "", false, true);
+            if self.prefs.high_performance {
+                ui.label(RichText::new(crate::i18n::tr("High Performance Mode pauses GIFs and emoji. Stickers can only play on hover.")).color(t.text_muted));
+            }
+            self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when RustCord is focused", "When off, GIFs play only on hover.", false, self.prefs.gif_auto_play);
+            self.discord_toggle(ui, t, "animate_emoji", "Play animated emojis", "Applies to messages, reactions and the emoji picker.", false, self.prefs.animate_emoji);
             subheading(ui, t, "Play sticker animations");
-            let st = self.sticker_animation().unwrap_or(0);
+            let st = u64::from(self.prefs.animate_stickers);
             for (n, title, desc) in [
                 (0u64, "Always animate", ""),
                 (1, "Animate on interaction", "On the desktop client, stickers will animate on hover or focus. On mobile clients, stickers will animate on long-press."),

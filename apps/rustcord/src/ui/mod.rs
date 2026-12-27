@@ -4,6 +4,9 @@ mod badge_notice;
 mod call;
 pub(crate) mod call_popout;
 mod chat;
+mod code_view;
+mod conversation;
+pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;
 pub mod emoji_frecency;
@@ -43,6 +46,8 @@ pub mod message_motion;
 pub mod press;
 mod popups;
 mod media_viewer;
+mod gallery;
+mod chat_export;
 pub mod process_viewer;
 mod profile;
 pub use profile::ReplySource;
@@ -755,6 +760,8 @@ impl RustCord {
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
+        self.code_window(ctx);
+        self.chat_export_ui(ctx);
         if self.call_popout.is_none() {
             self.camera_confirm_ui(ctx);
         }
@@ -1169,7 +1176,7 @@ fn anim_if(url: &str, play: bool) -> String {
         }
     } else {
         // (The same file the player fetches: one download for both.)
-        format!("{base}#still")
+        format!("{}#still", crate::video::clip_key(base))
     };
     if !play {
         return still;
@@ -3558,7 +3565,7 @@ mod animation_url_tests {
         );
         assert_eq!(
             anim_if("https://example.com/a.gif", false),
-            "https://example.com/a.gif#still"
+            "https://example.com/a.gif?#still"
         );
     }
 }
@@ -3997,6 +4004,7 @@ mod gif_auto_play_tests {
 
     #[test]
     fn a_gif_that_does_not_play_shows_its_first_frame() {
+        assert_eq!(anim_if("https://example.org/a.gif", false), "https://example.org/a.gif?#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
     }

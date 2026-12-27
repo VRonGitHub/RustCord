@@ -84,6 +84,7 @@ pub enum UiAction {
     RunPlugin { channel: Id, msg: Id, plugin: usize, action: &'static str },
     /// Hide the Translate plugin's translation of a message.
     DismissTranslation(Id),
+    VisibleText(Id, Vec<Id>),
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
     /// The full profile, opened on one of its tabs (`profile::TAB_*`).
@@ -94,6 +95,7 @@ pub enum UiAction {
     View(crate::features::MediaView),
     /// A message's pictures in the viewer, open on the one clicked.
     ViewMany(crate::features::Viewer),
+    ExpandCode(String, String),
     /// A GIF's star in a message: favourite it (`add`), or unfavourite it.
     FavoriteGif { gif: discord::settings_proto::FavoriteGif, add: bool },
     /// The pointer reached a GIF's star: load the favourites if they aren't yet.
@@ -610,6 +612,31 @@ pub(super) fn pill_colors(t: &crate::style::Theme, color: u32) -> (Color32, Colo
     (fg, a(t.accent, 0.24))
 }
 
+/// Character offsets, like the emoji and mention runs. Keep the marker
+/// editable and don't style examples inside fenced code.
+fn subtext_runs(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    if !text.contains("-# ") {
+        return runs;
+    }
+    let mut start = 0;
+    let mut fenced = false;
+    for line in text.split_inclusive('\n') {
+        let end = start + line.chars().count();
+        if !fenced && line.starts_with("-# ") {
+            runs.push(start..end);
+        }
+        fenced ^= line.matches("```").count() % 2 != 0;
+        start = end;
+    }
+    runs
+}
+
+#[test]
+fn subtext_only_at_line_starts_outside_code() {
+    assert_eq!(subtext_runs("é -# x\n-# 🎵\na\n```\n-# b\n```\n-# "), [7..12, 27..30]);
+}
+
 /// Message-box layout: normal text; for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]);
 /// and each mention pill in its colour, with room for its padding (its
@@ -631,6 +658,9 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
     let pills = composer_pills(text, picked, &emoji);
     // Runs end at every emoji's and pill's edges.
     let mut cuts: Vec<usize> = emoji.iter().map(|&(s, n, _)| [s, s + n]).chain(pills.iter().map(|&(s, n, _)| [s, s + n])).flatten().collect();
+    let small = subtext_runs(text);
+    cuts.extend(small.iter().flat_map(|r| [r.start, r.end]));
+    let mut small = small.iter().peekable();
     cuts.push(chars.len());
     cuts.sort_unstable();
     cuts.dedup();
@@ -648,7 +678,17 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
             let format = egui::TextFormat { font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
             job.append(&run, pad(i), format);
         } else {
-            job.append(&run, pad(i), normal.clone());
+            while small.peek().is_some_and(|r| r.end <= i) {
+                small.next();
+            }
+            let mut style = normal.clone();
+            if small.peek().is_some_and(|r| r.contains(&i)) {
+                style.font_id.size *= 0.875;
+                if color != Color32::TRANSPARENT {
+                    style.color = t.text_muted;
+                }
+            }
+            job.append(&run, pad(i), style);
         }
         i = end;
     }
@@ -1014,7 +1054,7 @@ pub(super) fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
 }
 
 /// The viewer for an image attachment, at a size that fits a big window.
-fn attachment_view(a: &Attachment) -> crate::features::MediaView {
+pub(super) fn attachment_view(a: &Attachment) -> crate::features::MediaView {
     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
     let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
@@ -1395,6 +1435,7 @@ pub(super) enum UploadAction {
     CancelCompression,
     Spoiler,
     Modify,
+    Preview,
     Remove,
 }
 
@@ -1402,7 +1443,12 @@ pub(super) enum UploadAction {
 /// (its button shows it).
 fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, compression: Option<crate::compress::Control>, anonymise: Option<bool>) -> Option<UploadAction> {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
-    ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let (fill, border) = if u.is_image {
+        (t.bg_secondary.lerp_to_gamma(Color32::WHITE, 0.06), t.bg_secondary.lerp_to_gamma(t.text_normal, 0.32))
+    } else {
+        (t.bg_secondary, t.bg_tertiary)
+    };
+    ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, border));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
     if u.spoiler {
         ui.painter().rect_filled(preview, 4.0, spoiler_colors(t).0);
@@ -1449,6 +1495,8 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     let width = actions.len() as f32 * 32.0;
     let bar = Rect::from_min_size(pos2(rect.right() + 6.0 - width, rect.top() - 10.0), vec2(width, 32.0));
     ui.painter().rect(bar, 6.0, t.bg_primary, Stroke::new(1.0_f32, t.bg_tertiary));
+    let previewed = u.is_image && compression.is_none() && ui.interact(preview, egui::Id::new(("preview_upload", &u.uri)), Sense::click())
+        .on_hover_cursor(CursorIcon::ZoomIn).on_hover_text(crate::i18n::tr("Preview")).clicked();
     let mut picked = compression.and_then(|c| compression_overlay(ui, t, &u.uri, preview, c));
     for (i, &(action, glyph, label)) in actions.iter().enumerate() {
         let cell = Rect::from_min_size(bar.min + vec2(i as f32 * 32.0, 0.0), vec2(32.0, 32.0));
@@ -1475,7 +1523,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
             picked = Some(action);
         }
     }
-    picked
+    picked.or_else(|| previewed.then_some(UploadAction::Preview))
 }
 
 /// CompressToFit over an attachment's preview: "Compressing…" with how far
@@ -1557,10 +1605,21 @@ impl RustCord {
             UploadAction::CancelCompression => self.cancel_compression(ch, i),
             UploadAction::Remove => self.remove_upload(ch, i),
             UploadAction::Spoiler => u.spoiler = !u.spoiler,
+            UploadAction::Preview => {
+                if let discord::model::UploadData::Memory(bytes) = &u.data {
+                    ctx.include_bytes(u.uri.clone(), egui::load::Bytes::Shared(bytes.clone()));
+                    self.viewer = Some(crate::features::MediaView {
+                        image: u.uri.clone(), link: u.uri.clone(), video: None, file: None, size: None,
+                    }.into());
+                }
+            }
             UploadAction::Modify => {
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new(("upload_name", &u.uri))));
+                let picture = super::picture_editor::Editor::open(ctx, u);
+                if picture.is_none() {
+                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("upload_name", &u.uri))));
+                }
                 self.compose.upload_edit = Some(crate::features::UploadEdit {
-                    channel: ch, uri: u.uri.clone(), name: u.name.clone(),
+                    picture, channel: ch, uri: u.uri.clone(), name: u.name.clone(),
                     description: u.description.clone(), spoiler: u.spoiler,
                 });
             }
@@ -1924,6 +1983,15 @@ impl RustCord {
                         ui.add_space(4.0);
                         do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && super::search::asks_something(&self.search_input);
                         search_bar = Some((sr, key_pick));
+                        self.translation_header(ui, ch);
+                        let gallery = self.search.is_some() && self.search_sent.as_ref().is_some_and(|s| s.gallery.is_some() && s.channel == ch);
+                        if header_icon(ui, &t, icon::FOLDER, gallery, crate::i18n::tr("Media, files and links")).clicked() {
+                            if gallery {
+                                self.close_gallery();
+                            } else {
+                                self.open_gallery(ch, super::gallery::Tab::Images, 0);
+                            }
+                        }
                         if channel.guild_id.is_some() {
                             if thread {
                                 self.thread_options(ui, ch);
@@ -2442,6 +2510,7 @@ impl RustCord {
                 self.ctx.copy_text(text);
             }
             UiAction::RunPlugin { channel, msg, plugin, action } => self.run_plugin_action(channel, msg, plugin, action),
+            UiAction::VisibleText(ch, ids) => self.translate_visible(ch, ids),
             UiAction::DismissTranslation(msg) => self.translator.dismiss(msg),
             UiAction::HideNewBar(ch) => {
                 if let Some(n) = self.new_since.as_mut().filter(|n| n.channel == ch) {
@@ -2618,6 +2687,7 @@ impl RustCord {
                 }
             }
             UiAction::ViewMany(v) => self.viewer = Some(v),
+            UiAction::ExpandCode(lang, code) => self.text_previews.code = Some(super::code_view::Code::new(lang, code)),
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor, fake } => self.open_sticker_popout(sticker, channel, message, anchor, fake),
             UiAction::OpenEmoji { emoji, message, anchor } => self.open_emoji_popout(emoji, message, anchor),
@@ -3257,6 +3327,8 @@ impl RustCord {
                 ui.set_width(ui.available_width());
                 let width = ui.available_width().round();
                 let origin = ui.max_rect().top();
+                let watching = self.translator.conversation.watching(ch);
+                let mut visible = Vec::new();
                 // Taken out and put back at the end of the list: one map for
                 // the channel, not a copy of it every frame.
                 let (cached_w, mut heights) = ui
@@ -3526,6 +3598,11 @@ impl RustCord {
                         }
                     }
                     pad_to_whole(ui, origin);
+                    if watching && visible.len() < 96 && start - origin < viewport.bottom() && ui.cursor().top() - origin > viewport.top()
+                        && !m.content.is_empty() && !m.meta.deleted && !m.meta.pending && !m.meta.failed && matches!(m.kind, 0 | 19)
+                        && editing.as_ref().is_none_or(|e| e.msg != m.id) {
+                        visible.push(m.id);
+                    }
                     if jump_here {
                         // Discord's brief highlight on the message you jumped to.
                         let since = jump.filter(|j| j.2).map_or(0.0, |(_, at, _)| now - at);
@@ -3670,6 +3747,9 @@ impl RustCord {
                 let at_bottom = before.is_none_or(|h| viewport.bottom() >= h + fill - 12.0);
                 if at_bottom && before.is_none_or(|h| (h - content_h).abs() > 0.5) {
                     ui.ctx().request_discard("chat height changed");
+                }
+                if watching {
+                    actions.push(UiAction::VisibleText(ch, visible));
                 }
                 super::selection::finish(ui, ch.0, list_rect);
             });
@@ -5694,6 +5774,7 @@ impl RustCord {
                     paint_composer_pills(ui, t, pills, &out, &es.text, picked);
                     keep_caret_off_atoms(ui, id, &mut out, &es.text, picked, caret_before.map(|r| r.primary.index));
                     paint_composer_emoji(ui, &out, &es.text, &|_| egui::Vec2::ZERO);
+                    super::format_bar::floating(ui, &out, id, &mut es.text, usize::MAX);
                     if es.focus {
                         out.response.request_focus();
                         es.focus = false;
@@ -6284,9 +6365,16 @@ impl RustCord {
                             // Discord's box: 90 % of the text column, at most half
                             // the window (50vw), border and padding included.
                             ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
-                            let job = code_job(t, &lang, &code, 18.0, Some(ui.available_width()));
+                            let preview = super::code_view::preview(code);
+                            let job = code_job(t, lang, preview, 18.0, Some(ui.available_width()));
                             let id = egui::Id::new(("message_code", m.id.0, block_index, &code));
                             super::selection::text_label(ui, job, id, m.id.0, None, true);
+                            if preview.len() < code.len() {
+                                ui.add_space(6.0);
+                                if ui.link(crate::i18n::tr("Expand")).clicked() {
+                                    actions.push(UiAction::ExpandCode(lang.clone(), code.clone()));
+                                }
+                            }
                         });
                 }
                 Block::Line { kind, inlines } => {
@@ -6313,7 +6401,7 @@ impl RustCord {
                         LineKind::Heading(1) => (24.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(2) => (20.0, if forced { color } else { t.header_primary }),
                         LineKind::Heading(_) => (text_px(), if forced { color } else { t.header_primary }),
-                        LineKind::Subtext => (14.0, if forced { color } else { t.text_muted }),
+                        LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.text_muted }),
                         _ => (base, color),
                     };
                     if edited_inline && block_index == last {
