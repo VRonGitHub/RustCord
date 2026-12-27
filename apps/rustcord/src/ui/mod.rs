@@ -47,6 +47,7 @@ pub mod press;
 mod popups;
 mod media_viewer;
 mod gallery;
+mod chat_export;
 pub mod process_viewer;
 mod profile;
 pub use profile::ReplySource;
@@ -755,6 +756,7 @@ impl RustCord {
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
         self.code_window(ctx);
+        self.chat_export_ui(ctx);
         if self.call_popout.is_none() {
             self.camera_confirm_ui(ctx);
         }
