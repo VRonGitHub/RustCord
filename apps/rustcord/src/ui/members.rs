@@ -788,7 +788,7 @@ impl RustCord {
 
     /// A search result: the message with its attachments and embeds, as in
     /// the chat.
-    fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
+    pub(super) fn message_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> egui::Response {
         let t = &self.theme;
         Frame::none()
             .fill(t.bg_primary)
@@ -836,6 +836,10 @@ impl RustCord {
 
     /// Search results panel (replaces the member list while open).
     pub fn search_panel(&mut self, ui: &mut Ui) {
+        if let Some((sent, tab)) = self.search_sent.as_ref().and_then(|s| Some((s.clone(), s.gallery?))) {
+            self.gallery_panel(ui, sent, tab);
+            return;
+        }
         let t = self.theme.clone();
         let Some((query, result)) = self.search.clone() else { return };
         let in_dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).is_some_and(|c| c.guild_id.is_none());

@@ -39,7 +39,7 @@ fn media_url(m: &EmbedMedia) -> String {
 /// often a few megapixels: megabytes to download, 10+ MB decoded, and as
 /// much again on the GPU, for a picture drawn 400 px (or 80 px) wide.
 /// GIFs keep their own file (so they play), as does anything not on the proxy.
-fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
+pub(super) fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
     media_sized_at(ui.ctx().pixels_per_point(), m, w, h)
 }
 
@@ -141,7 +141,7 @@ impl<'a> Parts<'a> {
 }
 
 /// Is this embed's link inside a `||spoiler||` of the message?
-fn spoilered(m: &Message, e: &Embed) -> bool {
+pub(super) fn spoilered(m: &Message, e: &Embed) -> bool {
     let Some(url) = e.url.as_deref().filter(|u| !u.is_empty()) else { return false };
     let bare = url.trim_end_matches('/');
     m.content.split("||").skip(1).step_by(2).any(|inside| inside.contains(bare))

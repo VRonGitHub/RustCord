@@ -15,6 +15,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Order, Rec
 /// A search as it was sent, so a page or another order can ask again.
 #[derive(Clone)]
 pub struct SearchSent {
+    pub(super) gallery: Option<super::gallery::Tab>,
     pub guild: Option<Id>,
     pub channel: Id,
     /// Across all your DMs.
@@ -57,7 +58,7 @@ impl RustCord {
     pub(crate) fn run_search(&mut self, guild: Option<Id>, channel: Id, dms: bool, query: String, mut filters: SearchQuery) {
         filters.sort = self.search_sort;
         filters.offset = 0;
-        self.send_search(SearchSent { guild, channel, dms, filters, total: None }, query);
+        self.send_search(SearchSent { guild, channel, dms, filters, total: None, gallery: None }, query);
     }
 
     /// The search showing, again: `offset` results in, in the order `sort`.
@@ -100,7 +101,7 @@ impl RustCord {
         }
     }
 
-    fn send_search(&mut self, sent: SearchSent, query: String) {
+    pub(super) fn send_search(&mut self, sent: SearchSent, query: String) {
         self.stop_search_players();
         self.search = Some((query.clone(), None));
         self.backend.send(crate::backend::Command::Search { guild: sent.guild, channel: sent.channel, dms: sent.dms, query, filters: sent.filters.clone() });

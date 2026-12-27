@@ -46,6 +46,7 @@ pub mod message_motion;
 pub mod press;
 mod popups;
 mod media_viewer;
+mod gallery;
 pub mod process_viewer;
 mod profile;
 pub use profile::ReplySource;

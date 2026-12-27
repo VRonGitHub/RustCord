@@ -1050,7 +1050,7 @@ pub(super) fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
 }
 
 /// The viewer for an image attachment, at a size that fits a big window.
-fn attachment_view(a: &Attachment) -> crate::features::MediaView {
+pub(super) fn attachment_view(a: &Attachment) -> crate::features::MediaView {
     let natural = (a.width.unwrap_or(1200) as f32, a.height.unwrap_or(800) as f32);
     let (vw, vh) = fit(natural.0, natural.1, 1600.0, 1000.0);
     let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
@@ -1970,6 +1970,14 @@ impl RustCord {
                         do_search = search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.search_input.trim().is_empty();
                         search_bar = Some((sr, key_pick));
                         self.translation_header(ui, ch);
+                        let gallery = self.search.is_some() && self.search_sent.as_ref().is_some_and(|s| s.gallery.is_some() && s.channel == ch);
+                        if header_icon(ui, &t, icon::FOLDER, gallery, crate::i18n::tr("Media, files and links")).clicked() {
+                            if gallery {
+                                self.close_gallery();
+                            } else {
+                                self.open_gallery(ch, super::gallery::Tab::Images, 0);
+                            }
+                        }
                         if channel.guild_id.is_some() {
                             if thread {
                                 self.thread_options(ui, ch);
