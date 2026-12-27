@@ -447,12 +447,14 @@
       navigator.clipboard.writeText(code.textContent.trim()).then(() => {
         button.classList.add("done");
         button.setAttribute("aria-label", page.dataset.textCopied);
-        button.querySelector("use").setAttribute("href", "/icons.svg#check");
+        const icon = button.querySelector("use");
+        const show = (name) => icon.setAttribute("href", icon.getAttribute("href").replace(/#.*/, `#${name}`));
+        show("check");
         clearTimeout(button.reset);
         button.reset = setTimeout(() => {
           button.classList.remove("done");
           button.setAttribute("aria-label", page.dataset.textCopy);
-          button.querySelector("use").setAttribute("href", "/icons.svg#copy");
+          show("copy");
         }, 1600);
       });
     });

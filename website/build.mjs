@@ -592,7 +592,8 @@ async function main() {
         },
       };
       context.raw.content = render(template, context);
-      const html = render(layout, context);
+      // Every icon's link gets the file's version too, so a new icon is there at once.
+      const html = render(layout, context).replaceAll('"/icons.svg#', `"/icons.svg?v=${assets("/icons.svg")}#`);
 
       const out = page.path === "/" ? "index.html" : `${page.path.slice(1)}.html`;
       const target = join(DIST, locale.path, out);
