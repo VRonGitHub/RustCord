@@ -279,7 +279,7 @@ pub(super) fn code_job(t: &crate::style::Theme, lang: &str, code: &str, line_hei
 }
 
 /// Discord's code background: its blurple at 12 %.
-fn code_fill() -> Color32 {
+pub(super) fn code_fill() -> Color32 {
     crate::style::rgba(130, 142, 236, 32)
 }
 
@@ -481,17 +481,6 @@ pub(super) fn emoji_names(text: &str) -> String {
         }
     }
     out
-}
-
-/// A quoted message's line cut to what could fit on a wide screen (it's
-/// measured every frame), never inside a custom emoji.
-fn clip_quote(mut text: String) -> String {
-    let Some((mut end, _)) = text.char_indices().nth(400) else { return text };
-    if let Some(open) = text[..end].rfind('<').filter(|open| !text[*open..end].contains('>')) {
-        end = open;
-    }
-    text.truncate(end);
-    text
 }
 
 /// `<:name:id>` / `<a:name:id>` at the start of `chars`: (length, ID, animated).
@@ -784,7 +773,7 @@ fn paint_composer_pills(ui: &Ui, t: &crate::style::Theme, slot: egui::layers::Sh
 }
 
 /// `text` with the code of every server invite link replaced by dots.
-fn mask_invites(text: &str) -> String {
+pub(super) fn mask_invites(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     loop {
@@ -955,7 +944,18 @@ pub(super) fn reply_placeholder(r: &Message) -> Option<&'static str> {
     if !r.content.trim().is_empty() && !link_only_media(r) && !media_link(&r.content) {
         return None;
     }
-    Some(if r.attachments.is_empty() && r.embeds.is_empty() && !r.sticker_items.is_empty() { crate::i18n::tr("Click to see sticker") } else { crate::i18n::tr("Click to see attachment") })
+    if r.poll.is_some() {
+        return None;
+    }
+    Some(crate::i18n::tr(if !r.sticker_items.is_empty() {
+        "Click to see sticker"
+    } else if r.interaction_metadata.is_some() {
+        "Click to see command"
+    } else if r.is_components_v2() {
+        "Click to see message"
+    } else {
+        "Click to see attachment"
+    }))
 }
 
 /// `who` is the author as the channel names them (server or friend nickname).
@@ -1308,7 +1308,7 @@ fn role_chip(ui: &mut Ui, t: &crate::style::Theme, glyph: Option<&str>, text: St
 }
 
 /// One piece of a channel or message link drawn as a mention.
-enum LinkPiece {
+pub(super) enum LinkPiece {
     /// A server: its icon and name.
     Server(Option<String>, String),
     /// A channel: its icon and name (in italics when it's unknown).
@@ -4886,7 +4886,7 @@ impl RustCord {
     /// for a message in it; in another server, the server first; a post in a
     /// forum, the forum and the post). None: as a plain link (a server
     /// RustCord doesn't know, a category).
-    fn link_pieces(&self, m: &Message, guild: Option<Id>, channel: Id, message: Option<Id>) -> Option<Vec<LinkPiece>> {
+    pub(super) fn link_pieces(&self, m: &Message, guild: Option<Id>, channel: Id, message: Option<Id>) -> Option<Vec<LinkPiece>> {
         let here = self.guild_of(m);
         let server = |g: Id| self.store.guilds.get(&g).map(|s| LinkPiece::Server(s.guild.icon_url(32), s.guild.name.chars().take(32).collect()));
         let named = |c: &Channel| LinkPiece::Channel(super::channel_icon(c.kind), self.store.label(c), false);
@@ -4918,7 +4918,7 @@ impl RustCord {
     }
 
     /// The message's server (history messages don't say; their channel does).
-    fn guild_of(&self, m: &Message) -> Option<Id> {
+    pub(super) fn guild_of(&self, m: &Message) -> Option<Id> {
         m.guild_id.or_else(|| self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id))
     }
 
@@ -5006,12 +5006,6 @@ impl RustCord {
     /// `<@id>`, `<#id>`, `<@&id>` and `<:emoji:id>` as plain text: @name,
     /// #channel, @role, :emoji:.
     pub(crate) fn plain_mentions(&self, m: &Message, text: &str) -> String {
-        emoji_names(&self.named_mentions(m, text))
-    }
-
-    /// [`plain_mentions`](Self::plain_mentions) with custom emoji left as
-    /// `<:name:id>`, for a line that draws them as pictures ([`super::emoji_line`]).
-    pub(crate) fn named_mentions(&self, m: &Message, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
         while let Some(start) = rest.find('<') {
@@ -5041,18 +5035,22 @@ impl RustCord {
             rest = &tail[end + 1..];
         }
         out.push_str(rest);
-        out
+        emoji_names(&out)
     }
 
     /// Is this spoiler open: clicked, or "Show spoiler content" says so
     /// (always, or on servers you moderate).
     pub(super) fn spoiler_shown(&self, key: (Id, usize)) -> bool {
-        self.revealed.contains(&key)
-            || match super::SPOILERS.load(std::sync::atomic::Ordering::Relaxed) {
-                2 => true,
-                1 => self.current_guild.is_some_and(|g| self.store.has_perm(g, 1 << 13)),
-                _ => false,
-            }
+        self.revealed.contains(&key) || self.spoilers_open()
+    }
+
+    /// "Show spoiler content" opens every spoiler here.
+    pub(super) fn spoilers_open(&self) -> bool {
+        match super::SPOILERS.load(std::sync::atomic::Ordering::Relaxed) {
+            2 => true,
+            1 => self.current_guild.is_some_and(|g| self.store.has_perm(g, 1 << 13)),
+            _ => false,
+        }
     }
 
     /// The author's role colour as a dot beside the name (Accessibility →
@@ -5487,8 +5485,12 @@ impl RustCord {
                 let referenced = m.referenced_message.as_deref().or_else(|| m.message_reference.as_ref().and_then(|x| x.message_id).and_then(|id| self.store.message(m.channel_id, id)));
                 match referenced {
                     Some(r) => {
-                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                        paint_avatar(ui, rect, Some(r.author.avatar_or_default(32)), r.display_name());
+                        if compact || self.store.shunned(r.author.id).0 {
+                            super::quote_line::reply_badge(ui, t);
+                        } else {
+                            let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                            paint_avatar(ui, rect, Some(r.author.avatar_or_default(32)), r.display_name());
+                        }
                         // "@name" only when the reply pinged its author, like Discord.
                         let pinged = m.mentions.iter().any(|u| u.id == r.author.id);
                         let rname = self.author_name(r);
@@ -5511,40 +5513,14 @@ impl RustCord {
                         if self.rencord.enabled(rencord::plugins::vencord_ui::REPLY_TIMESTAMP_ID).is_some() && !r.timestamp.is_empty() {
                             ui.add(Label::new(RichText::new(&*format_timestamp(&r.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted)).selectable(false));
                         }
-                        // A GIF / picture link (hidden in the message itself), an
-                        // attachment or a sticker: Discord's italic placeholder and
-                        // its picture icon, never the bare link.
-                        let placeholder = reply_placeholder(r);
-                        let snippet: String = match placeholder {
-                            Some(p) => p.to_string(),
-                            None => clip_quote(self.named_mentions(r, r.content.lines().next().unwrap_or(""))),
-                        };
-                        // Like Discord: clicking the quoted line jumps to the original
-                        // (and flashes it); the text brightens on hover.
-                        let hovered = eframe::pointer_over(ui, ui.available_rect_before_wrap().with_max_y(ui.cursor().top() + 20.0));
-                        let quote_color = if hovered { t.header_primary } else { t.text_normal };
-                        // (Not selectable: a selectable label takes the press as the
-                        // start of a text selection, and the slightest movement as a
-                        // drag, which swallowed the click that jumps.)
-                        let mut jump = if placeholder.is_some() {
-                            let quote = RichText::new(snippet).size(14.0).color(quote_color).family(crate::style::markup_family(false, true));
-                            ui.add(Label::new(quote).truncate().selectable(false).sense(Sense::click()))
-                        } else {
-                            super::emoji_line(ui, &snippet, FontId::proportional(14.0), quote_color, Sense::click())
-                        }
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                        if placeholder.is_some() {
-                            let pic = ui
-                                .add(Label::new(RichText::new("\u{E8B9}").font(icon_font(14.0)).color(quote_color)).selectable(false).sense(Sense::click()))
-                                .on_hover_cursor(CursorIcon::PointingHand);
-                            jump = jump.union(pic);
-                        }
-                        if jump.clicked() {
+                        // Clicked, it jumps to the original (and flashes it).
+                        if self.reply_quote(ui, r).clicked() {
                             let target = m.message_reference.as_ref().and_then(|x| x.message_id).unwrap_or(r.id);
                             actions.push(UiAction::JumpTo { channel: m.channel_id, msg: target });
                         }
                     }
                     None => {
+                        super::quote_line::reply_badge(ui, t);
                         ui.label(RichText::new(crate::i18n::tr("Original message was deleted")).family(crate::style::markup_family(false, true)).size(14.0).color(t.text_muted));
                     }
                 }
@@ -6435,7 +6411,7 @@ impl RustCord {
             None if markdown::is_emoji_only(&blocks) => 48.0,
             None => lh.unwrap_or((base * 1.375).round()),
         };
-        let is_quote = |b: Option<&Block>| matches!(b, Some(Block::Line { kind: LineKind::Quote, .. }));
+        let is_quote = |b: Option<&Block>| matches!(b, Some(Block::Line { quote: true, .. } | Block::Code { quote: true, .. }));
         // "(edited)" asked for: passed on to the last line when that's text;
         // otherwise set again after the blocks (not before: an earlier line
         // would take it), for the caller to put it on its own line.
@@ -6445,138 +6421,48 @@ impl RustCord {
         // results at once.)
         let render_key = ui.id().with((m.id.0, text)).value();
         let edited_inline = edited && matches!(blocks.last(), Some(Block::Line { inlines, .. }) if !inlines.is_empty());
+        // Discord: a quote's text is a shade quieter than the message's.
+        let quote_color = if forced || color != t.text_normal { color } else { t.header_secondary };
         for (block_index, block) in blocks.iter().enumerate() {
             let first_block = block_index == 0;
-            // A quote's first and last lines round the ends of its bar: read
-            // off the neighbouring blocks, not a vector built every frame.
+            if edited_inline && block_index == last {
+                self.edited_suffix.set(true);
+            }
+            if !is_quote(Some(block)) {
+                self.render_block(ui, m, block, block_index, render_key, first_block, base, emoji_size, lh, color, forced, actions);
+                continue;
+            }
+            // Discord's quote: one 4 px bar (rgb 108,108,118, round ends) down
+            // all of it, text 12 px after it, 22 px lines, 4 px above and below.
+            // (Its first and last lines round the bar's ends: read off the
+            // neighbouring blocks, not a vector built every frame.)
             let quote_first = !is_quote(block_index.checked_sub(1).and_then(|j| blocks.get(j)));
             let quote_last = !is_quote(blocks.get(block_index + 1));
-            match block {
-                Block::Code { code, lang } => {
-                    // Discord: 6 px above the box (one is the row gap), 18 px
-                    // lines, nothing below.
-                    ui.add_space(5.0);
-                    let block = Frame::none()
-                        .fill(code_fill())
-                        .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.2)))
-                        .rounding(4.0)
-                        .inner_margin(7.0)
-                        .show(ui, |ui| {
-                            // Discord's box: 90 % of the text column, at most half
-                            // the window (50vw), border and padding included.
-                            ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
-                            let job = code_job(t, lang, code, 18.0, Some(ui.available_width()));
-                            let id = egui::Id::new(("message_code", render_key, block_index));
-                            super::selection::text_label(ui, job, id, m.id.0, None, true);
-                        })
-                        .response
-                        .rect;
-                    // Hovered, Discord's Copy in the corner; and a long block
-                    // opens in a window with line numbers.
-                    if eframe::pointer_over(ui, block) {
-                        let mut corner = block.right_top() + vec2(-20.0, 20.0);
-                        let long = code.bytes().filter(|b| *b == b'\n').count() >= super::code_view::LONG_LINES;
-                        for (glyph, name) in [(icon::COPY, "Copy"), (icon::ZOOM_IN, "Expand")].into_iter().take(1 + usize::from(long)) {
-                            let r = Rect::from_center_size(corner, vec2(28.0, 28.0));
-                            let b = ui.interact(r, egui::Id::new(("message_code_button", render_key, block_index, name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            super::a11y(&b, egui::WidgetType::Button, crate::i18n::tr(name));
-                            ui.painter().rect(r, 6.0, if b.hovered() { t.bg_selected } else { t.surface_high }, Stroke::new(1.0_f32, t.border_subtle));
-                            super::paint_icon(ui.painter(), Rect::from_center_size(corner, vec2(16.0, 16.0)), glyph, if b.hovered() { t.interactive_hover } else { t.interactive_normal });
-                            if b.on_hover_text(crate::i18n::tr(name)).clicked() {
-                                if name == "Copy" {
-                                    ui.ctx().copy_text(code.clone());
-                                } else {
-                                    actions.push(UiAction::ExpandCode(lang.clone(), code.clone()));
-                                }
-                            }
-                            corner.x -= 32.0;
-                        }
-                    }
+            ui.add_space(if quote_first { 4.0 } else { -ui.spacing().item_spacing.y });
+            let line = lh.unwrap_or((base * 1.375).round());
+            let (blank, text) = match block {
+                Block::Line { kind, inlines, .. } => (inlines.is_empty(), *kind == LineKind::Normal),
+                Block::Code { .. } => (false, false),
+            };
+            let content = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (bar, _) = ui.allocate_exact_size(vec2(4.0, line), Sense::hover());
+                ui.add_space(12.0);
+                let mut draw = |ui: &mut Ui| self.render_block(ui, m, block, block_index, render_key, quote_first, base, emoji_size, lh, quote_color, forced, actions);
+                if text && !blank {
+                    draw(ui);
+                } else if !blank {
+                    ui.vertical(draw);
                 }
-                Block::Line { kind, inlines } => {
-                    let kind = *kind;
-                    if inlines.is_empty() {
-                        // A blank line is a full (empty) line in Discord.
-                        ui.add_space(lh.unwrap_or((base * 1.15).round()));
-                        continue;
-                    }
-                    let heading = matches!(kind, LineKind::Heading(_));
-                    // Discord: h1 8 px above, h2 / h3 16 px (8 when first), all
-                    // 8 px below; here less the taller rows' own leading.
-                    if let LineKind::Heading(level) = kind {
-                        ui.add_space(match (first_block, level) {
-                            (true, _) => 8.0,
-                            (false, 1) => 8.0,
-                            (false, 2) => 6.0,
-                            (false, _) => 9.0,
-                        });
-                    }
-                    // (Only body lines are tight; headings keep their own height.)
-                    let lh = lh.filter(|_| matches!(kind, LineKind::Normal | LineKind::Quote | LineKind::Bullet(_) | LineKind::Numbered(..)));
-                    let (size, color) = match kind {
-                        LineKind::Heading(1) => (24.0, if forced { color } else { t.header_primary }),
-                        LineKind::Heading(2) => (20.0, if forced { color } else { t.header_primary }),
-                        LineKind::Heading(_) => (text_px(), if forced { color } else { t.header_primary }),
-                        LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.text_muted }),
-                        _ => (base, color),
-                    };
-                    if edited_inline && block_index == last {
-                        self.edited_suffix.set(true);
-                    }
-                    match kind {
-                        LineKind::Quote => {
-                            // Discord's quote: one 4 px bar (rgb 108,108,118, round ends)
-                            // down the whole quote, text 12 px after it, 22 px lines.
-                            if !quote_first {
-                                ui.add_space(-ui.spacing().item_spacing.y);
-                            }
-                            let row = ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                let (r, _) = ui.allocate_exact_size(vec2(4.0, lh.unwrap_or((size * 1.375).round())), Sense::hover());
-                                ui.add_space(12.0);
-                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
-                                r
-                            });
-                            let bar = Rect::from_min_max(row.inner.min, pos2(row.inner.right(), row.response.rect.bottom()));
-                            let rounding = Rounding { nw: if quote_first { 2.0 } else { 0.0 }, ne: if quote_first { 2.0 } else { 0.0 }, sw: if quote_last { 2.0 } else { 0.0 }, se: if quote_last { 2.0 } else { 0.0 } };
-                            ui.painter().rect_filled(bar, rounding, Color32::from_rgb(108, 108, 118));
-                        }
-                        // Discord's lists: 16px in per level, the marker hanging left
-                        // of the text, 4px between items.
-                        LineKind::Bullet(depth) | LineKind::Numbered(_, depth) => {
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                let indent = 16.0 * (depth as f32 + 1.0);
-                                let (slot, _) = ui.allocate_exact_size(vec2(indent, lh.unwrap_or(size + 6.0)), Sense::hover());
-                                // The browser's list markers, as Discord shows them:
-                                // a disc, then a ring, then a square, 13 px left of the text.
-                                let mc = pos2(slot.right() - 13.0, slot.center().y);
-                                match kind {
-                                    LineKind::Numbered(n, _) => {
-                                        let g = ui.painter().layout_no_wrap(format!("{n}."), FontId::proportional(size), color);
-                                        ui.painter().galley(pos2(slot.right() - g.size().x - 6.0, slot.top() + 1.0), g, color);
-                                    }
-                                    _ if depth == 0 => {
-                                        ui.painter().circle_filled(mc, 2.6, color);
-                                    }
-                                    _ if depth == 1 => {
-                                        ui.painter().circle_stroke(mc, 2.3, Stroke::new(1.0_f32, color));
-                                    }
-                                    _ => {
-                                        ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
-                                    }
-                                }
-                                self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
-                            });
-                            // Discord: 22 px lines, 26 px apart.
-                            ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
-                        }
-                        _ => self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions),
-                    }
-                    if heading {
-                        ui.add_space(6.0);
-                    }
-                }
+                bar
+            };
+            let row = if text { ui.horizontal(content) } else { ui.horizontal_top(content) };
+            let bar = Rect::from_min_max(row.inner.min, pos2(row.inner.right(), row.response.rect.bottom()));
+            let ends = |round: bool| if round { 2.0 } else { 0.0 };
+            let rounding = Rounding { nw: ends(quote_first), ne: ends(quote_first), sw: ends(quote_last), se: ends(quote_last) };
+            ui.painter().rect_filled(bar, rounding, Color32::from_rgb(108, 108, 118));
+            if quote_last {
+                ui.add_space(4.0);
             }
         }
         if edited && !edited_inline {
@@ -6585,63 +6471,198 @@ impl RustCord {
         self.fake_nitro_text.borrow_mut().take();
     }
 
+    /// One line or code block of a message (what's round a quote's is drawn
+    /// by [`Self::render_blocks`]); `first`: the first of the message or quote.
+    #[allow(clippy::too_many_arguments)]
+    fn render_block(&self, ui: &mut Ui, m: &Message, block: &Block, block_index: usize, render_key: u64, first_block: bool, base: f32, emoji_size: f32, lh: Option<f32>, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        match block {
+            Block::Code { code, lang, spoiler, .. } => {
+                // In a spoiler you haven't opened: covered, as large as it is.
+                if let Some(k) = spoiler.filter(|k| !self.spoiler_shown((m.id, *k))) {
+                    let width = ((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0;
+                    let height = ui.fonts(|f| f.layout_job(code_job(t, lang, code, 18.0, Some(width)))).size().y;
+                    ui.add_space(5.0);
+                    let (r, cover) = ui.allocate_exact_size(vec2(width + 14.0, height + 14.0), Sense::click());
+                    let cover = cover.on_hover_cursor(CursorIcon::PointingHand);
+                    let (hidden, hover, _) = spoiler_colors(t);
+                    ui.painter().rect_filled(r, 4.0, if cover.hovered() { hover } else { hidden });
+                    if cover.clicked() {
+                        actions.push(UiAction::Reveal(m.id, k));
+                    }
+                    return;
+                }
+                // Discord: 6 px above the box (one is the row gap), 18 px
+                // lines, nothing below.
+                ui.add_space(5.0);
+                let block = Frame::none()
+                    .fill(code_fill())
+                    .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.2)))
+                    .rounding(4.0)
+                    .inner_margin(7.0)
+                    .show(ui, |ui| {
+                        // Discord's box: 90 % of the text column, at most half
+                        // the window (50vw), border and padding included.
+                        ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
+                        let job = code_job(t, lang, code, 18.0, Some(ui.available_width()));
+                        let id = egui::Id::new(("message_code", render_key, block_index));
+                        super::selection::text_label(ui, job, id, m.id.0, None, true);
+                    })
+                    .response
+                    .rect;
+                // Hovered, Discord's Copy in the corner; and a long block
+                // opens in a window with line numbers.
+                if eframe::pointer_over(ui, block) {
+                    let mut corner = block.right_top() + vec2(-20.0, 20.0);
+                    let long = code.bytes().filter(|b| *b == b'\n').count() >= super::code_view::LONG_LINES;
+                    for (glyph, name) in [(icon::COPY, "Copy"), (icon::ZOOM_IN, "Expand")].into_iter().take(1 + usize::from(long)) {
+                        let r = Rect::from_center_size(corner, vec2(28.0, 28.0));
+                        let b = ui.interact(r, egui::Id::new(("message_code_button", render_key, block_index, name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        super::a11y(&b, egui::WidgetType::Button, crate::i18n::tr(name));
+                        ui.painter().rect(r, 6.0, if b.hovered() { t.bg_selected } else { t.surface_high }, Stroke::new(1.0_f32, t.border_subtle));
+                        super::paint_icon(ui.painter(), Rect::from_center_size(corner, vec2(16.0, 16.0)), glyph, if b.hovered() { t.interactive_hover } else { t.interactive_normal });
+                        if b.on_hover_text(crate::i18n::tr(name)).clicked() {
+                            if name == "Copy" {
+                                ui.ctx().copy_text(code.clone());
+                            } else {
+                                actions.push(UiAction::ExpandCode(lang.clone(), code.clone()));
+                            }
+                        }
+                        corner.x -= 32.0;
+                    }
+                }
+            }
+            Block::Line { kind, inlines, .. } => {
+                let kind = *kind;
+                if inlines.is_empty() {
+                    // A blank line is a full (empty) line in Discord.
+                    ui.add_space(lh.unwrap_or((base * 1.15).round()));
+                    return;
+                }
+                let heading = matches!(kind, LineKind::Heading(_));
+                // Discord: h1 8 px above, h2 / h3 16 px (8 when first), all
+                // 8 px below; here less the taller rows' own leading.
+                if let LineKind::Heading(level) = kind {
+                    ui.add_space(match (first_block, level) {
+                        (true, _) => 8.0,
+                        (false, 1) => 8.0,
+                        (false, 2) => 6.0,
+                        (false, _) => 9.0,
+                    });
+                }
+                // (Only body lines are tight; headings keep their own height.)
+                let lh = lh.filter(|_| matches!(kind, LineKind::Normal | LineKind::Bullet(_) | LineKind::Numbered(..)));
+                let (size, color) = match kind {
+                    LineKind::Heading(1) => (24.0, if forced { color } else { t.header_primary }),
+                    LineKind::Heading(2) => (20.0, if forced { color } else { t.header_primary }),
+                    LineKind::Heading(_) => (text_px(), if forced { color } else { t.header_primary }),
+                    LineKind::Subtext => (text_px() * 0.875, if forced { color } else { t.text_muted }),
+                    _ => (base, color),
+                };
+                match kind {
+                    // Discord's lists: 16px in per level, the marker hanging left
+                    // of the text, 4px between items.
+                    LineKind::Bullet(depth) | LineKind::Numbered(_, depth) => {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let indent = 16.0 * (depth as f32 + 1.0);
+                            let (slot, _) = ui.allocate_exact_size(vec2(indent, lh.unwrap_or(size + 6.0)), Sense::hover());
+                            // The browser's list markers, as Discord shows them:
+                            // a disc, then a ring, then a square, 13 px left of the text.
+                            let mc = pos2(slot.right() - 13.0, slot.center().y);
+                            match kind {
+                                LineKind::Numbered(n, _) => {
+                                    let g = ui.painter().layout_no_wrap(format!("{n}."), FontId::proportional(size), color);
+                                    ui.painter().galley(pos2(slot.right() - g.size().x - 6.0, slot.top() + 1.0), g, color);
+                                }
+                                _ if depth == 0 => {
+                                    ui.painter().circle_filled(mc, 2.6, color);
+                                }
+                                _ if depth == 1 => {
+                                    ui.painter().circle_stroke(mc, 2.3, Stroke::new(1.0_f32, color));
+                                }
+                                _ => {
+                                    ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
+                                }
+                            }
+                            self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions);
+                        });
+                        // Discord: 22 px lines, 26 px apart.
+                        ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
+                    }
+                    _ => self.inline_row(ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, actions),
+                }
+                if heading {
+                    ui.add_space(6.0);
+                }
+            }
+        }
+    }
+
     /// How wide `text` would be on unbroken lines (its widest line), as
     /// [`Self::render_markdown_with`] draws it: what CSS calls max-content.
     /// Embeds size their field columns with it.
     pub(super) fn markdown_width(&self, ui: &Ui, m: &Message, text: &str, base: f32, strong: bool) -> f32 {
         let emoji = if base < text_px() { (base * 9.0 / 7.0).round() } else { (base * 1.375).round() };
-        let measure = |s: &str, font: FontId| ui.fonts(|f| f.layout_no_wrap(s.replace(['\u{FE0E}', '\u{FE0F}'], ""), font, Color32::WHITE).size().x);
-        let chip = |s: String| measure(&s, crate::style::medium(base)) + 4.0;
         let mut widest: f32 = 0.0;
         for block in markdown::parse(text) {
-            let Block::Line { kind, inlines } = block else { return f32::INFINITY };
-            let mut w = match kind {
-                LineKind::Quote => 16.0,
+            let Block::Line { kind, quote, inlines } = block else { return f32::INFINITY };
+            let indent = match kind {
                 LineKind::Bullet(d) | LineKind::Numbered(_, d) => 16.0 * (d as f32 + 1.0),
                 _ => 0.0,
-            };
+            } + if quote { 16.0 } else { 0.0 };
             let size = match kind {
                 LineKind::Heading(1) => 24.0,
                 LineKind::Heading(2) => 20.0,
                 LineKind::Heading(_) => text_px(),
                 _ => base,
             };
-            for inline in &inlines {
-                w += match inline {
-                    Inline::Text(s, st) if st.code => measure(s, FontId::monospace((size * 0.85).round())) + 6.0,
-                    Inline::Text(s, st) => {
-                        let bold = st.bold || strong || matches!(kind, LineKind::Heading(_));
-                        let family = if bold && !st.italic && self.markup_semibold.get() { egui::FontFamily::Name(crate::style::BOLD.into()) } else { crate::style::markup_family(bold, st.italic) };
-                        measure(s, FontId::new(size, family))
-                    }
-                    Inline::Link { text, style, .. } => measure(text, FontId::new(size, crate::style::markup_family(style.bold, style.italic))),
-                    Inline::User(id) => chip(format!("@{}", self.user_name(m, *id))),
-                    Inline::Channel(id) => chip(self.store.channel_name(*id)) + size + 2.0,
-                    Inline::Role(id) => chip(format!("@{}", self.store.role_name(self.guild_of(m), *id).unwrap_or_else(|| "deleted-role".into()))),
-                    Inline::Game(id) => measure(&self.game_named(m, *id).0, crate::style::medium(base)) + size + 7.0,
-                    Inline::Everyone(word) => chip(word.to_string()),
-                    Inline::Command(name) => chip(format!("/{name}")),
-                    Inline::Nav(label) => chip(crate::i18n::tr(label).to_string()),
-                    // (Near enough: the names in it, an icon each and the chevrons.)
-                    Inline::ChannelLink { guild, channel, message, url } => match self.link_pieces(m, *guild, *channel, *message) {
-                        Some(pieces) => pieces.iter().map(|p| match p {
-                            LinkPiece::Server(_, s) | LinkPiece::Channel(_, s, _) => measure(s, crate::style::medium(base)) + size + 2.0,
-                            LinkPiece::Message => size,
-                        }).sum::<f32>() + size * 0.9 * pieces.len().saturating_sub(1) as f32 + 4.0,
-                        None => measure(url, FontId::proportional(size)),
-                    },
-                    Inline::Emoji { .. } | Inline::Unicode { .. } => emoji,
-                    Inline::Timestamp { unix, style } => measure(&format_unix(*unix, *style), FontId::proportional(size)) + 4.0,
-                };
-            }
-            widest = widest.max(w);
+            let strong = strong || matches!(kind, LineKind::Heading(_));
+            widest = widest.max(indent + inlines.iter().map(|i| self.inline_width(ui, m, i, size, emoji, strong)).sum::<f32>());
         }
         widest
     }
 
+    /// How wide `inline` is drawn in text of `size` px, on one line.
+    fn inline_width(&self, ui: &Ui, m: &Message, inline: &Inline, size: f32, emoji: f32, strong: bool) -> f32 {
+        let measure = |s: &str, font: FontId| ui.fonts(|f| f.layout_no_wrap(s.replace(['\u{FE0E}', '\u{FE0F}'], ""), font, Color32::WHITE).size().x);
+        let chip = |s: String| measure(&s, crate::style::medium(size)) + 4.0;
+        match inline {
+            Inline::Covered(_, inner) => self.inline_width(ui, m, inner, size, emoji, strong),
+            Inline::Text(s, st) if st.code => measure(s, FontId::monospace((size * 0.85).round())) + 6.0,
+            Inline::Text(s, st) => {
+                let bold = st.bold || strong;
+                let family = if bold && !st.italic && self.markup_semibold.get() { egui::FontFamily::Name(crate::style::BOLD.into()) } else { crate::style::markup_family(bold, st.italic) };
+                measure(s, FontId::new(size, family))
+            }
+            Inline::Link { text, style, .. } => measure(text, FontId::new(size, crate::style::markup_family(style.bold, style.italic))),
+            Inline::User(id) => chip(format!("@{}", self.user_name(m, *id))),
+            Inline::Channel(id) => chip(self.store.channel_name(*id)) + size + 2.0,
+            Inline::Role(id) => chip(format!("@{}", self.store.role_name(self.guild_of(m), *id).unwrap_or_else(|| "deleted-role".into()))),
+            Inline::Game(id) => measure(&self.game_named(m, *id).0, crate::style::medium(size)) + size + 7.0,
+            Inline::Everyone(word) => chip(word.to_string()),
+            Inline::Command(name) => chip(format!("/{name}")),
+            Inline::Nav(label) => chip(crate::i18n::tr(label).to_string()),
+            // (Near enough: the names in it, an icon each and the chevrons.)
+            Inline::ChannelLink { guild, channel, message, url } => match self.link_pieces(m, *guild, *channel, *message) {
+                Some(pieces) => {
+                    let pieces = pieces.iter().map(|p| match p {
+                        LinkPiece::Server(_, s) | LinkPiece::Channel(_, s, _) => measure(s, crate::style::medium(size)) + size + 2.0,
+                        LinkPiece::Message => size,
+                    });
+                    let count = pieces.len();
+                    pieces.sum::<f32>() + size * 0.9 * count.saturating_sub(1) as f32 + 4.0
+                }
+                None => measure(url, FontId::proportional(size)),
+            },
+            Inline::Emoji { .. } | Inline::Unicode { .. } => emoji,
+            Inline::Timestamp { unix, style } => measure(&format_unix(*unix, *style), FontId::proportional(size)) + 4.0,
+        }
+    }
+
     /// A mentioned game's name and icon: from the message, else from what
     /// RustCord has seen of it ("unknown-game", as Discord says, if nothing).
-    fn game_named(&self, m: &Message, id: Id) -> (String, Option<String>) {
+    pub(super) fn game_named(&self, m: &Message, id: Id) -> (String, Option<String>) {
         if let Some(g) = m.mention_games.iter().find(|g| g.id == id) {
             return (g.name.clone(), g.icon_url(32));
         }
@@ -6652,7 +6673,7 @@ impl RustCord {
     }
 
     /// A mentioned user as this channel names them.
-    fn user_name(&self, m: &Message, id: Id) -> String {
+    pub(super) fn user_name(&self, m: &Message, id: Id) -> String {
         m.mentions
             .iter()
             .find(|u| u.id == id)
@@ -6698,8 +6719,35 @@ impl RustCord {
             let line = egui::Id::new((render_key, block_index)).value();
             for (inline_index, inline) in inlines.iter().enumerate() {
                 let id = egui::Id::new(("message_inline", render_key, block_index, inline_index));
-                let whole = |ui: &Ui, rect: Rect, text: String| super::selection::whole(ui, rect, text, id, m.id.0, line);
+                // A mention, an emoji or a time in a spoiler: covered like its
+                // text, or on the same faint tint once that is open.
+                let mut tint = None;
+                let inline = match inline {
+                    Inline::Covered(k, inner) => {
+                        let (hidden, hover, open) = spoiler_colors(t);
+                        if !self.spoiler_shown((m.id, *k)) {
+                            let height = lh.unwrap_or_else(|| ui.fonts(|f| f.row_height(&FontId::proportional(size))));
+                            let width = self.inline_width(ui, m, inner, size, emoji_size, heading);
+                            let (r, cover) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+                            let cover = cover.on_hover_cursor(CursorIcon::PointingHand);
+                            ui.painter().rect_filled(r.expand2(vec2(0.0, 1.0)), 4.0, if cover.hovered() { hover } else { hidden });
+                            if cover.clicked() {
+                                actions.push(UiAction::Reveal(m.id, *k));
+                            }
+                            continue;
+                        }
+                        tint = Some((ui.painter().add(egui::Shape::Noop), open));
+                        &**inner
+                    }
+                    other => other,
+                };
+                let drawn = std::cell::Cell::new(Rect::NOTHING);
+                let whole = |ui: &Ui, rect: Rect, text: String| {
+                    drawn.set(rect);
+                    super::selection::whole(ui, rect, text, id, m.id.0, line);
+                };
                 match inline {
+                    Inline::Covered(..) => {}
                     Inline::Text(text, st) => {
                         let strong = st.bold || heading;
                         let c = if strong && !forced { t.header_primary } else { color };
@@ -6871,20 +6919,24 @@ impl RustCord {
                     }
                     Inline::Game(game) => {
                         let (name, icon) = self.game_named(m, *game);
-                        game_chip(ui, t, &name, icon, size);
+                        drawn.set(game_chip(ui, t, &name, icon, size).rect);
                     }
                     Inline::Everyone(word) => {
                         let r = mention_chip_with(ui, t, None, word.to_string(), size, None, false);
                         whole(ui, r.rect, word.to_string());
                     }
                     Inline::Command(name) => {
-                        if mention_chip(ui, t, format!("/{name}"), size, None).clicked() {
+                        let chip = mention_chip(ui, t, format!("/{name}"), size, None);
+                        drawn.set(chip.rect);
+                        if chip.clicked() {
                             actions.push(UiAction::UseCommand(name.clone()));
                         }
                     }
                     Inline::Nav(label) => {
                         let target = self.guild_of(m).and_then(|g| super::onboarding::mention(&self.store, g, label).map(|p| (g, p)));
-                        if mention_chip_with(ui, t, None, crate::i18n::tr(label).to_string(), size, None, target.is_some()).clicked() {
+                        let chip = mention_chip_with(ui, t, None, crate::i18n::tr(label).to_string(), size, None, target.is_some());
+                        drawn.set(chip.rect);
+                        if chip.clicked() {
                             if let Some((g, page)) = target {
                                 actions.push(UiAction::GuildPage(g, page));
                             }
@@ -6917,6 +6969,7 @@ impl RustCord {
                         // Discord: --background-mod-subtle, 3 px corners, 2 px padding.
                         let galley = ui.painter().layout_no_wrap(format_unix(*unix, *style).to_string(), FontId::proportional(size), color);
                         let (rect, r) = ui.allocate_exact_size(vec2(galley.size().x + 4.0, galley.size().y), Sense::hover());
+                        drawn.set(rect);
                         ui.painter().rect_filled(rect, 3.0, crate::style::rgba(151, 151, 159, 31));
                         super::selection::drawn_text(ui, pos2(rect.left() + 2.0, rect.top()), &galley, false, id, m.id.0, line);
                         ui.painter().galley(pos2(rect.left() + 2.0, rect.top()), galley, color);
@@ -6927,6 +6980,9 @@ impl RustCord {
                             });
                         }
                     }
+                }
+                if let Some((under, open)) = tint.filter(|_| drawn.get().is_positive()) {
+                    ui.painter().set(under, egui::Shape::rect_filled(drawn.get().expand2(vec2(0.0, 1.0)), 4.0, open));
                 }
             }
             // Discord's "(edited)": after the message's last line of text.
@@ -8809,12 +8865,8 @@ mod tests {
     }
 
     #[test]
-    fn quotes_keep_custom_emoji_whole() {
+    fn a_name_has_its_emoji_in_words() {
         assert_eq!(super::emoji_names("hi <:cry:1126160979865120818><a:pog:1126160979865120819> <b"), "hi :cry::pog: <b");
-        let long = format!("{}<:cry:1126160979865120818>", "a".repeat(395));
-        assert_eq!(super::clip_quote(long), "a".repeat(395), "not cut inside an emoji");
-        assert_eq!(super::clip_quote("b".repeat(500)).len(), 400);
-        assert_eq!(super::clip_quote("a > b < c".into()), "a > b < c");
     }
 
     #[test]

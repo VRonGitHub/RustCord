@@ -5880,36 +5880,21 @@ impl RustCord {
         }
     }
 
-    /// Mentions as Discord's notifications show them ("@name"), not as raw `<@id>`.
+    /// A message as Discord's notifications put it: names for its mentions,
+    /// channels and custom emoji, its spoilers only named.
     pub(crate) fn readable_mentions(&self, guild: Option<Id>, channel: Id, text: &str) -> String {
-        let mut body = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(i) = rest.find("<@") {
-            body.push_str(&rest[..i]);
-            let tail = &rest[i + 2..];
-            let id_len = tail.trim_start_matches(['!', '&', '$']).chars().take_while(char::is_ascii_digit).count();
-            let skip = tail.len() - tail.trim_start_matches(['!', '&', '$']).len();
-            match (id_len > 0, tail[skip + id_len..].starts_with('>')) {
-                (true, true) => {
-                    let id = tail[skip..skip + id_len].parse().ok().map(Id);
-                    // (`<@$id>` is a game.)
-                    let name = if tail.starts_with('$') {
-                        id.and_then(|id| self.store.games.get(&id)).map(|(name, _)| name.clone()).or_else(|| Some("unknown-game".into()))
-                    } else {
-                        id.and_then(|id| self.store.users.get(&id)).map(|u| self.store.name_in(guild, Some(channel), u))
-                    };
-                    body.push('@');
-                    body.push_str(name.as_deref().unwrap_or(if skip > 0 && tail.starts_with('&') { crate::i18n::tr("role") } else { crate::i18n::tr("user") }));
-                    rest = &tail[skip + id_len + 1..];
-                }
-                _ => {
-                    body.push_str("<@");
-                    rest = tail;
-                }
-            }
-        }
-        body.push_str(rest);
-        body
+        use crate::markdown::Inline;
+        crate::markdown::plain(text, |inline| {
+            let or = |name: Option<String>, unknown: &'static str| name.unwrap_or_else(|| crate::i18n::tr(unknown).to_string());
+            Some(match inline {
+                Inline::User(id) => format!("@{}", or(self.store.users.get(id).map(|u| self.store.name_in(guild, Some(channel), u)), "user")),
+                Inline::Role(id) => format!("@{}", or(self.store.role_name(guild, *id), "role")),
+                Inline::Game(id) => format!("@{}", self.store.games.get(id).map_or("unknown-game", |(name, _)| name)),
+                Inline::Channel(id) => format!("#{}", self.store.channel_name(*id)),
+                Inline::Timestamp { unix, style } => crate::ui::format_unix(*unix, *style).to_string(),
+                _ => return None,
+            })
+        })
     }
 
     /// The taskbar button's badge, or the Dock icon's on macOS (Settings →

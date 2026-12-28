@@ -159,6 +159,7 @@ pub mod discover;
 pub mod voice_notice;
 pub mod streamer_notice;
 pub mod updates;
+mod quote_line;
 mod sub_line;
 mod team_message;
 pub mod whats_new;
@@ -1565,21 +1566,6 @@ pub(super) fn within_width<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R 
     let used = child.min_rect();
     ui.advance_cursor_after_rect(used.with_max_x(used.right().min(room.right())));
     out
-}
-
-/// One line of text whose emoji (custom ones too, as `<:name:id>`) are
-/// pictures, cut with "…" to the room left in `ui`: a label for a reply's
-/// quote.
-pub fn emoji_line(ui: &mut Ui, text: &str, font: FontId, color: Color32, sense: egui::Sense) -> Response {
-    let shown = elide_emoji_line(ui, text, &font, ui.available_width(), true);
-    let chars: Vec<char> = shown.chars().collect();
-    let size = ui.fonts(|f| vec2(text_emoji_layout(f, &chars, &font, true, |_, _, _| {}), f.row_height(&font)));
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    if ui.is_rect_visible(rect) {
-        paint_emoji_line(ui, ui.painter(), rect.left_center(), &shown, font, color, true);
-    }
-    a11y(&resp, egui::WidgetType::Label, chat::emoji_names(text));
-    resp
 }
 
 /// Emoji at `chars[i]`: (char count, Some((ID, animated)) for a custom one).

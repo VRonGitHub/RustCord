@@ -1949,6 +1949,11 @@ impl Store {
 
     // ---- lookups ----------------------------------------------------------
 
+    /// Did you block this person, do you ignore them?
+    pub fn shunned(&self, user: Id) -> (bool, bool) {
+        self.relationships.get(&user).map_or((false, false), |r| (r.kind == 2, r.user_ignored))
+    }
+
     pub fn channel_name(&self, id: Id) -> String {
         self.channels.get(&id).map(|c| self.label(c)).unwrap_or_else(|| "unknown".into())
     }

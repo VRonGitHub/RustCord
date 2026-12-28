@@ -106,6 +106,10 @@ impl RustCord {
     }
 
     pub(crate) fn set_call_fullscreen(&self, on: bool) {
+        // (A hidden test window stays where it is: full screen would put it on a display.)
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_WINDOW").is_some() {
+            return;
+        }
         // A stream can end in the root's event pump, outside the call pass.
         let target = if self.call_popout.is_some() { viewport() } else { self.ctx.viewport_id() };
         self.ctx.send_viewport_cmd_to(target, egui::ViewportCommand::Fullscreen(on));

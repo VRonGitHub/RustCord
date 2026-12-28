@@ -51,7 +51,7 @@ fn groups<'a>(store: &'a Store, found: &'a [Message], hide: bool) -> (Vec<Group<
     let mut groups: Vec<Group> = Vec::new();
     let mut hidden = (0, 0);
     for m in found {
-        let (blocked, ignored) = store.relationships.get(&m.author.id).map_or((false, false), |r| (r.kind == 2, r.user_ignored));
+        let (blocked, ignored) = store.shunned(m.author.id);
         hidden.0 += usize::from(blocked);
         hidden.1 += usize::from(ignored && !blocked);
         if hide && (blocked || ignored) {

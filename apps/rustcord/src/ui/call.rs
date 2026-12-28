@@ -775,7 +775,7 @@ impl RustCord {
         }
         let text = match super::chat::reply_placeholder(msg) {
             Some(placeholder) => placeholder.to_string(),
-            None => self.readable_mentions(msg.guild_id, channel, msg.content.lines().find(|l| !l.trim().is_empty()).unwrap_or_default()),
+            None => self.readable_mentions(msg.guild_id, channel, &msg.content).lines().find(|l| !l.trim().is_empty()).unwrap_or_default().to_string(),
         };
         self.golive_ui.message_previews.push(msg, text);
     }

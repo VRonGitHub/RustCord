@@ -2111,6 +2111,18 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let active = path.contains("archived=false");
                 em.emit(Event::Api { tag, result: Ok(if active { forum_posts() } else { json!({ "threads": [], "first_messages": [], "has_more": false }) }) });
             }
+            // Following a thread, or not any more: answered, and echoed by the "gateway".
+            Command::Api { tag, method, path, body: None } if path.contains("/thread-members/@me?") => {
+                let id = path.trim_start_matches("/channels/").split('/').next().unwrap_or_default();
+                let mut change = json!({ "id": id, "guild_id": G_RUST.to_string(), "member_count": 1 });
+                if method == reqwest::Method::DELETE {
+                    change["removed_member_ids"] = json!([ME.to_string()]);
+                } else {
+                    change["added_members"] = json!([{ "id": id, "user_id": ME.to_string(), "flags": 1 }]);
+                }
+                em.emit(Event::Api { tag, result: Ok(Value::Null) });
+                dispatch(&em, "THREAD_MEMBERS_UPDATE", change);
+            }
             // One message waiting in the scheduler (tomorrow at 1 PM).
             Command::Api { tag, path, body: None, .. } if path == "/users/@me/scheduled-messages" => {
                 let at = (chrono::Local::now().date_naive() + chrono::Duration::days(1)).and_hms_opt(13, 0, 0).and_then(|n| n.and_local_timezone(chrono::Local).earliest()).map(|t| t.with_timezone(&chrono::Utc)).unwrap_or_else(chrono::Utc::now);
