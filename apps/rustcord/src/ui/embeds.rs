@@ -453,10 +453,10 @@ impl RustCord {
             let still = media_sized(ui, media, w, h);
             // GIF embeds are looping MP4 clips: play the decoded frames
             // (still thumbnail until they're ready). Real GIFs play as GIFs.
-            // While the clip loads, only the still shows: the GIF file some
-            // providers (Tenor, Giphy) also give as the thumbnail is megabytes
-            // to fetch and decode, for a picture the clip replaces a moment
-            // later. It plays only if the clip can't.
+            // While the clip loads, only the still shows: the GIF or animated
+            // WebP file some providers (Tenor, Giphy, Klipy) also give as the
+            // thumbnail is megabytes to fetch and decode, for a picture the
+            // clip replaces a moment later. It plays only if the clip can't.
             let video = e.video_url();
             let (rect, r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
             if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {

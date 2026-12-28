@@ -1192,9 +1192,18 @@ fn gif_plays(animating: bool, auto_play: bool, pointed_at: bool) -> bool {
     animating && (auto_play || pointed_at)
 }
 
+/// Whether `url`'s query asks Discord's media proxy for an animated WebP
+/// (`animated=true`); without it, the proxy sends only the first frame.
+fn asks_animated(url: &str) -> bool {
+    let query = url.split_once('?').map_or("", |(_, rest)| rest);
+    query.split('#').next().unwrap_or(query).split('&').any(|param| param.eq_ignore_ascii_case("animated=true"))
+}
+
 fn anim_if(url: &str, play: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    if !path.ends_with(".gif") {
+    let gif = path.ends_with(".gif");
+    let webp = path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("webp")) && asks_animated(url);
+    if !gif && !webp {
         return url.to_string();
     }
     let base = url.split('#').next().unwrap_or(url);
@@ -1202,7 +1211,8 @@ fn anim_if(url: &str, play: bool) -> String {
     // animation loads, or when animations are paused. Discord's CDN serves
     // that frame as its own small PNG for avatars, banners, icons and emoji,
     // so the card fills in at once instead of waiting for the whole GIF.
-    let cdn_still = base.starts_with("https://cdn.discordapp.com/")
+    let cdn_still = gif
+        && base.starts_with("https://cdn.discordapp.com/")
         && ["/avatars/", "/banners/", "/icons/", "/emojis/", "/role-icons/", "/guild-tag-badges/"].iter().any(|p| base.contains(p));
     let still = if cdn_still {
         match base.split_once('?') {
@@ -4062,6 +4072,18 @@ mod gif_auto_play_tests {
         assert_eq!(anim_if("https://example.org/a.gif", false), "https://example.org/a.gif?#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
+    }
+
+    #[test]
+    fn only_an_animated_webp_asked_for_plays_through_the_player() {
+        assert_eq!(
+            anim_if("https://images-ext-1.discordapp.net/external/h/x.webp?format=webp&animated=true", false),
+            "https://images-ext-1.discordapp.net/external/h/x.webp?format=webp&animated=true#still"
+        );
+        // Still WebPs and other pictures stay ordinary images.
+        assert_eq!(anim_if("https://images-ext-1.discordapp.net/external/h/x.webp", false), "https://images-ext-1.discordapp.net/external/h/x.webp");
+        assert_eq!(anim_if("https://images-ext-1.discordapp.net/external/h/x.webp?animated=false", false), "https://images-ext-1.discordapp.net/external/h/x.webp?animated=false");
+        assert_eq!(anim_if("https://images-ext-1.discordapp.net/external/h/x.png?animated=true", false), "https://images-ext-1.discordapp.net/external/h/x.png?animated=true");
     }
 }
 

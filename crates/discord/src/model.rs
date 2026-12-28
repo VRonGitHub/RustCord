@@ -1628,12 +1628,54 @@ pub struct Embed {
     pub components: Vec<Component>,
 }
 
+/// `url` with `animated=true` in its query, replacing any earlier `animated`
+/// value: Discord's media proxy serves a WebP still unless asked to animate it.
+fn asking_animation(url: &str) -> String {
+    let (base, fragment) = url.split_once('#').map_or((url, None), |(b, f)| (b, Some(f)));
+    let (path, query) = base.split_once('?').map_or((base, None), |(p, q)| (p, Some(q)));
+    let mut out = String::with_capacity(url.len() + 13);
+    out.push_str(path);
+    out.push('?');
+    let mut first = true;
+    for param in query.unwrap_or("").split('&').filter(|kv| !kv.is_empty() && !kv.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("animated"))) {
+        if !first {
+            out.push('&');
+        }
+        out.push_str(param);
+        first = false;
+    }
+    if !first {
+        out.push('&');
+    }
+    out.push_str("animated=true");
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
 impl Embed {
-    /// An actual GIF file among the embed's media, if there is one.
+    /// An animated picture among the embed's media, if there is one: a GIF
+    /// file, or an animated WebP such as Klipy's (Discord's proxy keeps its
+    /// copies still unless asked to animate).
     pub fn gif_url(&self) -> Option<String> {
-        [self.image.as_ref(), self.thumbnail.as_ref()].into_iter().flatten().find_map(|m| {
+        let media = || [self.image.as_ref(), self.thumbnail.as_ref()].into_iter().flatten();
+        let gif = media().find_map(|m| {
             let path = m.url.split(['?', '#']).next().unwrap_or(&m.url);
             path.ends_with(".gif").then(|| m.proxy_url.clone().unwrap_or_else(|| m.url.clone()))
+        });
+        gif.or_else(|| {
+            media().find_map(|m| {
+                let path = m.url.split(['?', '#']).next().unwrap_or(&m.url);
+                if !path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("webp")) {
+                    return None;
+                }
+                Some(match m.proxy_url.as_deref().filter(|p| !p.is_empty()) {
+                    Some(proxy) => asking_animation(proxy),
+                    None => m.url.clone(),
+                })
+            })
         })
     }
 
@@ -2463,5 +2505,49 @@ mod guild_image_tests {
     fn image_extension_follows_the_animated_prefix() {
         assert_eq!(image_extension("a_123"), "gif");
         assert_eq!(image_extension("123"), "png");
+    }
+}
+
+#[cfg(test)]
+mod embed_animation_tests {
+    use super::*;
+
+    fn media(url: &str, proxy: Option<&str>) -> EmbedMedia {
+        EmbedMedia { url: url.into(), proxy_url: proxy.map(str::to_string), width: Some(498), height: Some(361), ..Default::default() }
+    }
+
+    #[test]
+    fn a_klipy_webp_thumbnail_asks_discords_proxy_to_animate() {
+        let webp = "https://static.klipy.com/ii/a/b.webp";
+        let proxy = "https://images-ext-1.discordapp.net/external/h/https/static.klipy.com/ii/a/b.webp";
+        let e = Embed {
+            kind: Some("gifv".into()),
+            provider: Some(EmbedNamed { name: "KLIPY".into(), ..Default::default() }),
+            thumbnail: Some(media(webp, Some(proxy))),
+            video: Some(media("https://static.klipy.com/ii/a/c.mp4", None)),
+            ..Default::default()
+        };
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/h/https/static.klipy.com/ii/a/b.webp?animated=true"));
+        // A direct file already animates; a proxy query keeps its other parameters.
+        assert_eq!(Embed { thumbnail: Some(media(webp, None)), ..Default::default() }.gif_url().as_deref(), Some(webp));
+        assert_eq!(
+            Embed { thumbnail: Some(media(webp, Some("https://images-ext-1.discordapp.net/external/h/x.webp?ex=1&animated=false"))), ..Default::default() }.gif_url().as_deref(),
+            Some("https://images-ext-1.discordapp.net/external/h/x.webp?ex=1&animated=true")
+        );
+        // Other pictures stay with the still-image loader.
+        let still = Embed { thumbnail: Some(media("https://example.com/a.png", Some("https://example.com/a.png"))), ..Default::default() };
+        assert_eq!(still.gif_url(), None);
+    }
+
+    #[test]
+    fn a_gif_in_the_embed_still_comes_before_a_webp() {
+        let gif = "https://media.tenor.com/a/AAAAe/dance.gif";
+        let webp = "https://static.klipy.com/ii/a/b.webp";
+        let e = Embed {
+            image: Some(media(gif, Some("https://images-ext-1.discordapp.net/external/g/https/media.tenor.com/a/dance.gif"))),
+            thumbnail: Some(media(webp, Some("https://images-ext-1.discordapp.net/external/w/https/static.klipy.com/ii/a/b.webp"))),
+            ..Default::default()
+        };
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/g/https/media.tenor.com/a/dance.gif"));
     }
 }
