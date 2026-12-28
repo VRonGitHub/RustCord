@@ -81,11 +81,6 @@ impl Pressed {
     pub fn has(self, which: Toggle) -> bool {
         self.0 & which.bit() != 0
     }
-
-    /// The ones `leave_out` doesn't name.
-    pub fn without(self, leave_out: impl Fn(Toggle) -> bool) -> Self {
-        Toggle::ALL.into_iter().filter(|t| self.has(*t) && leave_out(*t)).fold(self, |left, t| Self(left.0 & !t.bit()))
-    }
 }
 
 /// The toggle keybinds pressed since the last call.
@@ -218,9 +213,8 @@ pub fn any_pressed(before: &mut Before) -> Option<u32> {
     (4..=254u32).filter(|vk| !matches!(vk, 7 | 0x10..=0x12) && !before.has(*vk)).find(|vk| pressed(*vk))
 }
 
-/// Whether a key on its own types or edits text: a toggle shortcut on one
-/// stays quiet while you write in RustCord, and Settings says that it
-/// answers whenever the key is typed elsewhere.
+/// Whether a key on its own types or edits text: Settings says that a toggle
+/// shortcut on one answers whenever the key is typed.
 pub fn types_text(vk: u32) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0d | 0x20..=0x28 | 0x2e | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xc0 | 0xdb..=0xdf | 0xe2)
 }

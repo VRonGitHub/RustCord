@@ -1954,6 +1954,13 @@ impl Store {
         self.relationships.get(&user).map_or((false, false), |r| (r.kind == 2, r.user_ignored))
     }
 
+    /// The person a direct message is with, when they aren't your friend.
+    pub fn dm_with_stranger(&self, channel: Id) -> Option<Id> {
+        let dm = self.channels.get(&channel).filter(|c| c.kind == channel_kind::DM)?;
+        let user = dm.recipients.first()?.id;
+        self.relationships.get(&user).is_none_or(|r| r.kind != 1).then_some(user)
+    }
+
     pub fn channel_name(&self, id: Id) -> String {
         self.channels.get(&id).map(|c| self.label(c)).unwrap_or_else(|| "unknown".into())
     }
@@ -4987,6 +4994,23 @@ mod tests {
         assert_eq!(shown(&store), Some(vec![(1, false)]));
         store.reaction_event("MESSAGE_REACTION_REMOVE", &from("1"));
         assert_eq!(shown(&store), Some(vec![(1, false)]), "a second removal of yours changes nothing");
+    }
+
+    #[test]
+    fn only_a_dm_with_someone_who_is_not_a_friend_is_one_with_a_stranger() {
+        let mut store = Store::default();
+        let person = |id: &str| json!({ "id": id, "username": format!("u{id}") });
+        store.relationship_add(&json!({ "id": "7", "type": 1, "user": person("7") }));
+        store.relationship_add(&json!({ "id": "8", "type": 3, "user": person("8") }));
+        for (channel, kind, people) in [(70, 1, vec!["7"]), (80, 1, vec!["8"]), (90, 1, vec!["9"]), (95, 3, vec!["8", "9"])] {
+            let people: Vec<Value> = people.into_iter().map(person).collect();
+            store.channels.insert(Id(channel), serde_json::from_value(json!({ "id": channel.to_string(), "type": kind, "recipients": people })).unwrap());
+        }
+        assert_eq!(store.dm_with_stranger(Id(70)), None, "a friend");
+        assert_eq!(store.dm_with_stranger(Id(80)), Some(Id(8)), "someone who asked to be one");
+        assert_eq!(store.dm_with_stranger(Id(90)), Some(Id(9)));
+        assert_eq!(store.dm_with_stranger(Id(95)), None, "a group");
+        assert_eq!(store.dm_with_stranger(Id(1)), None, "no such channel");
     }
 
     #[test]

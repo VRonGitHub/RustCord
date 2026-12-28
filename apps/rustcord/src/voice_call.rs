@@ -1018,13 +1018,18 @@ impl RustCord {
         log::info!("call: {name} in {channel}, ringing {} ({})", ringing.len(), if me.is_some_and(|m| ringing.contains(&m)) { "including you" } else { "not you" });
         let region = d["region"].as_str().map(str::to_string);
         self.calls.insert(channel, DmCall { ringing, region });
+        // The call you started exists now: ring the others (Discord's client
+        // does it here too).
+        if name == "CALL_CREATE" && self.ring_when_connected == Some(channel) {
+            self.ring_call(channel);
+        }
     }
 
     /// The DM header's video call button: the call, with the camera on once
-    /// you're connected (Windows only, where RustCord has a camera).
-    pub fn start_dm_video_call(&mut self, channel: Id) {
+    /// you're connected. `ring` as in [`Self::start_dm_call`].
+    pub fn start_dm_video_call(&mut self, channel: Id, ring: bool) {
         let already_in = self.voice.as_ref().is_some_and(|v| v.channel == channel);
-        self.start_dm_call(channel);
+        self.start_dm_call(channel, ring);
         if self.demo {
             return;
         }
@@ -1037,9 +1042,15 @@ impl RustCord {
         }
     }
 
-    /// The DM header's call button: start the call (Discord rings the others once your
-    /// side is up), or join / show the one that's running.
-    pub fn start_dm_call(&mut self, channel: Id) {
+    /// Is there a call in this DM or group already?
+    pub fn dm_call_running(&self, channel: Id) -> bool {
+        self.calls.contains_key(&channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty())
+    }
+
+    /// The DM header's call button: start the call, or join / show the one
+    /// that's running. Without `ring` nobody's phone rings: the others only see
+    /// that you're in a call (Shift held on the button, as in Discord's client).
+    pub fn start_dm_call(&mut self, channel: Id, ring: bool) {
         if self.voice.as_ref().is_some_and(|v| v.channel == channel) {
             self.open_call_view();
             return;
@@ -1048,16 +1059,49 @@ impl RustCord {
             self.toast(crate::i18n::tr("Voice needs a real account (this is the demo)."), true);
             return;
         }
-        let running = self.calls.contains_key(&channel) || self.store.voice.get(&channel).is_some_and(|l| !l.is_empty());
+        let running = self.dm_call_running(channel);
         self.dismissed_calls.remove(&channel);
         if running {
             self.join_voice(channel);
             return;
         }
-        // As Discord's client does: ask whether the DM can be rung, then join and ring.
+        // Someone who isn't your friend may not take calls from you: Discord's
+        // client asks before it joins, and only then.
+        if self.store.dm_with_stranger(channel).is_none() {
+            self.join_and_ring(channel, ring);
+            return;
+        }
         log::info!("call: asking Discord whether {channel} can be rung");
-        self.call_check = Some(channel);
+        self.call_check = Some((channel, ring));
         self.api("call-check", reqwest::Method::GET, format!("/channels/{channel}/call"), None);
+    }
+
+    fn join_and_ring(&mut self, channel: Id, ring: bool) {
+        self.join_voice(channel);
+        self.ring_when_connected = ring.then_some(channel);
+    }
+
+    /// Ring the others in the call you started.
+    fn ring_call(&mut self, channel: Id) {
+        self.ring_when_connected = None;
+        log::info!("call: ringing the others in {channel}");
+        self.api("call-ring", reqwest::Method::POST, format!("/channels/{channel}/call/ring"), Some(serde_json::json!({ "recipients": null })));
+    }
+
+    /// Discord's "Start Call" window: this person takes calls from friends only.
+    pub fn call_refused_ui(&mut self, ctx: &egui::Context) {
+        let Some(user) = self.call_refused else { return };
+        let t = self.theme.clone();
+        let name = self.store.users.get(&user).map(|u| u.username.clone()).unwrap_or_default();
+        let text = crate::i18n::trf("You need to be friends with {username} to start a call", &[("username", &name)]);
+        let add = crate::ui::button::Button::primary("Send Friend Request");
+        let answer = crate::ui::button::Alert::new("call_refused", crate::i18n::tr("Start Call"), add).subtitle(&text).enter_confirms().show(ctx, &t, |_| {});
+        if answer.confirm {
+            self.call_refused = None;
+            self.relationship(user, true, "Call");
+        } else if answer.cancel {
+            self.call_refused = None;
+        }
     }
 
     /// Someone is calling: the DM whose call rings you (not one you're in or dismissed).
@@ -1145,11 +1189,7 @@ impl RustCord {
         }
         if let Some(channel) = self.ring_when_connected {
             match self.voice.as_ref() {
-                Some(v) if v.channel == channel && v.connected => {
-                    self.ring_when_connected = None;
-                    log::info!("call: ringing the others in {channel}");
-                    self.api("call-ring", reqwest::Method::POST, format!("/channels/{channel}/call/ring"), Some(serde_json::json!({ "recipients": null })));
-                }
+                Some(v) if v.channel == channel && v.connected => self.ring_call(channel),
                 Some(v) if v.channel == channel => {}
                 _ => self.ring_when_connected = None,
             }
@@ -1167,19 +1207,17 @@ impl RustCord {
             }
         }
         if let Some(answer) = self.api_take("call-check") {
-            if let Some(channel) = self.call_check.take() {
+            if let Some((channel, ring)) = self.call_check.take() {
                 match answer {
                     Ok(v) => {
                         let ringable = v["ringable"].as_bool().unwrap_or(false);
                         log::info!("call: {channel} ringable: {ringable}");
-                        self.join_voice(channel);
-                        if ringable {
-                            self.ring_when_connected = Some(channel);
-                        }
+                        self.join_and_ring(channel, ring && ringable);
                     }
                     Err(e) => {
                         log::warn!("call: Discord refused the call in {channel}: {e}");
-                        self.toast(crate::i18n::trf("You can't call this person: {e}", &[("e", &e)]), true);
+                        self.camera_when_connected = None;
+                        self.call_refused = self.store.dm_with_stranger(channel);
                     }
                 }
             }

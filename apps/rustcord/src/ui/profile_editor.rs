@@ -10,9 +10,7 @@
 //! effect to `PATCH /users/@me/profile` (`/guilds/{id}/profile/@me`); then a
 //! new server tag to `PUT /users/@me/clan`.
 
-use crate::app::{CaptchaPrompt, RustCord};
-use crate::backend::Command;
-use crate::captcha_view::Challenge;
+use crate::app::RustCord;
 use crate::style::{icon, icon_font, overlay, rgb, Theme};
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Id, Nameplate, PrimaryGuild, ProfileCollectible, ProfileEffectRef, ProfileMeta, User, UserProfile};
 use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
@@ -182,10 +180,9 @@ pub struct ProfileEditor {
     /// The pictures put in egui's image cache for the preview.
     pictures: Vec<String>,
     /// A save under way: what's left to send, the request waiting for its
-    /// answer (and whether a captcha was solved for it), and whether one failed.
+    /// answer, and whether one failed.
     steps: VecDeque<Step>,
     sending: Option<Step>,
-    solved: bool,
     failed: bool,
 }
 
@@ -295,12 +292,6 @@ pub(super) fn server_tag_body(guild: Option<Id>) -> Value {
         Some(g) => json!({ "identity_guild_id": g.to_string(), "identity_enabled": true }),
         None => json!({ "identity_guild_id": Value::Null, "identity_enabled": false }),
     }
-}
-
-/// The captcha to show for a refused save, if Discord asked for one and it
-/// hasn't been solved for this request already.
-fn captcha_for(error: &str, solved: bool) -> Option<Challenge> {
-    Challenge::from_error(error).filter(|_| !solved)
 }
 
 /// The collectibles in `GET /users/@me/collectibles-purchases` that haven't
@@ -724,7 +715,6 @@ impl RustCord {
 
     fn send_next_profile_step(&mut self) {
         let e = &mut self.profile_editor;
-        e.solved = false;
         e.sending = e.steps.pop_front();
         match e.sending.clone() {
             Some(Step::Patch { tag, path, body }) => self.api(tag, reqwest::Method::PATCH, path, Some(body)),
@@ -748,46 +738,10 @@ impl RustCord {
         self.profile_editor.original = self.profile_editor.draft.clone();
     }
 
-    /// Send the challenged request again with the captcha you solved for it.
-    pub(crate) fn profile_save_solved(&mut self, captcha: discord::model::CaptchaAnswer) {
-        let Some(step) = self.profile_editor.sending.clone() else { return };
-        self.profile_editor.solved = true;
-        let tag = step.tag();
-        let (method, path, body) = match step {
-            Step::Patch { path, body, .. } => (reqwest::Method::PATCH, path, body),
-            Step::Tag(choice) => (reqwest::Method::PUT, "/users/@me/clan".to_string(), server_tag_body(choice)),
-        };
-        self.api_results.remove(tag);
-        self.api_pending.insert(tag.to_string());
-        self.backend.send(Command::ApiSolved { tag: tag.to_string(), method, path, body, captcha });
-    }
-
-    /// You closed the captcha: that request is off, and the save goes on
-    /// with the next.
-    pub(crate) fn profile_save_cancelled(&mut self) {
-        self.profile_editor.failed = true;
-        self.send_next_profile_step();
-    }
-
     /// The answer to the request a save is waiting for (called every frame:
     /// a save goes on after Settings is closed).
     pub(super) fn profile_save_answers(&mut self) {
         let Some(tag) = self.profile_editor.sending.as_ref().map(Step::tag) else { return };
-        let solved = self.profile_editor.solved;
-        // A captcha at a time: a challenge waits while another is shown.
-        let challenge = match self.api_result(tag) {
-            None => return,
-            Some(Err(e)) => captcha_for(e, solved),
-            Some(Ok(_)) => None,
-        };
-        if let Some(challenge) = challenge {
-            if self.captcha.is_none() {
-                self.api_results.remove(tag);
-                log::info!("captcha: Discord wants one to save your profile");
-                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: None, friend_request: Default::default(), friend_name: None, server: None, profile_save: true, challenge, view: None, rect: None, error: None });
-            }
-            return;
-        }
         let Some(result) = self.api_take(tag) else { return };
         match result {
             // (The clan's answer isn't a whole user: `set_server_tag` has
@@ -1247,14 +1201,5 @@ mod tests {
         assert_eq!(picture("bytes://a"), Picture { data: "other".into(), ..picture("bytes://a") });
         assert_ne!(picture("bytes://a"), picture("bytes://b"));
         assert_eq!(cosmetic(1), Cosmetic { asset: "x".into(), ..cosmetic(1) });
-    }
-
-    #[test]
-    fn a_challenged_save_asks_for_the_captcha_once() {
-        let error = r#"Discord returned 400: {"captcha_key":["x"],"captcha_sitekey":"k","captcha_service":"hcaptcha"}"#;
-        assert!(captcha_for(error, false).is_some());
-        // Refused again after you solved it: an error, not another round.
-        assert!(captcha_for(error, true).is_none());
-        assert!(captcha_for("Discord returned 400: {}", false).is_none());
     }
 }

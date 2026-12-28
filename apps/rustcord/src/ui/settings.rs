@@ -4278,7 +4278,7 @@ impl RustCord {
         } else if combo.is_some() && self.voice_ui.prefs.toggle_is_push_to_talk(which) {
             note(ui, t, "Push to Talk uses this key, so this shortcut is off.");
         } else if combo.is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)) {
-            note(ui, t, "This key types too: the shortcut answers whenever you press it in another app.");
+            note(ui, t, "This key types too: the shortcut also answers while you write.");
         }
         if let Some(c) = set {
             self.voice_ui.prefs.set_toggle_key(which, c);

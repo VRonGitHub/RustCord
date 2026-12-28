@@ -804,8 +804,8 @@ impl RustCord {
     fn call_friend(&mut self, user: Id, video: bool) {
         let dm = self.store.channels.private().find(|c| c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
         match dm {
-            Some(ch) if video => self.start_dm_video_call(ch),
-            Some(ch) => self.start_dm_call(ch),
+            Some(ch) if video => self.start_dm_video_call(ch, true),
+            Some(ch) => self.start_dm_call(ch, true),
             // No DM yet: open one, and the call starts once it's there.
             None => {
                 self.open_dm_with(user, String::new());

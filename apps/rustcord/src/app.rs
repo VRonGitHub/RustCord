@@ -4,7 +4,8 @@
 use crate::backend::{Backend, Command, Event};
 use crate::hibernate::{GameMode, View};
 use crate::store::{Page, Store};
-use crate::style::{bold_font, self, Theme};
+use crate::style::{self, Theme};
+use crate::ui::captcha::{CaptchaPrompt, Challenged};
 use crate::ui::lock_window::{LockWindow, Risky, Why};
 use discord::gateway::GatewayEvent;
 use discord::http::{ProfileAsk, ProfilePlace};
@@ -515,6 +516,8 @@ pub struct RustCord {
     pub risky: Option<(Instant, Risky)>,
     /// A captcha Discord demanded for a message, waiting for the person to solve it.
     pub captcha: Option<CaptchaPrompt>,
+    /// Held while there is a video to watch (see `screens_on.rs`).
+    pub screens_on: Option<crate::screens_on::ScreensOn>,
     /// When the login page opened (dev aid `RUSTCORD_DEV_VIEW=login-done`).
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
@@ -754,8 +757,12 @@ pub struct RustCord {
     pub last_call: Option<crate::ui::voice_notice::LastCall>,
     /// The call `last-call.json` holds now.
     pub last_call_saved: Option<crate::ui::voice_notice::LastCall>,
-    /// A call you want to start: waiting for Discord to say whether the DM can be rung.
-    pub call_check: Option<Id>,
+    /// A call you want to start with someone who isn't your friend, and whether
+    /// it should ring: waiting for Discord to say if they can be called.
+    pub call_check: Option<(Id, bool)>,
+    /// They can't, because they aren't your friend: the "Start Call" window
+    /// about them is open.
+    pub call_refused: Option<Id>,
     /// Incoming calls you dismissed here (their popup stays away).
     pub dismissed_calls: std::collections::HashSet<Id>,
     pub call_popout: Option<Box<crate::ui::call_popout::CallPopout>>,
@@ -1242,6 +1249,7 @@ impl RustCord {
             lock_window: None,
             risky: None,
             captcha: None,
+            screens_on: None,
             login_opened_at: None,
             retired_login_view: None,
             group_invite: None,
@@ -1365,6 +1373,7 @@ impl RustCord {
             last_call,
             last_call_saved: last_call,
             call_check: None,
+            call_refused: None,
             dismissed_calls: Default::default(),
             call_popout: None,
             voice_ui: crate::voice_call::VoiceUi::load(),
@@ -2041,6 +2050,8 @@ impl RustCord {
         self.pin_confirm = None;
         // (Their answers would go out with the next account's token.)
         self.stranger_confirm = None;
+        self.call_check = None;
+        self.call_refused = None;
         self.captcha = None;
         // (The last account's playlists and devices.)
         self.spotify_panel = Default::default();
@@ -2344,7 +2355,7 @@ impl RustCord {
         }
     }
 
-    fn handle_event(&mut self, event: Event) {
+    pub(crate) fn handle_event(&mut self, event: Event) {
         match event {
             Event::Gateway(g) => match g {
                 GatewayEvent::Connecting => {
@@ -2461,26 +2472,10 @@ impl RustCord {
                     }
                 }
             },
-            Event::SendCaptcha { msg, challenge } => {
-                log::info!("captcha: Discord wants one for a message to {}", msg.channel_id);
-                // One at a time: a second challenged message fails like before.
-                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: *msg, friend: None, friend_request: Default::default(), friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None }) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
-                }
-            }
-            Event::FriendCaptcha { user, challenge, request } => {
-                log::info!("captcha: Discord wants one for a friend request to {user}");
-                if let Some(old) = self.captcha.replace(CaptchaPrompt { msg: Default::default(), friend: Some(user), friend_request: request, friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None }) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
-                }
-            }
-            Event::FriendRequestCaptcha { name, note, challenge } => {
-                log::info!("captcha: Discord wants one for a friend request by username");
-                let prompt = CaptchaPrompt { msg: Default::default(), friend: None, friend_request: Default::default(), friend_name: Some((name, note)), server: None, profile_save: false, challenge, view: None, rect: None, error: None };
-                if let Some(old) = self.captcha.replace(prompt) {
-                    self.send_failed(old.msg.channel_id, &old.msg.nonce);
-                }
-            }
+            Event::SendCaptcha { msg, challenge } => self.ask_captcha(Challenged::Message(msg), challenge),
+            Event::FriendCaptcha { user, challenge, request } => self.ask_captcha(Challenged::Friend(user, request), challenge),
+            Event::FriendRequestCaptcha { name, note, challenge } => self.ask_captcha(Challenged::FriendNamed(name, note), challenge),
+            Event::ApiCaptcha { request, challenge } => self.ask_captcha(Challenged::Request(request), challenge),
             Event::AddServer { request, result, captcha, code } => self.add_server_done(request, result, captcha, code),
             Event::InviteApplication { key, invite } => self.invite_application(&key, &invite),
             Event::InviteLookedUp { key, answer } => self.invite_looked_up(key, answer),
@@ -2848,9 +2843,9 @@ impl RustCord {
                     if let Some((user, video)) = self.pending_dm_call.take() {
                         if Some(user) == recipient {
                             if video {
-                                self.start_dm_video_call(id);
+                                self.start_dm_video_call(id, true);
                             } else {
-                                self.start_dm_call(id);
+                                self.start_dm_call(id, true);
                             }
                         }
                     }
@@ -3733,7 +3728,7 @@ impl RustCord {
         if self.camera_when_connected == Some(id) {
             self.camera_when_connected = None;
         }
-        if self.call_check == Some(id) {
+        if self.call_check.is_some_and(|(channel, _)| channel == id) {
             self.call_check = None;
         }
         if self.voice.as_ref().is_some_and(|v| v.channel == id) {
@@ -3935,7 +3930,9 @@ impl RustCord {
                 use crate::captcha_view::{Challenge, Service};
                 let (service, sitekey) = if dev == "captcha" { (Service::HCaptcha, "10000000-ffff-ffff-ffff-000000000001") } else { (Service::Turnstile, "1x00000000000000000000AA") };
                 let challenge = Challenge { service, sitekey: sitekey.into(), rqdata: None, rqtoken: None, session_id: None };
-                self.captcha = Some(CaptchaPrompt { msg: Default::default(), friend: crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok().then_some(Id(1)), friend_request: Default::default(), friend_name: None, server: None, profile_save: false, challenge, view: None, rect: None, error: None });
+let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
+                let wanted = if friend { Challenged::Friend(Id(1), Default::default()) } else { Challenged::Message(Default::default()) };
+                self.ask_captcha(wanted, challenge);
                 return;
             }
             "favorites" => {
@@ -6302,200 +6299,15 @@ impl Perf {
     }
 }
 
-/// A message Discord challenged with a captcha: the message, the challenge, and the
-/// webview showing the captcha widget once the dialog has a place for it.
-pub struct CaptchaPrompt {
-    pub msg: discord::model::OutgoingMessage,
-    /// Set when the challenge was for a friend request to this person, not a message.
-    pub friend: Option<Id>,
-    /// How that friend request went out: it goes out the same way again.
-    pub friend_request: discord::http::FriendRequest,
-    /// Set when the challenge was for a friend request by username (Add
-    /// Friend): the name, and the note that went with it.
-    pub friend_name: Option<(String, Option<String>)>,
-    /// Set when the challenge was for creating or joining a server.
-    pub server: Option<crate::features::AddServerRequest>,
-    /// Set when the challenge was for saving Settings → Profiles.
-    pub profile_save: bool,
-    pub challenge: crate::captcha_view::Challenge,
-    pub view: Option<crate::captcha_view::CaptchaView>,
-    /// Where the dialog wants the widget (set by the dialog each frame).
-    pub rect: Option<egui::Rect>,
-    pub error: Option<String>,
-}
-
-impl CaptchaPrompt {
-    /// Where on discord.com to do what the captcha is for instead, if it is
-    /// something Discord has locked accounts right after (#643, #679): a
-    /// friend request or a join.
-    fn elsewhere(&self) -> Option<String> {
-        use crate::features::AddServerRequest;
-        let invite = match &self.server {
-            Some(AddServerRequest::Join { code, .. }) => Some(code),
-            Some(AddServerRequest::Accept { key, .. }) => Some(key),
-            _ => None,
-        };
-        match (invite, self.friend, &self.friend_name) {
-            (Some(code), ..) => discord::http::invite_code(code).map(|code| format!("https://discord.com/invite/{code}")),
-            (_, Some(user), _) => Some(format!("https://discord.com/users/{user}")),
-            (_, _, Some(_)) => Some("https://discord.com/channels/@me".into()),
-            _ => None,
-        }
-    }
-}
-
 impl RustCord {
     /// Mark a pending message as failed (its row turns red with "retry").
-    fn send_failed(&mut self, channel: Id, nonce: &str) {
+    pub(crate) fn send_failed(&mut self, channel: Id, nonce: &str) {
         if let Some(cm) = self.store.messages.get_mut(&channel) {
             for m in cm.list.iter_mut() {
                 if m.meta.pending && m.nonce_string().as_deref() == Some(nonce) {
                     m.meta.pending = false;
                     m.meta.failed = true;
                     m.meta.uploading = 0;
-                }
-            }
-        }
-    }
-
-    /// The captcha dialog (Discord's "Wait! Are you human?"): the captcha widget for the
-    /// person to solve, then the message is sent again with the widget's answer.
-    fn manage_captcha(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if self.captcha.is_none() {
-            return;
-        }
-        let t = self.theme.clone();
-        let screen = ctx.screen_rect();
-        let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut widget = None;
-        let error = self.captcha.as_ref().and_then(|c| c.error.clone());
-        let elsewhere = self.captcha.as_ref().and_then(CaptchaPrompt::elsewhere);
-        egui::Area::new(egui::Id::new("captcha_dim")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
-            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-            ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
-            let _ = resp;
-            let size = egui::vec2(440.0, 620.0_f32.min(screen.height() - 40.0));
-            let dialog = egui::Rect::from_center_size(screen.center(), size);
-            ui.painter().rect_filled(dialog, 12.0, t.bg_floating);
-            ui.painter().rect_stroke(dialog, 12.0, egui::Stroke::new(1.0_f32, t.border_subtle));
-            ui.painter().text(egui::pos2(dialog.center().x, dialog.top() + 34.0), egui::Align2::CENTER_CENTER, crate::i18n::tr("Wait! Are you human?"), bold_font(22.0), t.header_primary);
-            ui.painter().text(egui::pos2(dialog.center().x, dialog.top() + 62.0), egui::Align2::CENTER_CENTER, crate::i18n::tr("Please confirm you're not a robot."), egui::FontId::proportional(14.0), t.text_muted);
-            let mut top = 84.0;
-            // (A low window keeps its room for the captcha: the button alone has to do.)
-            if elsewhere.is_some() && size.y >= 560.0 {
-                let text = crate::i18n::tr("Discord has signed accounts out right after this step in RustCord. Doing it in Discord's own app is safer.").to_string();
-                let note = ui.painter().layout(text, egui::FontId::proportional(14.0), t.text_normal, size.x - 56.0);
-                let around = egui::Rect::from_min_size(dialog.min + egui::vec2(16.0, top), egui::vec2(size.x - 32.0, note.size().y + 16.0));
-                ui.painter().rect_filled(around, 8.0, crate::style::rgba(253, 184, 51, 40));
-                ui.painter().galley(around.min + egui::vec2(12.0, 8.0), note, t.text_normal);
-                top += around.height() + 12.0;
-            }
-            let area = egui::Rect::from_min_max(dialog.min + egui::vec2(16.0, top), dialog.max - egui::vec2(16.0, 60.0));
-            ui.painter().rect_filled(area, 8.0, egui::Color32::from_rgb(0x2b, 0x2d, 0x31));
-            match &error {
-                Some(e) => {
-                    ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, crate::i18n::tr(e), egui::FontId::proportional(14.0), t.danger);
-                }
-                None => widget = Some(area),
-            }
-            let button = egui::Rect::from_min_size(egui::pos2(dialog.right() - 16.0 - 96.0, dialog.bottom() - 48.0), egui::vec2(96.0, 36.0));
-            let r = ui.interact(button, egui::Id::new("captcha_cancel"), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(button, 8.0, if r.hovered() { crate::style::overlay(0.24) } else { crate::style::overlay(0.16) });
-            ui.painter().text(button.center(), egui::Align2::CENTER_CENTER, crate::i18n::tr("Cancel"), bold_font(14.0), t.header_primary);
-            cancel |= r.clicked();
-            if let Some(url) = &elsewhere {
-                let open = crate::ui::button::Button::primary("Open on discord.com");
-                let rect = egui::Rect::from_min_size(egui::pos2(dialog.left() + 16.0, button.top()), egui::vec2(open.measure(ui), 36.0));
-                if open.show_at(ui, &t, rect, egui::Id::new("captcha_elsewhere")).clicked() {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
-                    cancel = true;
-                }
-            }
-        });
-        let ppp = ctx.pixels_per_point();
-        let Some(prompt) = self.captcha.as_mut() else { return };
-        prompt.rect = widget;
-        let mut solved = None;
-        // (Cancelled: an answer that comes just now is not used.)
-        if let Some(rect) = widget.filter(|_| !cancel) {
-            match &prompt.view {
-                None => match crate::captcha_view::CaptchaView::open(frame, &prompt.challenge, rect, ppp) {
-                    Ok(view) => prompt.view = Some(view),
-                    Err(e) => {
-                        log::warn!("captcha: {e}");
-                        prompt.error = Some(e);
-                    }
-                },
-                Some(view) => {
-                    view.set_bounds(rect, ppp);
-                    match view.answer() {
-                        Some(Ok(answer)) => solved = Some(answer),
-                        Some(Err(e)) => {
-                            log::warn!("captcha: {e}");
-                            view.hide();
-                            prompt.error = Some(format!("{e}."));
-                        }
-                        None => {}
-                    }
-                }
-            }
-            // The widget lives in a webview that doesn't wake egui: look for its answer.
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        if let Some(key) = solved {
-            let Some(mut prompt) = self.captcha.take() else { return };
-            if let Some(view) = &prompt.view {
-                view.hide();
-            }
-            log::info!("captcha: solved ({} characters); sending the request again", key.len());
-            if matches!(crate::diagnostics::dev_var("RUSTCORD_DEV_VIEW").as_deref(), Ok("captcha" | "captcha-turnstile")) {
-                self.toast(crate::i18n::tr("Captcha solved (test)."), false);
-                return;
-            }
-            let answer = discord::model::CaptchaAnswer { key, rqtoken: prompt.challenge.rqtoken.clone(), session_id: prompt.challenge.session_id.clone() };
-            if prompt.profile_save {
-                self.profile_save_solved(answer);
-                return;
-            }
-            if let Some(request) = prompt.server.take() {
-                if !matches!(request, crate::features::AddServerRequest::Create(_)) {
-                    self.did_risky(Risky::Join);
-                }
-                self.backend.send(Command::AddServer { request, captcha: Some(answer) });
-                return;
-            }
-            if prompt.friend.is_some() || prompt.friend_name.is_some() {
-                self.did_risky(Risky::FriendRequest);
-            }
-            if let Some((name, note)) = prompt.friend_name.take() {
-                self.backend.send(Command::SendFriendRequest { name, note, captcha: Some(answer) });
-                return;
-            }
-            match prompt.friend {
-                Some(user) => {
-                    self.relationship_busy.insert(user);
-                    self.show_relationship(user, true);
-                    self.backend.send(Command::AddFriendSolved { user, captcha: answer, request: prompt.friend_request });
-                }
-                None => {
-                    prompt.msg.captcha = Some(answer);
-                    self.backend.send(Command::Send(prompt.msg));
-                }
-            }
-        } else if cancel {
-            if let Some(prompt) = self.captcha.take() {
-                log::info!("captcha: cancelled");
-                if prompt.profile_save {
-                    self.profile_save_cancelled();
-                } else if let Some(request) = &prompt.server {
-                    if let crate::features::AddServerRequest::Accept { key, .. } = request {
-                        self.invites.joining.remove(key);
-                    }
-                    if let Some(a) = self.add_server.as_mut() {
-                        a.busy = false;
-                    }
-                } else {
-                    self.send_failed(prompt.msg.channel_id, &prompt.msg.nonce);
                 }
             }
         }
@@ -6727,8 +6539,8 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
             let line = "The quick brown fox jumps over the lazy dog.\n";
             raw.events.push(egui::Event::Paste(line.chars().cycle().take(n).collect()));
         }
-        // `send <text>`: send that (with any attached files) to the open channel.
-        ("send", _) => dev_action(DevAction::Send(rest.to_string())),
+        // `send <text>`: send that (with any attached files) to the open channel; `|n|` starts a new line.
+        ("send", _) => dev_action(DevAction::Send(rest.replace("|n|", "\n"))),
         // `voice-message 3`: the open channel's microphone button held for 3 s (VoiceMessages).
         ("voice-message", [secs, ..]) => dev_action(DevAction::VoiceMessage(*secs)),
         ("shot", _) => {
@@ -7042,11 +6854,9 @@ impl eframe::App for RustCord {
         // Custom Keybinds' toggles pressed (in any app).
         let pressed = crate::hotkey::take_toggles();
         if pressed.any() && self.screen == Screen::Main && !self.recording_toggle_key() {
+            // (While you write too, as in Discord, also when the key types on
+            // its own: Settings says so.)
             use crate::hotkey::Toggle;
-            // A shortcut on a key that types (M on its own) is typing while
-            // you write in RustCord.
-            let writing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
-            let pressed = pressed.without(|which| writing && self.voice_ui.prefs.toggle_key(which).is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)));
             if pressed.has(Toggle::Mute) {
                 self.toggle_self_mute();
             }
@@ -7165,6 +6975,7 @@ impl eframe::App for RustCord {
         self.voice_tick();
         self.last_call_tick();
         self.camera_tick();
+        self.screens_on_tick();
         self.spotify_tick();
         self.soundcloud_tick();
         self.music_presence_tick();
@@ -7190,7 +7001,7 @@ impl eframe::App for RustCord {
             None => {}
         }
         self.manage_login_view(frame);
-        self.manage_captcha(ctx, frame);
+        self.captcha_ui(ctx, frame);
         self.manage_players(ctx, frame);
         if !hibernated {
             self.settings_window(ctx);

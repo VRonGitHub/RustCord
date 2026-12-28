@@ -668,34 +668,41 @@ impl RustCord {
         let mut menu: Option<(super::voice_menu::VoiceMenuKind, egui::Pos2)> = None;
         let mut tile_act: Option<(Id, TileAct)> = None;
         let mut grid_bottom = area.bottom() - below;
+        let mut place = |ui: &mut Ui, i: usize, rect: Rect| {
+            let tile = &tiles[i];
+            let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+            if tile.screen {
+                self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+            }
+            if let Some(act) = tile_buttons(ui, rect, tile, names) {
+                tile_act = Some((tile.id, act));
+            }
+            let at = resp.interact_pointer_pos().unwrap_or(rect.min);
+            if resp.clicked() {
+                clicked = Some((i, at));
+            }
+            if resp.secondary_clicked() {
+                menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), at));
+            }
+        };
+        let small = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
         if size.x >= MIN_TILE_W {
             let rows = n.div_ceil(cols);
             let total_h = rows as f32 * size.y + (rows - 1) as f32 * TILE_GAP;
             let top = area.center().y - (total_h + below) / 2.0;
             grid_bottom = top + total_h;
-            for (i, tile) in tiles.iter().enumerate() {
+            for i in 0..n {
                 let (row, col) = (i / cols, i % cols);
                 let in_row = if row == rows - 1 { n - row * cols } else { cols };
                 let row_w = in_row as f32 * size.x + (in_row - 1) as f32 * TILE_GAP;
                 let min = pos2(grid.center().x - row_w / 2.0 + col as f32 * (size.x + TILE_GAP), top + row as f32 * (size.y + TILE_GAP));
-                let rect = Rect::from_min_size(min, size);
-                let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
-                if tile.screen {
-                    self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
-                }
-                if let Some(act) = tile_buttons(ui, rect, tile, names) {
-                    tile_act = Some((tile.id, act));
-                }
-                if resp.clicked() {
-                    clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
-                }
-                if resp.secondary_clicked() {
-                    menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
-                }
+                place(ui, i, Rect::from_min_size(min, size));
             }
+        } else if grid.height() < 2.0 * small.y + TILE_GAP {
+            tile_row(ui, grid, n, place);
         } else {
             // Many people: fixed-size tiles that scroll.
-            let size = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
+            let size = small;
             let cols = (((area.width() + TILE_GAP) / (size.x + TILE_GAP)).floor() as usize).max(1);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
             crate::ui::scroll::vertical().id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -703,22 +710,9 @@ impl RustCord {
                 let row_w = cols as f32 * size.x + (cols - 1) as f32 * TILE_GAP;
                 let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (size.y + TILE_GAP)), Sense::hover());
                 let left = space.center().x - row_w / 2.0;
-                for (i, tile) in tiles.iter().enumerate() {
+                for i in 0..n {
                     let min = pos2(left + (i % cols) as f32 * (size.x + TILE_GAP), space.top() + (i / cols) as f32 * (size.y + TILE_GAP));
-                    let rect = Rect::from_min_size(min, size);
-                    let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
-                    if tile.screen {
-                        self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
-                    }
-                    if let Some(act) = tile_buttons(ui, rect, tile, names) {
-                        tile_act = Some((tile.id, act));
-                    }
-                    if resp.clicked() {
-                        clicked = Some((i, resp.interact_pointer_pos().unwrap_or(min)));
-                    }
-                    if resp.secondary_clicked() {
-                        menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), resp.interact_pointer_pos().unwrap_or(min)));
-                    }
+                    place(ui, i, Rect::from_min_size(min, size));
                 }
             });
         }
@@ -1209,6 +1203,54 @@ fn tile_buttons(ui: &mut Ui, rect: Rect, tile: &Tile, active: bool) -> Option<Ti
     p.rect_stroke(eye, 10.0, Stroke::new(1.0_f32, rgba(255, 255, 255, if r.hovered() { 70 } else { 28 })));
     crate::golive::paint_eye_plus(p, eye.center(), eye.height() * 0.55, Color32::WHITE);
     r.on_hover_text(tip).clicked().then_some(TileAct::Beside)
+}
+
+/// `n` tiles in one row, as under a stream on the stage: in the middle, or, when
+/// they don't all fit, moved along by the wheel and the arrows at both ends.
+fn tile_row(ui: &mut Ui, area: Rect, n: usize, mut place: impl FnMut(&mut Ui, usize, Rect)) {
+    let height = area.height().min(MIN_TILE_W * 9.0 / 16.0);
+    let size = vec2(height * 16.0 / 9.0, height);
+    let step = size.x + TILE_GAP;
+    let width = n as f32 * step - TILE_GAP;
+    let over = (width - area.width()).max(0.0);
+    let id = egui::Id::new("call_tile_row");
+    let ctx = ui.ctx().clone();
+    let mut to = ctx.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0).clamp(0.0, over);
+    if over > 0.0 && eframe::pointer_over(ui, area) {
+        let wheel = ctx.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+        to = (to - wheel.x - wheel.y).clamp(0.0, over);
+    }
+    let still = super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
+    let at = if still { to } else { ctx.animate_value_with_time(id, to, 0.2) };
+    let left = if over > 0.0 { area.left() - at } else { area.center().x - width / 2.0 };
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    row.set_clip_rect(area.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
+    for i in 0..n {
+        let rect = Rect::from_min_size(pos2(left + i as f32 * step, area.center().y - size.y / 2.0), size);
+        if rect.intersects(area) {
+            place(&mut row, i, rect);
+        }
+    }
+    let page = ((area.width() / step).floor() * step).max(step);
+    for (glyph, label, x, more, by) in [
+        (icon::CHEVRON_SMALL_LEFT, "Previous", area.left() + 24.0, to > 0.5, -page),
+        (icon::CHEVRON_SMALL_RIGHT, "Next", area.right() - 24.0, to < over - 0.5, page),
+    ] {
+        if !more {
+            continue;
+        }
+        let button = Rect::from_center_size(pos2(x, area.center().y), vec2(36.0, 36.0));
+        let r = ui.interact(button, id.with(glyph), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let fill = if r.hovered() { Color32::from_rgb(0x3f, 0x40, 0x47) } else { Color32::from_rgb(0x2b, 0x2d, 0x31) };
+        ui.painter().circle(button.center(), 18.0, fill, Stroke::new(1.0_f32, Color32::from_white_alpha(20)));
+        ui.painter().text(button.center(), Align2::CENTER_CENTER, glyph, icon_font(20.0), Color32::WHITE);
+        super::a11y(&r, egui::WidgetType::Button, crate::i18n::tr(label));
+        if r.clicked() {
+            to = (to + by).clamp(0.0, over);
+            ctx.request_repaint();
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, to));
 }
 
 /// One participant: their colour, avatar (green ring while talking), name

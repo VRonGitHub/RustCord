@@ -732,7 +732,15 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
     if let Some(rest) = content.strip_prefix("[[fwd]]") {
         let mut v = message(id, channel, author, "");
         v["message_reference"] = json!({ "type": 1, "channel_id": C_GENERAL.to_string(), "guild_id": G_RUST.to_string(), "message_id": "1" });
-        v["message_snapshots"] = json!([{ "message": { "content": rest.trim(), "timestamp": iso(crate::app::now_ms() - 3_600_000), "attachments": [] } }]);
+        // `[[fwd]] [[embed:rich]]`: a forward of that message, with all it holds.
+        let sent = message(1, C_GENERAL, author, rest.trim());
+        let mut held = json!({ "timestamp": iso(crate::app::now_ms() - 3_600_000) });
+        for part in ["type", "content", "attachments", "embeds", "components", "sticker_items", "flags"] {
+            if let Some(value) = sent.get(part) {
+                held[part] = value.clone();
+            }
+        }
+        v["message_snapshots"] = json!([{ "message": held }]);
         return v;
     }
     let guild = guild_of(channel);
@@ -2213,7 +2221,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) });
                 }
             }
-            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiSolved { tag, .. } | Command::ApiUpload { tag, .. } | Command::Schedule { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            Command::Api { tag, .. } | Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiUpload { tag, .. } | Command::Schedule { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
+            // (Nothing asks for a captcha here.)
+            Command::ApiSolved { request, .. } => em.emit(Event::Api { tag: request.tag, result: Ok(Value::Null) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),
                 result: Ok(json!([

@@ -137,7 +137,7 @@ libc = "0.2"
 # The Dock icon's unread badge and the Edit menu (src/tray.rs), at the
 # versions wry already uses.
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSOperation", "NSRange", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSRange", "NSURL"] }
 # (and the spell checker, src/spellcheck.rs, and the game overlay's panels,
 # src/overlay/mac.rs)
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSApplication", "NSColor", "NSCursor", "NSDockTile", "NSEvent", "NSGraphics", "NSImage", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSRunningApplication", "NSScreen", "NSSpellChecker", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace"] }

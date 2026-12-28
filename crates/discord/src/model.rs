@@ -1877,6 +1877,8 @@ pub struct LocalMeta {
     pub uploading: usize,
     /// A fake message drawn only on this client (Rencord's FakeMessage).
     pub fake: bool,
+    /// What a forward holds, not a message of its own.
+    pub snapshot: bool,
 }
 
 /// The call a type-3 system message is about.
@@ -1888,8 +1890,9 @@ pub struct MessageCall {
     pub ended_timestamp: Option<String>,
 }
 
+// (`remote`: the derived readers are `Message`'s own, for the two below.)
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, remote = "Self")]
 pub struct Message {
     pub id: Id,
     pub channel_id: Id,
@@ -1948,6 +1951,27 @@ pub struct Message {
     pub guild_space_data: Option<Box<SpaceNews>>,
     #[serde(skip)]
     pub meta: LocalMeta,
+}
+
+impl<'de> Deserialize<'de> for Message {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut m = Self::deserialize(deserializer)?;
+        // What a forward holds comes without an ID, a channel or an author:
+        // it's drawn as part of the message it came in.
+        for held in &mut m.message_snapshots {
+            let held = &mut *held.message;
+            (held.id, held.channel_id, held.guild_id) = (m.id, m.channel_id, m.guild_id);
+            held.author = m.author.clone();
+            held.meta.snapshot = true;
+        }
+        Ok(m)
+    }
+}
+
+impl Serialize for Message {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, serializer)
+    }
 }
 
 impl Message {
@@ -2588,6 +2612,22 @@ mod role_tests {
 #[cfg(test)]
 mod activity_tests {
     use super::*;
+
+    #[test]
+    fn what_a_forward_holds_belongs_to_its_message() {
+        let m: Message = serde_json::from_value(serde_json::json!({
+            "id": "7", "channel_id": "8", "guild_id": "9", "author": { "id": "5", "username": "ferris" },
+            "message_reference": { "type": 1, "channel_id": "3", "message_id": "4" },
+            "message_snapshots": [{ "message": { "content": "hi", "embeds": [{ "type": "rich", "title": "News" }] } }]
+        }))
+        .unwrap();
+        let held = &m.message_snapshots[0].message;
+        assert_eq!((held.id, held.channel_id, held.guild_id, held.author.id), (Id(7), Id(8), Some(Id(9)), Id(5)));
+        assert!(m.is_forward() && held.meta.snapshot && !m.meta.snapshot && held.embeds.len() == 1);
+        // Written and read again, it is the same.
+        let again: Message = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!((again.id, again.message_snapshots[0].message.content.as_str()), (Id(7), "hi"));
+    }
 
     #[test]
     fn a_voice_message_carries_its_length_and_waveform() {

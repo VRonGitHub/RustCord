@@ -62,6 +62,13 @@ impl Challenge {
     }
 }
 
+/// Whether a failed request's error text is Discord asking for a captcha, of
+/// a kind [`Challenge::from_error`] reads or not.
+pub fn wanted(error: &str) -> bool {
+    let reply = error.find('{').and_then(|at| serde_json::from_str::<serde_json::Value>(&error[at..]).ok());
+    reply.is_some_and(|v| ["captcha_key", "captcha_sitekey", "captcha_service"].iter().any(|k| v.get(k).is_some()))
+}
+
 pub struct CaptchaView {
     view: WebView,
     /// Its WebView2 folder, the login page's, kept for as long as the view.
@@ -227,7 +234,9 @@ mod tests {
         assert_eq!((c.rqdata.as_deref(), c.rqtoken.as_deref(), c.session_id.as_deref()), (Some("data"), Some("tok"), Some("sess")));
         assert!(Challenge::from_error("Discord returned 403: Missing Permissions").is_none());
         assert!(Challenge::from_error(r#"x {"captcha_sitekey":"a\"; alert(1); \""}"#).is_none());
-        assert!(Challenge::from_error(r#"x {"captcha_sitekey":"abc","captcha_service":"recaptcha"}"#).is_none());
+        let other = r#"x {"captcha_sitekey":"abc","captcha_service":"recaptcha"}"#;
+        assert!(Challenge::from_error(other).is_none());
+        assert!(wanted(other) && wanted(error) && !wanted("Discord returned 403: Missing Permissions") && !wanted(r#"x {"code":50001}"#));
         // The script carries the site key and the request data as a JSON string.
         let page = script(&c, "cap:");
         assert!(page.contains(r#"sitekey: "a9b5fb07-92ff-493f-86fe-352a2803b3df""#) && page.contains(r#"var rqdata = "data";"#));

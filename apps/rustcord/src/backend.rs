@@ -35,6 +35,16 @@ pub mod react_from {
     pub const FORUM_TOOLBAR: &str = "Forum Toolbar";
 }
 
+/// A request to Discord that can be sent again: `Command::Api`, or
+/// `Command::ApiContext` with its `context`.
+pub struct ApiRequest {
+    pub tag: String,
+    pub method: reqwest::Method,
+    pub path: String,
+    pub body: Option<serde_json::Value>,
+    pub context: Option<serde_json::Value>,
+}
+
 pub enum Command {
     /// Start a session (at launch, on a switch of account, on Ctrl+R),
     /// replacing the one before. Its events carry `session`, so the app can
@@ -277,8 +287,9 @@ pub enum Command {
     /// `Api` with Discord's `X-Context-Properties` (`context` as base64
     /// JSON), as Discord's client sends with joining a server.
     ApiContext { tag: String, method: reqwest::Method, path: String, body: Option<serde_json::Value>, context: serde_json::Value },
-    /// [`Command::Api`] again, with the captcha the person solved for it.
-    ApiSolved { tag: String, method: reqwest::Method, path: String, body: serde_json::Value, captcha: discord::model::CaptchaAnswer },
+    /// [`Command::Api`] or [`Command::ApiContext`] again, with the captcha the
+    /// person solved for it (see [`Event::ApiCaptcha`]).
+    ApiSolved { request: Box<ApiRequest>, captcha: discord::model::CaptchaAnswer },
     /// A multipart POST (stickers, soundboard sounds): text fields plus one
     /// file (name, bytes, MIME type). Answered as `Event::Api`.
     ApiUpload { tag: String, path: String, fields: Vec<(String, String)>, file: (String, Vec<u8>, String) },
@@ -391,6 +402,9 @@ pub enum Event {
     GuildSettingsSaved { guild: Id, error: Option<String> },
     /// Discord wants a captcha solved before it takes this message.
     SendCaptcha { msg: Box<discord::model::OutgoingMessage>, challenge: crate::captcha_view::Challenge },
+    /// Discord wants a captcha solved before it takes this request. Its tag
+    /// has no answer yet: that comes once it is solved or given up.
+    ApiCaptcha { request: Box<ApiRequest>, challenge: crate::captcha_view::Challenge },
     /// "Add a Server" answered: the server's ID, or why not (with the
     /// captcha Discord wants solved first, if that's why).
     /// `code`: Discord's error code, when it refused.
@@ -948,6 +962,30 @@ async fn send_queue(mut rx: UnboundedReceiver<SendJob>) {
             }
         }
     }
+}
+
+/// Send one request, with the answer to the captcha Discord wanted for it if
+/// this is its second time. A captcha Discord demands goes to the person,
+/// whatever the request is, as in Discord's client.
+async fn api_request(http: Http, em: Emitter, request: Box<ApiRequest>, captcha: Option<discord::model::CaptchaAnswer>) {
+    use base64::Engine;
+    let mut headers = discord::http::captcha_headers(captcha.as_ref());
+    if let Some(context) = &request.context {
+        headers.push(("X-Context-Properties", base64::engine::general_purpose::STANDARD.encode(context.to_string())));
+    }
+    let result = http.request_with(request.method.clone(), &request.path, request.body.clone(), &headers).await.map_err(|e| format!("{e:#}"));
+    let result = match result {
+        Err(error) if crate::captcha_view::wanted(&error) => {
+            // Asked once: a second challenge means the answer wasn't taken.
+            match crate::captcha_view::Challenge::from_error(&error) {
+                Some(challenge) if captcha.is_none() => return em.emit(Event::ApiCaptcha { request, challenge }),
+                _ if captcha.is_some() => Err(crate::i18n::tr("Discord didn't accept the captcha. Try again.").to_string()),
+                _ => Err(crate::i18n::tr("Discord wanted a captcha").to_string()),
+            }
+        }
+        result => result,
+    };
+    em.emit(Event::Api { tag: request.tag, result });
 }
 
 /// Send one message; a captcha Discord demands for it goes to the person.
@@ -2111,11 +2149,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(crate::registry::ask(em.clone(), users));
             }
             Command::Api { tag, method, path, body } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = http.request(method, &path, body).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+                let request = ApiRequest { tag, method, path, body, context: None };
+                tokio::spawn(api_request(http.clone(), em.clone(), Box::new(request), None));
             }
             Command::ApiGetsPaced(gets) => {
                 let (http, em) = (http.clone(), em.clone());
@@ -2127,12 +2162,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 });
             }
-            Command::ApiSolved { tag, method, path, body, captcha } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = http.request_solved(method, &path, body, &captcha).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+            Command::ApiSolved { request, captcha } => {
+                tokio::spawn(api_request(http.clone(), em.clone(), request, Some(captcha)));
             }
             Command::AckBulk(lists) => {
                 let (http, em, queue) = (http.clone(), em.clone(), ack_queue.clone());
@@ -2176,13 +2207,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::ApiContext { tag, method, path, body, context } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    use base64::Engine;
-                    let header = base64::engine::general_purpose::STANDARD.encode(context.to_string());
-                    let result = http.request_with(method, &path, body, &[("X-Context-Properties", header)]).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Api { tag, result });
-                });
+                let request = ApiRequest { tag, method, path, body, context: Some(context) };
+                tokio::spawn(api_request(http.clone(), em.clone(), Box::new(request), None));
             }
             Command::ApiUpload { tag, path, fields, file } => {
                 let (http, em) = (http.clone(), em.clone());

@@ -7,6 +7,7 @@ use crate::app::RustCord;
 use crate::backend::Command;
 use crate::features::AddServerRequest;
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
+use crate::ui::captcha::Challenged;
 use discord::model::Id;
 use eframe::egui::{
     self, load::Bytes, pos2, text::LayoutJob, vec2, Align, Align2, Color32, FontFamily, FontId, ImageSource, Key, Order, Pos2, Rect,
@@ -342,19 +343,7 @@ impl RustCord {
                 }
             }
             (Err(_), Some(challenge)) => {
-                log::info!("captcha: Discord wants one to add a server");
-                self.captcha = Some(crate::app::CaptchaPrompt {
-                    msg: Default::default(),
-                    friend: None,
-                    friend_request: Default::default(),
-                    friend_name: None,
-                    server: Some(request),
-                    profile_save: false,
-                    challenge,
-                    view: None,
-                    rect: None,
-                    error: None,
-                });
+                self.ask_captcha(Challenged::Server(request), challenge);
             }
             (Err(e), None) => {
                 log::warn!("add server: {e}");
@@ -376,7 +365,7 @@ impl RustCord {
             self.select_guild(Some(g));
         }
         // A captcha for it is being solved: that dialog is the one showing.
-        if self.captcha.as_ref().is_some_and(|c| c.server.is_some()) {
+        if self.captcha.as_ref().is_some_and(|c| matches!(c.wanted, Challenged::Server(_))) {
             return;
         }
         let Some(mut st) = self.add_server.take() else { return };

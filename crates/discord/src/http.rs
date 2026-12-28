@@ -622,7 +622,7 @@ impl InviteRequest {
 
 /// A captcha the person solved goes back the way Discord's client sends it:
 /// as headers on the same request, sent again.
-fn captcha_headers(captcha: Option<&crate::model::CaptchaAnswer>) -> Vec<(&'static str, String)> {
+pub fn captcha_headers(captcha: Option<&crate::model::CaptchaAnswer>) -> Vec<(&'static str, String)> {
     let Some(c) = captcha else { return Vec::new() };
     let mut h = vec![("X-Captcha-Key", c.key.clone())];
     if let Some(token) = &c.rqtoken {
@@ -1255,11 +1255,6 @@ impl Http {
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
         self.request_with(method, path, body, &[]).await
-    }
-
-    /// A request Discord challenged, sent again with the solved captcha.
-    pub async fn request_solved(&self, method: Method, path: &str, body: Value, captcha: &crate::model::CaptchaAnswer) -> Result<Value> {
-        self.request_with(method, path, Some(body), &captcha_headers(Some(captcha))).await
     }
 
     /// `request` with extra headers (a solved captcha's answer).

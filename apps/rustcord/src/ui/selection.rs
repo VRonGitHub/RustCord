@@ -159,13 +159,18 @@ pub(super) fn text_label(
 
 /// A link in a message, its text selectable like the text around it.
 pub(super) fn link(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64) -> egui::Response {
+    link_drawn(ui, text, id, group, line).2
+}
+
+/// [`link`], with where its text was drawn.
+pub(super) fn link_drawn(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64) -> (Pos2, Arc<Galley>, egui::Response) {
     let (pos, galley, response) = Label::new(text).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
     take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space: false, link: true });
     super::a11y(&response, egui::WidgetType::Link, galley.text());
     let color = ui.visuals().hyperlink_color;
     let stroke = if response.hovered() || response.has_focus() { egui::Stroke::new(1.0_f32, color) } else { egui::Stroke::NONE };
-    ui.painter().add(egui::epaint::TextShape::new(pos, galley, color).with_underline(stroke));
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    ui.painter().add(egui::epaint::TextShape::new(pos, galley.clone(), color).with_underline(stroke));
+    (pos, galley, response.on_hover_cursor(CursorIcon::PointingHand))
 }
 
 /// Text about to be drawn at `pos` by the caller. `space`: see [`What::Text`].

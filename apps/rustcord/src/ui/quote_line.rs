@@ -391,7 +391,9 @@ fn lay_out(ui: &Ui, spans: &[Span], words: String, room: f32, more: bool, look: 
     let cut = more || whole > room;
     let end = if cut { room - dots.size().x } else { room };
 
-    let mut drawn = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
+    // The box of the spoiler the last stretch was in: it goes on over the next.
+    let mut spoiler: Option<(usize, Back)> = None;
     let mut x = 0.0;
     'line: for span in spans {
         let from = x;
@@ -435,8 +437,17 @@ fn lay_out(ui: &Ui, spans: &[Span], words: String, room: f32, more: bool, look: 
             }
         }
         x += span.back.pad();
+        let before = spoiler.take().filter(|(_, back)| *back == span.back);
         if span.back != Back::Nothing && x - from > span.back.pad() * 2.0 {
-            drawn.insert(behind, Drawn::Back { x: from, width: x - from, height, back: span.back });
+            let at = before.map_or(behind, |(at, _)| at);
+            match drawn.get_mut(at) {
+                Some(Drawn::Back { x: start, width, height: tallest, .. }) if before.is_some() => {
+                    *width = x - *start;
+                    *tallest = tallest.max(height);
+                }
+                _ => drawn.insert(behind, Drawn::Back { x: from, width: x - from, height, back: span.back }),
+            }
+            spoiler = matches!(span.back, Back::Hidden(_) | Back::Open(_)).then_some((at, span.back));
         }
         if full {
             break 'line;
@@ -514,7 +525,8 @@ mod tests {
         let line = set(&[span("the end: ", Back::Nothing), span("he", hidden), emoji, span(" wow", Back::Nothing)], 1000.0, false);
         assert_eq!(written(&line), "the end:  wow");
         assert!(!line.drawn.iter().any(|d| matches!(d, Drawn::Emoji(..))));
-        assert_eq!(line.drawn.iter().filter(|d| matches!(d, Drawn::Back { .. })).count(), 2);
+        // One box over all of it.
+        assert_eq!(line.drawn.iter().filter(|d| matches!(d, Drawn::Back { .. })).count(), 1);
         assert_eq!(line.words, "the end: <spoiler> wow");
     }
 

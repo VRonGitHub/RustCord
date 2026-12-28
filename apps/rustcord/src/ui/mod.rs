@@ -2,6 +2,7 @@
 
 mod badge_notice;
 mod call;
+pub(crate) mod captcha;
 pub(crate) mod call_popout;
 mod chat;
 mod code_view;
@@ -727,6 +728,7 @@ impl RustCord {
         self.pins_popout(ctx);
         self.result_menu_ui(ctx);
         self.stranger_confirm_ui(ctx);
+        self.call_refused_ui(ctx);
         self.message_too_long_ui(ctx);
         self.channel_topic_ui(ctx);
         self.follow_ui(ctx);

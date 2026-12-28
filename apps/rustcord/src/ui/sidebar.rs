@@ -3679,7 +3679,7 @@ impl RustCord {
                     self.open_profile(user, None, at + vec2(196.0, 0.0));
                 }
             }
-            Some(3) => self.start_dm_call(id),
+            Some(3) => self.start_dm_call(id, true),
             // (A person's goes with them: their mentions in servers too.)
             Some(DM_SOUND) => self.open_sound_dialog(person.map_or(super::notify_sounds::SoundFor::Channel(id), |u| super::notify_sounds::SoundFor::User(u.id))),
             Some(DM_LOOK) => {

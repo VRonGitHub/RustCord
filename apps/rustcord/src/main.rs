@@ -23,6 +23,7 @@ mod rpc;
 mod rtc_regions;
 mod soundcloud;
 mod saved;
+mod screens_on;
 mod sensitive;
 mod social_watch;
 mod tray;
