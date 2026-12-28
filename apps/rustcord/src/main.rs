@@ -4,6 +4,7 @@ mod ansi;
 mod accounts;
 mod apex;
 mod app;
+mod app_lock;
 mod app_links;
 mod backup;
 mod battery;
@@ -135,6 +136,9 @@ fn main() -> eframe::Result<()> {
     // Discord and forget it, with no window.
     if deep_links::flag("--logout-all") {
         accounts::log_out_all();
+        if let Err(e) = app_lock::remove_password() {
+            eprintln!("couldn't remove the App Lock password: {e}");
+        }
         return Ok(());
     }
     // Launched again while RustCord runs (a pinned taskbar shortcut while

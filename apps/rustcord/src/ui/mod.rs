@@ -1,5 +1,6 @@
 //! egui rendering. Each submodule adds `impl RustCord` blocks.
 
+mod app_lock;
 mod badge_notice;
 mod call;
 pub(crate) mod call_popout;
@@ -218,6 +219,8 @@ impl RustCord {
     pub fn title_bar(&mut self, ctx: &egui::Context) {
         let t = self.theme.clone();
         let location: Option<(Option<String>, String)> = match self.screen {
+            // (No server or channel name over the lock screen.)
+            _ if self.app_locked() => Some((None, "RustCord".into())),
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), crate::i18n::tr("Discover").into())),
             Screen::Main if crate::hibernate::active() => Some((None, crate::i18n::tr("Game Mode").into())),
@@ -275,7 +278,7 @@ impl RustCord {
                     }
                 }
                 // (Game Mode shows one chat: nothing to go to.)
-                let main = self.screen == Screen::Main && !crate::hibernate::active();
+                let main = self.screen == Screen::Main && !crate::hibernate::active() && !self.app_locked();
                 // Help and Inbox, left of the window buttons.
                 let mut open_inbox = None;
                 if main {
