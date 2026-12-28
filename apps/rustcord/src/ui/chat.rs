@@ -604,36 +604,86 @@ fn composer_atoms(text: &str, picked: &[crate::features::PickedMention]) -> Vec<
     atoms
 }
 
-/// An emoji or a mention pill is one thing to the keyboard, like Discord:
+/// [`composer_atoms`] and the mentions written out (`<@id>`), which Discord's
+/// box shows as pills.
+fn keyboard_atoms(text: &str, picked: &[crate::features::PickedMention]) -> Vec<(usize, usize)> {
+    let mut atoms = composer_atoms(text, picked);
+    if text.contains('<') && !super::LEGACY_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
+        let chars: Vec<char> = text.chars().collect();
+        atoms.extend((0..chars.len()).filter_map(|i| Some((i, written_mention(&chars[i..])?))));
+        atoms.sort_unstable_by_key(|&(s, n)| (s, std::cmp::Reverse(n)));
+    }
+    atoms
+}
+
+/// How long the mention at the start of `chars` is: `<@id>`, `<@!id>`, `<@&id>` or `<#id>`.
+fn written_mention(chars: &[char]) -> Option<usize> {
+    let before = match chars {
+        ['<', '@', '!' | '&', ..] => 3,
+        ['<', '@' | '#', ..] => 2,
+        _ => return None,
+    };
+    let digits = chars[before..].iter().take_while(|c| c.is_ascii_digit()).count();
+    ((1..=20).contains(&digits) && chars.get(before + digits) == Some(&'>')).then_some(before + digits + 1)
+}
+
+/// An emoji or a mention is one thing to the keyboard, like Discord:
 /// Backspace / Delete beside one removes all of it (an emoji is `<:name:id>`,
 /// or several code points, underneath), not one character of it, and Ctrl
 /// with them takes the text up to it, never a piece of it. For the focused
 /// box `id`, before it draws; returns where its caret was.
 fn delete_whole_atom(ui: &Ui, id: egui::Id, text: &mut String, picked: &[crate::features::PickedMention]) -> Option<egui::text::CCursorRange> {
     let caret = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())?;
-    if caret.primary.index != caret.secondary.index || !ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete)) {
+    if caret.primary.index != caret.secondary.index {
         return Some(caret);
     }
-    let at = caret.primary.index;
-    let atoms = composer_atoms(text, picked);
-    for (key, back) in [(Key::Backspace, true), (Key::Delete, false)] {
-        let (word, part) = (atom_deletion(text, &atoms, at, back, true), atom_deletion(text, &atoms, at, back, false));
-        // (Ctrl, or ⌥ on macOS, for a word. ⌘ takes the whole line, which has no piece of an emoji.)
-        let gone = ui.input_mut(|i| match (word, part) {
-            (Some(r), _) if i.consume_key(Modifiers::CTRL, key) || i.modifiers.alt && i.consume_key(Modifiers::NONE, key) => Some(r),
-            (_, Some(r)) if i.consume_key(Modifiers::NONE, key) => Some(r),
-            _ => None,
-        });
-        if let Some(gone) = gone {
-            text.replace_range(char_to_byte(text, gone.start)..char_to_byte(text, gone.end), "");
-            if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(gone.start))));
-                st.store(ui.ctx(), id);
-            }
-            break;
+    let was = caret.primary.index;
+    if let Some(at) = ui.input_mut(|i| take_deletions(&mut i.events, text, picked, was)) {
+        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+            st.store(ui.ctx(), id);
         }
     }
     Some(caret)
+}
+
+/// Does the deletions among `events` that need [`atom_deletion`], with the
+/// caret at `at`: where it is afterwards, or None when the text box's own
+/// rule does for all of them.
+fn take_deletions(events: &mut Vec<egui::Event>, text: &mut String, picked: &[crate::features::PickedMention], mut at: usize) -> Option<usize> {
+    use egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
+    // (backwards, by word), with the keys egui's text box has for them. Ctrl, or ⌥ on
+    // macOS, for a word; ⌘ takes the whole line, which has no piece of an emoji.
+    let deletion = |event: &egui::Event| match event {
+        egui::Event::Key { key: Key::Backspace, pressed: true, modifiers: m, .. } if !m.mac_cmd => Some((true, m.ctrl || m.alt)),
+        egui::Event::Key { key: Key::Delete, pressed: true, modifiers: m, .. } if !m.mac_cmd => Some((false, m.ctrl || m.alt)),
+        egui::Event::Key { key: Key::W, pressed: true, modifiers: m, .. } if m.ctrl => Some((true, true)),
+        egui::Event::Key { key: Key::H, pressed: true, modifiers: m, .. } if m.ctrl => Some((true, false)),
+        _ => None,
+    };
+    let edits = |event: &egui::Event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Cut | egui::Event::Ime(_) | egui::Event::Key { pressed: true, .. });
+    // A slow frame has several, and the later ones must not reach into an emoji either.
+    let several = events.iter().filter(|e| deletion(e).is_some()).count() > 1;
+    let mut taken = false;
+    // (Those after something typed are the text box's: they take that away again.)
+    while let Some((n, (back, word))) = events.iter().position(edits).and_then(|n| Some((n, deletion(&events[n])?))) {
+        let own = || {
+            let caret = egui::text::CCursor::new(at);
+            match (back, word) {
+                (true, true) => ccursor_previous_word(text, caret).index..at,
+                (true, false) => at.saturating_sub(1)..at,
+                (false, true) => at..ccursor_next_word(text, caret).index,
+                (false, false) => at..at + 1,
+            }
+        };
+        let gone = atom_deletion(text, &keyboard_atoms(text, picked), at, back, word);
+        let Some(gone) = gone.or_else(|| several.then(own)) else { break };
+        text.replace_range(char_to_byte(text, gone.start)..char_to_byte(text, gone.end), "");
+        events.remove(n);
+        at = gone.start;
+        taken = true;
+    }
+    taken.then_some(at)
 }
 
 /// The characters Backspace (`back`) or Delete removes at `at` because of one
@@ -661,7 +711,7 @@ fn atom_deletion(text: &str, atoms: &[(usize, usize)], at: usize, back: bool, wo
 #[test]
 fn deleting_by_word_never_cuts_an_emoji() {
     let text = "hi <:crab:123> yes, <:crab:123>!";
-    let atoms = composer_atoms(text, &[]);
+    let atoms = keyboard_atoms(text, &[]);
     assert_eq!(atoms, [(3, 11), (20, 11)]);
     let gone = |at: usize, back: bool, word: bool| atom_deletion(text, &atoms, at, back, word);
     // Beside one: all of it, with Ctrl or without.
@@ -678,25 +728,92 @@ fn deleting_by_word_never_cuts_an_emoji() {
     assert_eq!(gone(14, false, true), None);
 }
 
-/// The caret never rests inside an emoji or a mention pill: an arrow key
-/// steps over it (`before`: where the caret was), a click lands on its
-/// nearer side.
+#[test]
+fn a_mention_written_out_goes_whole() {
+    let deleted = |text: &str, keys: &[(Key, Modifiers)]| {
+        let at = text.chars().position(|c| c == '|').unwrap();
+        let mut text = text.replace('|', "");
+        let mut events: Vec<egui::Event> = keys.iter().map(|&(key, modifiers)| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }).collect();
+        let at = take_deletions(&mut events, &mut text, &[], at);
+        if let Some(at) = at {
+            text.insert(char_to_byte(&text, at), '|');
+        }
+        (text, events.len())
+    };
+    let (back, delete) = ((Key::Backspace, Modifiers::NONE), (Key::Delete, Modifiers::NONE));
+    let ctrl_back = (Key::Backspace, Modifiers::CTRL);
+    for mention in ["<@123>", "<@!123>", "<@&123>", "<#123>", "<:crab:123>"] {
+        assert_eq!(deleted(&format!("hi {mention}|"), &[back]), ("hi |".into(), 0));
+        assert_eq!(deleted(&format!("hi {mention}|"), &[ctrl_back]), ("hi |".into(), 0));
+        assert_eq!(deleted(&format!("hi {mention}|"), &[(Key::W, Modifiers::CTRL)]), ("hi |".into(), 0));
+        assert_eq!(deleted(&format!("hi {mention}|"), &[(Key::H, Modifiers::CTRL)]), ("hi |".into(), 0));
+        assert_eq!(deleted(&format!("|{mention} hi"), &[delete]), ("| hi".into(), 0));
+        // Several in one frame.
+        assert_eq!(deleted(&format!("a {mention}b|"), &[back, back, back]), ("a|".into(), 0));
+        assert_eq!(deleted(&format!("a {mention} b|"), &[ctrl_back, ctrl_back]), (format!("a {mention}|"), 0));
+        assert_eq!(deleted(&format!("a {mention} b|"), &[ctrl_back, ctrl_back, ctrl_back]), ("a |".into(), 0));
+    }
+    // Text, and what only looks like one: the text box's own rule.
+    for text in ["hi|", "<@>|", "<@12a>|", "< @123>|", "<@123|"] {
+        assert_eq!(deleted(text, &[back]), (text.replace('|', ""), 1));
+    }
+    assert_eq!(deleted("|", &[back, back]), ("|".into(), 0));
+    assert_eq!(deleted("|", &[delete, delete]), ("|".into(), 0));
+}
+
+/// The caret never rests inside an emoji or a mention: an arrow key steps
+/// over it (`before`: where the caret was), a click lands on its nearer
+/// side, and a selection has all of it or nothing.
 fn keep_caret_off_atoms(ui: &Ui, id: egui::Id, out: &mut egui::text_edit::TextEditOutput, text: &str, picked: &[crate::features::PickedMention], before: Option<usize>) {
     let Some(r) = out.state.cursor.char_range() else { return };
-    let p = r.primary.index;
-    let atoms = composer_atoms(text, picked);
-    let Some(&(s, n)) = atoms.iter().find(|(s, n)| *s < p && p < s + n) else { return };
-    let to = match before {
-        Some(o) if o >= s + n => s,
-        Some(o) if o <= s => s + n,
-        _ if p - s < s + n - p => s,
-        _ => s + n,
-    };
-    let primary = egui::text::CCursor::new(to);
-    let secondary = if r.secondary.index == p { primary } else { r.secondary };
-    out.state.cursor.set_char_range(Some(egui::text::CCursorRange { primary, secondary }));
+    let was = (r.primary.index, r.secondary.index);
+    let to = off_atoms(was, &keyboard_atoms(text, picked), before);
+    if to == was {
+        return;
+    }
+    let keep = |old: egui::text::CCursor, new: usize| if old.index == new { old } else { egui::text::CCursor::new(new) };
+    out.state.cursor.set_char_range(Some(egui::text::CCursorRange { primary: keep(r.primary, to.0), secondary: keep(r.secondary, to.1) }));
     out.state.clone().store(ui.ctx(), id);
     ui.ctx().request_repaint();
+}
+
+/// Where a selection's (primary, secondary) end goes: see [`keep_caret_off_atoms`].
+fn off_atoms((p, q): (usize, usize), atoms: &[(usize, usize)], before: Option<usize>) -> (usize, usize) {
+    let around = |i: usize| atoms.iter().find(|(s, n)| *s < i && i < s + n).map(|(s, n)| (*s, s + n));
+    let primary = match (around(p), before) {
+        (None, _) => p,
+        // (A double-click on a word of a pill.)
+        (Some((start, end)), _) if p != q && around(q) == Some((start, end)) => if p > q { end } else { start },
+        (Some((start, end)), Some(o)) if o >= end => start,
+        (Some((start, end)), Some(o)) if o <= start => end,
+        (Some((start, end)), _) => if p - start < end - p { start } else { end },
+    };
+    let secondary = match around(q) {
+        _ if p == q => primary,
+        None => q,
+        Some((start, end)) => if q < p { start } else { end },
+    };
+    (primary, secondary)
+}
+
+#[test]
+fn the_caret_stays_out_of_an_emoji() {
+    let atoms = [(3, 11)];
+    // An arrow key goes over it, with Shift too; a click to its nearer side.
+    assert_eq!(off_atoms((4, 4), &atoms, Some(3)), (14, 14));
+    assert_eq!(off_atoms((13, 13), &atoms, Some(14)), (3, 3));
+    assert_eq!(off_atoms((4, 3), &atoms, Some(3)), (14, 3));
+    assert_eq!(off_atoms((13, 3), &atoms, Some(14)), (3, 3));
+    assert_eq!(off_atoms((5, 5), &atoms, None), (3, 3));
+    assert_eq!(off_atoms((12, 12), &atoms, None), (14, 14));
+    // A double-click on a word in it, or a selection that starts in it: all of it.
+    for before in [None, Some(0), Some(3), Some(14), Some(20)] {
+        assert_eq!(off_atoms((9, 5), &atoms, before), (14, 3));
+        assert_eq!(off_atoms((14, 5), &atoms, before), (14, 3));
+        assert_eq!(off_atoms((20, 5), &atoms, before), (20, 3));
+        assert_eq!(off_atoms((0, 5), &atoms, before), (0, 14));
+        assert_eq!(off_atoms((20, 1), &atoms, before), (20, 1));
+    }
 }
 
 /// A pill's colours: its role colour (`color`, 0 for none) on a tint of it,
@@ -3650,6 +3767,8 @@ impl RustCord {
                 });
                 let mut moving = false;
                 let mut fold: Option<FoldRun> = None;
+                // Every message shown, drawn or out of sight, for the text selection.
+                let mut listed: Vec<(u64, u64)> = Vec::new();
                 self.picture_w.set(0.0);
                 for (m, gone_look) in rows {
                     if hidden(m) {
@@ -3704,6 +3823,9 @@ impl RustCord {
                             prev_day = Some(day);
                             continue;
                         }
+                    }
+                    if gone_look.is_none() {
+                        listed.push((m.id.0, super::selection::edition(m)));
                     }
                     let grouped = !new_day && !unread_here && group.is_some_and(|first| !starts_group(first, m));
                     // (The post's bar ends the first message's group.)
@@ -3958,7 +4080,7 @@ impl RustCord {
                     actions.push(UiAction::VisibleText(ch, visible));
                 }
                 let edit_box = editing.as_ref().filter(|e| e.channel == ch).and_then(|e| e.rect);
-                super::selection::finish(ui, ch.0, list_rect, edit_box);
+                super::selection::finish(ui, ch.0, list_rect, edit_box, &listed);
             });
         self.blur_pictures(None);
         let scrolls = scroll.content_size.y > scroll.inner_rect.height() + 0.5;

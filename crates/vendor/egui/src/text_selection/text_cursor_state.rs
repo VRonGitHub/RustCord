@@ -153,10 +153,10 @@ impl TextCursorState {
 }
 
 /// The word beside `ccursor` (what a double-click selects), or without one
-/// there the gap it is in, both within its line.
+/// there the spaces or the punctuation it is in, all within its line.
 //
 // RustCord: words of every script, and "don't" is one of them.
-fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
+pub fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
     let chars: Vec<char> = text.chars().collect();
     let in_word = |i: usize| {
         is_word_char(chars[i])
@@ -171,12 +171,14 @@ fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
     let Some(at) = sides
         .clone()
         .find(|i| in_word(*i))
-        .or_else(|| sides.clone().next())
+        .or_else(|| sides.clone().find(|i| !is_linebreak(chars[*i])))
     else {
         return CCursorRange::one(ccursor);
     };
-    let word = in_word(at);
-    let same = |i: usize| in_word(i) == word && !is_linebreak(chars[i]);
+    let (word, space) = (in_word(at), chars[at].is_whitespace());
+    let same = |i: usize| {
+        in_word(i) == word && chars[i].is_whitespace() == space && !is_linebreak(chars[i])
+    };
     let start = (0..at).rev().take_while(|i| same(*i)).last().unwrap_or(at);
     let end = (at + 1..chars.len()).find(|i| !same(*i));
     CCursorRange::two(
@@ -502,11 +504,15 @@ mod words {
         assert_eq!(selected("I don't know", 4), "don't");
         assert_eq!(selected("use `foo_bar` here", 7), "foo_bar");
         assert_eq!(selected("एक हिन्दी शब्द", 5), "हिन्दी");
-        assert_eq!(selected("one  ,  two", 5), "  ,  ");
+        assert_eq!(selected("one  ,.  two", 5), ",.");
+        assert_eq!(selected("one  ,.  two", 4), "  ");
         assert_eq!(selected("one\ntwo", 3), "one");
         assert_eq!(selected("one\ntwo", 4), "two");
+        assert_eq!(selected("one  \n  two", 5), "  ");
+        assert_eq!(selected("one  \n  two", 6), "  ");
         assert_eq!(selected("", 0), "");
-        assert_eq!(selected("\n", 0), "\n");
+        assert_eq!(selected("\n", 0), "");
+        assert_eq!(selected("\n\n", 1), "");
     }
 
     #[test]
